@@ -71,5 +71,5 @@ test("progress reporter adds engine only to render start", () => {
 });
 
 test("progress stages use the fixed vocabulary", () => {
-  assert.deepEqual(PROGRESS_STAGES, ["prepare", "audio-cut", "render", "audio-mix", "verify"]);
+  assert.deepEqual(PROGRESS_STAGES, ["bake", "prepare", "audio-cut", "render", "audio-mix", "verify"]);
 });

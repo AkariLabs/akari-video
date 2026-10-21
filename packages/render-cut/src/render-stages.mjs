@@ -194,7 +194,7 @@ export async function runContactSheetStage({ edit, loadedOverlays, captionOverla
   emitTiming("contact_sheet", contactSheetStarted);
 }
 
-export async function runReceiptStage({ editPath, outputPath, projectRoot, edit, internalEdit, captionFontAsset, env, state, plan, verification, capabilities, captionLayout, options, emitTiming, declaredInputs, inputSnapshot }) {
+export async function runReceiptStage({ editPath, outputPath, projectRoot, edit, internalEdit, captionFontAsset, env, state, plan, verification, capabilities, captionLayout, options, emitTiming, declaredInputs, inputSnapshot, bakeInputs = [] }) {
   let receiptDeclaredInputs = declaredInputs;
   let receiptInputSnapshot = inputSnapshot;
   await appendRenderedSourceToEdit({ editPath, outputPath, projectRoot, state });
@@ -205,6 +205,9 @@ export async function runReceiptStage({ editPath, outputPath, projectRoot, edit,
   receiptDeclaredInputs.push(...await additionalBgmInputs({
     projectRoot, edit, editText: receiptEditText, internalEdit, env,
   }));
+  // ベイク mov は edit.json の宣言には現れない（実行時 edit だけが参照する）。
+  // 焼き直しはしないが、レンダが消費した実体として role `bake:<id>` を receipt に残す。
+  receiptDeclaredInputs.push(...bakeInputs);
   receiptDeclaredInputs.sort((a, b) => a.role.localeCompare(b.role, "en") || a.path.localeCompare(b.path, "en"));
   receiptInputSnapshot = await hashDeclaredRenderInputs(receiptDeclaredInputs, { useConsumedText: true });
   const receiptStarted = performance.now();

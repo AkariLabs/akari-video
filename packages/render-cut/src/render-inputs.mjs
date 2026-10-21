@@ -58,6 +58,21 @@ export function projectResolvedMediaPaths({ projectRoot, edit, inputs }) {
   return copy;
 }
 
+// 不適格部品のベイク（契約 §14）で作った ProRes 4444 を、宣言済み入力と同じ束縛規則で
+// role `bake:<overlayId>` として列挙する。焼き直しはしない（毎回焼く）ので、ここは
+// 「レンダが消費した実体」を receipt に載せるためだけに使う。
+export function enumerateBakeRenderInputs(projectRoot, bakes, { env = process.env } = {}) {
+  const root = realpathSync(resolve(projectRoot));
+  const inputs = [];
+  for (const bake of bakes ?? []) {
+    const src = typeof bake?.src === "string" ? bake.src : null;
+    if (src === null || src === "") continue;
+    addProjectInput(inputs, root, `bake:${bake.overlayId ?? "overlay"}`, src, { env });
+  }
+  return inputs.sort((left, right) =>
+    left.role.localeCompare(right.role, "en") || left.path.localeCompare(right.path, "en"));
+}
+
 export async function enumerateDeclaredRenderInputs({
   projectRoot,
   edit,

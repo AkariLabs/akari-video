@@ -1,4 +1,4 @@
-export const PROGRESS_STAGES = ["prepare", "audio-cut", "render", "audio-mix", "verify"];
+export const PROGRESS_STAGES = ["bake", "prepare", "audio-cut", "render", "audio-mix", "verify"];
 
 // 不具合メモ第22項（2026-09-18）: verify 段の中で何が走っているかを親の進捗ログへ出す。
 // 88 分 4K では verify 段だけで約 63 分かかり、そのうち黒画面検査（signalstats の全フレーム走査）が

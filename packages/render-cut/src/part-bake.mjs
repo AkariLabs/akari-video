@@ -1,0 +1,338 @@
+// 不適格（degraded）な HTML 部品だけを OSR でアルファ付き ProRes 4444 に焼き、
+// 実行時 edit で `kind: "baked"` レイヤーへ差し替える（契約 §14）。
+//
+// ここは判断を持たない純関数と、焼き器（osr-export の bake モード）を順に呼ぶ段でできている。
+// 対象の選別は gpu-export の eligibility 条件表をそのまま読み、条件名で「焼いてよいもの」を決める。
+// 外部 URL 系だけは OSR でも取得できない（ネットワークを引かない方針）ため対象外にする。
+import { mkdir, stat, writeFile } from "node:fs/promises";
+import { join, relative } from "node:path";
+
+import { evaluateGpuEligibility } from "../../gpu-export/src/eligibility.mjs";
+import { exportWithOsr } from "../../osr-export/src/index.mjs";
+import { messageOf } from "./errors.mjs";
+import { sha256File } from "./render-support.mjs";
+
+// この 4 条件を持つ degraded 断片は焼かない（全体 OSR のまま）。
+export const BAKE_BLOCKING_CONDITIONS = Object.freeze([
+  "absolute-external-url",
+  "font-face-external-resource",
+  "image-external-resource",
+  "background-image-external-resource",
+]);
+
+const BAKE_BLOCKING_SET = new Set(BAKE_BLOCKING_CONDITIONS);
+
+function conditionNames(entry) {
+  return (entry?.conditions ?? [])
+    .map((condition) => typeof condition === "string" ? condition : condition?.condition)
+    .filter((name) => typeof name === "string" && name !== "");
+}
+
+// eligibility の entries から「この断片だけ OSR で焼けば GPU が続行できるか」を判定する。
+// 1 つでも焼けない degraded / unsupported があれば候補は空（従来どおり全体 OSR）。
+export function selectBakeCandidates({ eligibility, overlays = [] } = {}) {
+  if (!eligibility || eligibility.eligible === true) return { candidates: [], reason: null };
+  const failures = eligibility.entries.filter((entry) =>
+    entry.classification === "unsupported"
+    || (entry.classification === "degraded" && entry.kind !== "overlay"));
+  if (failures.length > 0) {
+    return { candidates: [], reason: `non-bakeable entries: ${failures.map((entry) => `${entry.kind}:${entry.id}:${entry.reason}`).join("; ")}` };
+  }
+  const degraded = eligibility.entries.filter((entry) =>
+    entry.classification === "degraded" && entry.kind === "overlay");
+  if (degraded.length === 0) return { candidates: [], reason: "no degraded overlays" };
+  const candidates = [];
+  for (const entry of degraded) {
+    const overlay = overlays.find((candidate) => String(candidate?.id) === String(entry.id));
+    if (!overlay) return { candidates: [], reason: `degraded overlay ${entry.id} is not in the render edit` };
+    const names = conditionNames(entry);
+    const blocking = names.filter((name) => BAKE_BLOCKING_SET.has(name));
+    if (blocking.length > 0) {
+      return { candidates: [], reason: `overlay ${entry.id} uses ${blocking.join(", ")}` };
+    }
+    candidates.push({ entry, overlay });
+  }
+  return { candidates, reason: null };
+}
+
+function visualItems(tracks) {
+  const items = [];
+  const visit = (item) => {
+    if (!item || typeof item !== "object") return;
+    items.push(item);
+    for (const child of item.children ?? []) visit(child);
+  };
+  for (const track of Array.isArray(tracks) ? tracks : []) {
+    for (const item of Array.isArray(track?.items) ? track.items : []) visit(item);
+  }
+  return items;
+}
+
+export function findEditItemById(edit, id) {
+  return visualItems(edit?.tracks).find((item) => String(item?.id) === String(id)) ?? null;
+}
+
+function uniqueTrackId(tracks, base) {
+  const ids = new Set((Array.isArray(tracks) ? tracks : []).map((track) => String(track?.id ?? "")));
+  if (!ids.has(base)) return base;
+  for (let suffix = 2; ; suffix += 1) {
+    const candidate = `${base}-${suffix}`;
+    if (!ids.has(candidate)) return candidate;
+  }
+}
+
+function safeStem(value) {
+  const text = String(value ?? "overlay").normalize("NFKC")
+    .replace(/[^\p{Letter}\p{Number}._-]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  return text || "overlay";
+}
+
+export function buildBakeDerivedEdit({ edit, overlay, fps, frames }) {
+  if (edit?.version !== 2) throw new Error("part bake requires a version 2 edit");
+  const item = findEditItemById(edit, overlay?.id);
+  if (!item) throw new Error(`part bake item ${overlay?.id ?? "unknown"} was not found in edit.json`);
+  const durationFrames = Math.max(1, Math.trunc(frames));
+  // 焼く絵には transform / vars / keyframes / motion を含める（overlay の見た目そのもの）。
+  // opacity / blend はレイヤー合成側で当てるので、ここでは外して 1 / normal で焼く。
+  const bakedItem = {
+    ...structuredClone(item),
+    at: 0,
+    duration: durationFrames,
+    hidden: false,
+  };
+  delete bakedItem.opacity;
+  delete bakedItem.blend;
+  const output = { ...(edit.output ?? {}), fps };
+  delete output.background;
+  delete output.look;
+  return {
+    version: 2,
+    output,
+    sources: [],
+    tracks: [{
+      id: uniqueTrackId(edit.tracks, `bake-${safeStem(overlay.id)}`),
+      lane: "visual",
+      items: [bakedItem],
+    }],
+  };
+}
+
+function removeItemById(tracks, id) {
+  const remove = (items) => items.flatMap((item) => {
+    if (String(item?.id) === String(id)) return [];
+    const children = Array.isArray(item?.children) ? remove(item.children) : undefined;
+    return [children === undefined ? item : { ...item, children }];
+  });
+  return (Array.isArray(tracks) ? tracks : []).map((track) =>
+    Array.isArray(track?.items) ? { ...track, items: remove(track.items) } : track);
+}
+
+// 実行時 edit（v2）を作る。焼いた overlay のアイテムを外し、末尾に baked レイヤーの
+// visual トラックを z の昇順で足す（OSR では overlay は常に engine の上なので、
+// 既存 layer より後ろに置けば重なり順が一致する）。
+export function buildBakedRuntimeEdit({ edit, bakes = [] }) {
+  if (edit?.version !== 2) throw new Error("part bake runtime edit requires a version 2 edit");
+  let tracks = Array.isArray(edit.tracks) ? [...edit.tracks] : [];
+  const layers = [];
+  const sorted = [...bakes].sort((left, right) =>
+    (left.overlay?.z ?? 0) - (right.overlay?.z ?? 0)
+    || String(left.overlay?.id ?? "").localeCompare(String(right.overlay?.id ?? ""), "en"));
+  for (const bake of sorted) {
+    tracks = removeItemById(tracks, bake.overlay.id);
+  }
+  for (const bake of sorted) {
+    const itemId = `bake-${safeStem(bake.overlay.id)}`;
+    const layer = {
+      id: itemId,
+      kind: "baked",
+      src: bake.src,
+      t: bake.startFrames / bake.fps,
+      duration: bake.durationFrames / bake.fps,
+      z: Number.isFinite(bake.overlay.z) ? bake.overlay.z : 0,
+      opacity: Number.isFinite(bake.overlay.opacity) ? bake.overlay.opacity : 1,
+      blend: typeof bake.overlay.blend === "string" && bake.overlay.blend !== "" ? bake.overlay.blend : "normal",
+    };
+    layers.push(layer);
+    tracks.push({
+      id: uniqueTrackId(tracks, itemId),
+      lane: "visual",
+      items: [{
+        id: itemId,
+        at: Math.max(0, Math.round(bake.startFrames)),
+        duration: Math.max(1, Math.round(bake.durationFrames)),
+        source: { kind: "telop", preset: "part-bake", baked: bake.src },
+        opacity: layer.opacity,
+        blend: layer.blend,
+      }],
+    });
+  }
+  return { edit: { ...edit, tracks }, layers };
+}
+
+export function framesForWindow(seconds, fps) {
+  return Math.max(1, Math.ceil(Number(seconds) * Number(fps) - 1e-6));
+}
+
+// 焼いた overlay を除いた edit で eligibility を引き直す。GPU 子プロセスが読む実行時 edit と
+// 同じ入力（残りの overlay + 字幕）で判定する。
+export function reevaluateAfterBake({ edit, captions, defaultTextStyle, emphasisWords, bakedIds, forceDegraded }) {
+  const removed = new Set([...bakedIds].map(String));
+  const overlays = (edit?.overlays ?? []).filter((overlay) => !removed.has(String(overlay?.id)));
+  return evaluateGpuEligibility({
+    edit: { ...edit, overlays },
+    captions,
+    defaultTextStyle: defaultTextStyle ?? null,
+    emphasisWords: emphasisWords ?? [],
+    forceDegraded: forceDegraded === true,
+  });
+}
+
+// 焼き器を順に 1 本ずつ起こし、成功したら実行時 edit を書く。失敗は例外にせず返す
+// （呼び出し側は全体 OSR に落として理由を receipt と警告に残す）。
+export async function preparePartBake({
+  engineRequested,
+  force = false,
+  eligibility,
+  eligibilityEdit,
+  overlays,
+  captions,
+  defaultTextStyle = null,
+  emphasisWords = [],
+  parsedEdit,
+  normalizedEdit,
+  baseRuntimeEdit = null,
+  projectRoot,
+  temporaryDirectory,
+  fps,
+  env = process.env,
+  resolveLauncher,
+  launcher = null,
+  bakeRunner = exportWithOsr,
+  onProgress = null,
+} = {}) {
+  const selection = selectBakeCandidates({ eligibility, overlays });
+  if (force || !["gpu", "auto"].includes(engineRequested)) {
+    return { attempted: false, candidates: selection.candidates.length, reason: "bake skipped", eligibility };
+  }
+  if (selection.candidates.length === 0) {
+    return { attempted: false, candidates: 0, reason: selection.reason ?? "no bakeable degraded overlays", eligibility };
+  }
+  if (parsedEdit?.version !== 2) {
+    return { attempted: true, candidates: selection.candidates.length, reason: "part bake requires a version 2 edit", eligibility };
+  }
+  let resolvedLauncher = launcher;
+  try {
+    if (!resolvedLauncher) resolvedLauncher = await resolveLauncher({ env });
+  } catch (error) {
+    return { attempted: true, candidates: selection.candidates.length, reason: `OSR launcher could not be resolved: ${messageOf(error)}`, eligibility };
+  }
+  if (!resolvedLauncher || resolvedLauncher.tier === 3) {
+    return {
+      attempted: true,
+      candidates: selection.candidates.length,
+      reason: `OSR launcher unavailable: ${resolvedLauncher?.reason ?? "Electron unavailable"}`,
+      eligibility,
+    };
+  }
+  const bakeDirectory = join(temporaryDirectory, "bake");
+  await mkdir(bakeDirectory, { recursive: true });
+  const width = Number(parsedEdit.output?.width ?? eligibilityEdit?.output?.width);
+  const height = Number(parsedEdit.output?.height ?? eligibilityEdit?.output?.height);
+  const bakes = [];
+  const failures = [];
+  for (const { entry, overlay } of selection.candidates) {
+    const durationFrames = framesForWindow(overlay.duration, fps);
+    const derived = buildBakeDerivedEdit({ edit: normalizedEdit, overlay, fps, frames: durationFrames });
+    const stem = safeStem(overlay.id);
+    const derivedPath = join(bakeDirectory, `bake-${stem}-edit.json`);
+    const movPath = join(bakeDirectory, `${stem}.mov`);
+    await writeFile(derivedPath, `${JSON.stringify(derived)}\n`, "utf8");
+    const started = performance.now();
+    try {
+      onProgress?.({ phase: "start", overlayId: overlay.id });
+      const result = await bakeRunner({
+        projectRoot,
+        editPath: derivedPath,
+        out: movPath,
+        fps,
+        width,
+        height,
+        outputWidth: width,
+        outputHeight: height,
+        duration: durationFrames / fps,
+        frames: durationFrames,
+        codec: "prores4444",
+        bake: { overlayId: overlay.id, alpha: true },
+        verify: "off",
+        env,
+        launcher: resolvedLauncher,
+      });
+      const ms = Math.max(0, Math.round(performance.now() - started));
+      bakes.push({
+        overlay,
+        overlayId: String(overlay.id),
+        reason: entry.reason,
+        conditions: conditionNames(entry),
+        src: relative(projectRoot, movPath).replaceAll("\\", "/"),
+        sha256: await sha256File(movPath),
+        bytes: (await stat(movPath)).size,
+        frames: Number(result?.run?.framesCompleted ?? durationFrames),
+        ms,
+        osrLauncherTier: Number(result?.receipt?.provenance?.launcher_tier ?? resolvedLauncher.tier ?? null),
+        fps,
+        startFrames: Math.max(0, Math.round(Number(overlay.start) * fps)),
+        durationFrames,
+      });
+      onProgress?.({ phase: "end", overlayId: overlay.id, ms });
+    } catch (error) {
+      failures.push({ overlayId: String(overlay.id), reason: messageOf(error) });
+      break;
+    }
+  }
+  if (failures.length > 0) {
+    return {
+      attempted: true,
+      candidates: selection.candidates.length,
+      reason: `part bake failed for ${failures[0].overlayId}: ${failures[0].reason}`,
+      failures,
+      bakes: [],
+      eligibility,
+    };
+  }
+  const runtime = buildBakedRuntimeEdit({
+    edit: baseRuntimeEdit ?? normalizedEdit,
+    bakes,
+  });
+  const runtimeEditPath = join(temporaryDirectory, "part-bake-edit.json");
+  await writeFile(runtimeEditPath, `${JSON.stringify(runtime.edit)}\n`, "utf8");
+  const after = reevaluateAfterBake({
+    edit: eligibilityEdit,
+    captions,
+    defaultTextStyle,
+    emphasisWords,
+    bakedIds: bakes.map((bake) => bake.overlayId),
+  });
+  if (after.eligible !== true) {
+    return {
+      attempted: true,
+      candidates: selection.candidates.length,
+      reason: "baked overlays did not restore GPU eligibility",
+      failures,
+      bakes: [],
+      eligibility: after,
+      before: eligibility,
+    };
+  }
+  return {
+    attempted: true,
+    candidates: selection.candidates.length,
+    reason: null,
+    failures,
+    bakes,
+    layers: runtime.layers,
+    runtimeEditPath,
+    eligibility: after,
+    before: eligibility,
+  };
+}

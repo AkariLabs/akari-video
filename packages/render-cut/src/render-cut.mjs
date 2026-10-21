@@ -29,6 +29,7 @@ import { renderReport } from "./report.mjs";
 import { createProgressReporter } from "./progress.mjs";
 import {
   buildRenderMediaReferences,
+  enumerateBakeRenderInputs,
   enumerateDeclaredRenderInputs,
   hashDeclaredRenderInputs,
   projectResolvedMediaPaths,
@@ -48,6 +49,7 @@ import { renderMediaReferencesPath } from "../../osr-export/src/static-server.mj
 import { FALLBACK_REASONS, exportWithGpu, gpuRuntimeFallbackReason } from "../../gpu-export/src/index.mjs";
 import { evaluateGpuEligibility } from "../../gpu-export/src/eligibility.mjs";
 import { embedFragmentAssets } from "./fragment-assets.mjs";
+import { preparePartBake, selectBakeCandidates } from "./part-bake.mjs";
 import { inlineFragmentScripts } from "../../gpu-export/src/inline-fragment-scripts.mjs";
 import { resolveGpuLauncher, isVgpuFailure } from "../../gpu-export/src/runner.mjs";
 import { buildGpuElectronArguments, launchGpuExport } from "../../gpu-export/src/runner.mjs";
@@ -388,7 +390,7 @@ export async function renderProject(input, options = {}, io = console) {
     resolveEngineChoice(engineRequested, process.platform);
   }
 
-  const { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit });
+  let { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit });
   // 出口（mp4 / mov / directory）に依らず、gpu / auto なら eligibility を評価する。
   // prores422（mov）と png（directory）は GPU では sink: readback で出す（契約 §13）。
   const shouldEvaluateGpu = engineRequested === "gpu" || engineRequested === "auto";
@@ -401,14 +403,93 @@ export async function renderProject(input, options = {}, io = console) {
         forceDegraded: forceGpu,
       })
     : null;
-  assertGpuEligibility(engineRequested, gpuEligibility, { force: forceGpu });
-  const gpuForceBypassed = forceGpu
-    && gpuEligibility?.eligible === false
-    && gpuEligibility?.summary?.unsupported === 0;
-  if (gpuForceBypassed) {
-    io.error(renderText('render.gpu.warning.forced', { failures: formatGpuEligibilityFailures(gpuEligibility) }));
+  // 契約 §14: degraded の部品だけを OSR で焼き、実行時 edit の baked レイヤーへ差し替えて
+  // GPU を続行する。plan-only は焼けないので従来どおり（eligibility のまま engine を決める）。
+  let effectiveGpuEligibility = gpuEligibility;
+  let bakeResult = { attempted: false, bakes: [], failures: [], runtimeEditPath: null, reason: null, eligibility: gpuEligibility };
+  let bakeInputs = [];
+  let bakeTemporaryDirectory = null;
+  const bakeSelection = shouldEvaluateGpu && !options.planOnly
+    ? selectBakeCandidates({ eligibility: gpuEligibility, overlays: embeddedOverlays })
+    : { candidates: [], reason: null };
+  if (bakeSelection.candidates.length > 0 && !options.planOnly) {
+    const progressEnabledForBake = options.progress === true;
+    const tempDirectory = options.temporaryDirectory
+      ? resolve(options.temporaryDirectory)
+      : await createRunTemporaryDirectory(renderTmpRoot);
+    bakeTemporaryDirectory = tempDirectory;
+    if (progressEnabledForBake) io.log("PROGRESS stage=bake status=start");
+    try {
+      const backgroundBase = await buildOverlayOnlyRuntimeEdit({
+        parsedEdit,
+        normalizedEdit,
+        projectRoot,
+        temporaryDirectory: tempDirectory,
+        frames: Math.round(timelineDurationSeconds(internalEdit).seconds * edit.output.fps),
+      });
+      bakeResult = await preparePartBake({
+        engineRequested,
+        force: forceGpu,
+        eligibility: gpuEligibility,
+        eligibilityEdit: { ...edit, overlays: embeddedOverlays },
+        overlays: embeddedOverlays,
+        captions: plannedCaptions.captions,
+        defaultTextStyle: plannedCaptions.defaultTextStyle,
+        emphasisWords: plannedCaptions.emphasisWords,
+        parsedEdit,
+        normalizedEdit,
+        baseRuntimeEdit: backgroundBase ?? normalizedEdit,
+        projectRoot,
+        temporaryDirectory: tempDirectory,
+        fps: edit.output.fps,
+        env,
+        resolveLauncher: candidate => resolveOsrLauncher(candidate),
+        onProgress: (event) => {
+          if (!progressEnabledForBake) return;
+          if (event.phase === "start") io.log(`PROGRESS stage=bake overlay=${event.overlayId} status=start`);
+          else io.log(`PROGRESS stage=bake overlay=${event.overlayId} status=end ms=${event.ms}`);
+        },
+      });
+      effectiveGpuEligibility = bakeResult.eligibility ?? gpuEligibility;
+      if (bakeResult.bakes.length > 0) {
+        bakeInputs = enumerateBakeRenderInputs(projectRoot, bakeResult.bakes, { env });
+        declaredInputs.push(...bakeInputs);
+        declaredInputs.sort((a, b) => a.role.localeCompare(b.role, "en") || a.path.localeCompare(b.path, "en"));
+        inputSnapshot = await hashDeclaredRenderInputs(declaredInputs, { useConsumedText: true });
+        inputs = Object.fromEntries(inputSnapshot.map((input) => [input.path, {
+          sha256: input.sha256,
+          bytes: input.bytes,
+          ...(input.scope === "library" ? { scope: "library" } : {}),
+        }]));
+      }
+    } catch (error) {
+      bakeResult = {
+        attempted: true,
+        bakes: [],
+        failures: [{ overlayId: null, reason: messageOf(error) }],
+        runtimeEditPath: null,
+        reason: `part bake failed: ${messageOf(error)}`,
+        eligibility: gpuEligibility,
+      };
+    } finally {
+      if (progressEnabledForBake) io.log("PROGRESS stage=bake status=end");
+    }
   }
-  resolvedEngine = resolveEngineChoice(engineRequested, process.platform, gpuEligibility);
+  try {
+    assertGpuEligibility(engineRequested, effectiveGpuEligibility, { force: forceGpu });
+  } catch (error) {
+    if (bakeTemporaryDirectory && !options.temporaryDirectory) {
+      await cleanupFailedRunTemporaryDirectory(bakeTemporaryDirectory);
+    }
+    throw error;
+  }
+  const gpuForceBypassed = forceGpu
+    && effectiveGpuEligibility?.eligible === false
+    && effectiveGpuEligibility?.summary?.unsupported === 0;
+  if (gpuForceBypassed) {
+    io.error(renderText('render.gpu.warning.forced', { failures: formatGpuEligibilityFailures(effectiveGpuEligibility) }));
+  }
+  resolvedEngine = resolveEngineChoice(engineRequested, process.platform, effectiveGpuEligibility);
   const explicitOutput = options.out ? resolveOutput(projectRoot, options.out) : null;
   const outputPath = explicitOutput ?? selectDefaultOutput(projectRoot, edit, existsSync, codec);
   ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath);
@@ -422,7 +503,7 @@ export async function renderProject(input, options = {}, io = console) {
     ? resolve(options.temporaryDirectory)
     : options.planOnly
       ? renderTmpRoot
-      : await createRunTemporaryDirectory(renderTmpRoot);
+      : bakeTemporaryDirectory ?? await createRunTemporaryDirectory(renderTmpRoot);
   edit = projectRendererCompatibilityEdit(parsedEdit, internalEdit, temporaryDirectory);
   const planningEdit = projectResolvedMediaPaths({ projectRoot, edit, inputs: declaredInputs });
   const bgms = projectLegacyAudioView(internalEdit).bgms ?? [];
@@ -454,9 +535,21 @@ export async function renderProject(input, options = {}, io = console) {
   });
   applyOutputScaleToPlan(plan, edit.output, options.scaleTo);
   assertHevcPresetSupported(plan.preset);
-  const state = buildInitialRenderState({ lint, inputs, plan, capabilities, projectRoot, temporaryDirectory, engineRequested, gpuEligibility, codec, gpuForceBypassed, captionLayout });
-  if (engineRequested === "auto" && gpuEligibility?.eligible === false) {
-    addWarning(state, `GPU export is ineligible; using OSR: ${formatGpuEligibilityFailures(gpuEligibility)}`);
+  const state = buildInitialRenderState({ lint, inputs, plan, capabilities, projectRoot, temporaryDirectory, engineRequested, gpuEligibility: effectiveGpuEligibility, codec, gpuForceBypassed, captionLayout });
+  if (engineRequested === "auto" && effectiveGpuEligibility?.eligible === false) {
+    addWarning(state, `GPU export is ineligible; using OSR: ${formatGpuEligibilityFailures(effectiveGpuEligibility)}`);
+  }
+  if (bakeResult.attempted && bakeResult.bakes.length === 0 && bakeResult.reason) {
+    addWarning(state, `GPU part bake was not used; using OSR: ${bakeResult.reason}`);
+  }
+  if (bakeResult.bakes.length > 0) {
+    state.provenance.bake = bakeReceiptRecords(bakeResult.bakes);
+  }
+  if (bakeResult.failures.length > 0) {
+    state.provenance.bake_failures = bakeResult.failures.map((failure) => ({
+      overlayId: failure.overlayId ?? null,
+      reason: failure.reason,
+    }));
   }
   for (const warning of plannedCaptions.warnings) addWarning(state, warning);
 
@@ -469,13 +562,19 @@ export async function renderProject(input, options = {}, io = console) {
     parsedEdit, normalizedEdit, projectRoot, temporaryDirectory,
     frames: Math.round(plan.predicted_duration_seconds * plan.preset.fps),
   });
-  const runtimeLauncher = runtimeEditPath ? {
-    osr: (launcher, args) => launchElectronExport(launcher, {
-      ...args, extraArgs: [...(args.extraArgs ?? []), "--edit", runtimeEditPath],
-    }),
-    gpu: (launcher, args) => launchGpuExport(launcher, { ...args, editPath: runtimeEditPath }, {
-      argumentBuilder: buildOverlayOnlyGpuArguments,
-    }),
+  const bakeRuntimeEditPath = bakeResult.runtimeEditPath ?? null;
+  const gpuRuntimeEditPath = bakeRuntimeEditPath ?? runtimeEditPath;
+  const runtimeLauncher = runtimeEditPath || gpuRuntimeEditPath ? {
+    ...(runtimeEditPath ? {
+      osr: (launcher, args) => launchElectronExport(launcher, {
+        ...args, extraArgs: [...(args.extraArgs ?? []), "--edit", runtimeEditPath],
+      }),
+    } : {}),
+    ...(gpuRuntimeEditPath ? {
+      gpu: (launcher, args) => launchGpuExport(launcher, { ...args, editPath: gpuRuntimeEditPath }, {
+        argumentBuilder: buildOverlayOnlyGpuArguments,
+      }),
+    } : {}),
   } : null;
 
   const progressEnabled = options.progress === true;
@@ -519,8 +618,8 @@ export async function renderProject(input, options = {}, io = console) {
     if (progressEnabled) {
       const reasons = engineFallbackReason
         ? [{ kind: "engine", id: "gpu", reason: engineFallbackReason }]
-        : resolvedEngine === "osr" && gpuEligibility?.eligible === false
-          ? gpuEligibility.entries.filter(entry => entry.forced === true || ["degraded", "unsupported"].includes(entry.classification))
+        : resolvedEngine === "osr" && effectiveGpuEligibility?.eligible === false
+          ? effectiveGpuEligibility.entries.filter(entry => entry.forced === true || ["degraded", "unsupported"].includes(entry.classification))
           : [];
       io.log(formatEngineLine(resolvedEngine, reasons));
     }
@@ -562,11 +661,11 @@ export async function renderProject(input, options = {}, io = console) {
           engineRequested,
           runGpu: () => withGpuDecoderEnvironment(options, () => exportWithGpu({
             ...commonV2Options,
-            eligibility: gpuEligibility,
+            eligibility: effectiveGpuEligibility,
             inlinedScripts,
             force: forceGpu,
             launcher: gpuLauncher,
-            ...(runtimeLauncher ? { launcherRunner: runtimeLauncher.gpu } : {}),
+            ...(runtimeLauncher?.gpu ? { launcherRunner: runtimeLauncher.gpu } : {}),
             preview: options.preview ?? "auto",
             previewOutputDirectory: join(projectRoot, ".akari", "cache", "export-preview"),
             collectLuma: options.verifyBlank,
@@ -581,7 +680,7 @@ export async function renderProject(input, options = {}, io = console) {
               ...commonV2Options,
               encoder: options.encoder ?? encodingPolicy?.effective.encoder.value ?? "x264",
               launcher: osrLauncher,
-              ...(runtimeLauncher ? { launcherRunner: runtimeLauncher.osr } : {}),
+              ...(runtimeLauncher?.osr ? { launcherRunner: runtimeLauncher.osr } : {}),
             });
           },
         });
@@ -589,6 +688,9 @@ export async function renderProject(input, options = {}, io = console) {
           state.provenance.gpu = {
             ...execution.result.receipt,
             timing: execution.result.run?.timing ?? null,
+            ...(bakeResult.bakes.length > 0
+              ? { eligibilityBeforeBake: [...(gpuEligibility?.entries ?? [])] }
+              : {}),
           };
           reusableGpuVerification = {
             finalVerify: execution.result.run?.finalVerify ?? null,
@@ -613,7 +715,7 @@ export async function renderProject(input, options = {}, io = console) {
           ...commonV2Options,
           encoder: options.encoder ?? encodingPolicy?.effective.encoder.value ?? "x264",
           launcher: osrLauncher,
-          ...(runtimeLauncher ? { launcherRunner: runtimeLauncher.osr } : {}),
+          ...(runtimeLauncher?.osr ? { launcherRunner: runtimeLauncher.osr } : {}),
         });
         state.provenance.osr = osr.receipt;
         state.provenance.rasterizer.adopted = "osr";
@@ -628,7 +730,7 @@ export async function renderProject(input, options = {}, io = console) {
       await runContactSheetStage({ edit, loadedOverlays, captionOverlays, plan, projectRoot, capabilities, outputPath, temporaryDirectory, state, emitTiming });
     }
     if (verification.verdict === "pass" && codec !== "png") {
-      await runReceiptStage({ editPath, outputPath, projectRoot, edit, internalEdit, captionFontAsset, env, state, plan, verification, capabilities, captionLayout, options, emitTiming, declaredInputs, inputSnapshot });
+      await runReceiptStage({ editPath, outputPath, projectRoot, edit, internalEdit, captionFontAsset, env, state, plan, verification, capabilities, captionLayout, options, emitTiming, declaredInputs, inputSnapshot, bakeInputs });
     }
     if (state.audio_qc?.verdict === "MEASUREMENT_ERROR") {
       throw new RefusalError("audio QC decoded artifact measurement failed");
@@ -689,7 +791,9 @@ export function buildOverlayOnlyGpuArguments(launcher, options) {
   ];
 }
 
-export async function prepareOverlayOnlyRuntimeEdit({ parsedEdit, normalizedEdit, projectRoot, temporaryDirectory, frames }) {
+// overlay-only 経路の実行時 edit（背景色のために 1 本足すだけ）を組み立てる。
+// ベイク段もこの写しを土台にするので、ファイル書き込みとは分けて純粋に返す。
+export async function buildOverlayOnlyRuntimeEdit({ parsedEdit, normalizedEdit, projectRoot, temporaryDirectory, frames }) {
   if (parsedEdit?.version !== 2 || normalizedEdit.sources.length > 0) return null;
   const background = parsedEdit.output?.background;
   if (background !== undefined && !/^#[0-9a-fA-F]{6}$/u.test(background)) {
@@ -711,7 +815,13 @@ export async function prepareOverlayOnlyRuntimeEdit({ parsedEdit, normalizedEdit
         source: { kind: "html", path: relativeHtml } }],
     }, ...normalizedEdit.tracks] };
   }
-  const path = join(temporaryDirectory, "overlay-only-edit.json");
+  return runtimeEdit;
+}
+
+export async function prepareOverlayOnlyRuntimeEdit(args) {
+  const runtimeEdit = await buildOverlayOnlyRuntimeEdit(args);
+  if (!runtimeEdit) return null;
+  const path = join(args.temporaryDirectory, "overlay-only-edit.json");
   await writeFile(path, `${JSON.stringify(runtimeEdit)}\n`, "utf8");
   return path;
 }
@@ -1085,6 +1195,20 @@ async function writeFailedArtifactSilenceMemo(artifactPath, audio) {
     reason: audio.reason,
   }, null, 2)}\n`, "utf8");
   return memoPath;
+}
+
+function bakeReceiptRecords(bakes) {
+  return bakes.map((bake) => ({
+    overlayId: bake.overlayId,
+    reason: bake.reason,
+    conditions: [...(bake.conditions ?? [])],
+    src: bake.src,
+    sha256: bake.sha256,
+    bytes: bake.bytes,
+    frames: bake.frames,
+    ms: bake.ms,
+    osrLauncherTier: bake.osrLauncherTier,
+  }));
 }
 
 async function writeState(state, statePath, reportPath, projectRoot) {
