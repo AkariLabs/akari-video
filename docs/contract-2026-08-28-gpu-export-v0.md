@@ -371,6 +371,10 @@ CSS 3D は次の 3 群に分けて判定する。
 - `transform-style: preserve-3d` は `dom` 適格とする。ただし GPU 経路の遮蔽順は DOM 順になる。
   子孫の描画域が画面上で交差し、手前の要素が DOM 上で先に描かれる矛盾対を検出した場合は警告するが、
   fail-closed にはしない。
+- depth transform は**動くときだけ** degraded。静的（inline style / `<style>` の宣言だけ）の
+  `translateZ` / `rotateY` や `preserve-3d` の入れ子は DOM 層（条件 `css-3d-transform`）で描く。
+  degraded になるのは `@keyframes` / `transition` / `animation` / script の書き換えで transform が
+  変わるものだけ（`hasAuthoredDepthAnimation`、2026-10-22・Station 2-b）。
 
 vgpu の理由語彙は `vgpu-scene-canvas-direct`、`vgpu-stateful-unsupported`、`vgpu-invalid-declaration`、`vgpu-condition:<条件をカンマ連結>`（[vgpu v0 契約](./contract-2026-09-06-vgpu-layer-v0.md)）。
 `vgpu-scene-stateful-direct` は妥当な `mode: "stateful"` 宣言を表し、状態を持つ WebGPU 効果を固定ステップ replay で canvas 直結する。
@@ -843,9 +847,10 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   `absolute-external-url` / `font-face-external-resource` / `image-external-resource` /
   `background-image-external-resource` を**含まない**ものを焼く。`unsupported` が 1 つでもある、
   外部 URL 系を含む、overlay 以外の degraded がある、のいずれかなら従来どおり全体 OSR。
-- `css-3d-transform` の静的変形も、`hasAuthoredDepthAnimation` が inline style の depth transform を
-  「作者の 3D 変形」として degraded にするため、この経路では**焼き対象**になる（実測: 11 部品の
-  fixture で css3d-static / css3d-nested / css3d-backface / video-part の 4 件）。
+- `css-3d-transform` の**静的な**変形は degraded にならない（DOM 層で描く・§9）。焼き対象になるのは
+  **動く** depth transform と `css-3d-backface-hidden` などの条件で degraded になった部品だけ
+  （実測: 11 部品の fixture で css3d-backface / video-part の 2 件。2026-10-22 の Station 2-b で
+  css3d-static / css3d-nested は DOM 層へ移り、4 件から 2 件になった）。
 - `--plan-only` は焼けないので対象外。`AKARI_FORCE_GPU=1` の強制経路でも焼かない。
 
 ### 14.2 焼き器（osr-export の bake モード）
