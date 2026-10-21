@@ -199,7 +199,7 @@
   "lint-messages.export.gate.outcome.osr": "the whole export falls back to OSR ({condition})",
   "lint-messages.export.gate.outcome.osrAborted": "cannot bake because of {blocker}",
   "lint-messages.export.gate.part.unsupported": "{kind} {id}: unsupported ({reason}) — --engine gpu is refused; auto uses OSR. Fix: {guidance}",
-  "lint-messages.export.gate.guidance.external": "move external references into the project",
+  "lint-messages.export.gate.guidance.external": "move external references into the project (`akari tools localize-external --apply` imports them)",
   "lint-messages.export.gate.guidance.font": "move external fonts into the project",
   "lint-messages.export.gate.guidance.video": "`<video>` is baked as a part and GPU continues (bake target)",
   "lint-messages.export.gate.guidance.clock": "replace the self-driving clock with virtual time (draw at time t)",
@@ -218,5 +218,6 @@
   "lint-messages.export.gate.report.outcome.bake": "GPU continues by baking",
   "lint-messages.export.gate.report.outcome.osr": "whole export falls back to OSR",
   "lint-messages.export.gate.report.outcome.gpuRefused": "--engine gpu is refused (auto uses OSR)",
-  "lint-messages.export.gate.report.empty": "No prediction (--engine osr)"
+  "lint-messages.export.gate.report.empty": "No prediction (--engine osr)",
+  "lint-messages.assets.external.licenseUnknown": "The license of {count} imported external asset(s) is unknown ({path}). The distribution and publishing gates block them; update license in the ledger once it is known."
 }

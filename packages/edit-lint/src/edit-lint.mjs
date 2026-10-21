@@ -19,7 +19,7 @@ import {
   resolveAssetLibraryRoots,
 } from "./library-reference.mjs";
 import { ExecutionError, readRequiredText, resolveReferenceBinding, addFinding, addSkipped, relativePath, isRecord, isPositiveNumber, isNonEmptyString, formatNumber, messageOf } from "./lint/shared.mjs";
-import { readInternalEdit, projectLegacyEdit, timelineDurationSeconds } from "./lint/external.mjs";
+import { collectExternalLicenseFindings, readInternalEdit, projectLegacyEdit, timelineDurationSeconds } from "./lint/external.mjs";
 import { runReferencedMediaChecks, runSourceVfrChecks, validateProxyGops } from "./lint/media-checks.mjs";
 import { lintDecisionLogPredict, validateIntake } from "./lint/intake.mjs";
 import { validateReview } from "./lint/review.mjs";
@@ -445,6 +445,9 @@ export async function lintProject(input, options = {}) {
   const referenceState = await validateReferences(edit, findings, paths, audioOnlySourceIds);
   findings.push(...await collectLicenseFindings(edit, sourcePath =>
     resolveReferenceBinding(paths.editPath, sourcePath, paths).path));
+  // 外部 URL の取り込み（akari tools localize-external）の台帳。license が不明のままなら
+  // 書き出しは止めないが、配布・出品の門では止まる（warning → 門では error）。
+  findings.push(...await collectExternalLicenseFindings({ projectRoot: paths.projectRoot }));
   await validateProxyGops(rawEdit, findings, paths, options);
   const cutsStructureResult = validateCuts(
     edit.cuts,
