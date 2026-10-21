@@ -186,6 +186,19 @@ SHA-256 一致を要求する。GPU は同一マシン一致率を診断値と�
 **検収:** 5 分通し再生 29 点と 30 回 seek の計 59 点で最大 drift **16.667 ms**、p95 **6.666 ms**、
 上限 **33 ms**。音量差は audio-roles §3.2 の I / LRA / TP と ducking 実測を診断値として残す。
 
+### 2.11 video 素材の色（2026-10-22 追加・Station 0-c）
+
+frame-engine は WebCodecs の `VideoFrame.colorSpace` を尊重し、`direct` upload ではタグ付きの
+BT.601 / BT.709 limited / BT.709 full を ffmpeg と同じ RGB に戻す（内部 lab
+`video-color-consistency` の 1080p30 パッチ 8 色・t = 1.0 s。vs ffmpeg 0.17–0.38）。
+一方、`copyTo`（NV12/I420 を `yuv709Unclamped` で RGB 化）は BT.709 limited 固定で、
+BT.601 は 6.9、full-range は 12.0 ずれる。タグなし HD は Chromium が BT.601、ffmpeg が
+BT.709 と解釈し、`direct` でも 6.0 ずれる。ProRes 422 は WebCodecs が復号できない
+（preview は ready にならない）。
+
+したがって intake の正規化（BT.709 limited + タグ）を前提とし、frame-engine 側の色変換は
+変えない。プレビューの色一致は「同じ intake 済み素材を `direct` で読む」条件で判定する。
+
 ## 3. 適合状況
 
 凡例: ✅ = 本契約の経路、🟡 = 契約された近似または実機残課題、— = その境界の責務ではない。
