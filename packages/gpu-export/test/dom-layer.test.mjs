@@ -62,3 +62,82 @@ test("GPU Electron applies one ordered DOM flag source and the receipt reads it"
   assert.match(mainSource, /domLayerFlags,/u);
   assert.match(runtimeSource, /flags: Array\.isArray\(this\.config\.domLayerFlags\) \? \[\.\.\.this\.config\.domLayerFlags\] : \[\]/u);
 });
+
+// 契約 §9 / §15.3: DOM 層の <video> は局所秒へ seek し、seeked を待ってから描く。
+// OSR の __akariSeekVideos と同じ規則（playbackRate を掛ける・loop は長さで折り返す）。
+class FakeVideo {
+  constructor({ duration = 12, loop = false, playbackRate = 1, readyState = 4, currentTime = 0, fireSeeked = true } = {}) {
+    this.duration = duration;
+    this.loop = loop;
+    this.playbackRate = playbackRate;
+    this.readyState = readyState;
+    this.seeking = false;
+    this.paused = false;
+    this.listeners = new Map();
+    this._time = currentTime;
+    this.currentTimeWrites = 0;
+    this.fireSeeked = fireSeeked;
+  }
+
+  addEventListener(type, listener) { this.listeners.set(type, listener); }
+
+  removeEventListener(type, listener) {
+    if (this.listeners.get(type) === listener) this.listeners.delete(type);
+  }
+
+  pause() { this.paused = true; }
+
+  get currentTime() { return this._time; }
+
+  set currentTime(value) {
+    this._time = value;
+    this.currentTimeWrites += 1;
+    this.seeking = true;
+    if (!this.fireSeeked) return;
+    queueMicrotask(() => {
+      this.seeking = false;
+      const listener = this.listeners.get("seeked");
+      if (listener) { this.listeners.delete("seeked"); listener(); }
+    });
+  }
+}
+
+test("DOM video seek target respects playbackRate and loop length", async () => {
+  const value = await internals();
+  assert.equal(value.domVideoPlaybackRate({ playbackRate: 2 }), 2);
+  assert.equal(value.domVideoPlaybackRate({ playbackRate: 0 }), 1);
+  assert.equal(value.domVideoPlaybackRate({ playbackRate: Number.NaN }), 1);
+  assert.equal(value.domVideoSeekTarget({ duration: 12, loop: true }, 2, 10), 2);
+  assert.equal(value.domVideoSeekTarget({ duration: 12, loop: true, playbackRate: 2 }, 8, 10), 4);
+  assert.equal(value.domVideoSeekTarget({ duration: 12, loop: false, playbackRate: 1.5 }, 2, 10), 3);
+  // duration が未確定でも overlay の窓の長さで折り返す（フレーム 0 で duration がまだ 0 の版）。
+  assert.equal(value.domVideoSeekTarget({ duration: Number.NaN, loop: true }, 13, 12), 1);
+});
+
+test("DOM video seek pauses, writes currentTime and waits for seeked", async () => {
+  const value = await internals();
+  const video = new FakeVideo();
+  const failure = await value.seekDomVideo(video, 3.25);
+  assert.equal(failure, null);
+  assert.equal(video.paused, true);
+  assert.equal(video.currentTimeWrites, 1);
+  assert.equal(video.currentTime, 3.25);
+});
+
+test("DOM video seek resolves without a write when already at the target", async () => {
+  const value = await internals();
+  const video = new FakeVideo({ currentTime: 2 });
+  const failure = await value.seekDomVideo(video, 2);
+  assert.equal(failure, null);
+  assert.equal(video.currentTimeWrites, 0);
+  assert.equal(video.listeners.size, 0);
+});
+
+test("DOM video seek reports a typed timeout and keeps going", async () => {
+  const value = await internals();
+  const video = new FakeVideo({ readyState: 0, fireSeeked: false });
+  const failure = await value.seekDomVideo(video, 1, 20);
+  assert.equal(failure.type, "video-seek-timeout");
+  assert.equal(failure.target, 1);
+  assert.match(failure.message, /timeout/u);
+});
