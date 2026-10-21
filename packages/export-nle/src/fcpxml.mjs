@@ -15,7 +15,7 @@ import { element, document as xmlDocument } from "./xml.mjs";
 import { fcpTime, fcpFrameDuration, toFrames } from "./time.mjs";
 import { collectBaseDropped } from "./dropped.mjs";
 import { collectMediaRefs, mediaFileUrl, isAudioOnlyPath } from "./media.mjs";
-import { cutSpeed } from "./edit-model.mjs";
+import { cutSpeed, memoMarkerLabel } from "./edit-model.mjs";
 
 const PLACEHOLDER_AUDIO_SECONDS = 3;
 
@@ -289,6 +289,26 @@ function mapAnchorsToCuts(model, warnings, dropped) {
     const src = typeof word.src === "string" ? word.src : null;
     const note = [word.emotion, word.style_hint].filter(Boolean).join(" / ");
     attach(word.t_start, word.t_end, src, `emphasis:${word.word}`, note, `emphasis_words[${word.id}]`);
+  }
+  // script.json のメモ行は timeline 秒。含むカットのローカル時間（source 秒）へ直して付ける。
+  // どのカットにも載らない時刻（カット範囲外・gap）は dropped に落とす。
+  for (const memo of model.memos ?? []) {
+    const cut = (model.cuts ?? []).find((candidate) => memo.at >= candidate.at && memo.at < candidate.at + candidate.duration);
+    if (!cut) {
+      dropped.push({
+        field: `script:${memo.id}`,
+        reason: "メモの時刻がどのカットにも含まれない",
+        hint: "カット範囲外のメモはマーカーとして書き出されない",
+      });
+      continue;
+    }
+    if (!targets.has(cut.id)) targets.set(cut.id, []);
+    targets.get(cut.id).push({
+      start: cut.in + (memo.at - cut.at) * cutSpeed(cut),
+      duration: 0,
+      value: memoMarkerLabel(memo),
+      note: typeof memo.slot === "string" ? `slot: ${memo.slot}` : "",
+    });
   }
   return targets;
 }

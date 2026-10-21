@@ -3,7 +3,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 const require = createRequire(import.meta.url);
 const { readInternalEdit, resolveInternalTrackZ, projectLegacyAudioView } = require("../../edit-store/lib/index.js");
@@ -160,10 +160,44 @@ export function normalizeEdit(edit, projectRoot) {
     master: audio.master ?? null,
     beats: internal.beats ?? [],
     emphasisWords: Array.isArray(internal.declaration.emphasisWords) ? internal.declaration.emphasisWords : [],
+    // script.json のメモ行は timeline 秒（`at`）を持つ。無ければ空配列（既存出力は byte 不変）。
+    memos: readScriptMemos(projectRoot),
     direction: null,
     unsupportedItems,
     warnings,
   };
+}
+
+// script.json の memo 行（kind: "memo"）だけを読む。`at` は timeline 秒。
+// script.json が無い・壊れている・行が壊れている場合は空配列（NLE 書き出しは止めない）。
+export function readScriptMemos(projectRoot) {
+  if (typeof projectRoot !== "string" || projectRoot === "") return [];
+  let script;
+  try {
+    script = JSON.parse(readFileSync(join(projectRoot, "planning", "script.json"), "utf8"));
+  } catch {
+    return [];
+  }
+  const lines = Array.isArray(script?.lines) ? script.lines : [];
+  return lines
+    .filter((line) => isRecord(line)
+      && line.kind === "memo"
+      && typeof line.id === "string" && line.id !== ""
+      && typeof line.at === "number" && Number.isFinite(line.at) && line.at >= 0
+      && typeof line.text === "string" && line.text !== "")
+    .map((line) => ({
+      id: line.id,
+      at: line.at,
+      text: line.text,
+      ...(typeof line.slot === "string" && line.slot !== "" ? { slot: line.slot } : {}),
+    }))
+    .sort((left, right) => left.at - right.at || left.id.localeCompare(right.id, "en"));
+}
+
+/** NLE マーカー名: `memo:<text>` / `memo[<slot>]:<text>`。 */
+export function memoMarkerLabel(memo) {
+  const prefix = typeof memo?.slot === "string" && memo.slot !== "" ? `memo[${memo.slot}]` : "memo";
+  return `${prefix}:${memo?.text ?? ""}`;
 }
 
 // view の track は audio lane 全体の番号。NLE の sfx track は sfx lane 内で振り直す。
