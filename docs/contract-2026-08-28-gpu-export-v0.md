@@ -1027,6 +1027,23 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   `createImageBitmap` → RGBA の VideoFrame に 1 度だけ変換してから合成器へ渡す。**合成器
   （`webgl2.ts`）の direct-upload 判定・シェーダ・YUV 経路は変えない。**
 
+- **video 素材の色（2026-10-22 追加・Station 0-c）**。同じ 1080p30 のパッチ 8 色を 5 通りに
+  符号化し、ffmpeg / OSR の `<video>` / GPU cuts / preview で測った（内部
+  `lab/video-color-consistency`）。
+  - タグ付き BT.601 / BT.709 limited / BT.709 full は 4 経路でほぼ一致する（vs 正解 RGB の
+    平均絶対差 0.13–0.67。preview だけ Chromium 版差で最大 1.29）。
+  - **タグなし HD は経路で解釈が違う**。Chromium は BT.601、ffmpeg は BT.709 とみなし、
+    OSR / GPU cuts は vs ffmpeg 6.79（最大 24）、preview は 6.04 ずれる。
+  - frame-engine の `direct` upload はタグを反映するが、`copyTo`（NV12/I420 →
+    `yuv709Unclamped`）は BT.709 limited 固定。BT.601 で 6.9、full-range で 12.0 ずれる。
+  - ProRes 422 は `<video>` / WebCodecs が復号できない（ffmpeg のみ）。`sources[]` に置くと
+    preview / GPU 書き出しが止まる。
+  - OSR の**縮小** `<video>` はタグとは別に合成時の色変換が乗る。6-b の
+    `(54,188,248) → (81,195,249)` は 100×280 へ縮小したときに再現し、全画面では再現しない
+    （BT.601 の行列差ではない）。
+  - 揃え方: **intake で BT.709 limited（yuv420p / `tv`）へ正規化し、必ずタグを付ける
+    （タグなしを残さない）。ProRes は H.264 へ。** 合成器の変換はこの票では変えない。
+
 ### 14.6 キャッシュ（2026-10-21 追加・Station 5-b）
 
 同じ断片・同じ窓・同じ Electron なら焼き直さない。キャッシュは project の中だけに置き、
