@@ -55,18 +55,38 @@ function oldFirstArgument(args) {
   }
   return args;
 }
-function oldDepthAnimation(html) {
+// 2026-10-22-static-depth-relax で意図して意味を変えた参照実装。以前は inline style の静的な
+// depth transform も「作者の 3D 変形」として true にしていたが、いまは **時間で変わる** depth
+// transform（keyframes / transition / animation / script の書き換え）だけが true。静的な
+// translateZ / rotateY / preserve-3d は DOM 層の条件 css-3d-transform で描ける。
+const REFERENCE_TRANSITION_TRANSFORM = /transition(?:-property)?\s*:[^;}]*?(?:\btransform\b|\ball\b)/iu;
+const REFERENCE_ANIMATION = /\banimation(?:-name)?\s*:/iu;
+const REFERENCE_SCRIPT_WRITE = /\bstyle\s*(?:\.\s*(?:webkit[Tt]ransform|transform)\s*=(?!=)|\.\s*cssText\s*=(?!=)|\[\s*(["'])(?:-webkit-)?transform\1\s*\]\s*=(?!=))|\bsetProperty\s*\(\s*(["'])(?:-webkit-)?transform\2/iu;
+function referenceDepthAnimation(html) {
+  const inline = [];
+  let cssText = "";
   for (const style of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/giu)) {
     const css = style[1].replace(/\/\*[\s\S]*?\*\//gu, "");
+    cssText += `\n${css}`;
     for (const keyframes of css.matchAll(/@(?:-[a-z]+-)?keyframes\s+[\w-]+\s*\{/giu)) {
       const body = oldBalancedBody(css, "{", "}", keyframes.index + keyframes[0].length);
       if (body === null || hasDepthTransform(body)) return true;
     }
+    for (const block of css.matchAll(/\{([^{}]*)\}/gu)) {
+      if (REFERENCE_ANIMATION.test(block[1]) && hasDepthTransform(block[1])) return true;
+    }
   }
   for (const tag of html.matchAll(/<[^>]+>/gu)) {
     const style = tag[0].match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/iu);
-    if (style && hasDepthTransform(style[1] ?? style[2] ?? style[3])) return true;
+    if (style) inline.push(style[1] ?? style[2] ?? style[3]);
   }
+  const depthDeclared = inline.some((style) => hasDepthTransform(style)) || hasDepthTransform(cssText);
+  for (const style of inline) {
+    if (REFERENCE_ANIMATION.test(style) && hasDepthTransform(style)) return true;
+  }
+  const transitionTransform = REFERENCE_TRANSITION_TRANSFORM.test(cssText)
+    || inline.some((style) => REFERENCE_TRANSITION_TRANSFORM.test(style));
+  if (transitionTransform && depthDeclared) return true;
   for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/giu)) {
     if (/\btype\s*=\s*["']application\/json["']/iu.test(script[1])) continue;
     const body = script[2];
@@ -74,6 +94,7 @@ function oldDepthAnimation(html) {
       const args = oldBalancedBody(body, "(", ")", animate.index + animate[0].length);
       if (args === null || hasDepthTransform(oldFirstArgument(args))) return true;
     }
+    if (REFERENCE_SCRIPT_WRITE.test(body) && (depthDeclared || hasDepthTransform(body))) return true;
   }
   return false;
 }
@@ -138,7 +159,7 @@ test("changed HTML predicates match their previous expressions", () => {
       assert.deepEqual(styleBodies(html), [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/giu)].map(match => match[1]), `style seed ${seed} case ${caseIndex}`);
       assert.deepEqual(inlineStyles(html), [...html.matchAll(/<[^>]+\bstyle\s*=\s*(["'])([\s\S]*?)\1[^>]*>/giu)].map(match => match[2]), `inline style seed ${seed} case ${caseIndex}`);
       assert.deepEqual(rootElement(html), oldRoot(html), `root seed ${seed} case ${caseIndex}: ${JSON.stringify(html)}`);
-      assert.equal(hasAuthoredDepthAnimation(html), oldDepthAnimation(html), `depth animation seed ${seed} case ${caseIndex}`);
+      assert.equal(hasAuthoredDepthAnimation(html), referenceDepthAnimation(html), `depth animation seed ${seed} case ${caseIndex}`);
       assert.deepEqual(sampledElements(html), oldSampledElements(html), `sampled elements seed ${seed} case ${caseIndex}: ${JSON.stringify(html)}`);
     }
   }
@@ -147,7 +168,7 @@ test("changed HTML predicates match their previous expressions", () => {
 test("quoted values and raw text closing tags keep legacy edge cases", () => {
   for (const html of ['<img style="a>b"<style>', '<!--  style="a>b"-->', '<div style="" style="rotateX(1deg)">', '<!-- style="rotateX(1deg)</style >', '<script type="application/json\'">.animate([{transform:"rotateX(1deg)"}])</script>', '<ſtyle></style >', '<style></ſtyle>', '<ſtyle></STYLE>', '<img"> style="animation: y" >']) {
     assert.deepEqual(inlineStyles(html), [...html.matchAll(/<[^>]+\bstyle\s*=\s*(["'])([\s\S]*?)\1[^>]*>/giu)].map(match => match[2]), html);
-    assert.equal(hasAuthoredDepthAnimation(html), oldDepthAnimation(html), html);
+    assert.equal(hasAuthoredDepthAnimation(html), referenceDepthAnimation(html), html);
     assert.deepEqual(sampledElements(html), oldSampledElements(html), html);
   }
 });
@@ -169,7 +190,7 @@ test("authored depth animation agrees on generated valid style and script bodies
   const pieces = ["", "rotateX(30deg)", "translateZ(0)", "translateZ(2px)", "opacity:0", "/* rotateX(90deg) */", ".animate([{transform:'rotateY(8deg)'}])"];
   for (const css of pieces) for (const script of pieces) {
     const html = `<style>@keyframes x {from{${css}} to{opacity:1}}</style><div style="${css}"></div><script>${script}</script>`;
-    assert.equal(hasAuthoredDepthAnimation(html), oldDepthAnimation(html), `${css} / ${script}`);
+    assert.equal(hasAuthoredDepthAnimation(html), referenceDepthAnimation(html), `${css} / ${script}`);
   }
 });
 

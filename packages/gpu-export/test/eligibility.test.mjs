@@ -84,13 +84,18 @@ test('rich caption looks use the shared caption raster for cue and inherited sty
   }
 });
 
-test("depth transforms in CSS animations and inline styles degrade while zero depth remains eligible", () => {
+// 2026-10-22-static-depth-relax: inline style の**静的**な depth transform は degraded ではなく
+// DOM 層（条件 css-3d-transform）で描く（Station 0 実測: 矩形 MAD 0.13 / 0.22）。ここで
+// eligible: false を固定していたのは意図して変えた期待値。時間で変わる深度は従来どおり degraded。
+test("depth transforms in CSS animations degrade while static inline depth uses the DOM layer", () => {
   for (const transform of ["perspective(500px) rotateY(30deg)", "rotateX(10deg)", "translateZ(2px)", "translate3d(1px,2px,3px)", "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,2,1)"]) {
     const html = `<style>@keyframes turn{to{transform:${transform}}}</style><div style="animation:turn 2s both">Neutral</div>`;
     assert.equal(evaluate([{ id: "depth", html }]).entries[0].classification, "degraded", transform);
-    assert.equal(evaluate([{ id: "inline", html: `<div style="transform:${transform}">Neutral</div>` }]).eligible, false, transform);
+    const inline = evaluate([{ id: "inline", html: `<div style="transform:${transform}">Neutral</div>` }]);
+    assert.equal(inline.entries[0].classification, "dom", transform);
+    assert.ok(inline.entries[0].conditions.includes("css-3d-transform"), transform);
   }
-  assert.equal(evaluate([{ id: "preserve", html: '<div style="transform-style:preserve-3d">Neutral</div>' }]).eligible, false);
+  assert.equal(evaluate([{ id: "preserve", html: '<div style="transform-style:preserve-3d">Neutral</div>' }]).entries[0].classification, "dom");
   const item = evaluate([{ id: "item", html: '<div>Neutral</div>', keyframes: [{ transform: "translateZ(2px)" }] }]);
   assert.equal(item.entries[0].classification, "degraded");
   assert.ok(item.entries[0].conditions.includes("css-3d-transform"));
