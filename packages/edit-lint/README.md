@@ -133,3 +133,19 @@ engine.unsupported-field [error] gpu/osr: tracks[].items[].perspective is not co
 
 Without `--engine`, the capability table is not read and the default findings, skipped checks, and
 `.akari/lint.json` remain on the existing compatibility path.
+
+## Export preview (`v2.export-*`)
+
+For v2 projects the CLI asks render-cut for the same decision an `--engine auto` export would make
+(`predictExportEngine` — same caption plan, same `embedFragmentAssets` overlay HTML, same capability
+cache; Electron is never launched). The last stdout line is the prediction, `--json` carries one
+`exportGate` object, and the HTML report has a per-part table.
+
+- `v2.export-engine` (info): `engine: gpu`, `engine: gpu (bake N: ids)`,
+  `engine: osr (reason: external URL id)`, or `engine: gpu (--engine gpu is refused: unsupported id)`.
+- `v2.export-part-degraded` (warning, per part): classification, reason, and whether the part is
+  baked so GPU continues or the whole export falls back to OSR.
+- `v2.export-part-unsupported` (warning, per part): `--engine gpu` is refused while `auto` uses OSR.
+
+These findings never change the verdict. External-reference location findings stay in
+`overlays.*` / `external.mjs`; the export preview only says what the export will do.

@@ -30,6 +30,10 @@ export function renderLintReport(result, reportPath, projectRoot) {
         )
         .join("")
     : `<tr><td colspan="5" class="empty">${lintText('lint-messages.report.empty.findings')}</td></tr>`;
+  const exportGate = result.exportGate && typeof result.exportGate === "object"
+    ? result.exportGate
+    : null;
+  const exportGateSection = exportGate ? renderExportGate(exportGate) : "";
   const skipped = result.skipped.length
     ? result.skipped
         .map(
@@ -82,6 +86,7 @@ export function renderLintReport(result, reportPath, projectRoot) {
     <tbody>${rows}
     </tbody>
   </table>
+  ${exportGateSection}
   <h2>${lintText('lint-messages.report.section.skipped')}</h2>
   <ul>${skipped}</ul>
   <p class="meta">${lintText('lint-messages.report.footer.serve')}<code>node ${escapeHtml(helperPath)} ${escapeHtml(reportRelativePath)}</code>.</p>
@@ -89,6 +94,42 @@ export function renderLintReport(result, reportPath, projectRoot) {
 </body>
 </html>
 `;
+}
+
+function renderExportGate(gate) {
+  const entries = Array.isArray(gate.entries) ? gate.entries : [];
+  const rows = entries.length
+    ? entries.map((entry) => `
+            <tr>
+              <td><code>${escapeHtml(`${entry.kind}:${entry.id}`)}</code></td>
+              <td><code>${escapeHtml(entry.classification)}</code></td>
+              <td>${escapeHtml(entry.reason ?? "—")}</td>
+              <td>${escapeHtml(exportGateOutcome(entry))}</td>
+            </tr>`).join("")
+    : `<tr><td colspan="4" class="empty">${lintText('lint-messages.export.gate.report.empty')}</td></tr>`;
+  const bake = gate.bake?.candidates?.length
+    ? lintText('lint-messages.export.gate.report.bakeSummary', {
+        count: gate.bake.candidates.length,
+        n: gate.bake.candidates.length,
+        ids: gate.bake.candidates.join(", "),
+      })
+    : lintText('lint-messages.export.gate.report.bakeNone');
+  return `
+  <h2>${lintText('lint-messages.export.gate.report.title')}</h2>
+  <p><code>${escapeHtml(gate.line ?? "")}</code></p>
+  <p class="meta">${lintText('lint-messages.export.gate.report.engine')}: <code>${escapeHtml(gate.engine ?? "—")}</code> — ${escapeHtml(bake)}</p>
+  <table>
+    <thead><tr><th>${lintText('lint-messages.export.gate.report.column.part')}</th><th>${lintText('lint-messages.export.gate.report.column.classification')}</th><th>${lintText('lint-messages.export.gate.report.column.reason')}</th><th>${lintText('lint-messages.export.gate.report.column.outcome')}</th></tr></thead>
+    <tbody>${rows}
+    </tbody>
+  </table>`;
+}
+
+function exportGateOutcome(entry) {
+  if (entry.outcome === "bake") return lintText('lint-messages.export.gate.report.outcome.bake');
+  if (entry.outcome === "osr") return lintText('lint-messages.export.gate.report.outcome.osr');
+  if (entry.outcome === "gpu-refused") return lintText('lint-messages.export.gate.report.outcome.gpuRefused');
+  return entry.classification ?? entry.outcome ?? "—";
 }
 
 function escapeHtml(value) {
