@@ -150,7 +150,7 @@ The decider column may use `machine:director` for machine-written prediction row
 
 ## Generic card mechanism (specification used by other skills)
 
-This is the generic card mechanism for multiple-choice dialogue. **plan-edit must not use it for its own direction decisions** (decide direction in chat, as above). [plan-video](../plan-video/SKILL.md) candidate cards and [plan-json.md](plan-json.md) question dialogue for planning from zero media still use it; therefore retain this specification as their SSOT.
+This is the generic card mechanism for multiple-choice dialogue. **plan-edit must not use it for its own direction decisions** (decide direction in chat, as above). [plan-video](../plan-video/SKILL.md) candidate cards and [slots.md](slots.md) question dialogue for planning from zero media still use it; therefore retain this specification as their SSOT.
 
 ### Card data attributes
 

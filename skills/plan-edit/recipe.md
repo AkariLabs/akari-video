@@ -26,7 +26,7 @@ After Checkpoint 3 (execution) approval and creation of `edit.json` and final ov
 
 1. **Collect only confirmed values**. Write to `confirmed` only values that actually passed a checkpoint with explicit human approval. Do not record inferred or default-filled values even when they appear in the final output: that would violate the **confirmed values only** contract (§3 rule 1). Map each value's provenance as follows (contract §4):
    - `intake`: value settled by submitting the workflow form (`intake.json`).
-   - `structure-confirm`: value settled by a research/structure confirmation card (unusual in plan-edit; applies only when zero-media planning was confirmed through plan.json).
+   - `structure-confirm`: value settled by a research/structure confirmation card (unusual in plan-edit; applies only when zero-media planning was confirmed through the slot dialogue in slots.md).
    - `edit-approval`: value settled by explicit Checkpoint 1 (direction) or Checkpoint 2 (asset-plan) approval (often `caption_style_ref` / `bgm_profile` / `overlay_kinds` / `narration`).
    - `render-approval`: value settled by explicit Checkpoint 3 (execution manifest) approval (often output `aspect`).
 2. Include only actually confirmed values among `confirmed.aspect` / `target_duration_band` / `caption_style_ref` / `bgm_profile` / `overlay_kinds[]` / `narration` (`engine`/`voice`). If none are confirmed, do not offer freeze.

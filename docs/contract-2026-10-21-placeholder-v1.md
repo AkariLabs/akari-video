@@ -165,3 +165,13 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
   `bindSlot` / `unbindSlot`・lint）は変えない
 - 仮枠の葉は `source` に `transition_out` を持てない（§1.1 の `itemSourceSlotV2` は `kind` / `standin` だけ）。
   のりしろを骨組みに残すには本契約側の拡張が別途要る（template-v0 §8.5）
+
+### 9.1 plan-edit が仮枠を並べる（2026-10-22）
+
+plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-edit/slots.md) を本文とし、質問対話で決めた構成を、
+動画全体の仮枠（`source.kind: "slot"` の葉）として edit.json v2 の映像・音トラックに最初から並べる。各仮枠は
+`intent` / `expects` / `role` / `route` / `drafts` / `frame` + `fit` / `on_audio` / `on_short` / `on_long` / `look` /
+`depends` / `notes` を持ち、字幕は仮枠にしない（`captions.json` のまま）。生成器
+`skills/plan-edit/bin/scaffold-slots.mjs` が対話結果から edit.json と `planning/script.json` の予定行（`slot` 参照）を書き、
+`edit-lint` は PASS（warning は `v2.slot-unfilled` だけ）、`render-cut --plan-only` と `--storyboard` で仮枠のまま確認できる。
+埋める作業は route ごとのスキル（`generate-*` / `author-*` / `generate-video` ほか）が担い、`bindSlot` が同じ item に入れる。

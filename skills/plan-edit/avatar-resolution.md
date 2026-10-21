@@ -121,7 +121,7 @@ If the same rendition was selected for the same avatar in the **latest three con
 
 ## Connection to script generation (persona injection, S2 details)
 
-When an avatar will speak a script or narration (after plan.json dialogue settles structure or while assigning avatar speech in an existing script), **inject the L1 persona summary (AVATAR.md / `avatar.json` `persona`) into the script-generation prompt context before generating text**.
+When an avatar will speak a script or narration (after the slot dialogue in slots.md settles structure, or while assigning avatar speech in an existing script), **inject the L1 persona summary (AVATAR.md / `avatar.json` `persona`) into the script-generation prompt context before generating text**.
 
 ### Fields to inject
 
