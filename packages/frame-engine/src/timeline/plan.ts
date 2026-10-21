@@ -910,7 +910,7 @@ export function evaluationPlanFromResolvedTimeline(
         ? registered as { load(): Promise<import('../types.js').StillImageBitmap> } : undefined;
       baseLayers.push({ kind: 'image', id: `placeholder:${card.id}`,
         image: placeholderCardSource(card, output.width, output.height, timeline.placeholderText, standin),
-        sourceTimeUs: 0, visual: DEFAULT_VISUAL });
+      sourceTimeUs: 0, visual: DEFAULT_VISUAL });
     }
   }
   return { timeUs, frameIndex,
