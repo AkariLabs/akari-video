@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
-import { buildGpuElectronArguments, launchGpuExport, resolveGpuLauncher } from "../src/runner.mjs";
+import { buildGpuElectronArguments, buildGpuOutputArguments, launchGpuExport, resolveGpuLauncher } from "../src/runner.mjs";
 
 test("tier 2 uses the GPU main and product flags", () => {
   const args = buildGpuElectronArguments({ tier: 2 }, {
@@ -21,6 +21,24 @@ test("tier 2 uses the GPU main and product flags", () => {
   assert.equal(args[args.indexOf("--quality") + 1], "high");
   assert.ok(args.includes("--soft"));
   assert.ok(args.includes("--disable-features=DIPS"));
+});
+
+test("GPU output arguments pass readback codecs and keep h264 implicit", () => {
+  const base = {
+    projectRoot: "/project", out: "/out.mp4", fps: 30, width: 320, height: 180,
+    outputWidth: 640, outputHeight: 360, duration: 1, frames: 30, quality: "high",
+  };
+  for (const codec of ["hevc", "prores422", "png"]) {
+    const args = buildGpuOutputArguments({ ...base, codec });
+    assert.equal(args[args.indexOf("--codec") + 1], codec);
+  }
+  const h264 = buildGpuOutputArguments({ ...base, codec: "h264" });
+  assert.equal(h264.includes("--codec"), false);
+  const withFfmpeg = buildGpuOutputArguments({ ...base, ffmpegCommand: "/opt/ffmpeg" });
+  assert.equal(withFfmpeg[withFfmpeg.indexOf("--ffmpeg") + 1], "/opt/ffmpeg");
+  const withoutFfmpeg = buildGpuOutputArguments(
+    { ...base, ffmpegCommand: "/opt/ffmpeg" }, { includeFfmpeg: false });
+  assert.equal(withoutFfmpeg.includes("--ffmpeg"), false);
 });
 
 test("GPU 経路も完了報告後に残る Electron を止める", async () => {
