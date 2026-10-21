@@ -231,6 +231,9 @@ export async function evaluateFrame(
   context: EvaluationContext
 ): Promise<CompositedFrame> {
   const decoded: VideoFrame[] = [];
+  // 4:4:4（ProRes 4444 由来の色 mp4）は WebGL の direct upload 対象外（I444 は texImage2D できない）。
+  // RGBA の VideoFrame に 1 度だけ変換して渡す。色差を落とさず、合成器（webgl2）は変えない。
+  const converted: VideoFrame[] = [];
   const baseFrames: Array<VideoFrame | StillImageBitmap> = [];
   const layerFrames: Array<
     | { kind?: 'media'; color: VideoFrame | StillImageBitmap; mask?: VideoFrame | StillImageBitmap | null }
@@ -245,6 +248,20 @@ export async function evaluateFrame(
     requestedUs: number;
   }> = [];
   try {
+    const forCompositor = async (frame: VideoFrame): Promise<VideoFrame> => {
+      if (String(frame.format) !== 'I444') return frame;
+      const started = performance.now();
+      const bitmap = await createImageBitmap(frame);
+      const rgba = new VideoFrame(bitmap, {
+        timestamp: Number(frame.timestamp ?? 0),
+        ...(typeof frame.duration === 'number' ? { duration: frame.duration } : {}),
+      });
+      bitmap.close();
+      (rgba as RotatedVideoFrame).rotationDeg = (frame as RotatedVideoFrame).rotationDeg;
+      converted.push(rgba);
+      context.metrics.record('copy', performance.now() - started);
+      return rgba;
+    };
     for (const layer of plan.base) {
       if (layer.kind === 'image') {
         // 静止画 cut（issue #30）: デコードは無く、ビットマップは source が保持するので閉じない
@@ -255,7 +272,7 @@ export async function evaluateFrame(
       const frame = await layer.source.decode(layer.sourceTimeUs, context.metrics, { streamId: layer.id });
       context.metrics.record('decode', performance.now() - decodeStarted);
       decoded.push(frame);
-      baseFrames.push(frame);
+      baseFrames.push(await forCompositor(frame));
     }
     for (const layer of plan.layers) {
       if (layer.kind === 'filter') {
@@ -276,8 +293,9 @@ export async function evaluateFrame(
         composedLayers.push(layer);
         continue;
       }
-      const frame = prepared.color;
-      decoded.push(frame);
+      const decodedColor = prepared.color;
+      decoded.push(decodedColor);
+      const frame = await forCompositor(decodedColor);
       const mask = prepared.mask;
       if (mask) {
         decoded.push(mask);
@@ -369,5 +387,6 @@ export async function evaluateFrame(
     };
   } finally {
     for (const frame of decoded) frame.close();
+    for (const frame of converted) frame.close();
   }
 }

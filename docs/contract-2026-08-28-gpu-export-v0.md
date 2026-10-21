@@ -888,9 +888,29 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 - **mtime キャッシュは無い**。`prepareAlphaLayers` の既存分だけ。
 - **外部 URL を含む部品は対象外**（ネットワークを引かない方針のまま。従来どおり全体 OSR）。
 - **断片内の音声は捨てる**（bake mov は音声なし）。
-- 焼いた部品の比較は、透明ページのテキスト AA と matte の色 mp4（yuv420p）の色差で、縁・文字の
-  画素に床が残る。実機 11 部品では面の内部は一致し、カードの縁と文字だけで矩形 MAD 1.20
-  （backface）/ 1.52（nested）、枠のない video-part は 0.93 だった。
+- 焼いた部品の比較は、透明ページのテキスト AA と matte の色 mp4 の色差で、縁・文字の画素に床が
+  残る。2026-10-22（Station 5-c）に 13 コマの内訳を測り、床の正体を **色 mp4 の yuv420p 色差
+  サブサンプリング**と確定した。実測（11 部品・1920×1080 / 30fps）:
+  - AA（O→B: ProRes 4444 をそのまま復号して OSR の O に合成）は **0.0136（backface）/
+    0.0206（nested）**で、床ではない。
+  - 色差 + 符号化（B→C: 現行の色 mp4 yuv420p + mask）は **1.5593 / 1.5322**。色だけ可逆
+    yuv420p にすると 1.5551 / 1.5157 なので、符号化（CRF 6）の寄与は 0.004 / 0.016 だけ。
+  - 色 mp4 を **yuv444p（High 4:4:4 Predictive）**にすると B→C は **0.8780 / 0.8502**、
+    合成器（C→G）は **0.0235 / 0.0160**。O→G は **1.1976 → 0.9061**（backface）、
+    **1.5229 → 0.8772**（nested）で契約の 1.0 を満たす。css3d-static 0.9181 → 0.7510、
+    video-part 0.9317 → 0.4091。焼かない 9 部品は最大 0.0012 のまま。
+  - 残る 0.88 は YUV の 1 LSB 往復と mask の CRF 6（色を可逆 444 にしても 0.8184 まで）。
+  - 2 倍解像度の yuv420p は、色差は消えるがリサンプリングで 1.91 / 1.88 に悪化するため不採用。
+- 4444 入力（ベイクの ProRes 4444）のときだけ、`prepareAlphaLayers` の色 mp4 を yuv444p にする
+  （`packages/media-bin/src/alpha-intake.mjs` の `colorPixelFormatFor` / `ensureColor`）。
+  入力が alpha webm・png 連番などの 4:2:0 のときは従来どおり yuv420p で、出力バイトも変えない。
+  `verifyPair` は入力の pix_fmt から期待値（yuv444p / yuv420p）を決める。旧版が書いた 420 の色
+  mp4 が新しい mtime で残っていても、4444 入力なら pix_fmt を見て作り直す。
+- Electron 39.8.7 の WebCodecs は `avc1.f40028` を **prefer-software で復号できる**
+  （prefer-hardware は false。`packages/gpu-export/evidence/2026-10-22-bake-quality-floor/codec-probe.json`）。
+  復号フレームは `I444` になり WebGL の `texImage2D` に直接渡せないため、`evaluateFrame` で
+  `createImageBitmap` → RGBA の VideoFrame に 1 度だけ変換してから合成器へ渡す。**合成器
+  （`webgl2.ts`）の direct-upload 判定・シェーダ・YUV 経路は変えない。**
 
 ### 14.6 キャッシュ（2026-10-21 追加・Station 5-b）
 

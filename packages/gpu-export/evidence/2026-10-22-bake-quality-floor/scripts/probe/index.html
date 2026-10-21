@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><body><script>
+window.__probe = async () => {
+  const codecs = [
+    "avc1.f40028", "avc1.f4001f", "avc1.f40033", "avc1.640028", "avc1.64001f",
+    "hvc1.4.10.L120.B0", "vp09.00.10.08", "av01.0.04M.08",
+  ];
+  const rows = [];
+  for (const codec of codecs) {
+    const row = { codec };
+    for (const acceleration of ["no-preference", "prefer-hardware", "prefer-software"]) {
+      try {
+        const support = await VideoDecoder.isConfigSupported({
+          codec, codedWidth: 1920, codedHeight: 1080, hardwareAcceleration: acceleration,
+        });
+        row[acceleration] = support.supported === true;
+      } catch (error) {
+        row[acceleration] = `error: ${String(error?.message ?? error)}`;
+      }
+    }
+    rows.push(row);
+  }
+  return { videoDecoder: typeof VideoDecoder !== "undefined", rows, ua: navigator.userAgent };
+};
+</script></body>

@@ -112,3 +112,47 @@ test("alpha intake accepts alpha pixel formats in MOV without forcing a VP9 deco
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("alpha intake keeps 4:4:4 color for ProRes 4444 input and leaves 4:2:0 webm alone", { timeout: 180_000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-444-"));
+  try {
+    const mov = join(directory, "part.mov");
+    generateAlphaMov(mov);
+    const movResult = await ensureAlphaIntake(mov, { ffmpeg, ffprobe });
+    assert.equal(movResult.ok, true, movResult.reason);
+    assert.equal(movResult.probe.color.pix_fmt, "yuv444p");
+    assert.equal(movResult.probe.mask.codec_name, "h264");
+
+    const webm = join(directory, "person.webm");
+    generateAlphaWebm(webm);
+    const webmResult = await ensureAlphaIntake(webm, { ffmpeg, ffprobe });
+    assert.equal(webmResult.ok, true, webmResult.reason);
+    assert.equal(webmResult.probe.color.pix_fmt, "yuv420p");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("alpha intake re-encodes a stale 4:2:0 color mp4 when the source is 4:4:4", { timeout: 120_000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-stale-"));
+  try {
+    const mov = join(directory, "part.mov");
+    generateAlphaMov(mov);
+    const first = await ensureAlphaIntake(mov, { ffmpeg, ffprobe });
+    assert.equal(first.probe.color.pix_fmt, "yuv444p");
+    // 旧版が書いた 420 の色 mp4 を新しい mtime で置き、4444 入力なら作り直すことを見る。
+    const overwritten = spawnSync(ffmpeg, [
+      "-hide_banner", "-loglevel", "error", "-y", "-i", mov,
+      "-map", "0:v:0", "-an", "-vf", "setpts=PTS-STARTPTS,format=yuv420p",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "30",
+      "-threads", "1", first.colorPath,
+    ], { encoding: "utf8", timeout: 60_000 });
+    assert.equal(overwritten.status, 0, overwritten.stderr || overwritten.error?.message);
+    const second = await ensureAlphaIntake(mov, { ffmpeg, ffprobe });
+    assert.equal(second.ok, true, second.reason);
+    assert.equal(second.skipped, false);
+    assert.equal(second.probe.color.pix_fmt, "yuv444p");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
