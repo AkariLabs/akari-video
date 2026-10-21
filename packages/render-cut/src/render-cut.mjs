@@ -59,7 +59,7 @@ import { renderMediaReferencesPath } from "../../osr-export/src/static-server.mj
 import { FALLBACK_REASONS, exportWithGpu, gpuRuntimeFallbackReason } from "../../gpu-export/src/index.mjs";
 import { preparePartBake } from "./part-bake.mjs";
 import { resolveGpuLauncher, isVgpuFailure } from "../../gpu-export/src/runner.mjs";
-import { buildGpuElectronArguments, launchGpuExport } from "../../gpu-export/src/runner.mjs";
+import { buildGpuElectronArguments, buildGpuOutputArguments, launchGpuExport } from "../../gpu-export/src/runner.mjs";
 import {
   projectRendererCompatibilityEdit,
   readRenderEdit,
@@ -831,19 +831,13 @@ export async function withGpuDecoderEnvironment(options, run) {
   }
 }
 
-// gpu-export's default launcher is private. Keep its output-size and diagnostics options
-// together here so the overlay-only path changes only the edit path.
+// gpu-export's normal launcher keeps its output-size / codec / diagnostics options in
+// buildGpuOutputArguments. Share it so overlay-only carries the same --codec (and --sink)
+// to the child; --ffmpeg stays out of this path to keep the h264/hevc argument list unchanged.
 export function buildOverlayOnlyGpuArguments(launcher, options) {
   return [
     ...buildGpuElectronArguments(launcher, options),
-    "--output-width", String(options.outputWidth ?? options.width),
-    "--output-height", String(options.outputHeight ?? options.height),
-    ...((options.codec ?? "h264") === "hevc" ? ["--codec", "hevc"] : []),
-    ...(options.preview === "off" ? ["--preview", "off"] : []),
-    ...(options.previewOutputDirectory ? ["--preview-dir", options.previewOutputDirectory] : []),
-    ...(options.collectLuma === false ? ["--no-luma"] : []),
-    ...(options.progress ? ["--progress-timing"] : []),
-    "--spawn-start-ms", String(Date.now()),
+    ...buildGpuOutputArguments(options, { includeFfmpeg: false }),
   ];
 }
 

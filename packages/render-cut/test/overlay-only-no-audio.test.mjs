@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -11,7 +11,7 @@ import { lintProject } from "../../edit-lint/src/edit-lint.mjs";
 import { resolveOsrLauncher } from "../../osr-export/src/index.mjs";
 import { loadAndBuildOsrPage } from "../../osr-export/src/page-builder.mjs";
 import { loadAndBuildGpuPage } from "../../gpu-export/src/page-builder.mjs";
-import { buildGpuElectronArguments } from "../../gpu-export/src/runner.mjs";
+import { buildGpuElectronArguments, buildGpuOutputArguments, resolveGpuLauncher } from "../../gpu-export/src/runner.mjs";
 
 const overlayOnlyEdit = {
   version: 2,
@@ -108,13 +108,15 @@ test("overlay-only GPU launcher matches the default export path except for --edi
   const start = source.indexOf("function launchGpuExportWithOutputSize(");
   const end = source.indexOf("\nexport async function captureFramesWithGpu(", start);
   assert.ok(start >= 0 && end > start);
-  const defaultRunner = new Function("launchGpuExport", "buildGpuElectronArguments",
+  const defaultRunner = new Function("launchGpuExport", "buildGpuElectronArguments", "buildGpuOutputArguments",
     `${source.slice(start, end)}\nreturn launchGpuExportWithOutputSize;`)(
     (resolvedLauncher, resolvedOptions, { argumentBuilder }) => argumentBuilder(resolvedLauncher, resolvedOptions),
     buildGpuElectronArguments,
+    buildGpuOutputArguments,
   );
   const launcher = { tier: 2 };
-  for (const codec of ["h264", "hevc"]) {
+  for (const codec of ["h264", "hevc", "prores422", "png"]) {
+    const readback = codec === "prores422" || codec === "png";
     const options = {
       projectRoot: "/project", out: "/project/video.mp4", fps: 30,
       width: 320, height: 180, outputWidth: 640, outputHeight: 360,
@@ -122,6 +124,7 @@ test("overlay-only GPU launcher matches the default export path except for --edi
       codec, force: true, trapReadback: true, verifyFrames: true,
       dumpFrames: [2, 5], preview: "off", previewOutputDirectory: "/project/previews",
       collectLuma: false, progress: true, editPath: "/project/overlay-only-edit.json",
+      ...(readback ? { sink: "readback", encoder: "x264" } : {}),
     };
     const base = defaultRunner(launcher, { ...options, editPath: undefined });
     const actual = buildOverlayOnlyGpuArguments(launcher, options);
@@ -131,12 +134,84 @@ test("overlay-only GPU launcher matches the default export path except for --edi
     assert.deepEqual(withoutEdit.slice(0, -1), base.slice(0, -1));
     assert.equal(actual[editIndex + 1], options.editPath);
     assert.ok(base.includes("--output-width") && base.includes("--output-height"));
-    assert.equal(base.includes("--codec"), codec === "hevc");
+    assert.equal(base.includes("--codec"), codec !== "h264");
+    if (codec !== "h264") assert.equal(base[base.indexOf("--codec") + 1], codec);
+    if (readback) assert.equal(base[base.indexOf("--sink") + 1], "readback");
     assert.ok(base.includes("--preview-dir") && base.includes("--no-luma") && base.includes("--progress-timing"));
     assert.equal(actual.at(-2), "--spawn-start-ms");
     assert.ok(Number.isFinite(Number(actual.at(-1))));
     assert.ok(Number.isFinite(Number(base.at(-1))));
   }
+});
+
+test("overlay-only h264 arguments match the pre-fix list (snapshot)", async () => {
+  const fixture = JSON.parse(await readFile(
+    new URL("./fixtures/overlay-only-gpu-args-h264.json", import.meta.url), "utf8"));
+  const args = buildOverlayOnlyGpuArguments(fixture.launcher, fixture.options);
+  args[args.indexOf("--spawn-start-ms") + 1] = "0";
+  assert.deepEqual(args, fixture.args);
+});
+
+test("overlay-only forwards readback codecs to the child", () => {
+  for (const codec of ["png", "prores422"]) {
+    const args = buildOverlayOnlyGpuArguments({ tier: 2 }, {
+      projectRoot: "/project", out: "/project/out", fps: 30,
+      width: 320, height: 180, duration: 1, frames: 30,
+      codec, sink: "readback", encoder: "x264", quality: "high",
+    });
+    assert.equal(args[args.indexOf("--codec") + 1], codec);
+    assert.equal(args[args.indexOf("--sink") + 1], "readback");
+    assert.equal(args.includes("--ffmpeg"), false);
+  }
+});
+
+// Electron 統合 1 本。overlay-only の project を --engine gpu --codec png で通し、
+// 子へ --codec が渡って readback sink で PNG 連番が出ることを固定する。
+test("overlay-only GPU export writes png frames through the readback sink", {
+  timeout: 300_000,
+}, async t => {
+  if (spawnSync("ffmpeg", ["-version"]).status !== 0
+    || spawnSync("ffprobe", ["-version"]).status !== 0
+    || (await resolveGpuLauncher()).tier === 3) {
+    return t.skip("ffmpeg, ffprobe, or Electron cannot launch here");
+  }
+  const root = await mkdtemp(join(tmpdir(), "akari-overlay-gpu-png-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = join(root, "project");
+  await mkdir(join(project, ".akari"), { recursive: true });
+  await mkdir(join(project, "overlays"));
+  await writeFile(join(project, "overlays", "only.html"),
+    "<div style='position:absolute;inset:0;background:#123456'></div>\n");
+  await writeFile(join(project, "edit.json"), `${JSON.stringify({
+    version: 2,
+    output: { width: 320, height: 180, fps: 30 },
+    sources: [],
+    tracks: [{ id: "visual", lane: "visual", items: [
+      { id: "only", at: 0, duration: 30, source: { kind: "html", path: "overlays/only.html" } },
+    ] }],
+  })}\n`);
+  const lint = await lintProject(project);
+  assert.equal(lint.verdict, "pass", JSON.stringify(lint.findings));
+
+  const env = { ...process.env };
+  delete env.AKARI_FORCE_GPU;
+  delete env.AKARI_OSR_ELECTRON;
+  delete env.AKARI_EXPORT_ALLOW_DESKTOP;
+  const state = await renderProject(project, {
+    engine: "gpu",
+    codec: "png",
+    out: "exports/frames",
+    writeState: false,
+    progress: false,
+    env,
+  }, { log: () => {}, error: () => {} });
+
+  assert.equal(state.provenance.engine, "gpu");
+  assert.equal(state.provenance.sink, "readback");
+  const output = resolve(project, state.plan.output);
+  const frames = (await readdir(output)).filter(name => name.endsWith(".png")).sort();
+  assert.equal(frames.length, 30);
+  assert.equal(frames[0], "frame-00001.png");
 });
 
 test("overlay-only export verifies a video-only MP4 and preserves default audio", async t => {
