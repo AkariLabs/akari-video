@@ -508,6 +508,7 @@ export function evaluateGpuEligibility({
     let classification = null;
     let reason = null;
     let capabilityUsed = null;
+    let flipCard = null;
     if (!threeScene && names.includes("item-keyframes")) {
       // DOM 層はアイテムの keyframes をホスト側で適用する。
       classification = "dom";
@@ -529,6 +530,7 @@ export function evaluateGpuEligibility({
         classification = result.classification;
         reason = result.reason;
         if (result.capabilityUsed) capabilityUsed = result.capabilityUsed;
+        if (result.flipCard) flipCard = result.flipCard;
       }
       if (!classification && tables.domEntry) {
         const isolated = tables.domEntry.classifyIsolated?.(source, names, context);
@@ -540,6 +542,7 @@ export function evaluateGpuEligibility({
           classification = result.classification;
           reason = result.reason;
           if (result.capabilityUsed) capabilityUsed = result.capabilityUsed;
+          if (result.flipCard) flipCard = result.flipCard;
         }
       }
       if (!classification) {
@@ -549,8 +552,11 @@ export function evaluateGpuEligibility({
     }
     const result = entry("overlay", id, classification, reason, classification === "same" ? [] : names);
     if (capabilityUsed) result.capabilityUsed = capabilityUsed;
+    if (flipCard) result.flipCard = flipCard;
     entries.push(result);
-    if (depthTransform && result.classification !== "degraded" && result.classification !== "unsupported") {
+    // 裏返しカード（8 条を満たす B の形）だけは、動く depth transform でも DOM 層で描く。
+    // ok でない動く depth は従来どおり degraded（ベイク）へ落とす。
+    if (depthTransform && !flipCard && result.classification !== "degraded" && result.classification !== "unsupported") {
       const depthConditions = names.includes("css-3d-transform") ? names : [...names, "css-3d-transform"];
       entries[entries.length - 1] = entry("overlay", id, "degraded", "css-3d-transform", depthConditions);
     }

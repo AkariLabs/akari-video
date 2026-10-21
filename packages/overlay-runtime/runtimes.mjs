@@ -4,6 +4,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findAttribute, isHtmlSpace, rawTextElements, startsWithFold } from "../render-cut/src/html-scan.mjs";
 import { parseThreeEntrance, scanThreeComposite, scanThreeSampled } from "../gpu-export/src/three-entrance.mjs";
+import { detectFlipCard } from "../gpu-export/src/flip-card.mjs";
 const SOURCE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 export const runtimeRoot = SOURCE_DIRECTORY;
 export const registryPath = resolve(runtimeRoot, "src/runtime-registry.js");
@@ -303,6 +304,14 @@ export const runtimes = [
       }
       const result = { classification: "dom", reason: "dom-layer-draw-element" };
       if (backface) result.capabilityUsed = ["backfaceHidden"];
+      // 裏返しカード（B の形・8 条）は、動く depth transform でも DOM 層で直接描ける
+      // （内部 lab/backface-authoring/FINDINGS.md・2026-10-22 Station 2-c）。判定は
+      // flip-card.mjs の純関数だけが持ち、ここでは ok のときだけ印を付ける。ok でない
+      // 動く depth は Eligibility の従来の depthTransform 経路で degraded へ落ちる。
+      if (names.includes("css-3d-transform")) {
+        const detection = detectFlipCard(html);
+        if (detection.ok) result.flipCard = { cards: detection.cards.length };
+      }
       return result;
     },
     // 同一オリジン iframe + 仮想時計で描く断片（Station 3）。適用外は null を返す。

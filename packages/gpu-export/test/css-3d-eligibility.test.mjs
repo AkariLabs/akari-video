@@ -7,6 +7,7 @@ import vm from "node:vm";
 import { evaluateGpuEligibility } from "../src/eligibility.mjs";
 
 const FIXTURE_ROOT = join(import.meta.dirname, "fixtures", "css-3d");
+const FLIP_FIXTURE_ROOT = join(import.meta.dirname, "fixtures", "flip-card");
 
 function evaluate(html) {
   return evaluateGpuEligibility({
@@ -197,4 +198,32 @@ test("DOM layer schedules five preserve-3d samples and reports conflicts in its 
   assert.equal(zeroDurationTimes.length, 5);
   assert.ok(zeroDurationTimes.every((seconds) => seconds === start));
   assert.match(source, /preserve3dOrderConflicts: \[\.\.\.this\.preserve3dOrder\.values\(\)\]/u);
+});
+
+// 2026-10-22-flip-card-eligibility: 動く depth transform でも、裏返しカード（B の形・8 条）だけは
+// DOM 層で直接描く。A（backface 指定あり）は従来どおり degraded、2-b の静的ケースは不変。
+test("flip cards with a visibility switch relax moving depth to the DOM layer", async () => {
+  const b = evaluate(await readFile(join(FLIP_FIXTURE_ROOT, "b-visibility-switch.html"), "utf8"));
+  assert.equal(b.classification, "dom");
+  assert.equal(b.reason, "dom-layer-draw-element");
+  assert.deepEqual(b.flipCard, { cards: 1 });
+  assert.deepEqual(b.conditions, ["css-3d-transform", "animation-timing"]);
+
+  const a = evaluate(await readFile(join(FLIP_FIXTURE_ROOT, "a-backface.html"), "utf8"));
+  assert.equal(a.classification, "degraded");
+  assert.ok(a.conditions.includes("css-3d-backface-hidden"));
+  assert.ok(a.conditions.includes("css-3d-transform"));
+  assert.equal(a.flipCard, undefined);
+
+  // 2-b の静的 depth は flipCard の印を付けず、従来どおり dom のまま。
+  const staticDepth = evaluate('<div style="perspective:900px"><div style="transform:rotateY(38deg)">x</div></div>');
+  assert.equal(staticDepth.classification, "dom");
+  assert.equal(staticDepth.flipCard, undefined);
+
+  // B の形でも、条件を 1 つ外せば従来の degraded（ベイク）へ戻る。
+  const movingDepth = evaluate('<style>@keyframes turn{from{transform:rotateY(0deg)}to{transform:rotateY(180deg)}}'
+    + '.card{transform:rotateY(0deg);transform-style:preserve-3d;animation:turn 2s linear both}'
+    + '.slot{perspective:900px}</style><div class="slot"><div class="card">x</div></div>');
+  assert.equal(movingDepth.classification, "degraded");
+  assert.equal(movingDepth.reason, "css-3d-transform");
 });

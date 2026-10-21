@@ -16,6 +16,8 @@ const EXPECTED_FIXTURES = new Map([
   ["css-3d/f-perspective-only-2d.html", ["dom", "dom-layer-draw-element", ["css-3d-transform", "animation-timing"]]],
   ["css-3d/g-2d-baseline.html", ["dom", "dom-layer-draw-element", ["animation-timing"]]],
   ["css-3d/h-backface-control.html", ["degraded", "css-3d-transform", ["css-3d-transform", "animation-timing"]]],
+  ["flip-card/a-backface.html", ["degraded", "css-3d-transform, css-3d-backface-hidden, animation-timing", ["css-3d-transform", "css-3d-backface-hidden", "animation-timing"]]],
+  ["flip-card/b-visibility-switch.html", ["dom", "dom-layer-draw-element", ["css-3d-transform", "animation-timing"], { cards: 1 }]],
   ["three-composite-backface-hidden.html", ["degraded", "css-3d-backface-hidden", ["css-3d-transform", "css-3d-backface-hidden", "three-or-canvas-runtime", "animation-timing"]]],
   ["three-composite-preserve-3d-siblings.html", ["degraded", "three-composite-preserve-3d-siblings", ["css-3d-transform", "three-or-canvas-runtime", "animation-timing"]]],
   ["three-composite-s1-title.html", ["three", "three-scene-sampled-composite", ["three-or-canvas-runtime", "animation-timing"]]],
@@ -72,7 +74,7 @@ test("default eligibility output remains deep-equal to every measured HTML fixtu
 
   for (const path of fixturePaths) {
     const name = relative(FIXTURE_ROOT, path).split("\\").join("/");
-    const [classification, reason, conditions] = EXPECTED_FIXTURES.get(name);
+    const [classification, reason, conditions, flipCard] = EXPECTED_FIXTURES.get(name);
     const summary = { same: 0, three: 0, dom: 0, degraded: 0, unsupported: 0 };
     summary[classification] = 1;
     const expected = {
@@ -80,6 +82,7 @@ test("default eligibility output remains deep-equal to every measured HTML fixtu
       entries: [{ kind: "overlay", id: "fixture", classification, reason, conditions }],
       summary,
     };
+    if (flipCard) expected.entries[0].flipCard = flipCard;
     const actual = evaluateGpuEligibility({
       edit: { output: {}, overlays: [{ id: "fixture", html: await readFile(path, "utf8") }] },
     });

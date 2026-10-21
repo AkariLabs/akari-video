@@ -63,6 +63,8 @@ export const VENDOR_SOURCES = [
   'packages/overlay-runtime/test-harness/fonts/ZenKakuGothicNew-Black.ttf',
   // runtimes.mjs の classify が three 合成の判定に使う（html-scan.mjs は同梱済み）。
   'packages/gpu-export/src/three-entrance.mjs',
+  // runtimes.mjs の dom classify が裏返しカード（B の形）を判定する純関数。
+  'packages/gpu-export/src/flip-card.mjs',
   // edit-lint と world-map validator が参照する実行時閉包。
   'packages/render-cut/src/fragment-assets.mjs',
   // The selected render-cut helpers read the render catalog through this sibling module.
