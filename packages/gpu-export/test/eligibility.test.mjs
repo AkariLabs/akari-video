@@ -792,3 +792,78 @@ test("child process page build follows the cached capabilities bootstrap", async
   }
   assert.equal(evaluate([{ id: "bc", html: BACKFACE_FRAGMENT }]).entries[0].classification, "degraded");
 });
+
+// 契約 §15.3: capabilities.video === true の版だけ media-element を DOM 層の条件として扱う。
+// false / 未知は従来どおり degraded（= ベイク）。外部 URL の video は対象外のまま。
+const VIDEO_FRAGMENT = `<video src="../assets/part.mp4" autoplay muted loop playsinline
+  style="display:block;width:100%;height:100%;object-fit:cover"></video>`;
+
+test("capabilities gate media-element for the DOM layer (video)", () => {
+  const unknown = evaluate([{ id: "v", html: VIDEO_FRAGMENT }]).entries[0];
+  assert.equal(unknown.classification, "degraded");
+  assert.equal(unknown.reason, "media-element");
+  assert.deepEqual(unknown.conditions, ["media-element"]);
+  assert.equal(unknown.capabilityUsed, undefined);
+
+  const measuredFalse = evaluate([{ id: "v", html: VIDEO_FRAGMENT }], [], {
+    capabilities: { video: false },
+  }).entries[0];
+  assert.equal(measuredFalse.classification, "degraded");
+  assert.equal(measuredFalse.reason, "media-element");
+  assert.equal(measuredFalse.capabilityUsed, undefined);
+
+  const measuredTrue = evaluate([{ id: "v", html: VIDEO_FRAGMENT }], [], {
+    capabilities: { video: true },
+  });
+  assert.equal(measuredTrue.entries[0].classification, "dom");
+  assert.equal(measuredTrue.entries[0].reason, "dom-layer-draw-element");
+  assert.deepEqual(measuredTrue.entries[0].capabilityUsed, ["video"]);
+  assert.equal(measuredTrue.eligible, true);
+});
+
+test("video capability composes with backface and does not relax external URLs", () => {
+  const both = evaluate([{ id: "bcv", html: `${BACKFACE_FRAGMENT}${VIDEO_FRAGMENT}` }], [], {
+    capabilities: { backfaceHidden: true, video: true },
+  }).entries[0];
+  assert.equal(both.classification, "dom");
+  assert.deepEqual(both.capabilityUsed, ["backfaceHidden", "video"]);
+
+  const external = evaluate([{
+    id: "vext",
+    html: `<video src="https://example.invalid/part.mp4" muted autoplay loop></video>`,
+  }], [], { capabilities: { video: true } }).entries[0];
+  assert.equal(external.classification, "degraded");
+  assert.ok(external.conditions.includes("media-element"));
+  assert.ok(external.conditions.includes("absolute-external-url"));
+  assert.equal(external.capabilityUsed, undefined);
+});
+
+// 契約 §15.3: 部品ベイク後の再判定（part-bake-select の reevaluateAfterBake）は capabilities を
+// 引数で渡さず、焼いた断片を除いた新しい配列で同じ断片を通す。ここで能力が失われると、45 の
+// video-part が bake 後に degraded へ戻り GPU が OSR へ落ちる（Station 6-b の実機で観測）。
+test("after-bake reevaluation keeps the measured video capability for the same fragment", async () => {
+  const { reevaluateAfterBake } = await import("../../render-cut/src/part-bake-select.mjs");
+  const edit = {
+    output: {},
+    overlays: [
+      { id: "css3d-backface", html: BACKFACE_FRAGMENT },
+      { id: "video-part", html: VIDEO_FRAGMENT },
+    ],
+  };
+  const before = evaluateGpuEligibility({ edit, capabilities: { video: true } });
+  assert.equal(before.entries.find((entry) => entry.id === "video-part").classification, "dom");
+  assert.equal(before.eligible, false);
+
+  const after = reevaluateAfterBake({ edit, bakedIds: ["css3d-backface"] });
+  const video = after.entries.find((entry) => entry.id === "video-part");
+  assert.equal(video.classification, "dom");
+  assert.equal(video.reason, "dom-layer-draw-element");
+  assert.deepEqual(video.capabilityUsed, ["video"]);
+  assert.equal(after.eligible, true);
+  assert.equal(after.entries.some((entry) => entry.id === "css3d-backface"), false);
+
+  // 断片が違えば覚えた能力は使わない（別の書き出し・別のテストへ漏れない）。
+  const other = evaluate([{ id: "video-part-other", html: VIDEO_FRAGMENT }]).entries[0];
+  assert.equal(other.classification, "degraded");
+  assert.equal(other.reason, "media-element");
+});

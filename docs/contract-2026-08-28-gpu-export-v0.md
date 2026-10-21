@@ -355,6 +355,20 @@ GPU 出口だけに `--enable-features=CanvasDrawElement`、`--disable-gpu-vsync
 宣言順で連続する項目をまとめ、静的 HTML、3D、DOM ランを元の index 順に合成したあと、字幕を最後に載せる。
 すべて LUT の外である。
 
+`<video>` は project 相対の src を持ち、音を使わない（`muted`）ものだけを、能力プローブが
+`video: true` を返した版で DOM 層に載せる（§15.3）。`DomLayerRuntime` は断片内の `<video>` を
+コマごとに pause し、`currentTime = コマ時刻 * playbackRate` へ seek して提示待ちの後に
+`drawElementImage` する。時刻は **OSR の `__akariSeekVideos` と同じタイムライン秒**で、overlay の
+`start` は引かない（引くと overlay が 1 秒から始まる fixture で基準 PNG と 1 秒ずれる。実測は
+`evidence/2026-10-22-dom-video-seek/`）。提示待ちは版が `requestVideoFrameCallback` を持てば
+その通知、無ければ `seeked` + rAF 2 回。`playbackRate` は 1 未満・1 超ともそのまま掛け、`loop` は
+要素の `duration`（未確定なら overlay の窓の長さ）で折り返す。5 秒以内に提示が返らない・
+`currentTime` の書き込みが失敗する・読み込みが 15 秒以内に終わらない場合は、
+`video-seek-timeout` / `video-seek-failed` / `video-load-error` / `video-ready-timeout` の型付きで
+`DomLayerRuntime.inspect()` の `status: "error"` に残し、そのコマは現在の絵で続行する（OSR の
+`__akariSeekVideos` と同じ「止めない」）。外部 URL の `<video>` は `absolute-external-url` で
+従来どおり OSR（ベイク）へ落ちる。
+
 CSS 3D は次の 3 群に分けて判定する。
 
 - 幾何（`perspective` / `perspective-origin` / `rotateX/Y/3d` / `matrix3d` / 非ゼロの
@@ -872,6 +886,13 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   **動く** depth transform と `css-3d-backface-hidden` などの条件で degraded になった部品だけ
   （実測: 11 部品の fixture で css3d-backface / video-part の 2 件。2026-10-22 の Station 2-b で
   css3d-static / css3d-nested は DOM 層へ移り、4 件から 2 件になった）。
+- `capabilities.video === true` の版では、project 相対の src を持ち `muted` の `<video>` を
+  DOM 層で描くため **video は焼かない**（§15.3）。`video: false` / 未知の版は従来どおり
+  `media-element` で degraded = ベイク。実測: 39.8.7 は bake 2 件（css3d-backface / video-part）で
+  mp4 SHA が Station 5-d と一致し、45.0.0 の能力キャッシュ warm では bake 1 件
+  （css3d-backface）で video-part は DOM 層（`evidence/2026-10-22-dom-video-seek/`）。
+  この fixture の video-part は OSR の video 合成経路との色差で矩形 MAD 9.99（帯の位置は
+  capture の 10 コマすべて一致）になり、色を含む MAD ≤ 0.5 は満たさない（同 FINDINGS §5–§6）。
 - `css-3d-backface-hidden` の**作者側の回避**: 表と裏を別要素にし（裏は `rotateY(180deg)`）、
   `backface-visibility` を使わず、回転が 90 度を越える時点で表 `visibility: hidden` / 裏
   `visible` に切り替える。lab 実測（2026-10-22・1080p30・0〜180 度の 13 コマ）では、この書き方の
@@ -1087,14 +1108,33 @@ DOM 層を mount する前に、同じ BrowserWindow を 512×512 にして 1 �
 1 回目の書き出しで能力が分かり、2 回目から eligibility が版に追従する（同じ project・同じ
 Electron 実行ファイル）。
 
-- `capabilities.backfaceHidden === true` のときだけ `css-3d-backface-hidden` を `DOM_LAYER_CONDITIONS`
-  として扱い、その entry に `capabilityUsed: ["backfaceHidden"]` を残す。他の条件は変えない
-  （`media-element` は本票では緩和しない）。
-- 未知（キャッシュ無し・プローブ失敗）は従来どおり `degraded`。`backfaceHidden: false` も `degraded`。
+- 能力で DOM 層の条件を緩和するのは次の 2 つだけ。`runtimes.mjs` の `dom` エントリが
+  `conditions.capabilityLayer` として宣言し、`accepts` / `classify` が `ctx.capability` を見る。
+  - `capabilities.backfaceHidden === true` のときだけ `css-3d-backface-hidden` を DOM 層の条件と
+    して扱い、entry に `capabilityUsed: ["backfaceHidden"]` を残す。
+  - `capabilities.video === true` のときだけ `media-element`（project 相対の src を持ち、音を
+    使わない = `muted` の `<video>`）を DOM 層の条件として扱い、entry に
+    `capabilityUsed: ["video"]` を残す。描き方は §9（コマごとの seek + 提示待ち）。
+    外部 URL の `<video>` は `absolute-external-url` が残るので対象外。
+- 未知（キャッシュ無し・プローブ失敗）は従来どおり `degraded`。`backfaceHidden: false` /
+  `video: false` も `degraded`（= ベイク）。
+- 能力は**同じ書き出し手順の中の再判定でも保つ**。部品ベイク後の `reevaluateAfterBake` は
+  capabilities を引数で受け取らず、焼いた断片を除いた新しい `overlays` 配列で同じ断片を通す。
+  ここで能力を失うと、能力 true の版で焼いていない `<video>` が degraded へ戻り、GPU が OSR へ
+  落ちる（実測: 45 の warm 2 走目）。eligibility は断片（id + HTML）ごとに直前に測った能力を
+  覚え、明示指定の無い再判定だけに使う（別の断片・別の書き出しへは広げない）。
 - 実測（2026-10-21・本機 macOS / Apple M1）では 39.8.7 / 43.1.1 / 45.0.0 のいずれも 0 度で裏面が
-  出た（`backfaceHidden: false`）。つまり本票の範囲では backface の緩和は発火せず、39.8.7 の
-  2 走目も eligibility は変わらない（`evidence/2026-10-21-dom-capability-probe/FINDINGS.md`）。
+  出た（`backfaceHidden: false`）。つまり backface の緩和は発火せず、39.8.7 の 2 走目も
+  eligibility は変わらない（`evidence/2026-10-21-dom-capability-probe/FINDINGS.md`）。
   `--engine auto` の backface 部品は Station 5 のベイク対象のまま。
+- 実測（2026-10-22・`evidence/2026-10-22-dom-video-seek/`）: 39.8.7 は `video: false` で
+  video-part を焼き、mp4 SHA は Station 5-d と一致（bake 2 件・不変）。45.0.0 は
+  `video: true` で、能力キャッシュ warm の `--engine auto` は video-part を DOM 層で描き、
+  bake は css3d-backface の 1 件だけ。OSR 39 の可逆 PNG を基準にした video-part の矩形 MAD は
+  13 コマの最大 9.99 で、内訳は色だけ（OSR の合成経路は (81,195,249)、`drawElementImage` は
+  ffmpeg の decode と同じ (54,188,248)。OSR 39 と OSR 45 は同じ値）。帯の位置（= コマが進んで
+  いるか）は capture の 10 コマすべて GPU / OSR で一致し、45 の 2 走 mp4 SHA も一致する
+  （`compare.json` の `videoDiagnosis` / `acceptance`）。
 
 ### 15.4 開発者用マトリクス runner
 

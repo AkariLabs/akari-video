@@ -42,6 +42,12 @@ test("the DOM layer is the default entry and declares the migrated condition set
   const manifest = browserManifest().runtimes.find((entry) => entry.id === "dom");
   assert.equal(manifest.selector, ":not(*)");
   assert.deepEqual(manifest.scripts, []);
+  // 能力 true のときだけ layer に加わる条件は表の宣言として持つ（契約 §15.3）。
+  // 集合そのもの（domLayerConditions）は能力に依存しない基底のまま。
+  assert.deepEqual(dom.conditions.capabilityLayer, {
+    backfaceHidden: ["css-3d-backface-hidden"],
+    video: ["media-element"],
+  });
 });
 
 test("buildConditionTables reproduces the pre-migration condition tables exactly", () => {

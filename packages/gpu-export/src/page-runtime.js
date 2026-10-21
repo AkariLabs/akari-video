@@ -2696,6 +2696,134 @@
     return value;
   }
 
+  // DOM 層の <video> seek（契約 §9・§15）。OSR の __akariSeekVideos（render-cut/src/rasterize.mjs）
+  // と同じ「pause → currentTime → 提示待ち」の順で進める。playbackRate は無視せず掛け、
+  // loop は要素の長さ（duration が未確定なら overlay の窓の長さ）で折り返す。
+  // 時刻は OSR と同じ**タイムライン秒**（overlay の開始を引かない）。OSR の __akariSeek は
+  // 通常の <video> を `seconds` で seek するため、overlay の開始を引くと基準 PNG と 1 窓ぶん
+  // ずれる（実測: 1 秒開始の video-part で矩形 MAD 78.8）。局所化は OSR 側の変更と同じ票で行う。
+  const DOM_VIDEO_SEEK_TIMEOUT_MS = 5000;
+  const DOM_VIDEO_READY_TIMEOUT_MS = 15000;
+
+  function domVideoPlaybackRate(video) {
+    const rate = Number(video?.playbackRate);
+    return Number.isFinite(rate) && rate > 0 ? rate : 1;
+  }
+
+  function domVideoSeekTarget(video, timelineSeconds, windowSeconds = null) {
+    const seconds = Number(timelineSeconds);
+    const target = (Number.isFinite(seconds) ? Math.max(0, seconds) : 0) * domVideoPlaybackRate(video);
+    const duration = Number(video?.duration);
+    const period = Number.isFinite(duration) && duration > 0
+      ? duration
+      : (Number.isFinite(windowSeconds) && windowSeconds > 0 ? windowSeconds : null);
+    return video?.loop === true && period !== null ? target % period : target;
+  }
+
+  // overlay の窓（start / duration）から target を決める唯一の場所。entry.start を引かないのは
+  // OSR の __akariSeekVideos がタイムライン秒で seek するため（上のコメント）。
+  function domVideoSeekTargetForEntry(video, entry, timelineSeconds) {
+    return domVideoSeekTarget(video, timelineSeconds, entry?.duration);
+  }
+
+  // 失敗は型（type）付きで返し、呼び出し側が inspect() に残す。export は止めない（OSR と同じ
+  // 「現在のコマで続行」）。timeout の作法は settle と同じ setTimeout + 1 回だけの finish。
+  function domVideoSeekFailure(type, message, detail = {}) {
+    return { type, message, ...detail };
+  }
+
+  function waitForDomVideoReady(video, timeoutMs = DOM_VIDEO_READY_TIMEOUT_MS) {
+    if (!video || (Number(video.readyState) || 0) >= 2) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (failure = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        video.removeEventListener?.("loadeddata", onReady);
+        video.removeEventListener?.("error", onError);
+        resolve(failure);
+      };
+      const onReady = () => finish();
+      const onError = () => finish(domVideoSeekFailure("video-load-error", "video failed to load"));
+      const timer = setTimeout(
+        () => finish(domVideoSeekFailure("video-ready-timeout", `video did not become ready within ${timeoutMs}ms`)),
+        timeoutMs,
+      );
+      video.addEventListener?.("loadeddata", onReady, { once: true });
+      video.addEventListener?.("error", onError, { once: true });
+      if ((Number(video.readyState) || 0) >= 2) finish();
+    });
+  }
+
+  function seekDomVideo(video, target, timeoutMs = DOM_VIDEO_SEEK_TIMEOUT_MS) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let seeked = null;
+      let frameOne = null;
+      let frameTwo = null;
+      let videoFrame = null;
+      const finish = (failure = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (seeked) video.removeEventListener?.("seeked", seeked);
+        if (videoFrame !== null && typeof video.cancelVideoFrameCallback === "function") {
+          video.cancelVideoFrameCallback(videoFrame);
+        }
+        if (frameOne !== null && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(frameOne);
+        }
+        if (frameTwo !== null && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(frameTwo);
+        }
+        resolve(failure);
+      };
+      // seeked の後も 1〜2 コマ待つ。pause 中の seek は seeked の時点で描画がまだ
+      // 提示されていないことがあり、そのまま drawElementImage すると 1 コマ前を写す。
+      const waitForPresentation = () => {
+        if (typeof window.requestAnimationFrame !== "function") { finish(); return; }
+        frameOne = window.requestAnimationFrame(() => {
+          frameTwo = window.requestAnimationFrame(() => finish());
+        });
+      };
+      // OSR の __akariSeekVideos（render-cut/src/rasterize.mjs）と同じ順: 版が
+      // requestVideoFrameCallback を持つなら、seeked ではなく「新しいコマが提示された」
+      // 通知を待つ。45 の DOM 層では seeked だけでは描画が提示されないことがある。
+      const waitForPresentedVideoFrame = () => {
+        videoFrame = video.requestVideoFrameCallback(() => {
+          videoFrame = null;
+          finish();
+        });
+      };
+      const timer = setTimeout(
+        () => finish(domVideoSeekFailure("video-seek-timeout",
+          `video seek/presentation timeout after ${timeoutMs}ms at ${target}s`, { target })),
+        timeoutMs,
+      );
+      try {
+        video.pause?.();
+        const ready = (Number(video.readyState) || 0) >= 2;
+        const alreadyAtTarget = !video.seeking && ready
+          && Math.abs(Number(video.currentTime) - target) < 0.000001;
+        if (alreadyAtTarget) { finish(); return; }
+        if (typeof video.requestVideoFrameCallback === "function") {
+          video.currentTime = target;
+          waitForPresentedVideoFrame();
+        } else {
+          seeked = () => {
+            seeked = null;
+            waitForPresentation();
+          };
+          video.addEventListener?.("seeked", seeked, { once: true });
+          video.currentTime = target;
+        }
+      } catch (error) {
+        finish(domVideoSeekFailure("video-seek-failed", String(error?.message ?? error), { target }));
+      }
+    });
+  }
+
   class DomLayerRuntime {
     constructor(config, runs, spriteCompositor, verifier = null) {
       this.config = config;
@@ -2712,6 +2840,10 @@
       this.isolated = { count: 0, seeks: 0, rewinds: 0, errors: [], animation: null };
       this.isolatedRewinds = new Map();
       this.isolatedWarned = new Set();
+      // DOM 層の <video>（契約 §9 / §15.3）。videos は mount 時の要素数、seeks は実際に
+      // currentTime を書いた回数、failures は型付き（video-seek-timeout 等）で残す。
+      this.video = { videos: 0, seeks: 0, failures: [], seeking: 0, lastTargetMs: null };
+      this.videoWarned = new Set();
       this.preserve3dOrder = new Map(this.runs.flatMap((run) => run.entries).map((entry) => {
         const start = Number(entry.start) || 0;
         const duration = Math.max(0, Number(entry.duration) || 0);
@@ -2877,7 +3009,73 @@
       }
       this.isolated.count = isolatedMounts.length;
       await document.fonts.ready;
+      // <video> は最初のコマの seek より前に読み込みを終わらせる。読み込み待ちを毎コマの
+      // seek に混ぜると、最初の活性コマだけ 1〜2 秒遅れて 2 走の絵が揺れる。
+      const videos = this.videoElements();
+      this.video.videos = videos.length;
+      const readyFailures = await Promise.all(videos.map((video) => waitForDomVideoReady(video)));
+      for (const [index, failure] of readyFailures.entries()) {
+        if (failure) this.recordVideoFailure(failure, { index });
+      }
       if (this.config.verifyFrames) this.verifySentinelCss();
+    }
+
+    // 断片（通常の DOM コンテナと dom-isolated iframe）の中の <video> を集める。iframe は
+    // 同一オリジンなので contentDocument を読める（読めないときは isolated の既存経路が記録する）。
+    videoElements() {
+      const videos = [];
+      for (const record of this.records.values()) {
+        for (const { container, isolatedFrame } of record.containers) {
+          try { videos.push(...container.querySelectorAll("video")); } catch {}
+          if (!isolatedFrame) continue;
+          try { videos.push(...isolatedFrame.contentDocument.querySelectorAll("video")); } catch {}
+        }
+      }
+      return videos;
+    }
+
+    recordVideoFailure(failure, detail = {}) {
+      const key = `${failure.type}:${detail.overlayId ?? ""}:${detail.index ?? ""}:${failure.target ?? ""}`;
+      if (this.videoWarned.has(key)) return;
+      this.videoWarned.add(key);
+      this.video.failures.push({ ...failure, ...detail });
+      if (this.video.failures.length > 20) this.video.failures.shift();
+      warn(`GPU DOM layer video: ${failure.message}${detail.overlayId ? ` (overlay ${detail.overlayId})` : ""}`);
+    }
+
+    // entry の局所秒へ <video> を進める。活性コマだけを対象にし、窓の外は前の状態を保つ
+    // （dom-isolated の仮想時計と同じ規則）。戻り値は失敗の配列（呼び出し側は止めない）。
+    async seekVideos(entry, container, isolatedFrame, seconds) {
+      const videos = [];
+      try { videos.push(...container.querySelectorAll("video")); } catch {}
+      if (isolatedFrame) {
+        try { videos.push(...isolatedFrame.contentDocument.querySelectorAll("video")); } catch {}
+      }
+      if (videos.length === 0) return [];
+      const failures = [];
+      for (const [index, video] of videos.entries()) {
+        // OSR と同じタイムライン秒（entry.start を引かない）。詳細は domVideoSeekTarget のコメント。
+        const target = domVideoSeekTargetForEntry(video, entry, seconds);
+        const failure = await seekDomVideo(video, target);
+        this.video.seeks += 1;
+        this.video.lastTargetMs = Math.round(target * 1000);
+        if (failure) {
+          failures.push(failure);
+          this.recordVideoFailure(failure, { overlayId: String(entry.id), index });
+        }
+      }
+      return failures;
+    }
+
+    // 契約 §9 / §15.3 の観測点。失敗が 1 件でもあれば status: "error"（型は failures[].type）。
+    inspect() {
+      return {
+        status: this.video.failures.length > 0 ? "error" : "ready",
+        videos: this.video.videos,
+        seeks: this.video.seeks,
+        lastTargetMs: this.video.lastTargetMs,
+        failures: [...this.video.failures],
+      };
     }
 
     verifySentinelCss() {
@@ -3128,6 +3326,13 @@
           container.style.setProperty("opacity", String(state.opacity));
         }
       }
+      // <video> のコマを進める（契約 §9）。活性な断片だけを対象にし、seek の完了（seeked と
+      // 提示待ち）を待ってから settle / drawElementImage へ進む。失敗しても現在のコマで続行し、
+      // 型付きの failure を inspect() に残す（OSR の __akariSeekVideos と同じ「止めない」）。
+      for (const { entry, container, isolatedFrame } of record.containers) {
+        if (!activeAt(entry, seconds)) continue;
+        await this.seekVideos(entry, container, isolatedFrame, seconds);
+      }
       this.setSentinelFrame(record, frameNumber);
       const timeFixMs = performance.now() - started;
       const waitStarted = performance.now();
@@ -3193,6 +3398,7 @@
           breakdown: Object.fromEntries(Object.entries(this.metrics).map(([name, values]) => [name, summarize(values)])),
         },
         sentinel: this.sentinel,
+        video: this.inspect(),
         isolated: {
           count: this.isolated.count,
           seeks: this.isolated.seeks,
@@ -3219,6 +3425,8 @@
     sampledDrawStateFromMatrix, isSupported2DMatrix, boxMatchesFrame, preserve3dSampleTimes,
     detectPreserve3dOrderConflicts, domLayerLayoutAttribute, vgpuDrawState, threeCanvasDrawState,
     threeCanvasStateFromStyles, threeCanvasPlacement, syncAnchorElementStyles,
+    // DOM 層の <video> seek（単体テストが vm で読む）。純関数と seek 本体を分けて公開する。
+    domVideoSeekTarget, domVideoSeekTargetForEntry, domVideoPlaybackRate, seekDomVideo, waitForDomVideoReady,
   };
 
   // ブレンドがあるフレームだけ使う WebGL パス。SpriteCompositor の通常描画を区切り、

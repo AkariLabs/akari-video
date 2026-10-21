@@ -1,0 +1,1470 @@
+{
+  "generatedAt": "2026-10-21T22:51:36.383Z",
+  "fixture": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 12,
+    "frames": 360,
+    "parts": 11
+  },
+  "baseline": {
+    "station5d": {
+      "path": "packages/gpu-export/evidence/2026-10-22-bake-mask-floor/runs.json",
+      "mp4Sha256": "e491a5c0ff64ca5383d480696220c2a4a5c6aa92b59f804b3fcc84ea3b5bbddb",
+      "bytes": 10039282,
+      "bakeOverlayIds": [
+        "css3d-backface",
+        "video-part"
+      ]
+    }
+  },
+  "runs": [
+    {
+      "id": "R1",
+      "label": "① 39.8.7 の OSR 可逆コマ（--engine osr --codec png・比較の基準）",
+      "electron": "39.8.7",
+      "repo": "<public>",
+      "startedAt": "2026-10-21T22:21:24.018Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project --engine osr --codec png --out <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/exports/osr-frames",
+      "commandSeconds": 23.8,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R1.log",
+      "stdoutTail": [
+        "PROGRESS timing name=encoder_flush ms=72",
+        "PROGRESS timing name=osr_ffprobe ms=108",
+        "PROGRESS timing name=window_destroy ms=8",
+        "PROGRESS timing name=child_run_json ms=3",
+        "PROGRESS timing name=window_destroy_to_exit ms=6",
+        "PROGRESS exit code=0",
+        "PASS: exports/osr-frames"
+      ],
+      "capture": null,
+      "rebuild": {
+        "editSha256": "fc798ea6c1a416e62ce03446689194d107dcdc40c1a2fbb189a27db92967742f",
+        "videoPartPresent": true,
+        "lint": "PASS"
+      },
+      "receipt": {
+        "engine": "osr",
+        "engineRequested": "osr",
+        "bake": [],
+        "degradedAfterBake": null,
+        "eligibilityBeforeBake": null,
+        "domLayer": null,
+        "eligibility": []
+      },
+      "durationSeconds": 57.5,
+      "load": {
+        "before": 23,
+        "waitedSeconds": 30.1,
+        "gateSatisfied": true,
+        "capReached": false
+      }
+    },
+    {
+      "id": "R2",
+      "label": "② 39.8.7 の --engine auto --bake-cache off（不変の証明・bake 2 件）",
+      "electron": "39.8.7",
+      "repo": "<public>",
+      "startedAt": "2026-10-21T22:37:41.267Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project --engine auto --bake-cache off --out <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/exports/auto-39.mp4",
+      "commandSeconds": 85.5,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R2.log",
+      "stdoutTail": [
+        "sysctlbyname for kern.hv_vmm_present failed with status -1",
+        "PROGRESS preview=0 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/0.jpg",
+        "PROGRESS preview=30 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/30.jpg",
+        "PROGRESS preview=60 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/60.jpg",
+        "PROGRESS preview=90 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/90.jpg",
+        "PROGRESS preview=120 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/120.jpg",
+        "PROGRESS preview=150 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/150.jpg",
+        "PROGRESS preview=180 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/180.jpg",
+        "PROGRESS preview=210 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/210.jpg",
+        "PROGRESS preview=240 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/240.jpg",
+        "PROGRESS preview=270 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/270.jpg",
+        "PROGRESS preview=300 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/300.jpg",
+        "PROGRESS preview=330 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/330.jpg",
+        "PROGRESS exit code=0",
+        "PASS: exports/auto-39.mp4"
+      ],
+      "capture": null,
+      "rebuild": {
+        "editSha256": "fc798ea6c1a416e62ce03446689194d107dcdc40c1a2fbb189a27db92967742f",
+        "videoPartPresent": true,
+        "lint": "PASS"
+      },
+      "receipt": {
+        "engine": "gpu",
+        "engineRequested": "auto",
+        "bake": [
+          {
+            "overlayId": "css3d-backface",
+            "frames": 240,
+            "sha256": "06f83c3596fc"
+          },
+          {
+            "overlayId": "video-part",
+            "frames": 300,
+            "sha256": "1d2d835b0048"
+          }
+        ],
+        "degradedAfterBake": [
+          {
+            "kind": "overlay",
+            "id": "css3d-backface",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+            "conditions": [
+              "css-3d-transform",
+              "css-3d-backface-hidden",
+              "animation-timing"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "video-part",
+            "classification": "degraded",
+            "reason": "media-element",
+            "conditions": [
+              "media-element"
+            ]
+          }
+        ],
+        "eligibilityBeforeBake": [
+          {
+            "kind": "overlay",
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite",
+            "conditions": [
+              "three-or-canvas-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-static",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-nested",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-backface",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+            "conditions": [
+              "css-3d-transform",
+              "css-3d-backface-hidden",
+              "animation-timing"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "iframe-srcdoc",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "embedded-context-same-origin"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "canvas-2d",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script",
+            "conditions": [
+              "three-or-canvas-runtime",
+              "script-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "canvas-webgl",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script",
+            "conditions": [
+              "three-or-canvas-runtime",
+              "script-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "inlined-assets",
+            "classification": "same",
+            "reason": "static-html-sprite",
+            "conditions": []
+          },
+          {
+            "kind": "overlay",
+            "id": "static-sprite",
+            "classification": "same",
+            "reason": "static-html-sprite",
+            "conditions": []
+          },
+          {
+            "kind": "overlay",
+            "id": "css-anim-sweep",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "animation-timing"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "video-part",
+            "classification": "degraded",
+            "reason": "media-element",
+            "conditions": [
+              "media-element"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0001",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0002",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0003",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0004",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0005",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0006",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          }
+        ],
+        "domLayer": {
+          "capabilities": {
+            "drawElementImage": true,
+            "layoutAttribute": "layoutsubtree",
+            "backfaceHidden": false,
+            "video": false,
+            "requestPaint": false,
+            "settlePolicy": "sync-layout",
+            "chromium": "142.0.7444.265",
+            "electron": "39.8.7",
+            "probeMs": 527,
+            "videoState": "4:224x224"
+          },
+          "video": {
+            "status": "ready",
+            "videos": 0,
+            "seeks": 0,
+            "lastTargetMs": null,
+            "failures": []
+          },
+          "policy": "sync-layout",
+          "api": {
+            "drawElementImage": true,
+            "devicePixelRatio": 1,
+            "available": true,
+            "settlePolicy": "sync-layout"
+          }
+        },
+        "eligibility": [
+          {
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite"
+          },
+          {
+            "id": "css3d-static",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "css3d-nested",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "iframe-srcdoc",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "canvas-2d",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script"
+          },
+          {
+            "id": "canvas-webgl",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script"
+          },
+          {
+            "id": "inlined-assets",
+            "classification": "same",
+            "reason": "static-html-sprite"
+          },
+          {
+            "id": "static-sprite",
+            "classification": "same",
+            "reason": "static-html-sprite"
+          },
+          {
+            "id": "css-anim-sweep",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "c-0001",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0002",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0003",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0004",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0005",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0006",
+            "classification": "same",
+            "reason": "words-native"
+          }
+        ]
+      },
+      "durationSeconds": 89.2,
+      "load": {
+        "before": 19,
+        "waitedSeconds": 0,
+        "gateSatisfied": true,
+        "capReached": false
+      }
+    },
+    {
+      "id": "R3",
+      "label": "③ 45.0.0 の --engine auto --bake-cache off（能力キャッシュ cold・1 走目）",
+      "electron": "45.0.0",
+      "repo": "<wt-45>",
+      "startedAt": "2026-10-21T22:46:43.457Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <wt-45>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project --engine auto --bake-cache off --out <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/exports/auto-45-cold.mp4",
+      "commandSeconds": 114.5,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R3.log",
+      "stdoutTail": [
+        "[OpenH264] this = 0x0x11c09a7c150, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.",
+        "PROGRESS preview=0 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/0.jpg",
+        "PROGRESS preview=30 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/30.jpg",
+        "PROGRESS preview=60 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/60.jpg",
+        "PROGRESS preview=90 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/90.jpg",
+        "PROGRESS preview=120 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/120.jpg",
+        "PROGRESS preview=150 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/150.jpg",
+        "PROGRESS preview=180 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/180.jpg",
+        "PROGRESS preview=210 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/210.jpg",
+        "PROGRESS preview=240 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/240.jpg",
+        "PROGRESS preview=270 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/270.jpg",
+        "PROGRESS preview=300 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/300.jpg",
+        "PROGRESS preview=330 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/330.jpg",
+        "PROGRESS exit code=0",
+        "PASS: exports/auto-45-cold.mp4"
+      ],
+      "capture": null,
+      "rebuild": {
+        "editSha256": "fc798ea6c1a416e62ce03446689194d107dcdc40c1a2fbb189a27db92967742f",
+        "videoPartPresent": true,
+        "lint": "PASS"
+      },
+      "receipt": {
+        "engine": "gpu",
+        "engineRequested": "auto",
+        "bake": [
+          {
+            "overlayId": "css3d-backface",
+            "frames": 240,
+            "sha256": "06f83c3596fc"
+          },
+          {
+            "overlayId": "video-part",
+            "frames": 300,
+            "sha256": "1d2d835b0048"
+          }
+        ],
+        "degradedAfterBake": [
+          {
+            "kind": "overlay",
+            "id": "css3d-backface",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+            "conditions": [
+              "css-3d-transform",
+              "css-3d-backface-hidden",
+              "animation-timing"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "video-part",
+            "classification": "degraded",
+            "reason": "media-element",
+            "conditions": [
+              "media-element"
+            ]
+          }
+        ],
+        "eligibilityBeforeBake": [
+          {
+            "kind": "overlay",
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite",
+            "conditions": [
+              "three-or-canvas-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-static",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-nested",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-backface",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+            "conditions": [
+              "css-3d-transform",
+              "css-3d-backface-hidden",
+              "animation-timing"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "iframe-srcdoc",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "embedded-context-same-origin"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "canvas-2d",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script",
+            "conditions": [
+              "three-or-canvas-runtime",
+              "script-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "canvas-webgl",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script",
+            "conditions": [
+              "three-or-canvas-runtime",
+              "script-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "inlined-assets",
+            "classification": "same",
+            "reason": "static-html-sprite",
+            "conditions": []
+          },
+          {
+            "kind": "overlay",
+            "id": "static-sprite",
+            "classification": "same",
+            "reason": "static-html-sprite",
+            "conditions": []
+          },
+          {
+            "kind": "overlay",
+            "id": "css-anim-sweep",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "animation-timing"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "video-part",
+            "classification": "degraded",
+            "reason": "media-element",
+            "conditions": [
+              "media-element"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0001",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0002",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0003",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0004",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0005",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0006",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          }
+        ],
+        "domLayer": {
+          "capabilities": {
+            "drawElementImage": true,
+            "layoutAttribute": "layoutsubtree",
+            "backfaceHidden": false,
+            "video": true,
+            "requestPaint": true,
+            "settlePolicy": "raf2-paint-event",
+            "chromium": "156.0.8078.48",
+            "electron": "45.0.0",
+            "probeMs": 549,
+            "videoState": "4:224x224"
+          },
+          "video": {
+            "status": "ready",
+            "videos": 0,
+            "seeks": 0,
+            "lastTargetMs": null,
+            "failures": []
+          },
+          "policy": "raf2-paint-event",
+          "api": {
+            "drawElementImage": true,
+            "devicePixelRatio": 1,
+            "available": true,
+            "settlePolicy": "raf2-paint-event"
+          }
+        },
+        "eligibility": [
+          {
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite"
+          },
+          {
+            "id": "css3d-static",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "css3d-nested",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "iframe-srcdoc",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "canvas-2d",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script"
+          },
+          {
+            "id": "canvas-webgl",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script"
+          },
+          {
+            "id": "inlined-assets",
+            "classification": "same",
+            "reason": "static-html-sprite"
+          },
+          {
+            "id": "static-sprite",
+            "classification": "same",
+            "reason": "static-html-sprite"
+          },
+          {
+            "id": "css-anim-sweep",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "c-0001",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0002",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0003",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0004",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0005",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0006",
+            "classification": "same",
+            "reason": "words-native"
+          }
+        ]
+      },
+      "durationSeconds": 118.1,
+      "load": {
+        "before": 2,
+        "waitedSeconds": 0,
+        "gateSatisfied": true,
+        "capReached": false
+      }
+    },
+    {
+      "id": "R4",
+      "label": "④ 45.0.0 の --engine auto --bake-cache off（能力キャッシュ warm・bake は backface だけ）",
+      "electron": "45.0.0",
+      "repo": "<wt-45>",
+      "startedAt": "2026-10-21T22:48:41.567Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <wt-45>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project --engine auto --bake-cache off --out <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/exports/auto-45-1.mp4",
+      "commandSeconds": 82.4,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R4.log",
+      "stdoutTail": [
+        "[OpenH264] this = 0x0x11c01d518c0, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.",
+        "PROGRESS preview=0 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/0.jpg",
+        "PROGRESS preview=30 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/30.jpg",
+        "PROGRESS preview=60 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/60.jpg",
+        "PROGRESS preview=90 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/90.jpg",
+        "PROGRESS preview=120 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/120.jpg",
+        "PROGRESS preview=150 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/150.jpg",
+        "PROGRESS preview=180 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/180.jpg",
+        "PROGRESS preview=210 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/210.jpg",
+        "PROGRESS preview=240 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/240.jpg",
+        "PROGRESS preview=270 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/270.jpg",
+        "PROGRESS preview=300 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/300.jpg",
+        "PROGRESS preview=330 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/330.jpg",
+        "PROGRESS exit code=0",
+        "PASS: exports/auto-45-1.mp4"
+      ],
+      "capture": null,
+      "rebuild": {
+        "editSha256": "fc798ea6c1a416e62ce03446689194d107dcdc40c1a2fbb189a27db92967742f",
+        "videoPartPresent": true,
+        "lint": "PASS"
+      },
+      "receipt": {
+        "engine": "gpu",
+        "engineRequested": "auto",
+        "bake": [
+          {
+            "overlayId": "css3d-backface",
+            "frames": 240,
+            "sha256": "06f83c3596fc"
+          }
+        ],
+        "degradedAfterBake": [
+          {
+            "kind": "overlay",
+            "id": "css3d-backface",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+            "conditions": [
+              "css-3d-transform",
+              "css-3d-backface-hidden",
+              "animation-timing"
+            ]
+          }
+        ],
+        "eligibilityBeforeBake": [
+          {
+            "kind": "overlay",
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite",
+            "conditions": [
+              "three-or-canvas-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-static",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-nested",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-backface",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+            "conditions": [
+              "css-3d-transform",
+              "css-3d-backface-hidden",
+              "animation-timing"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "iframe-srcdoc",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "embedded-context-same-origin"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "canvas-2d",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script",
+            "conditions": [
+              "three-or-canvas-runtime",
+              "script-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "canvas-webgl",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script",
+            "conditions": [
+              "three-or-canvas-runtime",
+              "script-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "inlined-assets",
+            "classification": "same",
+            "reason": "static-html-sprite",
+            "conditions": []
+          },
+          {
+            "kind": "overlay",
+            "id": "static-sprite",
+            "classification": "same",
+            "reason": "static-html-sprite",
+            "conditions": []
+          },
+          {
+            "kind": "overlay",
+            "id": "css-anim-sweep",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "animation-timing"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "video-part",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "media-element"
+            ],
+            "capabilityUsed": [
+              "video"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0001",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0002",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0003",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0004",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0005",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0006",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          }
+        ],
+        "domLayer": {
+          "capabilities": {
+            "drawElementImage": true,
+            "layoutAttribute": "layoutsubtree",
+            "backfaceHidden": false,
+            "video": true,
+            "requestPaint": true,
+            "settlePolicy": "raf2-paint-event",
+            "chromium": "156.0.8078.48",
+            "electron": "45.0.0",
+            "probeMs": 500,
+            "videoState": "4:224x224"
+          },
+          "video": {
+            "status": "ready",
+            "videos": 1,
+            "seeks": 300,
+            "lastTargetMs": 10967,
+            "failures": []
+          },
+          "policy": "raf2-paint-event",
+          "api": {
+            "drawElementImage": true,
+            "devicePixelRatio": 1,
+            "available": true,
+            "settlePolicy": "raf2-paint-event"
+          }
+        },
+        "eligibility": [
+          {
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite"
+          },
+          {
+            "id": "css3d-static",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "css3d-nested",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "iframe-srcdoc",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "canvas-2d",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script"
+          },
+          {
+            "id": "canvas-webgl",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script"
+          },
+          {
+            "id": "inlined-assets",
+            "classification": "same",
+            "reason": "static-html-sprite"
+          },
+          {
+            "id": "static-sprite",
+            "classification": "same",
+            "reason": "static-html-sprite"
+          },
+          {
+            "id": "css-anim-sweep",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "video-part",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "capabilityUsed": [
+              "video"
+            ]
+          },
+          {
+            "id": "c-0001",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0002",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0003",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0004",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0005",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0006",
+            "classification": "same",
+            "reason": "words-native"
+          }
+        ]
+      },
+      "durationSeconds": 86.7,
+      "load": {
+        "before": 5,
+        "waitedSeconds": 0.1,
+        "gateSatisfied": true,
+        "capReached": false
+      }
+    },
+    {
+      "id": "R5",
+      "label": "⑤ ④ をもう 1 走（45 の 2 走 mp4 SHA 一致）",
+      "electron": "45.0.0",
+      "repo": "<wt-45>",
+      "startedAt": "2026-10-21T22:50:08.285Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <wt-45>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project --engine auto --bake-cache off --out <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/exports/auto-45-2.mp4",
+      "commandSeconds": 82.9,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R5.log",
+      "stdoutTail": [
+        "[OpenH264] this = 0x0x10401ca14a0, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.",
+        "PROGRESS preview=0 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/0.jpg",
+        "PROGRESS preview=30 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/30.jpg",
+        "PROGRESS preview=60 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/60.jpg",
+        "PROGRESS preview=90 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/90.jpg",
+        "PROGRESS preview=120 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/120.jpg",
+        "PROGRESS preview=150 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/150.jpg",
+        "PROGRESS preview=180 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/180.jpg",
+        "PROGRESS preview=210 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/210.jpg",
+        "PROGRESS preview=240 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/240.jpg",
+        "PROGRESS preview=270 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/270.jpg",
+        "PROGRESS preview=300 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/300.jpg",
+        "PROGRESS preview=330 path=<public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project/.akari/cache/export-preview/330.jpg",
+        "PROGRESS exit code=0",
+        "PASS: exports/auto-45-2.mp4"
+      ],
+      "capture": null,
+      "rebuild": {
+        "editSha256": "fc798ea6c1a416e62ce03446689194d107dcdc40c1a2fbb189a27db92967742f",
+        "videoPartPresent": true,
+        "lint": "PASS"
+      },
+      "receipt": {
+        "engine": "gpu",
+        "engineRequested": "auto",
+        "bake": [
+          {
+            "overlayId": "css3d-backface",
+            "frames": 240,
+            "sha256": "06f83c3596fc"
+          }
+        ],
+        "degradedAfterBake": [
+          {
+            "kind": "overlay",
+            "id": "css3d-backface",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+            "conditions": [
+              "css-3d-transform",
+              "css-3d-backface-hidden",
+              "animation-timing"
+            ]
+          }
+        ],
+        "eligibilityBeforeBake": [
+          {
+            "kind": "overlay",
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite",
+            "conditions": [
+              "three-or-canvas-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-static",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-nested",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-backface",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+            "conditions": [
+              "css-3d-transform",
+              "css-3d-backface-hidden",
+              "animation-timing"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "iframe-srcdoc",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "embedded-context-same-origin"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "canvas-2d",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script",
+            "conditions": [
+              "three-or-canvas-runtime",
+              "script-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "canvas-webgl",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script",
+            "conditions": [
+              "three-or-canvas-runtime",
+              "script-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "inlined-assets",
+            "classification": "same",
+            "reason": "static-html-sprite",
+            "conditions": []
+          },
+          {
+            "kind": "overlay",
+            "id": "static-sprite",
+            "classification": "same",
+            "reason": "static-html-sprite",
+            "conditions": []
+          },
+          {
+            "kind": "overlay",
+            "id": "css-anim-sweep",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "animation-timing"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "video-part",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "media-element"
+            ],
+            "capabilityUsed": [
+              "video"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0001",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0002",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0003",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0004",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0005",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0006",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          }
+        ],
+        "domLayer": {
+          "capabilities": {
+            "drawElementImage": true,
+            "layoutAttribute": "layoutsubtree",
+            "backfaceHidden": false,
+            "video": true,
+            "requestPaint": true,
+            "settlePolicy": "raf2-paint-event",
+            "chromium": "156.0.8078.48",
+            "electron": "45.0.0",
+            "probeMs": 490,
+            "videoState": "4:224x224"
+          },
+          "video": {
+            "status": "ready",
+            "videos": 1,
+            "seeks": 300,
+            "lastTargetMs": 10967,
+            "failures": []
+          },
+          "policy": "raf2-paint-event",
+          "api": {
+            "drawElementImage": true,
+            "devicePixelRatio": 1,
+            "available": true,
+            "settlePolicy": "raf2-paint-event"
+          }
+        },
+        "eligibility": [
+          {
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite"
+          },
+          {
+            "id": "css3d-static",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "css3d-nested",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "iframe-srcdoc",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "canvas-2d",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script"
+          },
+          {
+            "id": "canvas-webgl",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script"
+          },
+          {
+            "id": "inlined-assets",
+            "classification": "same",
+            "reason": "static-html-sprite"
+          },
+          {
+            "id": "static-sprite",
+            "classification": "same",
+            "reason": "static-html-sprite"
+          },
+          {
+            "id": "css-anim-sweep",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element"
+          },
+          {
+            "id": "video-part",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "capabilityUsed": [
+              "video"
+            ]
+          },
+          {
+            "id": "c-0001",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0002",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0003",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0004",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0005",
+            "classification": "same",
+            "reason": "words-native"
+          },
+          {
+            "id": "c-0006",
+            "classification": "same",
+            "reason": "words-native"
+          }
+        ]
+      },
+      "durationSeconds": 88.1,
+      "load": {
+        "before": 7,
+        "waitedSeconds": 0,
+        "gateSatisfied": true,
+        "capReached": false
+      }
+    },
+    {
+      "id": "R6",
+      "label": "⑥ 45.0.0 の capture 13 コマ（warm・video-part は DOM 層・backface だけ焼く）",
+      "electron": "45.0.0",
+      "repo": "<wt-45>",
+      "startedAt": "2026-10-21T22:34:49.362Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/scripts/capture-frames.mjs --repo <wt-45> --project <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/fixture-work/project --out <public>/packages/gpu-export/evidence/2026-10-22-dom-video-seek/gpu-raw/frames-45 --frames 0,30,60,90,120,150,180,210,240,270,300,330,359 --duration 12 --capabilities-cache",
+      "commandSeconds": 12.4,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R6.log",
+      "stdoutTail": [
+        "PROGRESS eligibility=[\"three-scene:three\",\"css3d-backface:degraded\"]",
+        "PROGRESS capabilities={\"drawElementImage\":true,\"layoutAttribute\":\"layoutsubtree\",\"backfaceHidden\":false,\"video\":true,\"requestPaint\":true,\"settlePolicy\":\"raf2-paint-event\",\"chromium\":\"156.0.8078.48\",\"electron\":\"45.0.0\",\"probeMs\":509}",
+        "PROGRESS bake overlay=css3d-backface phase=cache-hit ms=27",
+        "bakes: [{\"overlayId\":\"css3d-backface\",\"frames\":240,\"sha256\":\"06f83c3596fc\"}]",
+        "runtime eligibility: {\"same\":8,\"three\":1,\"dom\":7,\"degraded\":0,\"unsupported\":0}",
+        "PROGRESS exit code=0",
+        "{\"operation\":\"capture\",\"status\":\"completed\",\"frames\":null,\"verify\":true,\"bakes\":1,\"bakeReason\":null,\"runtimeEligibility\":{\"same\":8,\"three\":1,\"dom\":7,\"degraded\":0,\"unsupported\":0}}"
+      ],
+      "capture": {
+        "operation": "capture",
+        "status": "completed",
+        "frames": null,
+        "verify": true,
+        "bakes": 1,
+        "bakeReason": null,
+        "runtimeEligibility": {
+          "same": 8,
+          "three": 1,
+          "dom": 7,
+          "degraded": 0,
+          "unsupported": 0
+        }
+      },
+      "rebuild": {
+        "editSha256": "fc798ea6c1a416e62ce03446689194d107dcdc40c1a2fbb189a27db92967742f",
+        "videoPartPresent": true,
+        "lint": "PASS"
+      },
+      "receipt": null,
+      "durationSeconds": 26.2,
+      "load": {
+        "before": 23,
+        "waitedSeconds": 10.1,
+        "gateSatisfied": true,
+        "capReached": false
+      }
+    }
+  ]
+}

@@ -4,6 +4,7 @@ import { hasDepthTransform } from "./three-entrance.mjs";
 import { runtimes as overlayRuntimes, readDeclarations, quotedJsonType } from "../../overlay-runtime/runtimes.mjs";
 import { captionFontFaces, captionFontFamilies } from '../../render-cut/src/caption-font-faces.mjs';
 import { captionLanguageDefaults, normalizeLanguage } from '../../content-language/src/index.mjs';
+import { createHash } from 'node:crypto';
 import { accessSync, constants, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
@@ -450,6 +451,40 @@ export function setProcessGpuCapabilities(value) {
   processCapabilities = value && typeof value === "object" ? value : null;
 }
 
+// 部品ベイク後の再判定（render-cut の part-bake-select.mjs `reevaluateAfterBake`）は、
+// capabilities を引数で渡さず、焼いた断片を除いた新しい overlays 配列で同じ断片をもう一度
+// 通す。能力は Electron の版の性質なので、同じ書出手順の中の再判定だけは同じ実測値で
+// 判定しなければならない（渡さないと能力 true の版で media-element が degraded へ戻り、
+// 焼いていない video が GPU を止める）。断片ごと（id + HTML の同一性）に覚え、明示指定の
+// 無い再判定ではその断片の実測値を使う。別の断片・別のテストの判定には広がらない。
+const CAPABILITY_MEMORY_LIMIT = 512;
+const capabilitiesByFragment = new Map();
+
+function fragmentCapabilityKey(overlay) {
+  const html = typeof overlay?.html === "string" ? overlay.html : "";
+  return `${String(overlay?.id ?? "")}\n${createHash("sha1").update(html).digest("hex")}`;
+}
+
+function rememberCapabilities(edit, capabilities) {
+  if (!Array.isArray(edit?.overlays)) return;
+  for (const overlay of edit.overlays) {
+    const key = fragmentCapabilityKey(overlay);
+    if (capabilities && typeof capabilities === "object") capabilitiesByFragment.set(key, capabilities);
+    else capabilitiesByFragment.delete(key);
+  }
+  while (capabilitiesByFragment.size > CAPABILITY_MEMORY_LIMIT) {
+    capabilitiesByFragment.delete(capabilitiesByFragment.keys().next().value);
+  }
+}
+
+function rememberedCapabilities(edit) {
+  for (const overlay of Array.isArray(edit?.overlays) ? edit.overlays : []) {
+    const remembered = capabilitiesByFragment.get(fragmentCapabilityKey(overlay));
+    if (remembered) return remembered;
+  }
+  return null;
+}
+
 export function evaluateGpuEligibility({
   edit = {},
   captions = [],
@@ -457,10 +492,14 @@ export function evaluateGpuEligibility({
   emphasisWords = [],
   forceDegraded = false,
   // 能力プローブ（capability-cache）の実測値。未知（null）なら従来どおり保守的に判定する。
-  // undefined は「呼び出し側の指定なし」で、子プロセスの既定値（setProcessGpuCapabilities）を使う。
+  // undefined は「呼び出し側の指定なし」で、子プロセスの既定値（setProcessGpuCapabilities）か
+  // 同じ断片を直前に測った値（部品ベイク後の再判定）を使う。
   capabilities = undefined,
 } = {}) {
-  const resolvedCapabilities = capabilities === undefined ? processCapabilities : capabilities;
+  if (capabilities !== undefined) rememberCapabilities(edit, capabilities);
+  const resolvedCapabilities = capabilities === undefined
+    ? processCapabilities ?? rememberedCapabilities(edit)
+    : capabilities;
   const tables = buildConditionTables();
   const threeEntry = tables.entriesById.get("three") ?? null;
   const vgpuEntry = tables.entriesById.get("vgpu") ?? null;

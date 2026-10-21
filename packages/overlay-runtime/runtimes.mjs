@@ -159,6 +159,30 @@ const DOM_LAYER_CONDITIONS = Object.freeze([
   "animation-timing",
   "advanced-css",
 ]);
+// 能力プローブ（gpu-export の receipt `gpu.domLayer.capabilities`）が true のときだけ DOM 層の
+// 条件として扱う条件。表の宣言としてここに置き、判定（accepts / classify）は capability を見る。
+// 未知（プローブ前・キャッシュ無し）と false は従来どおり degraded（= ベイク）。
+const DOM_LAYER_CAPABILITY_CONDITIONS = Object.freeze({
+  backfaceHidden: Object.freeze(["css-3d-backface-hidden"]),
+  // `<video>` は project 相対の src を持ち、音を使わない（muted）ものだけを DOM 層で描く。
+  // 外部 URL の video は absolute-external-url が先に落とす（従来どおり）。
+  video: Object.freeze(["media-element"]),
+});
+function domLayerCapabilityConditions(ctx = {}, names = []) {
+  const accepted = new Set();
+  const used = [];
+  if (ctx.backfaceCapability === true) {
+    for (const name of DOM_LAYER_CAPABILITY_CONDITIONS.backfaceHidden) {
+      if (names.includes(name)) { accepted.add(name); used.push("backfaceHidden"); }
+    }
+  }
+  if (ctx.capability?.video === true) {
+    for (const name of DOM_LAYER_CAPABILITY_CONDITIONS.video) {
+      if (names.includes(name)) { accepted.add(name); used.push("video"); }
+    }
+  }
+  return { accepted, used };
+}
 const DOM_ISOLATED_SIGNALS = Object.freeze([
   "self-driving-clock",
   "script-runtime",
@@ -283,6 +307,9 @@ export const runtimes = [
     host: { mount: "mountDom", frame: "frameDom" },
     conditions: {
       layer: DOM_LAYER_CONDITIONS,
+      // 能力 true の版だけ layer に加わる条件（契約 §15.3）。Eligibility は layer を
+      // そのまま集合にするが、accepts / classify が capability を見て採否を決める。
+      capabilityLayer: DOM_LAYER_CAPABILITY_CONDITIONS,
       isolated: DOM_ISOLATED_CONDITIONS,
       isolatedSignals: DOM_ISOLATED_SIGNALS,
       sampled: DOM_SAMPLED_CONDITIONS,
@@ -290,20 +317,20 @@ export const runtimes = [
     },
     accepts(html, descriptor, ctx = {}) {
       const names = Array.isArray(ctx.conditions) ? ctx.conditions : [];
-      const backface = ctx.backfaceCapability === true && names.includes("css-3d-backface-hidden");
+      const capability = domLayerCapabilityConditions(ctx, names);
       const accepted = names.every((name) => DOM_LAYER_CONDITIONS.includes(name)
-        || (backface && name === "css-3d-backface-hidden"));
+        || capability.accepted.has(name));
       return accepted ? { ok: true } : { ok: false, reason: names.join(", ") };
     },
     classify(html, names, ctx = {}) {
       if (names.length === 0) return { classification: "same", reason: "static-html-sprite" };
-      const backface = ctx.backfaceCapability === true && names.includes("css-3d-backface-hidden");
+      const capability = domLayerCapabilityConditions(ctx, names);
       if (!names.every((name) => DOM_LAYER_CONDITIONS.includes(name)
-        || (backface && name === "css-3d-backface-hidden"))) {
+        || capability.accepted.has(name))) {
         return { classification: "degraded", reason: names.join(", ") };
       }
       const result = { classification: "dom", reason: "dom-layer-draw-element" };
-      if (backface) result.capabilityUsed = ["backfaceHidden"];
+      if (capability.used.length > 0) result.capabilityUsed = capability.used;
       // 裏返しカード（B の形・8 条）は、動く depth transform でも DOM 層で直接描ける
       // （内部 lab/backface-authoring/FINDINGS.md・2026-10-22 Station 2-c）。判定は
       // flip-card.mjs の純関数だけが持ち、ここでは ok のときだけ印を付ける。ok でない
