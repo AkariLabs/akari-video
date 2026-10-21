@@ -12651,7 +12651,8 @@ var require_edit_v2 = __commonJS({
       "frame",
       "source",
       "audio",
-      "anchor"
+      "anchor",
+      "slot"
     ]);
     var MEDIA_ITEM_KEYS = /* @__PURE__ */ new Set([...ITEM_KEYS, "captions", "cut_edge"]);
     var AUDIO_ITEM_KEYS = /* @__PURE__ */ new Set([
@@ -12684,7 +12685,8 @@ var require_edit_v2 = __commonJS({
       "reading",
       "caption_ref",
       "provenance",
-      "anchor"
+      "anchor",
+      "slot"
     ]);
     function readEditV2(json) {
       const parsed = parseInput(json);
@@ -12925,7 +12927,12 @@ var require_edit_v2 = __commonJS({
       }
       if (hasOwn(value, "provenance"))
         validateNarrationProvenance(value.provenance, `${path}.provenance`);
-      validateAudioMediaSource(value.source, `${path}.source`, sourceIds);
+      if (hasOwn(value, "slot"))
+        validateSlot(value.slot, `${path}.slot`);
+      if (value.source !== null && typeof value.source === "object" && !Array.isArray(value.source) && value.source.kind === "slot")
+        validateSlotSource(value.source, `${path}.source`);
+      else
+        validateAudioMediaSource(value.source, `${path}.source`, sourceIds);
     }
     function validateNarrationProvenance(value, path) {
       requireRecord(value, path);
@@ -12938,6 +12945,152 @@ var require_edit_v2 = __commonJS({
       if (value.provider === "voicevox" && (!hasOwn(value, "credit") || typeof value.credit !== "string" || value.credit.trim().length === 0)) {
         throw invalid(`${path}.credit`, "provider \u304C voicevox \u306E\u3068\u304D\u306F\u7A7A\u3067\u306A\u3044\u6587\u5B57\u5217\u304C\u5FC5\u8981\u3067\u3059");
       }
+    }
+    var SLOT_KEYS = /* @__PURE__ */ new Set([
+      "intent",
+      "expects",
+      "role",
+      "route",
+      "drafts",
+      "frame",
+      "fit",
+      "on_audio",
+      "on_short",
+      "on_long",
+      "look",
+      "depends",
+      "notes",
+      "from",
+      "audio_defaults"
+    ]);
+    function validateSlot(value, path) {
+      requireRecord(value, path);
+      requireExactKeys(value, SLOT_KEYS, path);
+      if (hasOwn(value, "intent") && typeof value.intent !== "string")
+        throw invalid(`${path}.intent`, "\u6587\u5B57\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+      if (hasOwn(value, "role") && typeof value.role !== "string")
+        throw invalid(`${path}.role`, "\u6587\u5B57\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+      if (hasOwn(value, "look"))
+        requireText(value.look, `${path}.look`);
+      if (hasOwn(value, "from"))
+        requireText(value.from, `${path}.from`);
+      if (hasOwn(value, "route") && !["shoot", "import", "author", "generate", "external", "undecided"].includes(value.route)) {
+        throw invalid(`${path}.route`, "shoot/import/author/generate/external/undecided \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+      }
+      if (hasOwn(value, "fit") && value.fit !== "contain" && value.fit !== "cover")
+        throw invalid(`${path}.fit`, "contain/cover \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+      if (hasOwn(value, "on_audio") && !["mute", "keep", "split-speech"].includes(value.on_audio)) {
+        throw invalid(`${path}.on_audio`, "mute/keep/split-speech \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+      }
+      if (hasOwn(value, "on_short") && !["freeze", "speed", "extend"].includes(value.on_short)) {
+        throw invalid(`${path}.on_short`, "freeze/speed/extend \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+      }
+      if (hasOwn(value, "on_long") && !["trim_start", "trim_center", "speed"].includes(value.on_long)) {
+        throw invalid(`${path}.on_long`, "trim_start/trim_center/speed \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+      }
+      if (hasOwn(value, "expects")) {
+        const expects = value.expects;
+        requireRecord(expects, `${path}.expects`);
+        requireExactKeys(expects, /* @__PURE__ */ new Set(["kind", "aspect", "min_px", "audio", "alpha", "color"]), `${path}.expects`);
+        if (!["video", "image", "audio", "part"].includes(expects.kind)) {
+          throw invalid(`${path}.expects.kind`, "video/image/audio/part \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+        }
+        if (hasOwn(expects, "aspect"))
+          requireText(expects.aspect, `${path}.expects.aspect`);
+        if (hasOwn(expects, "min_px")) {
+          if (!Array.isArray(expects.min_px) || expects.min_px.length !== 2)
+            throw invalid(`${path}.expects.min_px`, "[width, height] \u304C\u5FC5\u8981\u3067\u3059");
+          expects.min_px.forEach((entry, index) => requirePositiveNumber(entry, `${path}.expects.min_px[${index}]`));
+        }
+        if (hasOwn(expects, "audio") && !["none", "optional", "required"].includes(expects.audio)) {
+          throw invalid(`${path}.expects.audio`, "none/optional/required \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+        }
+        if (hasOwn(expects, "alpha") && typeof expects.alpha !== "boolean")
+          throw invalid(`${path}.expects.alpha`, "boolean \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+        if (hasOwn(expects, "color") && expects.color !== "rec709" && expects.color !== "log") {
+          throw invalid(`${path}.expects.color`, "rec709/log \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+        }
+      }
+      if (hasOwn(value, "frame")) {
+        const frame = value.frame;
+        requireRecord(frame, `${path}.frame`);
+        requireExactKeys(frame, /* @__PURE__ */ new Set(["x", "y", "w", "h"]), `${path}.frame`);
+        requireRange(frame.x, 0, 1, `${path}.frame.x`);
+        requireRange(frame.y, 0, 1, `${path}.frame.y`);
+        requireRange(frame.w, Number.EPSILON, 1, `${path}.frame.w`);
+        requireRange(frame.h, Number.EPSILON, 1, `${path}.frame.h`);
+        if (frame.x + frame.w > 1 + 1e-9 || frame.y + frame.h > 1 + 1e-9) {
+          throw invalid(`${path}.frame`, "x + w / y + h \u306F 1 \u4EE5\u4E0B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+        }
+      }
+      if (hasOwn(value, "drafts")) {
+        requireRecord(value.drafts, `${path}.drafts`);
+        for (const [route, draft] of Object.entries(value.drafts)) {
+          const at2 = `${path}.drafts.${route}`;
+          requireRecord(draft, at2);
+          requireExactKeys(draft, /* @__PURE__ */ new Set(["ref"]), at2);
+          requireText(draft.ref, `${at2}.ref`);
+        }
+      }
+      if (hasOwn(value, "depends")) {
+        if (!Array.isArray(value.depends))
+          throw invalid(`${path}.depends`, "\u914D\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+        value.depends.forEach((dependency, index) => {
+          const at2 = `${path}.depends[${index}]`;
+          requireRecord(dependency, at2);
+          requireExactKeys(dependency, /* @__PURE__ */ new Set(["slot", "as"]), at2);
+          requireText(dependency.slot, `${at2}.slot`);
+          if (!["first_frame", "last_frame", "reference"].includes(dependency.as)) {
+            throw invalid(`${at2}.as`, "first_frame/last_frame/reference \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+          }
+        });
+      }
+      if (hasOwn(value, "notes")) {
+        if (!Array.isArray(value.notes))
+          throw invalid(`${path}.notes`, "\u914D\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+        const ids = /* @__PURE__ */ new Set();
+        value.notes.forEach((note, index) => {
+          const at2 = `${path}.notes[${index}]`;
+          requireRecord(note, at2);
+          requireExactKeys(note, /* @__PURE__ */ new Set(["id", "by", "text"]), at2);
+          requireText(note.id, `${at2}.id`);
+          if (ids.has(note.id))
+            throw invalid(`${at2}.id`, "\u30E1\u30E2 id \u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059");
+          ids.add(note.id);
+          if (!["plan", "user", "agent"].includes(note.by))
+            throw invalid(`${at2}.by`, "plan/user/agent \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+          if (typeof note.text !== "string")
+            throw invalid(`${at2}.text`, "\u6587\u5B57\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+        });
+      }
+      if (hasOwn(value, "audio_defaults")) {
+        const defaults = value.audio_defaults;
+        requireRecord(defaults, `${path}.audio_defaults`);
+        requireExactKeys(defaults, /* @__PURE__ */ new Set(["gain_db", "mute", "fade_in", "fade_out", "ducking", "duck_db", "duck_attack", "duck_release"]), `${path}.audio_defaults`);
+        if (hasOwn(defaults, "gain_db"))
+          requireRange(defaults.gain_db, -60, 12, `${path}.audio_defaults.gain_db`);
+        if (hasOwn(defaults, "mute") && typeof defaults.mute !== "boolean")
+          throw invalid(`${path}.audio_defaults.mute`, "boolean \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+        for (const key of ["fade_in", "fade_out"])
+          if (hasOwn(defaults, key))
+            requireNonNegativeNumber(defaults[key], `${path}.audio_defaults.${key}`);
+        if (hasOwn(defaults, "ducking") && typeof defaults.ducking !== "boolean")
+          throw invalid(`${path}.audio_defaults.ducking`, "boolean \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+        if (hasOwn(defaults, "duck_db"))
+          requireRange(defaults.duck_db, -40, 0, `${path}.audio_defaults.duck_db`);
+        if (hasOwn(defaults, "duck_attack"))
+          requireRange(defaults.duck_attack, 0, 2, `${path}.audio_defaults.duck_attack`);
+        if (hasOwn(defaults, "duck_release"))
+          requireRange(defaults.duck_release, 0, 5, `${path}.audio_defaults.duck_release`);
+      }
+    }
+    function validateSlotSource(value, path) {
+      requireRecord(value, path);
+      requireExactKeys(value, /* @__PURE__ */ new Set(["kind", "standin"]), path);
+      if (value.kind !== "slot")
+        throw invalid(`${path}.kind`, "slot \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+      if (hasOwn(value, "standin"))
+        requireText(value.standin, `${path}.standin`);
     }
     function validateAudioMediaSource(value, path, sourceIds) {
       requireRecord(value, path);
@@ -13008,6 +13161,8 @@ var require_edit_v2 = __commonJS({
         validateAnimators(value.animator, `${path}.animator`);
       if (hasOwn(value, "keyframes"))
         validateKeyframes(value.keyframes, `${path}.keyframes`);
+      if (hasOwn(value, "slot"))
+        validateSlot(value.slot, `${path}.slot`);
       validateItemSource(value.source, `${path}.source`, sourceIds);
       if (hasOwn(value, "cut_edge"))
         validateCutEdge(value.cut_edge, `${path}.cut_edge`);
@@ -13289,8 +13444,11 @@ var require_edit_v2 = __commonJS({
             throw invalid(`${path}.path`, "captions.json \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
           requireText(value.id, `${path}.id`);
           return;
+        case "slot":
+          validateSlotSource(value, path);
+          return;
         default:
-          throw invalid(`${path}.kind`, "media/html/telop/filter/group/captions/caption \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+          throw invalid(`${path}.kind`, "media/html/telop/filter/group/captions/caption/slot \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
       }
     }
     function validateStringMap(value, path) {
@@ -13727,2306 +13885,6 @@ var require_transform = __commonJS({
         delete result.scaleY;
       }
       return result;
-    }
-  }
-});
-
-// ../edit-store/lib/transform-keyframe-edit.js
-var require_transform_keyframe_edit = __commonJS({
-  "../edit-store/lib/transform-keyframe-edit.js"(exports) {
-    "use strict";
-    Object.defineProperty(exports, "__esModule", { value: true });
-    exports.ROTATION_3D_VARS = void 0;
-    exports.isScene3dItem = isScene3dItem;
-    exports.evaluatedItemTransform = evaluatedItemTransform;
-    exports.hasItemKeyframeGroup = hasItemKeyframeGroup;
-    exports.hasTransformKeyframe = hasTransformKeyframe;
-    exports.evaluatedItemOpacity = evaluatedItemOpacity;
-    exports.evaluatedItemVar = evaluatedItemVar;
-    exports.normalizeItemKeyframeGroup = normalizeItemKeyframeGroup;
-    exports.activateItemKeyframeGroup = activateItemKeyframeGroup;
-    exports.activateItemKeyframe = activateItemKeyframe;
-    exports.activateItemTransformKeyframe = activateItemTransformKeyframe;
-    exports.writeItemTransformAt = writeItemTransformAt;
-    exports.writeItemVarsAt = writeItemVarsAt;
-    exports.writeItemOpacityAt = writeItemOpacityAt;
-    exports.removeItemKeyframeGroup = removeItemKeyframeGroup;
-    exports.removeItemKeyframePoint = removeItemKeyframePoint;
-    exports.moveItemKeyframeGroup = moveItemKeyframeGroup;
-    var FIELDS = ["x", "y", "scale", "scaleX", "scaleY", "rotate"];
-    var finite4 = (value) => typeof value === "number" && Number.isFinite(value);
-    var isMedia = (item) => item.source.kind === "media";
-    var pointsOf = (item) => Array.isArray(item.keyframes) ? item.keyframes.slice().sort((a, b) => a.t - b.t) : [];
-    var frameOf = (item, frame) => Math.min(item.duration, Math.max(0, Math.round(frame)));
-    exports.ROTATION_3D_VARS = ["--akari-3d-rot-x", "--akari-3d-rot-y", "--akari-3d-rot-z"];
-    var isRotation3dVar = (name) => exports.ROTATION_3D_VARS.includes(name);
-    function isScene3dItem(item) {
-      if (item.source.kind !== "html")
-        return false;
-      if (/(^|\/)scene3d\//u.test(item.source.path ?? ""))
-        return true;
-      const vars = item.source.vars ?? {};
-      return exports.ROTATION_3D_VARS.some((name) => vars[name] !== void 0) || pointsOf(item).some((point) => exports.ROTATION_3D_VARS.some((name) => finite4(point.vars?.[name])));
-    }
-    function eased(point, field, u2, media) {
-      const raw = point.easing;
-      const name = typeof raw === "string" ? raw : field.startsWith("--") ? raw?.[`vars.${field}`] ?? "linear" : raw?.[`transform.${field}`] ?? raw?.transform ?? "linear";
-      if (media)
-        return name === "ease-in-out" ? u2 < 0.5 ? 4 * u2 ** 3 : 1 - (-2 * u2 + 2) ** 3 / 2 : u2;
-      if (name === "hold")
-        return 0;
-      if (name === "ease-in-out" || name === "in-out-cubic")
-        return u2 < 0.5 ? 4 * u2 ** 3 : 1 - (-2 * u2 + 2) ** 3 / 2;
-      if (name === "in-quad")
-        return u2 * u2;
-      if (name === "out-quad")
-        return 1 - (1 - u2) ** 2;
-      if (name === "in-out-quad")
-        return u2 < 0.5 ? 2 * u2 * u2 : 1 - (-2 * u2 + 2) ** 2 / 2;
-      if (name === "in-cubic")
-        return u2 ** 3;
-      if (name === "out-cubic")
-        return 1 - (1 - u2) ** 3;
-      if (name === "in-quart")
-        return u2 ** 4;
-      if (name === "out-quart")
-        return 1 - (1 - u2) ** 4;
-      if (name === "in-out-quart")
-        return u2 < 0.5 ? 8 * u2 ** 4 : 1 - (-2 * u2 + 2) ** 4 / 2;
-      if (name === "in-expo")
-        return u2 === 0 ? 0 : 2 ** (10 * u2 - 10);
-      if (name === "out-expo")
-        return u2 === 1 ? 1 : 1 - 2 ** (-10 * u2);
-      if (name === "in-out-expo")
-        return u2 === 0 || u2 === 1 ? u2 : u2 < 0.5 ? 2 ** (20 * u2 - 10) / 2 : (2 - 2 ** (-20 * u2 + 10)) / 2;
-      if (name === "in-back")
-        return 2.70158 * u2 ** 3 - 1.70158 * u2 ** 2;
-      if (name === "out-back")
-        return 1 + 2.70158 * (u2 - 1) ** 3 + 1.70158 * (u2 - 1) ** 2;
-      if (name === "in-out-back") {
-        const c = 1.70158 * 1.525;
-        return u2 < 0.5 ? (2 * u2) ** 2 * ((c + 1) * 2 * u2 - c) / 2 : ((2 * u2 - 2) ** 2 * ((c + 1) * (2 * u2 - 2) + c) + 2) / 2;
-      }
-      if (name === "out-bounce") {
-        const n2 = 7.5625, d2 = 2.75;
-        if (u2 < 1 / d2)
-          return n2 * u2 * u2;
-        if (u2 < 2 / d2)
-          return n2 * (u2 - 1.5 / d2) ** 2 + 0.75;
-        if (u2 < 2.5 / d2)
-          return n2 * (u2 - 2.25 / d2) ** 2 + 0.9375;
-        return n2 * (u2 - 2.625 / d2) ** 2 + 0.984375;
-      }
-      if (name === "out-elastic")
-        return u2 === 0 || u2 === 1 ? u2 : 2 ** (-10 * u2) * Math.sin((u2 * 10 - 0.75) * (2 * Math.PI / 3)) + 1;
-      const match = typeof name === "string" ? name.match(/^cubic-bezier\(([^,]+),([^,]+),([^,]+),([^,]+)\)$/u) : null;
-      if (match) {
-        const [x1, y1, x22, y2] = match.slice(1).map(Number);
-        if ([x1, y1, x22, y2].every(Number.isFinite) && x1 >= 0 && x1 <= 1 && x22 >= 0 && x22 <= 1) {
-          const curve = (p2, a, b) => 3 * (1 - p2) ** 2 * p2 * a + 3 * (1 - p2) * p2 ** 2 * b + p2 ** 3;
-          let low = 0, high = 1;
-          for (let i2 = 0; i2 < 32; i2++) {
-            const mid = (low + high) / 2;
-            if (curve(mid, x1, x22) < u2)
-              low = mid;
-            else
-              high = mid;
-          }
-          return curve((low + high) / 2, y1, y2);
-        }
-      }
-      return u2;
-    }
-    function valueAt2(points, frame, field, fallback, media, statics) {
-      const declared = points.flatMap((point) => {
-        const transform = point.transform;
-        if (!transform)
-          return [];
-        let value = transform[field];
-        if (!finite4(value) && (field === "scaleX" || field === "scaleY")) {
-          value = transform.scale ?? (media ? statics[field] ?? statics.scale ?? 1 : fallback);
-        }
-        return finite4(value) ? [{ point, value }] : [];
-      });
-      if (!declared.length)
-        return fallback;
-      if (frame <= declared[0].point.t)
-        return declared[0].value;
-      const last = declared[declared.length - 1];
-      if (frame >= last.point.t)
-        return last.value;
-      for (let i2 = 1; i2 < declared.length; i2++) {
-        const right = declared[i2], left = declared[i2 - 1];
-        if (frame > right.point.t)
-          continue;
-        const span = right.point.t - left.point.t;
-        const u2 = span > 0 ? eased(right.point, field, (frame - left.point.t) / span, media) : 1;
-        return left.value + (right.value - left.value) * u2;
-      }
-      return last.value;
-    }
-    function evaluatedItemTransform(item, frame) {
-      const staticValue = item.transform ?? {};
-      const base = {
-        x: staticValue.x ?? 0,
-        y: staticValue.y ?? 0,
-        scale: staticValue.scale ?? 1,
-        scaleX: staticValue.scaleX ?? staticValue.scale ?? 1,
-        scaleY: staticValue.scaleY ?? staticValue.scale ?? 1,
-        rotate: staticValue.rotate ?? 0
-      };
-      const points = pointsOf(item), media = isMedia(item);
-      if (!points.some((point) => point.transform))
-        return base;
-      const at2 = frameOf(item, frame);
-      return Object.fromEntries(FIELDS.map((field) => [
-        field,
-        valueAt2(points, at2, field, base[field], media, staticValue)
-      ]));
-    }
-    var GROUP_FIELDS = {
-      position: ["x", "y"],
-      size: ["scale", "scaleX", "scaleY"],
-      rotation: ["rotate"]
-    };
-    var groupOf = (field) => field === "x" || field === "y" ? "position" : field === "rotate" ? "rotation" : "size";
-    var declares = (point, group) => group === "opacity" ? finite4(point.opacity) : group === "rotation3d" ? exports.ROTATION_3D_VARS.some((name) => finite4(point.vars?.[name])) : GROUP_FIELDS[group].some((field) => finite4(point.transform?.[field]));
-    var groupPoints = (item, group) => pointsOf(item).filter((point) => declares(point, group));
-    var hasPointValue = (point) => Object.entries(point).some(([key, value]) => key !== "t" && key !== "easing" && value !== void 0);
-    function legalPointArray(item, points) {
-      const meaningful = points.filter(hasPointValue).sort((a, b) => a.t - b.t);
-      if (!meaningful.length)
-        return void 0;
-      if (meaningful.length > 1)
-        return meaningful;
-      const t = meaningful[0].t < item.duration ? meaningful[0].t + 1 : meaningful[0].t - 1;
-      return [...meaningful, { t }].sort((a, b) => a.t - b.t);
-    }
-    function hasItemKeyframeGroup(item, group) {
-      return groupPoints(item, group).length > 0;
-    }
-    function hasTransformKeyframe(item, field) {
-      return hasItemKeyframeGroup(item, groupOf(field));
-    }
-    function evaluatedItemOpacity(item, frame) {
-      const points = groupPoints(item, "opacity");
-      const fallback = item.opacity ?? 1;
-      if (!points.length)
-        return fallback;
-      const at2 = frameOf(item, frame);
-      if (at2 <= points[0].t)
-        return points[0].opacity;
-      const last = points[points.length - 1];
-      if (at2 >= last.t)
-        return last.opacity;
-      for (let index = 1; index < points.length; index++) {
-        const right = points[index], left = points[index - 1];
-        if (at2 > right.t)
-          continue;
-        const u2 = eased(right, "opacity", (at2 - left.t) / (right.t - left.t || 1), false);
-        return left.opacity + (right.opacity - left.opacity) * u2;
-      }
-      return fallback;
-    }
-    function staticRotation3d(item, name) {
-      const raw = item.source.kind === "html" ? item.source.vars?.[name] : void 0;
-      const value = typeof raw === "number" ? raw : Number.parseFloat(String(raw ?? ""));
-      return Number.isFinite(value) ? value : 0;
-    }
-    function evaluatedItemVar(item, frame, name) {
-      const fallback = staticRotation3d(item, name);
-      const points = pointsOf(item).filter((point) => finite4(point.vars?.[name]));
-      if (!points.length)
-        return fallback;
-      const at2 = frameOf(item, frame);
-      if (at2 <= points[0].t)
-        return points[0].vars[name];
-      const last = points[points.length - 1];
-      if (at2 >= last.t)
-        return last.vars[name];
-      for (let index = 1; index < points.length; index++) {
-        const right = points[index], left = points[index - 1];
-        if (at2 > right.t)
-          continue;
-        const u2 = eased(right, name, (at2 - left.t) / (right.t - left.t || 1), false);
-        return left.vars[name] + (right.vars[name] - left.vars[name]) * u2;
-      }
-      return fallback;
-    }
-    function validPatch(patch) {
-      for (const [field, value] of Object.entries(patch)) {
-        if (!FIELDS.includes(field) || !finite4(value) || (field === "scale" || field === "scaleX" || field === "scaleY") && value <= 0) {
-          throw new Error(`Invalid transform.${field}`);
-        }
-      }
-    }
-    function normalizedAxisPatch(current, patch) {
-      if (patch.scale === void 0 || patch.scaleX !== void 0 || patch.scaleY !== void 0)
-        return patch;
-      const previous = Math.sqrt(current.scaleX * current.scaleY);
-      const ratio = previous > 0 ? patch.scale / previous : 1;
-      return { ...patch, scaleX: current.scaleX * ratio, scaleY: current.scaleY * ratio };
-    }
-    function valuesAt(item, frame, group) {
-      if (group === "opacity")
-        return evaluatedItemOpacity(item, frame);
-      if (group === "rotation3d")
-        return Object.fromEntries(exports.ROTATION_3D_VARS.map((name) => [name, evaluatedItemVar(item, frame, name)]));
-      const pose = evaluatedItemTransform(item, frame);
-      if (group === "position")
-        return { x: pose.x, y: pose.y };
-      if (group === "rotation")
-        return { rotate: pose.rotate };
-      if (item.source.kind === "group")
-        return { scale: pose.scale };
-      return { scale: pose.scale, scaleX: pose.scaleX, scaleY: pose.scaleY };
-    }
-    var varText = (value) => String(Math.round(value * 1e3) / 1e3);
-    function withStaticGroup(item, group, value) {
-      if (group === "opacity")
-        return { ...item, opacity: value };
-      if (group === "rotation3d") {
-        if (item.source.kind !== "html")
-          throw new Error("3D \u306E\u56DE\u8EE2\u306F html \u30A2\u30A4\u30C6\u30E0\u306B\u3060\u3051\u66F8\u3051\u307E\u3059");
-        const vars = { ...item.source.vars };
-        for (const [name, number] of Object.entries(value)) {
-          if (finite4(number))
-            vars[name] = varText(number);
-        }
-        return { ...item, source: { ...item.source, vars } };
-      }
-      return { ...item, transform: { ...item.transform, ...value } };
-    }
-    function normalizeItemKeyframeGroup(item, group) {
-      const keyframes = pointsOf(item).map((point) => {
-        const copy = structuredClone(point);
-        if (!declares(point, group))
-          return copy;
-        const value = valuesAt(item, point.t, group);
-        if (group === "opacity")
-          copy.opacity = value;
-        else if (group === "rotation3d")
-          copy.vars = { ...copy.vars, ...value };
-        else
-          copy.transform = { ...copy.transform, ...value };
-        return copy;
-      });
-      return keyframes.length ? { ...item, keyframes } : item;
-    }
-    function fullMediaPoint(item, point) {
-      if (!point.transform)
-        return { ...point };
-      return { ...point, transform: evaluatedItemTransform(item, point.t) };
-    }
-    function addGroupPoint(item, frame, group, value) {
-      const at2 = frameOf(item, frame);
-      const normalized = normalizeItemKeyframeGroup(item, group);
-      const keyframes = pointsOf(normalized).map((point) => isMedia(item) ? fullMediaPoint(normalized, point) : structuredClone(point));
-      let seat = keyframes.find((point) => point.t === at2);
-      if (!seat) {
-        seat = { t: at2 };
-        keyframes.push(seat);
-      }
-      if (group === "opacity") {
-        seat.opacity = value;
-        if (isMedia(item))
-          seat.transform = evaluatedItemTransform(item, at2);
-      } else if (group === "rotation3d")
-        seat.vars = { ...seat.vars, ...value };
-      else
-        seat.transform = {
-          ...isMedia(item) ? evaluatedItemTransform(item, at2) : seat.transform,
-          ...value
-        };
-      return { ...normalized, keyframes: legalPointArray(item, keyframes) };
-    }
-    function activateItemKeyframeGroup(item, frame, group) {
-      const at2 = frameOf(item, frame);
-      const hadGroup = hasItemKeyframeGroup(item, group);
-      const value = valuesAt(item, at2, group);
-      if (groupPoints(item, group).some((point) => point.t === at2))
-        return normalizeItemKeyframeGroup(item, group);
-      const updated = addGroupPoint(item, at2, group, value);
-      return hadGroup ? updated : withStaticGroup(updated, group, value);
-    }
-    function activateItemKeyframe(item, frame) {
-      const groups = ["position", "size", "rotation", "opacity"];
-      if (isScene3dItem(item))
-        groups.push("rotation3d");
-      return groups.reduce((current, group) => activateItemKeyframeGroup(current, frame, group), item);
-    }
-    function activateItemTransformKeyframe(item, frame, field) {
-      return activateItemKeyframeGroup(item, frame, groupOf(field));
-    }
-    function patchedGroupValue(item, frame, group, patch) {
-      const current = evaluatedItemTransform(item, frame);
-      if (group === "position")
-        return { x: patch.x ?? current.x, y: patch.y ?? current.y };
-      if (group === "rotation")
-        return { rotate: patch.rotate ?? current.rotate };
-      if (item.source.kind === "group") {
-        const scale = patch.scaleX !== void 0 || patch.scaleY !== void 0 ? Math.sqrt((patch.scaleX ?? patch.scale ?? current.scale) * (patch.scaleY ?? patch.scale ?? current.scale)) : patch.scale ?? current.scale;
-        return { scale };
-      }
-      const adjusted = normalizedAxisPatch(current, patch);
-      const scaleX = adjusted.scaleX ?? current.scaleX, scaleY = adjusted.scaleY ?? current.scaleY;
-      return { scale: Math.sqrt(scaleX * scaleY), scaleX, scaleY };
-    }
-    function writeGroup(item, frame, group, patch) {
-      const value = patchedGroupValue(item, frame, group, patch);
-      if (!hasItemKeyframeGroup(item, group))
-        return withStaticGroup(item, group, value);
-      const initialPoint = groupPoints(item, group)[0];
-      const updated = addGroupPoint(item, frame, group, value);
-      return groupPoints(item, group).length === 1 ? withStaticGroup(updated, group, valuesAt(updated, initialPoint.t, group)) : updated;
-    }
-    function writeItemTransformAt(item, frame, input) {
-      validPatch(input);
-      return [...new Set(Object.keys(input).map((field) => groupOf(field)))].reduce((current, group) => writeGroup(current, frame, group, input), item);
-    }
-    function writeItemVarsAt(item, frame, values) {
-      for (const [name, value] of Object.entries(values)) {
-        if (!isRotation3dVar(name) || !finite4(value))
-          throw new Error(`Invalid vars.${name}`);
-      }
-      if (!hasItemKeyframeGroup(item, "rotation3d"))
-        return withStaticGroup(item, "rotation3d", values);
-      const initialPoint = groupPoints(item, "rotation3d")[0];
-      const merged = { ...valuesAt(item, frame, "rotation3d"), ...values };
-      const updated = addGroupPoint(item, frame, "rotation3d", merged);
-      return groupPoints(item, "rotation3d").length === 1 ? withStaticGroup(updated, "rotation3d", valuesAt(updated, initialPoint.t, "rotation3d")) : updated;
-    }
-    function writeItemOpacityAt(item, frame, opacity) {
-      if (!finite4(opacity) || opacity < 0 || opacity > 1)
-        throw new Error("Invalid opacity");
-      if (!hasItemKeyframeGroup(item, "opacity"))
-        return withStaticGroup(item, "opacity", opacity);
-      const initialPoint = groupPoints(item, "opacity")[0];
-      const updated = addGroupPoint(item, frame, "opacity", opacity);
-      return groupPoints(item, "opacity").length === 1 ? withStaticGroup(updated, "opacity", valuesAt(updated, initialPoint.t, "opacity")) : updated;
-    }
-    function removeItemKeyframeGroup(item, frame, group) {
-      const at2 = frameOf(item, frame);
-      if (!groupPoints(item, group).some((point) => point.t === at2))
-        return item;
-      const before = valuesAt(item, at2, group);
-      const normalized = normalizeItemKeyframeGroup(item, group);
-      const keyframes = pointsOf(normalized).map((point) => {
-        const copy = structuredClone(point);
-        if (copy.t !== at2)
-          return copy;
-        if (group === "opacity")
-          delete copy.opacity;
-        else if (group === "rotation3d") {
-          if (copy.vars) {
-            for (const name of exports.ROTATION_3D_VARS)
-              delete copy.vars[name];
-            if (!Object.keys(copy.vars).length)
-              delete copy.vars;
-          }
-        } else if (copy.transform) {
-          for (const field of GROUP_FIELDS[group])
-            delete copy.transform[field];
-          if (!Object.keys(copy.transform).length)
-            delete copy.transform;
-        }
-        return copy;
-      }).filter((point) => point.transform || point.opacity !== void 0 || point.crop || point.perspective || point.animator || point.gain_db !== void 0 || point.vars && Object.keys(point.vars).length);
-      let updated = { ...normalized, keyframes: legalPointArray(item, keyframes) };
-      const remaining = groupPoints(updated, group);
-      if (!remaining.length)
-        updated = withStaticGroup(updated, group, before);
-      else if (remaining.length === 1)
-        updated = withStaticGroup(updated, group, valuesAt(normalized, remaining[0].t, group));
-      return updated;
-    }
-    function removeItemKeyframePoint(item, frame) {
-      const at2 = frameOf(item, frame);
-      const point = pointsOf(item).find((entry) => entry.t === at2);
-      if (!point)
-        return item;
-      const values = ["position", "size", "rotation", "opacity", "rotation3d"].filter((group) => declares(point, group)).map((group) => [group, valuesAt(item, at2, group)]);
-      const keyframes = pointsOf(item).filter((entry) => entry.t !== at2).map((entry) => structuredClone(entry));
-      let updated = { ...item, keyframes: legalPointArray(item, keyframes) };
-      for (const [group, value] of values)
-        if (!hasItemKeyframeGroup(updated, group)) {
-          updated = withStaticGroup(updated, group, value);
-        }
-      return updated;
-    }
-    function moveItemKeyframeGroup(item, fromFrame, toFrame, group) {
-      const from = frameOf(item, fromFrame), to = frameOf(item, toFrame);
-      if (from === to)
-        return item;
-      const point = groupPoints(item, group).find((entry) => entry.t === from);
-      if (!point)
-        return item;
-      const value = valuesAt(item, from, group);
-      const removed = removeItemKeyframeGroup(item, from, group);
-      return addGroupPoint(removed, to, group, value);
-    }
-  }
-});
-
-// ../overlay-runtime/src/item-motion.js
-var require_item_motion = __commonJS({
-  "../overlay-runtime/src/item-motion.js"(exports, module) {
-    (function(root, factory) {
-      const api = factory();
-      if (typeof module === "object" && module.exports) module.exports = api;
-      if (root) {
-        root.akari = root.akari || {};
-        root.akari.itemMotion = api;
-      }
-    })(typeof window === "undefined" ? null : window, function() {
-      const number = (v2, fallback) => typeof v2 === "number" && Number.isFinite(v2) ? v2 : fallback;
-      const clamp5 = (v2) => Math.max(0, Math.min(1, v2));
-      const axes = ["x", "y", "scale", "scaleX", "scaleY", "rotate", "opacity"];
-      const read = (point, axis) => axis === "opacity" ? point.opacity : axis === "scaleX" || axis === "scaleY" ? point.transform?.[axis] ?? point.transform?.scale : point.transform?.[axis];
-      function ease2(name, value) {
-        const u2 = clamp5(value);
-        if (name === "hold") return u2 < 1 ? 0 : 1;
-        if (u2 === 0 || u2 === 1) return u2;
-        const polynomial = /^(in|out|in-out)-(quad|cubic|quart)$/.exec(name ?? "");
-        if (polynomial) {
-          const power = polynomial[2] === "quad" ? 2 : polynomial[2] === "cubic" ? 3 : 4;
-          if (polynomial[1] === "in") return u2 ** power;
-          if (polynomial[1] === "out") return 1 - (1 - u2) ** power;
-          return u2 < 0.5 ? (2 * u2) ** power / 2 : 1 - (2 * (1 - u2)) ** power / 2;
-        }
-        if (name === "ease-in-out" || name === "in-out-cubic") return u2 < 0.5 ? 4 * u2 ** 3 : 1 - (-2 * u2 + 2) ** 3 / 2;
-        if (name === "in-expo") return 2 ** (10 * u2 - 10);
-        if (name === "out-expo") return 1 - 2 ** (-10 * u2);
-        if (name === "in-out-expo") return u2 < 0.5 ? 2 ** (20 * u2 - 10) / 2 : (2 - 2 ** (-20 * u2 + 10)) / 2;
-        const back = 1.70158;
-        if (name === "in-back") return (back + 1) * u2 ** 3 - back * u2 ** 2;
-        if (name === "out-back") return 1 + (back + 1) * (u2 - 1) ** 3 + back * (u2 - 1) ** 2;
-        if (name === "in-out-back") {
-          const c = back * 1.525;
-          return u2 < 0.5 ? (2 * u2) ** 2 * ((c + 1) * 2 * u2 - c) / 2 : ((2 * u2 - 2) ** 2 * ((c + 1) * (2 * u2 - 2) + c) + 2) / 2;
-        }
-        if (name === "out-bounce") {
-          const n2 = 7.5625, d2 = 2.75;
-          if (u2 < 1 / d2) return n2 * u2 * u2;
-          if (u2 < 2 / d2) return n2 * (u2 - 1.5 / d2) ** 2 + 0.75;
-          if (u2 < 2.5 / d2) return n2 * (u2 - 2.25 / d2) ** 2 + 0.9375;
-          return n2 * (u2 - 2.625 / d2) ** 2 + 0.984375;
-        }
-        if (name === "out-elastic") return 2 ** (-10 * u2) * Math.sin((10 * u2 - 0.75) * (2 * Math.PI / 3)) + 1;
-        const bezier = /^cubic-bezier\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+)\s*\)$/.exec(name ?? "");
-        if (bezier) {
-          const [x1, y1, x22, y2] = bezier.slice(1).map(Number);
-          if ([x1, y1, x22, y2].every(Number.isFinite) && x1 >= 0 && x1 <= 1 && x22 >= 0 && x22 <= 1) {
-            const coordinate = (t, a, b) => 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t * t * b + t ** 3;
-            let low = 0, high = 1;
-            for (let i2 = 0; i2 < 48; i2++) {
-              const t = (low + high) / 2;
-              if (coordinate(t, x1, x22) < u2) low = t;
-              else high = t;
-            }
-            return coordinate((low + high) / 2, y1, y2);
-          }
-        }
-        return u2;
-      }
-      function keyframeValue(item, axis, localSeconds, fallback) {
-        const fps = number(item.fps, 30);
-        const t = item.keyframeUnit === "seconds" ? localSeconds : localSeconds * fps;
-        const points = (Array.isArray(item.keyframes) ? item.keyframes : []).filter((p2) => p2 && Number.isFinite(p2.t) && Number.isFinite(read(p2, axis))).slice().sort((a, b) => a.t - b.t);
-        if (!points.length) return fallback;
-        if (t <= points[0].t) return read(points[0], axis);
-        const last = points[points.length - 1];
-        if (t >= last.t) return read(last, axis);
-        for (let i2 = 1; i2 < points.length; i2++) {
-          const b = points[i2], a = points[i2 - 1];
-          if (t > b.t) continue;
-          const names = b.easing;
-          const name = typeof names === "string" ? names : names?.[axis] ?? names?.transform?.[axis] ?? names?.transform;
-          const u2 = ease2(name, (t - a.t) / (b.t - a.t || 1));
-          return read(a, axis) + (read(b, axis) - read(a, axis)) * u2;
-        }
-        return fallback;
-      }
-      function base(item, localSeconds) {
-        const statics = item.transform ?? {};
-        const result = {};
-        for (const axis of axes) {
-          const fallback = axis === "opacity" ? number(item.opacity, 1) : number(statics[axis], axis.startsWith("scale") ? number(statics.scale, 1) : 0);
-          result[axis] = keyframeValue(item, axis, localSeconds, fallback);
-        }
-        for (const axis of ["scaleX", "scaleY"]) {
-          if (statics[axis] === void 0 && !(Array.isArray(item.keyframes) ? item.keyframes : []).some((point) => Number.isFinite(point?.transform?.[axis]))) {
-            result[axis] = result.scale;
-          }
-        }
-        return result;
-      }
-      function effect(motion2, localSeconds, duration, fps) {
-        const result = { dx: 0, dy: 0, scale: 1, rotate: 0, opacity: 1 };
-        if (!motion2 || duration <= 0) return result;
-        for (const seat of ["in", "out"]) {
-          const spec = motion2[seat];
-          const span = number(spec?.duration, 0) / fps;
-          if (!spec || !Number.isFinite(span) || span <= 0) continue;
-          const progress = seat === "in" ? localSeconds / span : 1 - (duration - localSeconds) / span;
-          const hidden = seat === "in" ? 1 - ease2(spec.ease, progress) : ease2(spec.ease, progress);
-          const amount = number(spec.amount, { scale: 0.2, pop: 0.25, zoom: 0.55, twirl: 200 }[spec.preset] ?? 40);
-          switch (spec.preset) {
-            case "fade":
-              result.opacity *= clamp5(1 - hidden);
-              break;
-            case "slide-up":
-              result.dy += hidden * amount;
-              break;
-            case "slide-down":
-              result.dy -= hidden * amount;
-              break;
-            case "slide-left":
-              result.dx += hidden * amount;
-              break;
-            case "slide-right":
-              result.dx -= hidden * amount;
-              break;
-            case "scale":
-              result.scale *= 1 - hidden * amount;
-              break;
-            case "pop":
-              result.scale *= Math.max(0.01, 1 - hidden * (1 - amount));
-              result.opacity *= clamp5(1 - hidden);
-              break;
-            case "zoom":
-              result.scale *= 1 + hidden * amount;
-              result.opacity *= clamp5(1 - hidden);
-              break;
-            case "twirl":
-              result.rotate -= hidden * amount;
-              result.scale *= 1 - hidden * 0.65;
-              result.opacity *= clamp5(1 - hidden);
-              break;
-            case "wipe": {
-              const width = clamp5(1 - hidden);
-              result.reveal = { x: 0, y: 0, w: Math.min(result.reveal?.w ?? 1, width), h: 1 };
-              break;
-            }
-          }
-        }
-        const loop = motion2.loop;
-        const period = number(loop?.period, 0) / fps;
-        if (loop && Number.isFinite(period) && period > 0) {
-          const phase = ease2(loop.ease, (localSeconds % period + period) % period / period);
-          if (loop.preset === "pulse") result.scale *= 1 + number(loop.amount, 0.05) * Math.sin(2 * Math.PI * phase);
-          if (loop.preset === "float") result.dy += number(loop.amount, 6) * Math.sin(2 * Math.PI * phase);
-          if (loop.preset === "spin") result.rotate += 360 * phase * number(loop.amount, 1);
-          if (loop.preset === "blink") result.opacity *= clamp5(1 - number(loop.amount, 0.75) * (phase > 0.55 ? 1 : 0));
-          if (loop.preset === "jiggle") {
-            const strength = number(loop.amount, 1);
-            result.dx += Math.sin(18 * Math.PI * phase) * 4 * strength;
-            result.rotate += Math.sin(12 * Math.PI * phase) * 2.5 * strength;
-          }
-        }
-        return result;
-      }
-      function compose(parent, child) {
-        const angle = parent.rotate * Math.PI / 180;
-        const cos = Math.cos(angle), sin = Math.sin(angle);
-        const scale = parent.scale;
-        const a = parent.reveal, b = child.reveal;
-        const reveal = a && b ? (() => {
-          const x3 = Math.max(a.x, b.x), y2 = Math.max(a.y, b.y);
-          return {
-            x: x3,
-            y: y2,
-            w: Math.max(0, Math.min(a.x + a.w, b.x + b.w) - x3),
-            h: Math.max(0, Math.min(a.y + a.h, b.y + b.h) - y2)
-          };
-        })() : a ?? b;
-        return {
-          ...child,
-          x: parent.x + scale * (cos * child.x - sin * child.y),
-          y: parent.y + scale * (sin * child.x + cos * child.y),
-          scale: scale * child.scale,
-          scaleX: parent.scaleX * child.scaleX,
-          scaleY: parent.scaleY * child.scaleY,
-          rotate: parent.rotate + child.rotate,
-          opacity: parent.opacity * child.opacity,
-          ...reveal ? { reveal } : {}
-        };
-      }
-      function local(item, t) {
-        const localSeconds = t - number(item.at, 0);
-        const value = base(item, localSeconds);
-        const fx = effect(item.motion, localSeconds, number(item.duration, 0), number(item.fps, 30));
-        return {
-          x: value.x + fx.dx,
-          y: value.y + fx.dy,
-          scale: value.scale * fx.scale,
-          scaleX: value.scaleX * fx.scale,
-          scaleY: value.scaleY * fx.scale,
-          rotate: value.rotate + fx.rotate,
-          opacity: value.opacity * fx.opacity,
-          ...fx.reveal ? { reveal: fx.reveal } : {}
-        };
-      }
-      function evaluateItemMotion3(item, t, parentChain = []) {
-        let value = local(item, t);
-        for (const parent of parentChain) value = compose(local(parent, t), value);
-        return { ...value, opacity: clamp5(value.opacity) };
-      }
-      function evaluateOverlayMotion(record, t, fps) {
-        const item = record.motionSource ? { ...record.motionSource, fps } : {
-          at: number(record.start, 0),
-          duration: number(record.duration, 0),
-          fps,
-          keyframeUnit: record.keyframeUnit ?? "frames",
-          transform: record.transform,
-          opacity: record.opacity,
-          keyframes: record.keyframes,
-          motion: record.motion
-        };
-        const parents = (record.motionParents ?? []).map((parent) => ({ ...parent, fps }));
-        return evaluateItemMotion3(item, t, parents);
-      }
-      function evaluateOverlayVars(record, t, fps) {
-        const item = record.motionSource ? { ...record.motionSource, fps } : {
-          at: number(record.start, 0),
-          fps,
-          keyframeUnit: record.keyframeUnit ?? "frames",
-          keyframes: record.keyframes
-        };
-        const points = (Array.isArray(item.keyframes) ? item.keyframes : []).filter((p2) => p2 && Number.isFinite(p2.t) && p2.vars && typeof p2.vars === "object").slice().sort((a, b) => a.t - b.t);
-        const names = new Set(points.flatMap((p2) => Object.keys(p2.vars)));
-        const localSeconds = t - number(item.at, 0);
-        const frame = item.keyframeUnit === "seconds" ? localSeconds : localSeconds * number(item.fps, 30);
-        const values = {};
-        for (const name of names) {
-          const declared = points.filter((p2) => Number.isFinite(p2.vars[name]));
-          if (!declared.length) continue;
-          if (frame <= declared[0].t) {
-            values[name] = declared[0].vars[name];
-            continue;
-          }
-          const last = declared[declared.length - 1];
-          if (frame >= last.t) {
-            values[name] = last.vars[name];
-            continue;
-          }
-          for (let i2 = 1; i2 < declared.length; i2++) {
-            const b = declared[i2], a = declared[i2 - 1];
-            if (frame > b.t) continue;
-            const easing = typeof b.easing === "string" ? b.easing : b.easing?.["vars." + name];
-            const u2 = ease2(easing, (frame - a.t) / (b.t - a.t || 1));
-            values[name] = a.vars[name] + (b.vars[name] - a.vars[name]) * u2;
-            break;
-          }
-        }
-        return values;
-      }
-      function motionRevealCss(state) {
-        const box2 = state.reveal;
-        return box2 ? "inset(" + box2.y * 100 + "% " + (1 - box2.x - box2.w) * 100 + "% " + (1 - box2.y - box2.h) * 100 + "% " + box2.x * 100 + "%)" : "";
-      }
-      function invertItemMotionPosition(item, t, parentChain, finalX, finalY) {
-        let x3 = finalX, y2 = finalY;
-        for (const parent of [...parentChain].reverse()) {
-          const p2 = local(parent, t), angle = -p2.rotate * Math.PI / 180;
-          const dx = x3 - p2.x, dy = y2 - p2.y, scale = p2.scale;
-          if (!Number.isFinite(scale) || Math.abs(scale) < Number.EPSILON) {
-            throw new Error("\u89AA\u306E\u62E1\u7E2E\u3092\u9006\u7B97\u3067\u304D\u307E\u305B\u3093");
-          }
-          x3 = (Math.cos(angle) * dx - Math.sin(angle) * dy) / scale;
-          y2 = (Math.sin(angle) * dx + Math.cos(angle) * dy) / scale;
-        }
-        const fx = effect(item.motion, t - number(item.at, 0), number(item.duration, 0), number(item.fps, 30));
-        return { x: x3 - fx.dx, y: y2 - fx.dy };
-      }
-      function dragItemMotionPosition(item, t, parentChain, visibleStart, dx, dy) {
-        const visible = { x: visibleStart.x + dx, y: visibleStart.y + dy };
-        return { visible, base: invertItemMotionPosition(item, t, parentChain, visible.x, visible.y) };
-      }
-      return Object.freeze({
-        evaluateItemMotion: evaluateItemMotion3,
-        evaluateOverlayMotion,
-        evaluateOverlayVars,
-        motionRevealCss,
-        invertItemMotionPosition,
-        dragItemMotionPosition
-      });
-    });
-  }
-});
-
-// ../edit-store/lib/motion-keyframe-replace.js
-var require_motion_keyframe_replace = __commonJS({
-  "../edit-store/lib/motion-keyframe-replace.js"(exports) {
-    "use strict";
-    Object.defineProperty(exports, "__esModule", { value: true });
-    exports.replaceXYKeyframes = replaceXYKeyframes;
-    function replaceXYKeyframes(existing, drawn, duration) {
-      if (drawn.length < 2 || !Number.isInteger(duration) || duration < 1) {
-        throw new Error("\u9053\u7B4B\u306B\u306F 2 \u70B9\u4EE5\u4E0A\u5FC5\u8981\u3067\u3059\u3002");
-      }
-      const sorted = drawn.slice().sort((a, b) => a.t - b.t);
-      if (sorted.some((point) => !Number.isInteger(point.t) || point.t < 0 || point.t > duration || !Number.isFinite(point.transform.x) || !Number.isFinite(point.transform.y)) || sorted.some((point, index) => index > 0 && point.t === sorted[index - 1].t)) {
-        throw new Error("\u9053\u7B4B\u306E\u6642\u523B\u307E\u305F\u306F\u4F4D\u7F6E\u304C\u6B63\u3057\u304F\u3042\u308A\u307E\u305B\u3093\u3002");
-      }
-      const first = sorted[0].t, last = sorted[sorted.length - 1].t;
-      const byTime = /* @__PURE__ */ new Map();
-      for (const point of existing ?? []) {
-        const copy = structuredClone(point);
-        if (point.t >= first && point.t <= last && copy.transform) {
-          delete copy.transform.x;
-          delete copy.transform.y;
-          if (Object.keys(copy.transform).length === 0)
-            delete copy.transform;
-        }
-        if (copy.transform || copy.opacity !== void 0 || copy.crop || copy.perspective || copy.animator) {
-          byTime.set(copy.t, copy);
-        }
-      }
-      for (const point of sorted) {
-        const current = byTime.get(point.t) ?? { t: point.t };
-        current.transform = { ...current.transform, x: point.transform.x, y: point.transform.y };
-        byTime.set(point.t, current);
-      }
-      return [...byTime.values()].sort((a, b) => a.t - b.t);
-    }
-  }
-});
-
-// ../edit-store/lib/edit-v2-item-write.js
-var require_edit_v2_item_write = __commonJS({
-  "../edit-store/lib/edit-v2-item-write.js"(exports) {
-    "use strict";
-    Object.defineProperty(exports, "__esModule", { value: true });
-    exports.resolvePreviewItemWrite = resolvePreviewItemWrite;
-    exports.resolvePreviewItemWriteBatch = resolvePreviewItemWriteBatch;
-    var edit_v2_1 = require_edit_v2();
-    var transform_1 = require_transform();
-    var transform_keyframe_edit_1 = require_transform_keyframe_edit();
-    var item_motion_js_1 = require_item_motion();
-    var motion_keyframe_replace_1 = require_motion_keyframe_replace();
-    var isRecord2 = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-    var recordOf = (value) => isRecord2(value) ? value : {};
-    var stringifyEdit = (value) => `${JSON.stringify(value, void 0, 2)}
-`;
-    var transformKeys = ["x", "y", "scale", "scaleX", "scaleY", "rotate"];
-    function mergeTransform(original, patch) {
-      const merged = (0, transform_1.normalizeTransform)({ ...recordOf(original), ...patch });
-      if (merged.scaleX !== void 0 || merged.scaleY !== void 0) {
-        const axes = (0, transform_1.effectiveScale)(merged);
-        merged.scaleX = axes.x;
-        merged.scaleY = axes.y;
-      }
-      const ordered = {};
-      for (const key of transformKeys) {
-        if (merged[key] !== void 0)
-          ordered[key] = merged[key];
-      }
-      for (const [key, value] of Object.entries(merged)) {
-        if (!transformKeys.includes(key))
-          ordered[key] = value;
-      }
-      return ordered;
-    }
-    function resolvePreviewItemWrite(editText, command) {
-      const parsed = JSON.parse(editText);
-      if (!isRecord2(parsed)) {
-        throw new Error("edit.json \u304C object \u3067\u306F\u3042\u308A\u307E\u305B\u3093");
-      }
-      return parsed.version === 2 ? resolveV2Write(parsed, command) : resolveLegacyWrite(parsed, command);
-    }
-    function resolvePreviewItemWriteBatch(editText, commands) {
-      if (!Array.isArray(commands) || commands.length === 0) {
-        throw new Error("\u66F8\u304D\u8FBC\u307F\u30D0\u30C3\u30C1\u304C\u7A7A\u3067\u3059");
-      }
-      let candidateText = editText;
-      for (const command of commands) {
-        if (command.kind === "overlay" && ("html" in command.patch || "element" in command.patch)) {
-          throw new Error("\u30D0\u30C3\u30C1\u3067\u306F\u5916\u90E8 HTML \u672C\u6587\u3092\u66F8\u304D\u8FBC\u3081\u307E\u305B\u3093");
-        }
-        const resolved = resolvePreviewItemWrite(candidateText, command);
-        candidateText = resolved.candidateText ?? candidateText;
-      }
-      return { candidateText };
-    }
-    function resolveV2Write(parsed, command) {
-      (0, edit_v2_1.readEditV2)(parsed);
-      const edit = parsed;
-      const itemId = command.itemId;
-      if (!itemId) {
-        throw new Error("v2 \u30A2\u30A4\u30C6\u30E0\u306E id \u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093");
-      }
-      const children = (item2) => item2.items ?? (Array.isArray(item2.children) ? item2.children : []);
-      const find = (items, id, ancestors = []) => {
-        for (const candidate of items) {
-          if (candidate.id === id)
-            return { item: candidate, ancestors };
-          const nested = find(children(candidate), id, [...ancestors, candidate]);
-          if (nested)
-            return nested;
-        }
-        return void 0;
-      };
-      const roots = edit.tracks.flatMap((track) => track.lane === "visual" && "items" in track ? track.items : []);
-      let target = command.kind === "overlay" ? find(roots, itemId) : roots.filter((candidate) => candidate.id === itemId).map((item2) => ({ item: item2, ancestors: [] }))[0];
-      let materialized = false;
-      if (!target && command.kind === "overlay" && itemId.includes("#")) {
-        const separator = itemId.lastIndexOf("#");
-        const bag = find(roots, itemId.slice(0, separator));
-        const part = itemId.slice(separator + 1);
-        if (bag?.item.source.kind === "html" && !bag.item.source.part && part && !bag.item.source.exclude?.includes(part)) {
-          const existing = children(bag.item).find((child) => child.source.kind === "html" && child.source.part === part);
-          if (existing)
-            target = { item: existing, ancestors: [...bag.ancestors, bag.item] };
-          else {
-            const ids = /* @__PURE__ */ new Set();
-            const collect = (items) => {
-              for (const entry of items) {
-                ids.add(entry.id);
-                collect(children(entry));
-              }
-            };
-            for (const track of edit.tracks)
-              if ("items" in track)
-                collect(track.items);
-            const base = `${bag.item.id}.${part}`;
-            let id = base;
-            for (let suffix = 2; ids.has(id); suffix++)
-              id = `${base}-${suffix}`;
-            const child = {
-              id,
-              at: 0,
-              duration: bag.item.duration,
-              source: { kind: "html", path: bag.item.source.path, part }
-            };
-            (bag.item.items ??= []).push(child);
-            target = { item: child, ancestors: [...bag.ancestors, bag.item] };
-            materialized = true;
-          }
-        }
-      }
-      if (!target)
-        throw new Error(`\u30A2\u30A4\u30C6\u30E0\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${itemId}`);
-      const item = target.item;
-      const writeTransform = (patch) => {
-        const seconds = command.playheadSeconds;
-        const positionOnly = Object.keys(patch).length > 0 && Object.keys(patch).every((key) => key === "x" || key === "y");
-        if (positionOnly || Number.isFinite(seconds)) {
-          const start = [...target.ancestors, item].reduce((sum, entry) => sum + entry.at, 0);
-          const frame = Number.isFinite(seconds) ? Math.max(0, Math.min(item.duration, Math.round(seconds * edit.output.fps) - start)) : 0;
-          const updated = (0, transform_keyframe_edit_1.writeItemTransformAt)(item, frame, patch);
-          item.transform = updated.transform;
-          item.keyframes = updated.keyframes;
-        } else {
-          item.transform = mergeTransform(item.transform, patch);
-        }
-      };
-      if (command.kind === "overlay") {
-        if (command.patch.element) {
-          const { ref, tag, style } = command.patch.element;
-          if (item.source.kind !== "html" || item.source.part) {
-            throw new Error(`\u8981\u7D20\u306E\u66F8\u304D\u623B\u3057\u5BFE\u8C61\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${itemId}`);
-          }
-          if (["transform", "html", "text", "duplicate", "params", "vars", "varsAt", "xyKeyframes"].some((key) => key in command.patch) || !/^[#.][^\s\[\]]+\[(0|[1-9]\d*)\]$/u.test(ref) || !/^[a-z][a-z0-9-]*$/u.test(tag) || !isRecord2(style) || Object.keys(style).length === 0) {
-            throw new Error("\u8981\u7D20\u306E\u66F8\u304D\u623B\u3057\u6307\u5B9A\u304C\u4E0D\u6B63\u3067\u3059");
-          }
-          const source = item.source;
-          const elements = { ...source.elements };
-          const current = { ...elements[ref]?.style };
-          for (const [key, value] of Object.entries(style)) {
-            if (!/^[a-z][a-z0-9-]*$/u.test(key) || value !== null && typeof value !== "string") {
-              throw new Error("\u8981\u7D20\u306E style \u304C\u4E0D\u6B63\u3067\u3059");
-            }
-            if (value === null || value === "")
-              delete current[key];
-            else
-              current[key] = value;
-          }
-          if (Object.keys(current).length)
-            elements[ref] = { style: current };
-          else
-            delete elements[ref];
-          if (Object.keys(elements).length)
-            source.elements = elements;
-          else
-            delete source.elements;
-          return { candidateText: stringifyEdit(edit) };
-        }
-        if ("text" in command.patch) {
-          if (typeof command.patch.text !== "string") {
-            throw new Error("\u90E8\u54C1\u306E text \u306F\u6587\u5B57\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
-          }
-          if (item.source.kind !== "html" || !item.source.part) {
-            throw new Error(`\u90E8\u54C1\u3067\u306A\u3044\u30A2\u30A4\u30C6\u30E0\u306B\u306F text \u3092\u66F8\u304D\u623B\u305B\u307E\u305B\u3093: ${itemId}`);
-          }
-        }
-        if (item.source.kind === "html" && item.source.part && "html" in command.patch) {
-          throw new Error(`\u90E8\u54C1\u306E\u6587\u5B57\u306F source.text \u306B\u4FDD\u5B58\u3057\u307E\u3059: ${itemId}`);
-        }
-        if (command.patch.transform && (target.ancestors.length || item.motion || item.keyframes?.length)) {
-          const compose = (parent2, child = {}) => {
-            const angle = parent2.rotate * Math.PI / 180;
-            const x3 = child.x ?? 0, y2 = child.y ?? 0;
-            return {
-              x: parent2.x + parent2.scale * (Math.cos(angle) * x3 - Math.sin(angle) * y2),
-              y: parent2.y + parent2.scale * (Math.sin(angle) * x3 + Math.cos(angle) * y2),
-              scale: parent2.scale * (child.scale ?? 1),
-              rotate: parent2.rotate + (child.rotate ?? 0)
-            };
-          };
-          const parent = target.ancestors.filter((ancestor) => ancestor.source.kind === "group").reduce((world2, ancestor) => compose(world2, ancestor.transform), { x: 0, y: 0, scale: 1, rotate: 0 });
-          if (!Number.isFinite(parent.scale) || parent.scale === 0) {
-            throw new Error(`\u89AA\u306E\u5909\u5F62\u3092\u9006\u5909\u63DB\u3067\u304D\u307E\u305B\u3093: ${itemId}`);
-          }
-          const patch = command.patch.transform;
-          const bag = target.ancestors[target.ancestors.length - 1];
-          const bagDefaults = item.source.kind === "html" && item.source.part && bag?.source.kind === "html" ? bag.transform : void 0;
-          const world = { ...compose(parent, { ...bagDefaults, ...item.transform }), ...patch };
-          const local = {};
-          if (patch.x !== void 0 || patch.y !== void 0) {
-            const fps = edit.output.fps;
-            let at2 = 0;
-            const ancestors = target.ancestors.filter((ancestor) => ancestor.source.kind === "group");
-            const parentChain = ancestors.map((ancestor) => {
-              at2 += ancestor.at;
-              return {
-                at: at2 / fps,
-                duration: ancestor.duration / fps,
-                fps,
-                transform: ancestor.transform,
-                opacity: ancestor.opacity,
-                keyframes: ancestor.keyframes,
-                motion: ancestor.motion
-              };
-            }).reverse();
-            const currentAt = [...target.ancestors, item].reduce((sum, entry) => sum + entry.at, 0);
-            const base = (0, item_motion_js_1.invertItemMotionPosition)({
-              at: currentAt / fps,
-              duration: item.duration / fps,
-              fps,
-              transform: item.transform,
-              opacity: item.opacity,
-              keyframes: item.keyframes,
-              motion: item.motion
-            }, command.playheadSeconds ?? currentAt / fps, parentChain, world.x, world.y);
-            local.x = base.x;
-            local.y = base.y;
-          }
-          if (patch.scale !== void 0)
-            local.scale = world.scale / parent.scale;
-          if (patch.scaleX !== void 0)
-            local.scaleX = patch.scaleX / parent.scale;
-          if (patch.scaleY !== void 0)
-            local.scaleY = patch.scaleY / parent.scale;
-          if (patch.rotate !== void 0)
-            local.rotate = world.rotate - parent.rotate;
-          command = { ...command, patch: { ...command.patch, transform: local } };
-        }
-        if (item.source.kind === "group") {
-          if (command.patch.html !== void 0 || command.patch.vars !== void 0 || command.patch.varsAt !== void 0 || command.patch.params !== void 0) {
-            throw new Error(`\u30B0\u30EB\u30FC\u30D7\u30A2\u30A4\u30C6\u30E0\u306B\u306F HTML \u672C\u6587\u30FBvars\u30FBHTML params \u3092\u66F8\u304D\u623B\u305B\u307E\u305B\u3093: ${itemId}`);
-          }
-          if (command.patch.xyKeyframes)
-            item.keyframes = (0, transform_keyframe_edit_1.normalizeItemKeyframeGroup)({
-              ...item,
-              keyframes: (0, motion_keyframe_replace_1.replaceXYKeyframes)(item.keyframes, command.patch.xyKeyframes, item.duration)
-            }, "position").keyframes;
-          if (command.patch.transform) {
-            const transform = command.patch.transform;
-            if (transform.scaleX !== void 0 || transform.scaleY !== void 0) {
-              const currentScale = item.transform?.scale ?? 1;
-              const scale = Math.sqrt((transform.scaleX ?? transform.scale ?? currentScale) * (transform.scaleY ?? transform.scale ?? currentScale));
-              const { scaleX: _scaleX, scaleY: _scaleY, ...uniform2 } = transform;
-              writeTransform({ ...uniform2, scale });
-            } else
-              writeTransform(transform);
-          }
-          if (!command.patch.transform && !command.patch.xyKeyframes)
-            return {};
-          return { candidateText: stringifyEdit(edit) };
-        }
-      }
-      let htmlPath;
-      let editChanged = materialized;
-      if (command.kind === "overlay") {
-        if (item.source.kind !== "html" && item.source.kind !== "shape") {
-          throw new Error(`HTML/\u56F3\u5F62\u30A2\u30A4\u30C6\u30E0\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${itemId}`);
-        }
-        if (item.source.kind === "html") {
-          const source = item.source;
-          if (typeof command.patch.text === "string") {
-            source.text = command.patch.text;
-            editChanged = true;
-          }
-          if (typeof command.patch.html === "string") {
-            htmlPath = source.path;
-          }
-          if (command.patch.params) {
-            for (const [name, value] of Object.entries(command.patch.params)) {
-              if (!name || typeof value !== "string") {
-                throw new Error("HTML params \u306F\u7A7A\u3067\u306A\u3044\u30AD\u30FC\u3068\u6587\u5B57\u5217\u5024\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
-              }
-            }
-            source.params = { ...source.params, ...command.patch.params };
-            editChanged = true;
-          }
-          if (command.patch.vars) {
-            source.vars = { ...recordOf(source.vars), ...command.patch.vars };
-            editChanged = true;
-          }
-          if (command.patch.varsAt) {
-            const seconds = command.playheadSeconds;
-            const start = [...target.ancestors, item].reduce((sum, entry) => sum + entry.at, 0);
-            const frame = Number.isFinite(seconds) ? Math.max(0, Math.min(item.duration, Math.round(seconds * edit.output.fps) - start)) : 0;
-            const updated = (0, transform_keyframe_edit_1.writeItemVarsAt)(item, frame, command.patch.varsAt);
-            item.source = updated.source;
-            item.keyframes = updated.keyframes;
-            editChanged = true;
-          }
-        } else if (command.patch.html !== void 0 || command.patch.params !== void 0 || command.patch.vars !== void 0 || command.patch.varsAt !== void 0) {
-          throw new Error(`\u56F3\u5F62\u30A2\u30A4\u30C6\u30E0\u306B\u306F HTML \u672C\u6587\u30FBvars\u30FBHTML params \u3092\u66F8\u304D\u623B\u305B\u307E\u305B\u3093: ${itemId}`);
-        }
-        if (command.patch.transform) {
-          writeTransform(command.patch.transform);
-          editChanged = true;
-        }
-        if (command.patch.xyKeyframes) {
-          item.keyframes = (0, transform_keyframe_edit_1.normalizeItemKeyframeGroup)({
-            ...item,
-            keyframes: (0, motion_keyframe_replace_1.replaceXYKeyframes)(item.keyframes, command.patch.xyKeyframes, item.duration)
-          }, "position").keyframes;
-          editChanged = true;
-        }
-      } else if (command.kind === "layer") {
-        if (command.patch.xyKeyframes) {
-          item.keyframes = (0, transform_keyframe_edit_1.normalizeItemKeyframeGroup)({
-            ...item,
-            keyframes: (0, motion_keyframe_replace_1.replaceXYKeyframes)(item.keyframes, command.patch.xyKeyframes, item.duration)
-          }, "position").keyframes;
-          editChanged = true;
-        }
-        if (command.patch.transform) {
-          writeTransform(command.patch.transform);
-          editChanged = true;
-        }
-        if (command.patch.crop) {
-          item.crop = { ...command.patch.crop };
-          editChanged = true;
-        }
-        if (command.patch.perspective !== void 0) {
-          if (command.patch.perspective === null) {
-            delete item.perspective;
-          } else {
-            item.perspective = {
-              corners: command.patch.perspective.corners.map(([x3, y2]) => [x3, y2])
-            };
-          }
-          editChanged = true;
-        }
-      } else {
-        if (item.source.kind !== "media") {
-          throw new Error(`\u6620\u50CF\u30A2\u30A4\u30C6\u30E0\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${itemId}`);
-        }
-        if (command.patch.xyKeyframes) {
-          item.keyframes = (0, transform_keyframe_edit_1.normalizeItemKeyframeGroup)({
-            ...item,
-            keyframes: (0, motion_keyframe_replace_1.replaceXYKeyframes)(item.keyframes, command.patch.xyKeyframes, item.duration)
-          }, "position").keyframes;
-          editChanged = true;
-        }
-        if (command.patch.transform) {
-          writeTransform(command.patch.transform);
-          editChanged = true;
-        }
-        if (command.patch.crop) {
-          item.crop = { ...command.patch.crop };
-          editChanged = true;
-        }
-      }
-      return {
-        ...editChanged ? { candidateText: stringifyEdit(edit) } : {},
-        ...htmlPath !== void 0 ? { htmlPath } : {}
-      };
-    }
-    function resolveLegacyWrite(edit, command) {
-      if (command.kind === "overlay") {
-        if (!Array.isArray(edit.overlays)) {
-          throw new Error("edit.json \u306E overlays \u304C\u914D\u5217\u3067\u306F\u3042\u308A\u307E\u305B\u3093");
-        }
-        const overlay = edit.overlays.find((value) => isRecord2(value) && String(value.id) === command.itemId);
-        if (!isRecord2(overlay)) {
-          throw new Error(`\u30AA\u30FC\u30D0\u30FC\u30EC\u30A4\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${command.itemId}`);
-        }
-        const htmlPath = typeof command.patch.html === "string" ? typeof overlay.html === "string" ? overlay.html : void 0 : void 0;
-        if (typeof command.patch.html === "string" && !htmlPath) {
-          throw new Error(`overlays[].html \u304C\u30D5\u30A1\u30A4\u30EB\u53C2\u7167\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${command.itemId}`);
-        }
-        let editChanged = false;
-        if (command.patch.params) {
-          throw new Error("HTML params \u306E\u66F8\u304D\u623B\u3057\u306B\u306F edit.json version 2 \u304C\u5FC5\u8981\u3067\u3059");
-        }
-        if (command.patch.vars) {
-          overlay.vars = { ...recordOf(overlay.vars), ...command.patch.vars };
-          editChanged = true;
-        }
-        if (command.patch.transform) {
-          overlay.transform = mergeTransform(overlay.transform, command.patch.transform);
-          editChanged = true;
-        }
-        return {
-          ...editChanged ? { candidateText: stringifyEdit(edit) } : {},
-          ...htmlPath !== void 0 ? { htmlPath } : {}
-        };
-      }
-      if (command.kind === "layer") {
-        if (!Array.isArray(edit.layers)) {
-          throw new Error("edit.json \u306E layers \u304C\u914D\u5217\u3067\u306F\u3042\u308A\u307E\u305B\u3093");
-        }
-        const layer = edit.layers.find((value) => isRecord2(value) && String(value.id) === command.itemId);
-        if (!isRecord2(layer)) {
-          throw new Error(`\u7D20\u6750\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${command.itemId}`);
-        }
-        if (command.patch.transform) {
-          layer.transform = mergeTransform(layer.transform, command.patch.transform);
-        }
-        if (command.patch.crop) {
-          layer.crop = { ...command.patch.crop };
-        }
-        if (command.patch.perspective !== void 0) {
-          if (command.patch.perspective === null) {
-            delete layer.perspective;
-          } else {
-            layer.perspective = {
-              corners: command.patch.perspective.corners.map(([x3, y2]) => [x3, y2])
-            };
-          }
-        }
-        return { candidateText: stringifyEdit(edit) };
-      }
-      if (!Array.isArray(edit.cuts)) {
-        throw new Error("edit.json \u306E cuts \u304C\u914D\u5217\u3067\u306F\u3042\u308A\u307E\u305B\u3093");
-      }
-      const cut = edit.cuts[command.legacyIndex];
-      if (!isRecord2(cut)) {
-        throw new Error(`\u30AB\u30C3\u30C8\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: index ${command.legacyIndex}`);
-      }
-      if (command.patch.crop) {
-        throw new Error("\u30AB\u30C3\u30C8\u306E crop \u66F8\u304D\u623B\u3057\u306B\u306F edit.json version 2 \u304C\u5FC5\u8981\u3067\u3059");
-      }
-      if (command.patch.transform) {
-        cut.transform = mergeTransform(cut.transform, command.patch.transform);
-      }
-      return { candidateText: stringifyEdit(edit) };
-    }
-  }
-});
-
-// ../edit-store/lib/item-anchor.js
-var require_item_anchor = __commonJS({
-  "../edit-store/lib/item-anchor.js"(exports) {
-    "use strict";
-    Object.defineProperty(exports, "__esModule", { value: true });
-    exports.toAnchorCaptions = toAnchorCaptions;
-    exports.resolveItemAnchor = resolveItemAnchor;
-    exports.withoutItemAnchors = withoutItemAnchors;
-    exports.removeStyleAttachedItems = removeStyleAttachedItems;
-    exports.resolveItemAnchors = resolveItemAnchors;
-    var internal_model_1 = require_internal_model();
-    var timeline_map_1 = require_timeline_map();
-    function toAnchorCaptions(raw) {
-      const rows = Array.isArray(raw) ? raw : isRecord2(raw) && Array.isArray(raw.captions) ? raw.captions : [];
-      return rows.filter((row) => isRecord2(row) && typeof row.id === "string" && row.id.trim().length > 0 && typeof row.start === "number" && Number.isFinite(row.start) && typeof row.end === "number" && Number.isFinite(row.end)).map((row) => ({
-        id: row.id,
-        start: row.start,
-        end: row.end,
-        ...row.timeDomain === "output" || row.timeDomain === void 0 && row.time_domain === "output" ? { timeDomain: "output" } : {}
-      }));
-    }
-    function resolveItemAnchor(item, context) {
-      const start = item.anchor.range?.start ?? context.caption.start;
-      const end = item.anchor.range?.end ?? context.caption.end;
-      const startOut = context.caption.timeDomain === "output" ? start : (0, timeline_map_1.sourceToOutput)(context.segments, start);
-      const endOut = context.caption.timeDomain === "output" ? end : (0, timeline_map_1.sourceToOutput)(context.segments, end);
-      if (startOut === null || endOut === null) {
-        return { unresolvable: "no-source-segments" };
-      }
-      if (startOut === endOut) {
-        return { unresolvable: "removed-range" };
-      }
-      const startFrames = Math.round(startOut * context.fps);
-      const endFrames = Math.round(endOut * context.fps);
-      return {
-        at: (item.anchor.edge === "end" ? endFrames : startFrames) + (item.anchor.offset ?? 0) - context.parentAtFrames,
-        duration: (item.anchor.duration ?? "caption") === "caption" ? Math.max(1, endFrames - startFrames) : item.duration
-      };
-    }
-    function withoutItemAnchors(edit) {
-      if (!isRecord2(edit) || !Array.isArray(edit.tracks))
-        return edit;
-      let tracksChanged = false;
-      const tracks = edit.tracks.map((track) => {
-        if (!isRecord2(track) || !Array.isArray(track.items))
-          return track;
-        const items = stripItems(track.items);
-        if (items === track.items)
-          return track;
-        tracksChanged = true;
-        return { ...track, items };
-      });
-      return tracksChanged ? { ...edit, tracks } : edit;
-    }
-    function removeStyleAttachedItems(edit, captionId) {
-      let changed = false;
-      const prune = (items) => items.flatMap((item) => {
-        if (item.anchor?.attached_by?.caption === captionId) {
-          changed = true;
-          return [];
-        }
-        if ("items" in item && Array.isArray(item.items)) {
-          const children = prune(item.items);
-          if (children.length !== item.items.length || children.some((child, index) => child !== item.items[index])) {
-            changed = true;
-            return [{ ...item, items: children }];
-          }
-        }
-        return [item];
-      });
-      const tracks = edit.tracks.map((track) => "items" in track ? { ...track, items: prune(track.items) } : track);
-      return changed ? { ...edit, tracks } : edit;
-    }
-    function resolveItemAnchors(edit, captions, options) {
-      if (!hasItemAnchor(edit))
-        return { edit, changes: [], warnings: [] };
-      const fps = validFps(options?.fps) ?? validFps(edit.output?.fps) ?? 30;
-      const anchorFreeEdit = withoutItemAnchors(edit);
-      const internal = (0, internal_model_1.readInternalEdit)(anchorFreeEdit);
-      const legacy = (0, internal_model_1.projectLegacyEdit)(internal);
-      const segments = (0, timeline_map_1.buildTimelineMap)(legacy.cuts, { fps: legacy.fps }).segments;
-      const captionById = new Map(captions.map((caption) => [caption.id, caption]));
-      const changes = [];
-      const warnings = [];
-      let tracksChanged = false;
-      const tracks = edit.tracks.map((track) => {
-        if (!("items" in track) || !Array.isArray(track.items))
-          return track;
-        const items = resolveItems(track.items, 0, captionById, segments, fps, changes, warnings);
-        if (items === track.items)
-          return track;
-        tracksChanged = true;
-        return { ...track, items };
-      });
-      return {
-        edit: tracksChanged ? { ...edit, tracks } : edit,
-        changes,
-        warnings
-      };
-    }
-    function resolveItems(items, parentAtFrames, captionById, segments, fps, changes, warnings) {
-      let changed = false;
-      const result = items.map((item) => {
-        let next = item;
-        if (item.anchor) {
-          if (item.source.kind === "captions" || item.source.kind === "caption") {
-            warnings.push({ id: item.id, reason: "unsupported-kind" });
-          } else {
-            const caption = captionById.get(item.anchor.caption);
-            if (!caption) {
-              warnings.push({ id: item.id, reason: "caption-not-found" });
-            } else {
-              const resolution = resolveItemAnchor(item, {
-                caption,
-                segments,
-                fps,
-                parentAtFrames
-              });
-              if ("unresolvable" in resolution) {
-                warnings.push({ id: item.id, reason: resolution.unresolvable });
-              } else if (item.at !== resolution.at || item.duration !== resolution.duration) {
-                changes.push({
-                  id: item.id,
-                  before: { at: item.at, duration: item.duration },
-                  after: resolution
-                });
-                next = { ...item, ...resolution };
-                changed = true;
-              }
-            }
-          }
-        }
-        const absoluteAtFrames = parentAtFrames + next.at;
-        if ("items" in next && Array.isArray(next.items)) {
-          const children = resolveItems(next.items, absoluteAtFrames, captionById, segments, fps, changes, warnings);
-          if (children !== next.items) {
-            next = { ...next, items: children };
-            changed = true;
-          }
-        }
-        return next;
-      });
-      return changed ? result : items;
-    }
-    function stripItems(items) {
-      let changed = false;
-      const result = items.map((item) => {
-        if (!isRecord2(item))
-          return item;
-        let next = item;
-        if (Object.prototype.hasOwnProperty.call(item, "anchor")) {
-          const { anchor: _anchor, ...rest } = item;
-          next = rest;
-          changed = true;
-        }
-        if (Array.isArray(next.items)) {
-          const children = stripItems(next.items);
-          if (children !== next.items) {
-            next = { ...next, items: children };
-            changed = true;
-          }
-        }
-        return next;
-      });
-      return changed ? result : items;
-    }
-    function hasItemAnchor(edit) {
-      const visit = (items) => items.some((item) => item.anchor !== void 0 || "items" in item && Array.isArray(item.items) && visit(item.items));
-      return edit.tracks.some((track) => "items" in track && visit(track.items));
-    }
-    function validFps(value) {
-      return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
-    }
-    function isRecord2(value) {
-      return value !== null && typeof value === "object" && !Array.isArray(value);
-    }
-  }
-});
-
-// ../edit-store/lib/tree-ops.js
-var require_tree_ops = __commonJS({
-  "../edit-store/lib/tree-ops.js"(exports) {
-    "use strict";
-    Object.defineProperty(exports, "__esModule", { value: true });
-    exports.attachEditHelpers = attachEditHelpers;
-    exports.updateItem = updateItem;
-    exports.setItemAnchor = setItemAnchor;
-    exports.clearItemAnchor = clearItemAnchor;
-    exports.refreshItemAnchors = refreshItemAnchors;
-    exports.setKeyframe = setKeyframe;
-    exports.removeKeyframe = removeKeyframe;
-    exports.moveKeyframe = moveKeyframe;
-    exports.setSegmentEasing = setSegmentEasing;
-    exports.hydrateKeyframes = hydrateKeyframes;
-    exports.moveItem = moveItem;
-    exports.createCanvas = createCanvas;
-    exports.putIntoCanvas = putIntoCanvas;
-    exports.putPlacedCaptionIntoCanvas = putPlacedCaptionIntoCanvas;
-    exports.putPlacedCaptionIntoTrack = putPlacedCaptionIntoTrack;
-    exports.returnPlacedCaptionToBag = returnPlacedCaptionToBag;
-    exports.takeOutOfCanvas = takeOutOfCanvas;
-    exports.insertItem = insertItem;
-    exports.removeItem = removeItem;
-    exports.detachItem = detachItem;
-    exports.materializeProjectedPart = materializeProjectedPart;
-    exports.collectExcludedCaptionIds = collectExcludedCaptionIds;
-    exports.filterCaptionRootByExcludedIds = filterCaptionRootByExcludedIds;
-    exports.groupItems = groupItems;
-    exports.ungroupItem = ungroupItem;
-    exports.normalizeTracks = normalizeTracks;
-    exports.allLocations = allLocations;
-    exports.locate = locate;
-    exports.createTrackAbove = createTrackAbove;
-    exports.createTrackAt = createTrackAt;
-    exports.nextTrackId = nextTrackId;
-    exports.nextGroupId = nextGroupId;
-    exports.overlapsAny = overlapsAny;
-    exports.changedZOrderIds = changedZOrderIds;
-    exports.absoluteAt = absoluteAt;
-    exports.worldTransformOfAncestors = worldTransformOfAncestors;
-    exports.opacityOfAncestors = opacityOfAncestors;
-    exports.composeTransforms = composeTransforms;
-    exports.relativeTransform = relativeTransform;
-    exports.ensureChildren = ensureChildren;
-    exports.clone = clone;
-    exports.assertKnownTransitionChange = assertKnownTransitionChange;
-    exports.unknownTransitionTypesIn = unknownTransitionTypesIn;
-    exports.assertKnownItemTransitions = assertKnownItemTransitions;
-    var transform_1 = require_transform();
-    var transition_vocabulary_1 = require_transition_vocabulary();
-    var item_anchor_1 = require_item_anchor();
-    var SEGMENT_EASINGS = /* @__PURE__ */ new Set([
-      "linear",
-      "ease-in-out",
-      "in-quad",
-      "out-quad",
-      "in-out-quad",
-      "in-cubic",
-      "out-cubic",
-      "in-out-cubic",
-      "in-quart",
-      "out-quart",
-      "in-out-quart",
-      "in-expo",
-      "out-expo",
-      "in-out-expo",
-      "in-back",
-      "out-back",
-      "in-out-back",
-      "out-bounce",
-      "out-elastic",
-      "hold"
-    ]);
-    function attachEditHelpers(edit) {
-      Object.defineProperties(edit, {
-        find: { enumerable: false, value: (id) => locate(edit, id)?.item },
-        walk: { enumerable: false, value: (fn) => {
-          for (const location2 of allLocations(edit))
-            fn(location2.item, location2.parent, location2.track);
-        } },
-        parentOf: { enumerable: false, value: (id) => locate(edit, id)?.parent },
-        update: { enumerable: false, value: (id, patch) => updateItem(edit, id, patch) },
-        move: { enumerable: false, value: (id, target) => moveItem(edit, id, target) },
-        insert: { enumerable: false, value: (target, item, index) => insertItem(edit, target, item, index) },
-        remove: { enumerable: false, value: (id) => removeItem(edit, id) },
-        detach: { enumerable: false, value: (id, target) => detachItem(edit, id, target) },
-        group: { enumerable: false, value: (ids, options) => groupItems(edit, ids, options) },
-        ungroup: { enumerable: false, value: (id) => ungroupItem(edit, id) }
-      });
-    }
-    function updateItem(edit, id, patch) {
-      const location2 = requireLocation(edit, id);
-      const nextSource = isRecord2(patch.source) && isRecord2(location2.item.source) ? mergePatch(location2.item.source, patch.source) : patch.source;
-      assertKnownTransitionChange(location2.item.source, nextSource);
-      for (const [key, value] of Object.entries(patch)) {
-        if (key === "source" && isRecord2(value) && isRecord2(location2.item.source)) {
-          location2.item.source = mergePatch(location2.item.source, value);
-        } else if (value === null || value === void 0) {
-          delete location2.item[key];
-        } else {
-          location2.item[key] = clone(value);
-        }
-      }
-      return location2.item;
-    }
-    function setItemAnchor(edit, id, anchor, captions) {
-      const item = requireLocation(edit, id).item;
-      item.anchor = clone(anchor);
-      if (item.anchor.attached_by?.caption !== anchor.caption)
-        delete item.anchor.attached_by;
-      const refreshed = (0, item_anchor_1.resolveItemAnchors)(edit, captions);
-      for (const change of refreshed.changes) {
-        const changedItem = requireLocation(edit, change.id).item;
-        changedItem.at = change.after.at;
-        changedItem.duration = change.after.duration;
-      }
-      return { edit, item, changes: refreshed.changes, warnings: refreshed.warnings };
-    }
-    function clearItemAnchor(edit, id) {
-      const item = requireLocation(edit, id).item;
-      delete item.anchor;
-      return item;
-    }
-    function refreshItemAnchors(edit, captions) {
-      return (0, item_anchor_1.resolveItemAnchors)(edit, captions);
-    }
-    function setKeyframe(edit, id, property, t, value) {
-      const item = requireLocation(edit, id).item;
-      const time = requireKeyframeTime(t, item.duration);
-      const points = editableKeyframes(item);
-      if (points.length === 0) {
-        const opposite = time === 0 ? item.duration : 0;
-        points.push(pointWithValue(time, property, value), pointWithValue(opposite, property, value));
-      } else {
-        const point = points.find((candidate) => candidate.t === time);
-        if (point)
-          assignKeyframeValue(point, property, value);
-        else
-          points.push(pointWithValue(time, property, value));
-      }
-      item.keyframes = normalizeKeyframes(points);
-      return item;
-    }
-    function removeKeyframe(edit, id, property, t) {
-      const item = requireLocation(edit, id).item;
-      const points = editableKeyframes(item);
-      const point = points.find((candidate) => candidate.t === t);
-      if (!point)
-        return item;
-      deleteKeyframeValue(point, property);
-      const remaining = points.filter(hasKeyframeValue);
-      if (remaining.length < 2)
-        delete item.keyframes;
-      else
-        item.keyframes = normalizeKeyframes(remaining);
-      return item;
-    }
-    function moveKeyframe(edit, id, property, fromT, toT) {
-      const item = requireLocation(edit, id).item;
-      const targetTime = requireKeyframeTime(toT, item.duration);
-      const points = editableKeyframes(item);
-      const source = points.find((point) => point.t === fromT);
-      const value = source ? keyframeValue(source, property) : void 0;
-      if (!source || value === void 0)
-        throw new Error(`\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${id} ${property} t=${fromT}`);
-      const easing = source.easing;
-      deleteKeyframeValue(source, property);
-      let target = points.find((point) => point.t === targetTime);
-      if (!target) {
-        target = { t: targetTime };
-        points.push(target);
-      }
-      assignKeyframeValue(target, property, value);
-      if (easing !== void 0 && target.easing === void 0)
-        target.easing = clone(easing);
-      const remaining = points.filter(hasKeyframeValue);
-      if (remaining.length < 2)
-        throw new Error("\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u306F 2 \u70B9\u4EE5\u4E0A\u5FC5\u8981\u3067\u3059\u3002");
-      item.keyframes = normalizeKeyframes(remaining);
-      return item;
-    }
-    function setSegmentEasing(edit, id, property, toT, easing) {
-      requireSegmentEasing(easing);
-      const item = requireLocation(edit, id).item;
-      const points = editableKeyframes(item);
-      const index = points.findIndex((point2) => point2.t === toT);
-      if (index <= 0 || keyframeValue(points[index], property) === void 0) {
-        throw new Error("\u30A4\u30FC\u30B8\u30F3\u30B0\u3092\u8A2D\u5B9A\u3059\u308B\u533A\u9593\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002");
-      }
-      const point = points[index];
-      const declared = keyframeProperties(point);
-      if (declared.length <= 1) {
-        point.easing = easing;
-      } else {
-        const previous = typeof point.easing === "string" ? point.easing : "linear";
-        const perProperty = isRecord2(point.easing) ? clone(point.easing) : {};
-        for (const declaredProperty of declared) {
-          if (!(declaredProperty in perProperty))
-            perProperty[declaredProperty] = previous;
-        }
-        perProperty[property] = easing;
-        point.easing = perProperty;
-      }
-      item.keyframes = normalizeKeyframes(points);
-      return item;
-    }
-    function hydrateKeyframes(edit, id, points) {
-      if (points.length > 0 && points.length < 2)
-        throw new Error("\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u306F 2 \u70B9\u4EE5\u4E0A\u5FC5\u8981\u3067\u3059\u3002");
-      const item = requireLocation(edit, id).item;
-      item.keyframes = normalizeKeyframes(points.map((point) => clone(point)));
-      return item;
-    }
-    function moveItem(edit, id, target) {
-      if (target.track === void 0 === (target.parent === void 0)) {
-        throw new Error("move \u306E\u7F6E\u304D\u5148\u306F track \u307E\u305F\u306F parent \u306E\u3069\u3061\u3089\u304B\u4E00\u65B9\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
-      }
-      const source = requireLocation(edit, id);
-      const worldAt = absoluteAt(source);
-      const worldTransform = composeTransforms(worldTransformOfAncestors(source.ancestors), source.item.transform);
-      const worldOpacity = opacityOfAncestors(source.ancestors) * (source.item.opacity ?? 1);
-      let destinationItems;
-      let destinationTrack = source.track;
-      let destinationParent;
-      if (target.parent !== void 0) {
-        destinationParent = requireLocation(edit, target.parent);
-        const parent = destinationParent.item;
-        if (parent.id === id || containsItem(source.item, parent.id))
-          throw new Error("\u81EA\u5206\u81EA\u8EAB\u306E\u5B50\u3078 move \u3067\u304D\u307E\u305B\u3093\u3002");
-        if (worldAt < absoluteAt(destinationParent))
-          throw new Error("\u30AD\u30E3\u30F3\u30D0\u30B9\u3088\u308A\u524D\u306E item \u306F\u5165\u308C\u3089\u308C\u307E\u305B\u3093\u3002");
-        destinationItems = ensureChildren(parent);
-      } else {
-        destinationTrack = requireTrack(edit, target.track);
-        destinationItems = requireTrackItems(destinationTrack);
-      }
-      source.items.splice(source.index, 1);
-      if (source.parent?.source.kind === "captions" && source.item.source.kind === "caption") {
-        const excluded = source.parent.source.exclude ?? [];
-        if (!excluded.includes(source.item.source.id))
-          source.parent.source.exclude = [...excluded, source.item.source.id];
-      }
-      if (target.track !== void 0 && overlapsAny(source.item, destinationItems)) {
-        destinationTrack = createTrackAbove(edit, destinationTrack);
-        destinationItems = requireTrackItems(destinationTrack);
-      }
-      const inferredIndex = target.index === void 0 && destinationParent && !source.parent && (source.trackIndex < destinationParent.trackIndex || source.trackIndex === destinationParent.trackIndex && source.index < destinationParent.index) ? 0 : target.index;
-      const index = insertionIndex(inferredIndex, destinationItems.length);
-      const parentTransform = destinationParent ? composeTransforms(worldTransformOfAncestors(destinationParent.ancestors), destinationParent.item.transform) : void 0;
-      const parentOpacity = destinationParent ? opacityOfAncestors([...destinationParent.ancestors, destinationParent.item]) : 1;
-      source.item.at = worldAt - (destinationParent ? absoluteAt(destinationParent) : 0);
-      assignTransform(source.item, relativeTransform(parentTransform, worldTransform));
-      assignOpacity(source.item, parentOpacity === 0 ? worldOpacity : worldOpacity / parentOpacity);
-      destinationItems.splice(index, 0, source.item);
-      return source.item;
-    }
-    function createCanvas(edit, options) {
-      if (!Number.isInteger(options.at) || options.at < 0 || !Number.isInteger(options.duration) || options.duration <= 0) {
-        throw new Error("\u30AD\u30E3\u30F3\u30D0\u30B9\u306E\u4F4D\u7F6E\u3068\u5C3A\u306F\u30D5\u30EC\u30FC\u30E0\u5358\u4F4D\u306E\u6B63\u306E\u6574\u6570\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
-      }
-      const canvas = {
-        origin: "user",
-        durationMode: "fixed",
-        ...options.intent === void 0 ? {} : { intent: options.intent },
-        ...options.background === void 0 ? {} : { background: options.background }
-      };
-      const item = {
-        id: nextGroupId(edit),
-        name: options.name ?? "\u30AD\u30E3\u30F3\u30D0\u30B9",
-        at: options.at,
-        duration: options.duration,
-        source: { kind: "group", canvas },
-        items: []
-      };
-      const visual = tracksOf(edit).filter((track2) => track2.lane === "visual");
-      let track = options.trackIndex === void 0 ? visual[visual.length - 1] : visual[options.trackIndex];
-      if (!track)
-        track = createTrackAt(edit, "visual", tracksOf(edit).length);
-      if (overlapsAny(item, requireTrackItems(track)))
-        track = createTrackAbove(edit, track);
-      requireTrackItems(track).push(item);
-      return item;
-    }
-    function putIntoCanvas(edit, itemIds, canvasId) {
-      const canvas = requireLocation(edit, canvasId).item;
-      if (canvas.source.kind !== "group")
-        throw new Error("\u7F6E\u304D\u5148\u304C\u30AD\u30E3\u30F3\u30D0\u30B9\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002");
-      return [...new Set(itemIds)].map((id) => moveItem(edit, id, { parent: canvasId }));
-    }
-    function putPlacedCaptionIntoCanvas(edit, caption, canvasId) {
-      const canvas = requireLocation(edit, canvasId);
-      if (canvas.item.source.kind !== "group")
-        throw new Error("\u7F6E\u304D\u5148\u304C\u30AD\u30E3\u30F3\u30D0\u30B9\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002");
-      const existing = allLocations(edit).find((location2) => location2.item.source.kind === "caption" && location2.item.source.id === caption.id);
-      if (existing)
-        return moveItem(edit, existing.item.id, { parent: canvasId });
-      if (!Number.isInteger(caption.at) || !Number.isInteger(caption.duration) || caption.duration <= 0) {
-        throw new Error("\u5B57\u5E55\u306E\u6642\u523B\u304C\u4E0D\u6B63\u3067\u3059\u3002");
-      }
-      if (caption.at < absoluteAt(canvas))
-        throw new Error("\u30AD\u30E3\u30F3\u30D0\u30B9\u3088\u308A\u524D\u306E\u5B57\u5E55\u306F\u5165\u308C\u3089\u308C\u307E\u305B\u3093\u3002");
-      const bag = ensurePlacedCaptionBag(edit, caption);
-      const exclude = bag.source.kind === "captions" ? bag.source.exclude ?? [] : [];
-      if (bag.source.kind === "captions" && !exclude.includes(caption.id))
-        bag.source.exclude = [...exclude, caption.id];
-      let id = `cap-${caption.id}`;
-      let serial = 1;
-      while (locate(edit, id))
-        id = `cap-${caption.id}-${serial++}`;
-      const item = {
-        id,
-        at: caption.at - absoluteAt(canvas),
-        duration: caption.duration,
-        source: { kind: "caption", path: "captions.json", id: caption.id }
-      };
-      ensureChildren(canvas.item).push(item);
-      return item;
-    }
-    function ensurePlacedCaptionBag(edit, caption) {
-      let bag = allLocations(edit).find((location2) => location2.item.source.kind === "captions" && location2.item.source.path === "captions.json")?.item;
-      if (!bag) {
-        const visual = tracksOf(edit).find((track) => track.lane === "visual");
-        const bagTrack = visual ? createTrackAbove(edit, visual) : createTrackAt(edit, "visual", tracksOf(edit).length);
-        let id = "captions-exclusions";
-        let serial = 1;
-        while (locate(edit, id))
-          id = `captions-exclusions-${serial++}`;
-        bag = {
-          id,
-          at: 0,
-          duration: Math.max(1, caption.at + caption.duration),
-          source: { kind: "captions", path: "captions.json", exclude: [] },
-          items: []
-        };
-        requireTrackItems(bagTrack).push(bag);
-      }
-      if (bag.duration < caption.at + caption.duration)
-        bag.duration = caption.at + caption.duration;
-      return bag;
-    }
-    function putPlacedCaptionIntoTrack(edit, caption, target) {
-      if (!Number.isInteger(caption.at) || caption.at < 0 || !Number.isInteger(caption.duration) || caption.duration <= 0)
-        throw new Error("\u5B57\u5E55\u306E\u6642\u523B\u304C\u4E0D\u6B63\u3067\u3059\u3002");
-      const existing = allLocations(edit).find((location2) => location2.item.source.kind === "caption" && location2.item.source.id === caption.id);
-      if (existing) {
-        const track2 = target.insertIndex === void 0 ? target.track : createTrackAt(edit, "visual", target.insertIndex).id;
-        if (!track2)
-          throw new Error("\u7F6E\u304D\u5148\u306E\u6BB5\u304C\u3042\u308A\u307E\u305B\u3093\u3002");
-        if (requireTrack(edit, track2).lane !== "visual")
-          throw new Error("\u7F6E\u304D\u5148\u306F\u6620\u50CF\u30C8\u30E9\u30C3\u30AF\u306B\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
-        updateItem(edit, existing.item.id, {
-          at: existing.item.at + caption.at - absoluteAt(existing),
-          duration: caption.duration
-        });
-        return moveItem(edit, existing.item.id, { track: track2 });
-      }
-      const track = target.insertIndex === void 0 ? tracksOf(edit).find((candidate) => candidate.id === target.track) : createTrackAt(edit, "visual", target.insertIndex);
-      if (!track || track.lane !== "visual")
-        throw new Error("\u7F6E\u304D\u5148\u306F\u6620\u50CF\u30C8\u30E9\u30C3\u30AF\u306B\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
-      const bag = ensurePlacedCaptionBag(edit, caption);
-      const exclude = bag.source.kind === "captions" ? bag.source.exclude ?? [] : [];
-      if (bag.source.kind === "captions" && !exclude.includes(caption.id))
-        bag.source.exclude = [...exclude, caption.id];
-      let id = `cap-${caption.id}`;
-      let serial = 1;
-      while (locate(edit, id))
-        id = `cap-${caption.id}-${serial++}`;
-      const item = {
-        id,
-        at: caption.at,
-        duration: caption.duration,
-        source: { kind: "caption", path: "captions.json", id: caption.id }
-      };
-      return insertItem(edit, track.id, item);
-    }
-    function returnPlacedCaptionToBag(edit, captionId) {
-      const item = allLocations(edit).find((location2) => location2.item.source.kind === "caption" && location2.item.source.id === captionId);
-      if (item)
-        removeItem(edit, item.item.id);
-      for (const location2 of allLocations(edit)) {
-        if (location2.item.source.kind !== "captions")
-          continue;
-        const exclude = location2.item.source.exclude ?? [];
-        if (exclude.includes(captionId))
-          location2.item.source.exclude = exclude.filter((id) => id !== captionId);
-      }
-    }
-    function takeOutOfCanvas(edit, itemIds) {
-      return [...new Set(itemIds)].map((id) => {
-        const location2 = requireLocation(edit, id);
-        if (location2.parent?.source.kind !== "group")
-          throw new Error("\u30AD\u30E3\u30F3\u30D0\u30B9\u306E\u4E2D\u8EAB\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002");
-        return detachItem(edit, id, { track: "above" });
-      });
-    }
-    function insertItem(edit, target, item, index) {
-      if (locate(edit, item.id))
-        throw new Error(`item id \u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059: ${item.id}`);
-      const cloned = clone(item);
-      assertKnownItemTransitions(cloned, unknownTransitionTypesIn(edit));
-      const track = tracksOf(edit).find((candidate) => candidate.id === target);
-      if (track) {
-        let destination = requireTrackItems(track);
-        if (overlapsAny(cloned, destination))
-          destination = requireTrackItems(createTrackAbove(edit, track));
-        destination.splice(insertionIndex(index, destination.length), 0, cloned);
-        return cloned;
-      }
-      const parent = requireLocation(edit, target).item;
-      const children = ensureChildren(parent);
-      children.splice(insertionIndex(index, children.length), 0, cloned);
-      return cloned;
-    }
-    function removeItem(edit, id) {
-      const location2 = requireLocation(edit, id);
-      location2.items.splice(location2.index, 1);
-      return location2.item;
-    }
-    function detachItem(edit, id, target, projected) {
-      const source = locate(edit, id) ?? materializeProjectedPart(edit, id, projected);
-      if (!source.parent)
-        throw new Error(`\u6BB5\u76F4\u4E0B\u306E item \u306F detach \u3067\u304D\u307E\u305B\u3093: ${id}`);
-      const worldAt = absoluteAt(source);
-      const worldTransform = composeTransforms(worldTransformOfAncestors(source.ancestors), source.item.transform);
-      const worldOpacity = opacityOfAncestors(source.ancestors) * (source.item.opacity ?? 1);
-      if (source.parent.source.kind === "html" || source.parent.source.kind === "captions") {
-        const excluded = source.parent.source.exclude ?? [];
-        const partId = partIdOf(source.item.id, source.item.source);
-        if (!excluded.includes(partId))
-          source.parent.source.exclude = [...excluded, partId];
-      }
-      source.items.splice(source.index, 1);
-      const targetGroup = target.track === "above" ? void 0 : locate(edit, target.track);
-      if (targetGroup) {
-        const parentWorldTransform = composeTransforms(worldTransformOfAncestors(targetGroup.ancestors), targetGroup.item.transform);
-        const parentOpacity = opacityOfAncestors([...targetGroup.ancestors, targetGroup.item]);
-        source.item.at = worldAt - absoluteAt(targetGroup);
-        assignTransform(source.item, relativeTransform(parentWorldTransform, worldTransform));
-        assignOpacity(source.item, parentOpacity === 0 ? worldOpacity : worldOpacity / parentOpacity);
-        ensureChildren(targetGroup.item).push(source.item);
-        return source.item;
-      }
-      source.item.at = worldAt;
-      assignTransform(source.item, worldTransform);
-      assignOpacity(source.item, worldOpacity);
-      let destination;
-      if (target.track === "above") {
-        destination = createTrackAbove(edit, source.track);
-      } else {
-        destination = requireTrack(edit, target.track);
-        if (overlapsAny(source.item, requireTrackItems(destination)))
-          destination = createTrackAbove(edit, destination);
-      }
-      requireTrackItems(destination).push(source.item);
-      return source.item;
-    }
-    function materializeProjectedPart(edit, id, projected) {
-      const separator = id.lastIndexOf("#");
-      if (separator <= 0 || separator === id.length - 1) {
-        throw new Error(`item \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${id}`);
-      }
-      const bagId = id.slice(0, separator);
-      const part = id.slice(separator + 1);
-      const bag = requireLocation(edit, bagId);
-      if (bag.item.source.kind === "captions") {
-        const child2 = {
-          id: `cap-${part}`,
-          at: projected?.at ?? bag.item.at,
-          duration: projected?.duration ?? bag.item.duration,
-          source: { kind: "caption", path: "captions.json", id: part }
-        };
-        ensureChildren(bag.item).push(child2);
-        return requireLocation(edit, child2.id);
-      }
-      if (bag.item.source.kind !== "html")
-        throw new Error(`\u888B\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${bagId}`);
-      const source = { ...bag.item.source, part };
-      delete source.exclude;
-      const child = {
-        id,
-        at: 0,
-        duration: bag.item.duration,
-        source
-      };
-      ensureChildren(bag.item).push(child);
-      return requireLocation(edit, id);
-    }
-    function collectExcludedCaptionIds(edit) {
-      const result = /* @__PURE__ */ new Set();
-      const visit = (value) => {
-        if (!isRecord2(value))
-          return;
-        const source = value.source;
-        if (isRecord2(source) && source.kind === "captions" && Array.isArray(source.exclude)) {
-          for (const id of source.exclude)
-            if (typeof id === "string")
-              result.add(id);
-        }
-        for (const key of ["items", "children"]) {
-          const children = value[key];
-          if (Array.isArray(children))
-            for (const child of children)
-              visit(child);
-        }
-      };
-      if (isRecord2(edit) && Array.isArray(edit.tracks)) {
-        for (const track of edit.tracks) {
-          if (!isRecord2(track))
-            continue;
-          for (const key of ["items", "children"]) {
-            const items = track[key];
-            if (Array.isArray(items))
-              for (const item of items)
-                visit(item);
-          }
-        }
-      }
-      return result;
-    }
-    function filterCaptionRootByExcludedIds(root, excluded) {
-      const filter = (captions) => captions.filter((caption) => !isRecord2(caption) || typeof caption.id !== "string" || !excluded.has(caption.id));
-      if (Array.isArray(root))
-        return filter(root);
-      if (isRecord2(root) && Array.isArray(root.captions)) {
-        return { ...root, captions: filter(root.captions) };
-      }
-      return root;
-    }
-    function groupItems(edit, ids, options = {}) {
-      const uniqueIds = [...new Set(ids)];
-      if (uniqueIds.length < 2 || uniqueIds.length !== ids.length) {
-        throw new Error("group \u306F\u91CD\u8907\u3057\u306A\u3044 2 \u500B\u4EE5\u4E0A\u306E id \u3092\u5FC5\u8981\u3068\u3057\u307E\u3059\u3002");
-      }
-      const locations = uniqueIds.map((id) => requireLocation(edit, id));
-      const parentIds = new Set(locations.map((location2) => location2.parent?.id));
-      if (parentIds.size !== 1)
-        throw new Error("group \u306F\u540C\u3058\u5834\u6240\u306B\u3042\u308B item \u3060\u3051\u3092\u307E\u3068\u3081\u3089\u308C\u307E\u3059\u3002");
-      const inParent = locations[0].parent !== void 0;
-      if (inParent && new Set(locations.map((location2) => location2.items)).size !== 1) {
-        throw new Error("group \u306F\u540C\u3058\u30B0\u30EB\u30FC\u30D7\u5185\u306E item \u3060\u3051\u3092\u307E\u3068\u3081\u3089\u308C\u307E\u3059\u3002");
-      }
-      const ordered = [...locations].sort((left, right) => left.trackIndex - right.trackIndex || left.index - right.index);
-      const minimumAt = Math.min(...ordered.map((location2) => location2.item.at));
-      const maximumEnd = Math.max(...ordered.map((location2) => location2.item.at + location2.item.duration));
-      const group = {
-        id: nextGroupId(edit),
-        ...options.name === void 0 ? {} : { name: options.name },
-        at: minimumAt,
-        duration: maximumEnd - minimumAt,
-        source: { kind: "group", ...options.canvas ? { canvas: { origin: "user", durationMode: "fixed" } } : {} },
-        items: ordered.map((location2) => ({ ...location2.item, at: location2.item.at - minimumAt }))
-      };
-      const changedOrderIds = inParent ? [] : changedZOrderIds(edit, ordered, minimumAt, maximumEnd);
-      removeLocations(ordered);
-      if (inParent) {
-        const items = locations[0].items;
-        items.splice(Math.min(...locations.map((location2) => location2.index)), 0, group);
-      } else {
-        const target = ordered.reduce((front, location2) => location2.trackIndex > front.trackIndex ? location2 : front);
-        let targetTrack = target.track;
-        const targetItems = requireTrackItems(targetTrack);
-        if (overlapsAny(group, targetItems))
-          targetTrack = createTrackAbove(edit, targetTrack);
-        requireTrackItems(targetTrack).push(group);
-      }
-      return { group, changedOrderIds };
-    }
-    function ungroupItem(edit, id) {
-      const location2 = requireLocation(edit, id);
-      const group = location2.item;
-      if (group.source.kind === "html" || group.source.kind === "captions") {
-        throw new Error("\u888B\u30B0\u30EB\u30FC\u30D7\u306F ungroup \u3067\u304D\u307E\u305B\u3093\u3002");
-      }
-      if (group.source.kind !== "group")
-        throw new Error(`\u7D14\u30B0\u30EB\u30FC\u30D7\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${id}`);
-      if (group.keyframes !== void 0 || group.motion !== void 0 || group.animator !== void 0) {
-        throw new Error("v2.group-bake-blocked: keyframes / motion / animator \u3092\u6301\u3064\u30B0\u30EB\u30FC\u30D7\u306F ungroup \u3067\u304D\u307E\u305B\u3093\u3002");
-      }
-      const children = ensureChildren(group).map((child) => {
-        const item = child;
-        item.at = group.at + child.at;
-        assignTransform(item, composeTransforms(group.transform, child.transform));
-        if (group.opacity !== void 0)
-          assignOpacity(item, group.opacity * (child.opacity ?? 1));
-        return item;
-      });
-      location2.items.splice(location2.index, 1);
-      if (location2.parent) {
-        location2.items.splice(location2.index, 0, ...children);
-        return children;
-      }
-      let lastTrack = location2.track;
-      for (const child of children) {
-        const baseItems = requireTrackItems(location2.track);
-        if (overlapsAny(child, baseItems))
-          lastTrack = createTrackAbove(edit, lastTrack);
-        else
-          lastTrack = location2.track;
-        requireTrackItems(lastTrack).push(child);
-      }
-      return children;
-    }
-    function normalizeTracks(edit) {
-      edit.tracks = edit.tracks.filter((track) => !("items" in track) || !Array.isArray(track.items) || track.items.length > 0);
-    }
-    function allLocations(edit) {
-      const result = [];
-      tracksOf(edit).forEach((track, trackIndex) => {
-        if (!Array.isArray(track.items))
-          return;
-        const visit = (items, parent, ancestors) => {
-          items.forEach((item, index) => {
-            const location2 = { item, items, index, parent, ancestors, track, trackIndex };
-            result.push(location2);
-            if (Array.isArray(item.items))
-              visit(item.items, item, [...ancestors, item]);
-          });
-        };
-        visit(track.items, void 0, []);
-      });
-      const ids = /* @__PURE__ */ new Set();
-      for (const location2 of result) {
-        if (ids.has(location2.item.id))
-          throw new Error(`item id \u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059: ${location2.item.id}`);
-        ids.add(location2.item.id);
-      }
-      return result;
-    }
-    function locate(edit, id) {
-      return allLocations(edit).find((location2) => location2.item.id === id);
-    }
-    function createTrackAbove(edit, track) {
-      const current = typeof track === "string" ? requireTrack(edit, track) : track;
-      const tracks = tracksOf(edit);
-      const index = tracks.indexOf(current);
-      const created = { id: nextTrackId(edit, String(current.lane)), lane: current.lane, items: [] };
-      tracks.splice(index + 1, 0, created);
-      return created;
-    }
-    function createTrackAt(edit, lane, index) {
-      const tracks = tracksOf(edit);
-      if (!Number.isInteger(index) || index < 0 || index > tracks.length)
-        throw new Error("track index \u304C\u7BC4\u56F2\u5916\u3067\u3059\u3002");
-      const created = { id: nextTrackId(edit, lane), lane, items: [] };
-      tracks.splice(index, 0, created);
-      return created;
-    }
-    function nextTrackId(edit, lane) {
-      const ids = new Set(tracksOf(edit).map((track) => String(track.id)));
-      const prefix = lane === "audio" ? "a" : "v";
-      let serial = 1;
-      while (ids.has(`${prefix}${serial}`))
-        serial++;
-      return `${prefix}${serial}`;
-    }
-    function nextGroupId(edit) {
-      const ids = new Set(allLocations(edit).map((location2) => location2.item.id));
-      let serial = 1;
-      while (ids.has(`g-${serial}`))
-        serial++;
-      return `g-${serial}`;
-    }
-    function overlapsAny(item, items) {
-      return items.some((other) => item.at < other.at + other.duration && other.at < item.at + item.duration);
-    }
-    function changedZOrderIds(edit, members, start, end) {
-      const memberIds = new Set(members.map((location2) => location2.item.id));
-      const minTrack = Math.min(...members.map((location2) => location2.trackIndex));
-      const maxTrack = Math.max(...members.map((location2) => location2.trackIndex));
-      return allLocations(edit).filter((location2) => location2.parent === void 0 && location2.trackIndex >= minTrack && location2.trackIndex <= maxTrack && !memberIds.has(location2.item.id) && location2.item.at < end && start < location2.item.at + location2.item.duration).map((location2) => location2.item.id);
-    }
-    function absoluteAt(location2) {
-      return location2.ancestors.reduce((sum, item) => sum + item.at, 0) + location2.item.at;
-    }
-    function worldTransformOfAncestors(ancestors) {
-      return ancestors.reduce((result, item) => composeTransforms(result, item.transform), void 0);
-    }
-    function opacityOfAncestors(ancestors) {
-      return ancestors.reduce((result, item) => result * (item.opacity ?? 1), 1);
-    }
-    function composeTransforms(parent, child) {
-      if (parent === void 0)
-        return child === void 0 ? void 0 : (0, transform_1.normalizeTransform)(child);
-      if (child === void 0)
-        return { ...parent };
-      const scale = parent.scale ?? 1;
-      const radians = (parent.rotate ?? 0) * Math.PI / 180;
-      const childX = child.x ?? 0;
-      const childY = child.y ?? 0;
-      const result = {};
-      if (parent.x !== void 0 || child.x !== void 0 || child.y !== void 0) {
-        result.x = (parent.x ?? 0) + scale * (childX * Math.cos(radians) - childY * Math.sin(radians));
-      }
-      if (parent.y !== void 0 || child.x !== void 0 || child.y !== void 0) {
-        result.y = (parent.y ?? 0) + scale * (childX * Math.sin(radians) + childY * Math.cos(radians));
-      }
-      if (parent.scale !== void 0 || child.scale !== void 0)
-        result.scale = scale * (child.scale ?? 1);
-      if (child.scaleX !== void 0 || child.scaleY !== void 0) {
-        const axes = (0, transform_1.effectiveScale)(child);
-        result.scaleX = scale * axes.x;
-        result.scaleY = scale * axes.y;
-      }
-      if (parent.rotate !== void 0 || child.rotate !== void 0)
-        result.rotate = (parent.rotate ?? 0) + (child.rotate ?? 0);
-      return Object.keys(result).length === 0 ? void 0 : (0, transform_1.normalizeTransform)(result);
-    }
-    function relativeTransform(parent, world) {
-      if (parent === void 0)
-        return world === void 0 ? void 0 : (0, transform_1.normalizeTransform)(world);
-      world ??= {};
-      const scale = parent.scale ?? 1;
-      const radians = -(parent.rotate ?? 0) * Math.PI / 180;
-      const dx = (world.x ?? 0) - (parent.x ?? 0);
-      const dy = (world.y ?? 0) - (parent.y ?? 0);
-      const result = {};
-      if (world.x !== void 0 || world.y !== void 0 || parent.x !== void 0 || parent.y !== void 0) {
-        result.x = (dx * Math.cos(radians) - dy * Math.sin(radians)) / scale;
-        result.y = (dx * Math.sin(radians) + dy * Math.cos(radians)) / scale;
-      }
-      if (world.scale !== void 0 || parent.scale !== void 0)
-        result.scale = (world.scale ?? 1) / scale;
-      if (world.scaleX !== void 0 || world.scaleY !== void 0) {
-        const axes = (0, transform_1.effectiveScale)(world);
-        result.scaleX = axes.x / scale;
-        result.scaleY = axes.y / scale;
-      }
-      if (world.rotate !== void 0 || parent.rotate !== void 0)
-        result.rotate = (world.rotate ?? 0) - (parent.rotate ?? 0);
-      return Object.keys(result).length === 0 ? void 0 : (0, transform_1.normalizeTransform)(result);
-    }
-    function ensureChildren(item, create = true) {
-      if (Array.isArray(item.items))
-        return item.items;
-      if (!create)
-        return [];
-      item.items = [];
-      return item.items;
-    }
-    function clone(value) {
-      return structuredClone(value);
-    }
-    function editableKeyframes(item) {
-      if (item.keyframes === void 0)
-        return [];
-      if (!Array.isArray(item.keyframes)) {
-        throw new Error("motion \u888B\u3092 inline \u306B\u623B\u3057\u3066\u304B\u3089\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u3092\u7DE8\u96C6\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
-      }
-      return item.keyframes.map((point) => clone(point));
-    }
-    function requireSegmentEasing(value) {
-      const cubic = /^cubic-bezier\(\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*\)$/u;
-      if (!SEGMENT_EASINGS.has(value) && !cubic.test(value))
-        throw new Error(`\u672A\u5BFE\u5FDC\u306E easing \u3067\u3059: ${value}`);
-    }
-    function requireKeyframeTime(t, duration) {
-      if (!Number.isInteger(t) || t < 0 || t > duration) {
-        throw new Error(`\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u6642\u523B\u306F 0\u301C${duration} \u306E\u6574\u6570\u30D5\u30EC\u30FC\u30E0\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002`);
-      }
-      return t;
-    }
-    function normalizeKeyframes(points) {
-      const result = points.map((point) => clone(point)).sort((left, right) => left.t - right.t);
-      for (let index = 1; index < result.length; index++) {
-        if (result[index - 1].t === result[index].t)
-          throw new Error("\u540C\u3058\u6642\u523B\u306B\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u3092\u91CD\u306D\u3089\u308C\u307E\u305B\u3093\u3002");
-      }
-      return result;
-    }
-    function pointWithValue(t, property, value) {
-      const point = { t };
-      assignKeyframeValue(point, property, value);
-      return point;
-    }
-    function assignKeyframeValue(point, property, value) {
-      if (property.startsWith("transform.")) {
-        const key = property.slice("transform.".length);
-        point.transform = { ...point.transform ?? {}, [key]: clone(value) };
-      } else {
-        point[property] = clone(value);
-      }
-    }
-    function deleteKeyframeValue(point, property) {
-      if (property.startsWith("transform.")) {
-        const key = property.slice("transform.".length);
-        if (point.transform) {
-          delete point.transform[key];
-          if (Object.keys(point.transform).length === 0)
-            delete point.transform;
-        }
-      } else {
-        delete point[property];
-      }
-      if (isRecord2(point.easing)) {
-        delete point.easing[property];
-        if (Object.keys(point.easing).length === 0)
-          delete point.easing;
-      }
-    }
-    function keyframeValue(point, property) {
-      if (!property.startsWith("transform."))
-        return point[property];
-      return point.transform?.[property.slice("transform.".length)];
-    }
-    function keyframeProperties(point) {
-      const result = [];
-      for (const property of ["transform.x", "transform.y", "transform.scale", "transform.scaleX", "transform.scaleY", "transform.rotate"]) {
-        if (keyframeValue(point, property) !== void 0)
-          result.push(property);
-      }
-      for (const property of ["opacity", "crop", "perspective"]) {
-        if (keyframeValue(point, property) !== void 0)
-          result.push(property);
-      }
-      return result;
-    }
-    function hasKeyframeValue(point) {
-      return keyframeProperties(point).length > 0 || point.animator !== void 0;
-    }
-    function requireLocation(edit, id) {
-      const location2 = locate(edit, id);
-      if (!location2)
-        throw new Error(`item \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${id}`);
-      return location2;
-    }
-    function tracksOf(edit) {
-      return edit.tracks;
-    }
-    function requireTrack(edit, id) {
-      const track = tracksOf(edit).find((candidate) => candidate.id === id);
-      if (!track)
-        throw new Error(`track \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${id}`);
-      return track;
-    }
-    function requireTrackItems(track) {
-      if (!Array.isArray(track.items))
-        throw new Error(`item \u3092\u7F6E\u3051\u306A\u3044 track \u3067\u3059: ${String(track.id)}`);
-      return track.items;
-    }
-    function insertionIndex(value, length) {
-      const index = value ?? length;
-      if (!Number.isInteger(index) || index < 0 || index > length)
-        throw new Error("index \u304C\u7BC4\u56F2\u5916\u3067\u3059\u3002");
-      return index;
-    }
-    function removeLocations(locations) {
-      const containers = /* @__PURE__ */ new Map();
-      for (const location2 of locations) {
-        const entries = containers.get(location2.items) ?? [];
-        entries.push(location2);
-        containers.set(location2.items, entries);
-      }
-      for (const [items, entries] of containers) {
-        for (const location2 of entries.sort((left, right) => right.index - left.index))
-          items.splice(location2.index, 1);
-      }
-    }
-    function containsItem(item, id) {
-      return ensureChildren(item, false).some((child) => child.id === id || containsItem(child, id));
-    }
-    function assignTransform(item, transform) {
-      if (transform === void 0)
-        delete item.transform;
-      else
-        item.transform = transform;
-    }
-    function assignOpacity(item, opacity) {
-      if (opacity === 1)
-        delete item.opacity;
-      else
-        item.opacity = opacity;
-    }
-    function mergePatch(base, patch) {
-      const result = { ...base };
-      for (const [key, value] of Object.entries(patch)) {
-        if (value === null || value === void 0)
-          delete result[key];
-        else if (key === "transition_out" && isRecord2(result[key]) && isRecord2(value)) {
-          result[key] = { ...result[key], ...clone(value) };
-        } else
-          result[key] = clone(value);
-      }
-      return result;
-    }
-    function partIdOf(itemId, source) {
-      if (source.kind === "caption")
-        return source.id;
-      if ("part" in source && typeof source.part === "string")
-        return source.part;
-      const hash = itemId.lastIndexOf("#");
-      return hash >= 0 ? itemId.slice(hash + 1) : itemId;
-    }
-    function isRecord2(value) {
-      return value !== null && typeof value === "object" && !Array.isArray(value);
-    }
-    function assertKnownTransitionChange(previousSource, nextSource) {
-      const previous = isRecord2(previousSource) && isRecord2(previousSource.transition_out) ? previousSource.transition_out.type : void 0;
-      const next = isRecord2(nextSource) && isRecord2(nextSource.transition_out) ? nextSource.transition_out.type : void 0;
-      if (next !== void 0 && next !== previous && !(0, transition_vocabulary_1.isTransitionType)(next)) {
-        throw new Error(`transition_out.type "${String(next)}" \u306F\u4F7F\u3048\u306A\u3044\u7A2E\u985E\u3067\u3059\u3002\u4F7F\u3048\u308B\u7A2E\u985E: ${transition_vocabulary_1.TRANSITION_TYPE_IDS.join(" / ")}`);
-      }
-    }
-    function unknownTransitionTypesIn(edit) {
-      const types = /* @__PURE__ */ new Set();
-      for (const track of edit.tracks) {
-        for (const item of track.items ?? [])
-          collectUnknownTransitionTypes(item, types);
-      }
-      return types;
-    }
-    function collectUnknownTransitionTypes(item, types) {
-      const source = item.source;
-      const transition = isRecord2(source) && isRecord2(source.transition_out) ? source.transition_out : void 0;
-      const type = transition?.type;
-      if (typeof type === "string" && type.length > 0 && !(0, transition_vocabulary_1.isTransitionType)(type))
-        types.add(type);
-      for (const child of item.items ?? [])
-        collectUnknownTransitionTypes(child, types);
-    }
-    function assertKnownItemTransitions(item, existingUnknownTypes = /* @__PURE__ */ new Set()) {
-      const source = item.source;
-      const transition = isRecord2(source) && isRecord2(source.transition_out) ? source.transition_out : void 0;
-      if (!existingUnknownTypes.has(transition?.type))
-        assertKnownTransitionChange(void 0, source);
-      for (const child of item.items ?? [])
-        assertKnownItemTransitions(child, existingUnknownTypes);
     }
   }
 });
@@ -17358,6 +15216,7 @@ var require_internal_model = __commonJS({
         ...item.motion !== void 0 ? { motion: structuredClone(item.motion) } : {},
         ...item.animator !== void 0 ? { animator: structuredClone(item.animator) } : {},
         ...keyframes !== void 0 ? { keyframes } : {},
+        ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {},
         ...item.source.kind === "media" && "mask" in item && item.mask !== void 0 ? { mask: pathOf(item.mask) ?? item.mask } : {},
         ...item.source.kind === "media" && captionSwitch !== void 0 ? { captions: captionSwitch } : {}
       };
@@ -17615,6 +15474,25 @@ var require_internal_model = __commonJS({
             }
           });
         }
+        case "slot":
+          return finish({ item: {
+            id: item.id,
+            atFrames,
+            durationFrames,
+            at: at2,
+            duration,
+            children: [],
+            source: {
+              kind: "placeholder",
+              ...item.slot?.intent !== void 0 ? { intent: item.slot.intent } : {},
+              ...item.source.standin !== void 0 ? { standin: item.source.standin } : {},
+              ...item.slot?.frame !== void 0 ? { frame: { ...item.slot.frame } } : {},
+              ...item.slot?.fit !== void 0 ? { fit: item.slot.fit } : {},
+              ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
+            },
+            declaration: { id: item.id, ...item.name ? { name: item.name } : {}, at: item.at, duration: item.duration, ...common },
+            legacy: { collection: "items", index: nextLegacyIndex(legacyIndexCounters, "items") }
+          } });
         case "group":
           return finish({ item: {
             id: item.id,
@@ -17658,6 +15536,31 @@ var require_internal_model = __commonJS({
       const durationFrames = item.duration;
       const at2 = atFrames / fps;
       const duration = durationFrames / fps;
+      if (item.source.kind === "slot") {
+        return { item: {
+          id: item.id,
+          atFrames,
+          durationFrames,
+          at: at2,
+          duration,
+          children: [],
+          source: {
+            kind: "placeholder",
+            ...item.slot?.intent !== void 0 ? { intent: item.slot.intent } : {},
+            ...item.source.standin !== void 0 ? { standin: item.source.standin } : {},
+            ...item.slot?.frame !== void 0 ? { frame: { ...item.slot.frame } } : {},
+            ...item.slot?.fit !== void 0 ? { fit: item.slot.fit } : {},
+            ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
+          },
+          declaration: {
+            id: item.id,
+            at: item.at,
+            duration: item.duration,
+            ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
+          },
+          legacy: { collection: "items", index: nextLegacyIndex(legacyIndexCounters, "items") }
+        } };
+      }
       const inSeconds = item.source.in ?? 0;
       const sourceClipFx = {
         ...item.source.speed !== void 0 ? { speed: item.source.speed } : {},
@@ -18082,6 +15985,3085 @@ var require_internal_model = __commonJS({
     }
     function normalizeTrackNumber(value) {
       return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
+    }
+  }
+});
+
+// ../edit-store/lib/item-anchor.js
+var require_item_anchor = __commonJS({
+  "../edit-store/lib/item-anchor.js"(exports) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.toAnchorCaptions = toAnchorCaptions;
+    exports.resolveItemAnchor = resolveItemAnchor;
+    exports.withoutItemAnchors = withoutItemAnchors;
+    exports.removeStyleAttachedItems = removeStyleAttachedItems;
+    exports.resolveItemAnchors = resolveItemAnchors;
+    var internal_model_1 = require_internal_model();
+    var timeline_map_1 = require_timeline_map();
+    function toAnchorCaptions(raw) {
+      const rows = Array.isArray(raw) ? raw : isRecord2(raw) && Array.isArray(raw.captions) ? raw.captions : [];
+      return rows.filter((row) => isRecord2(row) && typeof row.id === "string" && row.id.trim().length > 0 && typeof row.start === "number" && Number.isFinite(row.start) && typeof row.end === "number" && Number.isFinite(row.end)).map((row) => ({
+        id: row.id,
+        start: row.start,
+        end: row.end,
+        ...row.timeDomain === "output" || row.timeDomain === void 0 && row.time_domain === "output" ? { timeDomain: "output" } : {}
+      }));
+    }
+    function resolveItemAnchor(item, context) {
+      const start = item.anchor.range?.start ?? context.caption.start;
+      const end = item.anchor.range?.end ?? context.caption.end;
+      const startOut = context.caption.timeDomain === "output" ? start : (0, timeline_map_1.sourceToOutput)(context.segments, start);
+      const endOut = context.caption.timeDomain === "output" ? end : (0, timeline_map_1.sourceToOutput)(context.segments, end);
+      if (startOut === null || endOut === null) {
+        return { unresolvable: "no-source-segments" };
+      }
+      if (startOut === endOut) {
+        return { unresolvable: "removed-range" };
+      }
+      const startFrames = Math.round(startOut * context.fps);
+      const endFrames = Math.round(endOut * context.fps);
+      return {
+        at: (item.anchor.edge === "end" ? endFrames : startFrames) + (item.anchor.offset ?? 0) - context.parentAtFrames,
+        duration: (item.anchor.duration ?? "caption") === "caption" ? Math.max(1, endFrames - startFrames) : item.duration
+      };
+    }
+    function withoutItemAnchors(edit) {
+      if (!isRecord2(edit) || !Array.isArray(edit.tracks))
+        return edit;
+      let tracksChanged = false;
+      const tracks = edit.tracks.map((track) => {
+        if (!isRecord2(track) || !Array.isArray(track.items))
+          return track;
+        const items = stripItems(track.items);
+        if (items === track.items)
+          return track;
+        tracksChanged = true;
+        return { ...track, items };
+      });
+      return tracksChanged ? { ...edit, tracks } : edit;
+    }
+    function removeStyleAttachedItems(edit, captionId) {
+      let changed = false;
+      const prune = (items) => items.flatMap((item) => {
+        if (item.anchor?.attached_by?.caption === captionId) {
+          changed = true;
+          return [];
+        }
+        if ("items" in item && Array.isArray(item.items)) {
+          const children = prune(item.items);
+          if (children.length !== item.items.length || children.some((child, index) => child !== item.items[index])) {
+            changed = true;
+            return [{ ...item, items: children }];
+          }
+        }
+        return [item];
+      });
+      const tracks = edit.tracks.map((track) => "items" in track ? { ...track, items: prune(track.items) } : track);
+      return changed ? { ...edit, tracks } : edit;
+    }
+    function resolveItemAnchors(edit, captions, options) {
+      if (!hasItemAnchor(edit))
+        return { edit, changes: [], warnings: [] };
+      const fps = validFps(options?.fps) ?? validFps(edit.output?.fps) ?? 30;
+      const anchorFreeEdit = withoutItemAnchors(edit);
+      const internal = (0, internal_model_1.readInternalEdit)(anchorFreeEdit);
+      const legacy = (0, internal_model_1.projectLegacyEdit)(internal);
+      const segments = (0, timeline_map_1.buildTimelineMap)(legacy.cuts, { fps: legacy.fps }).segments;
+      const captionById = new Map(captions.map((caption) => [caption.id, caption]));
+      const changes = [];
+      const warnings = [];
+      let tracksChanged = false;
+      const tracks = edit.tracks.map((track) => {
+        if (!("items" in track) || !Array.isArray(track.items))
+          return track;
+        const items = resolveItems(track.items, 0, captionById, segments, fps, changes, warnings);
+        if (items === track.items)
+          return track;
+        tracksChanged = true;
+        return { ...track, items };
+      });
+      return {
+        edit: tracksChanged ? { ...edit, tracks } : edit,
+        changes,
+        warnings
+      };
+    }
+    function resolveItems(items, parentAtFrames, captionById, segments, fps, changes, warnings) {
+      let changed = false;
+      const result = items.map((item) => {
+        let next = item;
+        if (item.anchor) {
+          if (item.source.kind === "captions" || item.source.kind === "caption") {
+            warnings.push({ id: item.id, reason: "unsupported-kind" });
+          } else {
+            const caption = captionById.get(item.anchor.caption);
+            if (!caption) {
+              warnings.push({ id: item.id, reason: "caption-not-found" });
+            } else {
+              const resolution = resolveItemAnchor(item, {
+                caption,
+                segments,
+                fps,
+                parentAtFrames
+              });
+              if ("unresolvable" in resolution) {
+                warnings.push({ id: item.id, reason: resolution.unresolvable });
+              } else if (item.at !== resolution.at || item.duration !== resolution.duration) {
+                changes.push({
+                  id: item.id,
+                  before: { at: item.at, duration: item.duration },
+                  after: resolution
+                });
+                next = { ...item, ...resolution };
+                changed = true;
+              }
+            }
+          }
+        }
+        const absoluteAtFrames = parentAtFrames + next.at;
+        if ("items" in next && Array.isArray(next.items)) {
+          const children = resolveItems(next.items, absoluteAtFrames, captionById, segments, fps, changes, warnings);
+          if (children !== next.items) {
+            next = { ...next, items: children };
+            changed = true;
+          }
+        }
+        return next;
+      });
+      return changed ? result : items;
+    }
+    function stripItems(items) {
+      let changed = false;
+      const result = items.map((item) => {
+        if (!isRecord2(item))
+          return item;
+        let next = item;
+        if (Object.prototype.hasOwnProperty.call(item, "anchor")) {
+          const { anchor: _anchor, ...rest } = item;
+          next = rest;
+          changed = true;
+        }
+        if (Array.isArray(next.items)) {
+          const children = stripItems(next.items);
+          if (children !== next.items) {
+            next = { ...next, items: children };
+            changed = true;
+          }
+        }
+        return next;
+      });
+      return changed ? result : items;
+    }
+    function hasItemAnchor(edit) {
+      const visit = (items) => items.some((item) => item.anchor !== void 0 || "items" in item && Array.isArray(item.items) && visit(item.items));
+      return edit.tracks.some((track) => "items" in track && visit(track.items));
+    }
+    function validFps(value) {
+      return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
+    }
+    function isRecord2(value) {
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    }
+  }
+});
+
+// ../edit-store/lib/tree-ops.js
+var require_tree_ops = __commonJS({
+  "../edit-store/lib/tree-ops.js"(exports) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.attachEditHelpers = attachEditHelpers;
+    exports.updateItem = updateItem;
+    exports.setItemAnchor = setItemAnchor;
+    exports.clearItemAnchor = clearItemAnchor;
+    exports.refreshItemAnchors = refreshItemAnchors;
+    exports.setKeyframe = setKeyframe;
+    exports.removeKeyframe = removeKeyframe;
+    exports.moveKeyframe = moveKeyframe;
+    exports.setSegmentEasing = setSegmentEasing;
+    exports.hydrateKeyframes = hydrateKeyframes;
+    exports.moveItem = moveItem;
+    exports.createCanvas = createCanvas;
+    exports.putIntoCanvas = putIntoCanvas;
+    exports.putPlacedCaptionIntoCanvas = putPlacedCaptionIntoCanvas;
+    exports.putPlacedCaptionIntoTrack = putPlacedCaptionIntoTrack;
+    exports.returnPlacedCaptionToBag = returnPlacedCaptionToBag;
+    exports.takeOutOfCanvas = takeOutOfCanvas;
+    exports.insertItem = insertItem;
+    exports.removeItem = removeItem;
+    exports.detachItem = detachItem;
+    exports.materializeProjectedPart = materializeProjectedPart;
+    exports.collectExcludedCaptionIds = collectExcludedCaptionIds;
+    exports.filterCaptionRootByExcludedIds = filterCaptionRootByExcludedIds;
+    exports.groupItems = groupItems;
+    exports.ungroupItem = ungroupItem;
+    exports.normalizeTracks = normalizeTracks;
+    exports.allLocations = allLocations;
+    exports.locate = locate;
+    exports.createTrackAbove = createTrackAbove;
+    exports.createTrackAt = createTrackAt;
+    exports.nextTrackId = nextTrackId;
+    exports.nextGroupId = nextGroupId;
+    exports.overlapsAny = overlapsAny;
+    exports.changedZOrderIds = changedZOrderIds;
+    exports.absoluteAt = absoluteAt;
+    exports.worldTransformOfAncestors = worldTransformOfAncestors;
+    exports.opacityOfAncestors = opacityOfAncestors;
+    exports.composeTransforms = composeTransforms;
+    exports.relativeTransform = relativeTransform;
+    exports.ensureChildren = ensureChildren;
+    exports.clone = clone;
+    exports.assertKnownTransitionChange = assertKnownTransitionChange;
+    exports.unknownTransitionTypesIn = unknownTransitionTypesIn;
+    exports.assertKnownItemTransitions = assertKnownItemTransitions;
+    var transform_1 = require_transform();
+    var transition_vocabulary_1 = require_transition_vocabulary();
+    var item_anchor_1 = require_item_anchor();
+    var SEGMENT_EASINGS = /* @__PURE__ */ new Set([
+      "linear",
+      "ease-in-out",
+      "in-quad",
+      "out-quad",
+      "in-out-quad",
+      "in-cubic",
+      "out-cubic",
+      "in-out-cubic",
+      "in-quart",
+      "out-quart",
+      "in-out-quart",
+      "in-expo",
+      "out-expo",
+      "in-out-expo",
+      "in-back",
+      "out-back",
+      "in-out-back",
+      "out-bounce",
+      "out-elastic",
+      "hold"
+    ]);
+    function attachEditHelpers(edit) {
+      Object.defineProperties(edit, {
+        find: { enumerable: false, value: (id) => locate(edit, id)?.item },
+        walk: { enumerable: false, value: (fn) => {
+          for (const location2 of allLocations(edit))
+            fn(location2.item, location2.parent, location2.track);
+        } },
+        parentOf: { enumerable: false, value: (id) => locate(edit, id)?.parent },
+        update: { enumerable: false, value: (id, patch) => updateItem(edit, id, patch) },
+        move: { enumerable: false, value: (id, target) => moveItem(edit, id, target) },
+        insert: { enumerable: false, value: (target, item, index) => insertItem(edit, target, item, index) },
+        remove: { enumerable: false, value: (id) => removeItem(edit, id) },
+        detach: { enumerable: false, value: (id, target) => detachItem(edit, id, target) },
+        group: { enumerable: false, value: (ids, options) => groupItems(edit, ids, options) },
+        ungroup: { enumerable: false, value: (id) => ungroupItem(edit, id) }
+      });
+    }
+    function updateItem(edit, id, patch) {
+      const location2 = requireLocation(edit, id);
+      const nextSource = isRecord2(patch.source) && isRecord2(location2.item.source) ? mergePatch(location2.item.source, patch.source) : patch.source;
+      assertKnownTransitionChange(location2.item.source, nextSource);
+      for (const [key, value] of Object.entries(patch)) {
+        if (key === "source" && isRecord2(value) && isRecord2(location2.item.source)) {
+          location2.item.source = mergePatch(location2.item.source, value);
+        } else if (value === null || value === void 0) {
+          delete location2.item[key];
+        } else {
+          location2.item[key] = clone(value);
+        }
+      }
+      return location2.item;
+    }
+    function setItemAnchor(edit, id, anchor, captions) {
+      const item = requireLocation(edit, id).item;
+      item.anchor = clone(anchor);
+      if (item.anchor.attached_by?.caption !== anchor.caption)
+        delete item.anchor.attached_by;
+      const refreshed = (0, item_anchor_1.resolveItemAnchors)(edit, captions);
+      for (const change of refreshed.changes) {
+        const changedItem = requireLocation(edit, change.id).item;
+        changedItem.at = change.after.at;
+        changedItem.duration = change.after.duration;
+      }
+      return { edit, item, changes: refreshed.changes, warnings: refreshed.warnings };
+    }
+    function clearItemAnchor(edit, id) {
+      const item = requireLocation(edit, id).item;
+      delete item.anchor;
+      return item;
+    }
+    function refreshItemAnchors(edit, captions) {
+      return (0, item_anchor_1.resolveItemAnchors)(edit, captions);
+    }
+    function setKeyframe(edit, id, property, t, value) {
+      const item = requireLocation(edit, id).item;
+      const time = requireKeyframeTime(t, item.duration);
+      const points = editableKeyframes(item);
+      if (points.length === 0) {
+        const opposite = time === 0 ? item.duration : 0;
+        points.push(pointWithValue(time, property, value), pointWithValue(opposite, property, value));
+      } else {
+        const point = points.find((candidate) => candidate.t === time);
+        if (point)
+          assignKeyframeValue(point, property, value);
+        else
+          points.push(pointWithValue(time, property, value));
+      }
+      item.keyframes = normalizeKeyframes(points);
+      return item;
+    }
+    function removeKeyframe(edit, id, property, t) {
+      const item = requireLocation(edit, id).item;
+      const points = editableKeyframes(item);
+      const point = points.find((candidate) => candidate.t === t);
+      if (!point)
+        return item;
+      deleteKeyframeValue(point, property);
+      const remaining = points.filter(hasKeyframeValue);
+      if (remaining.length < 2)
+        delete item.keyframes;
+      else
+        item.keyframes = normalizeKeyframes(remaining);
+      return item;
+    }
+    function moveKeyframe(edit, id, property, fromT, toT) {
+      const item = requireLocation(edit, id).item;
+      const targetTime = requireKeyframeTime(toT, item.duration);
+      const points = editableKeyframes(item);
+      const source = points.find((point) => point.t === fromT);
+      const value = source ? keyframeValue(source, property) : void 0;
+      if (!source || value === void 0)
+        throw new Error(`\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${id} ${property} t=${fromT}`);
+      const easing = source.easing;
+      deleteKeyframeValue(source, property);
+      let target = points.find((point) => point.t === targetTime);
+      if (!target) {
+        target = { t: targetTime };
+        points.push(target);
+      }
+      assignKeyframeValue(target, property, value);
+      if (easing !== void 0 && target.easing === void 0)
+        target.easing = clone(easing);
+      const remaining = points.filter(hasKeyframeValue);
+      if (remaining.length < 2)
+        throw new Error("\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u306F 2 \u70B9\u4EE5\u4E0A\u5FC5\u8981\u3067\u3059\u3002");
+      item.keyframes = normalizeKeyframes(remaining);
+      return item;
+    }
+    function setSegmentEasing(edit, id, property, toT, easing) {
+      requireSegmentEasing(easing);
+      const item = requireLocation(edit, id).item;
+      const points = editableKeyframes(item);
+      const index = points.findIndex((point2) => point2.t === toT);
+      if (index <= 0 || keyframeValue(points[index], property) === void 0) {
+        throw new Error("\u30A4\u30FC\u30B8\u30F3\u30B0\u3092\u8A2D\u5B9A\u3059\u308B\u533A\u9593\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002");
+      }
+      const point = points[index];
+      const declared = keyframeProperties(point);
+      if (declared.length <= 1) {
+        point.easing = easing;
+      } else {
+        const previous = typeof point.easing === "string" ? point.easing : "linear";
+        const perProperty = isRecord2(point.easing) ? clone(point.easing) : {};
+        for (const declaredProperty of declared) {
+          if (!(declaredProperty in perProperty))
+            perProperty[declaredProperty] = previous;
+        }
+        perProperty[property] = easing;
+        point.easing = perProperty;
+      }
+      item.keyframes = normalizeKeyframes(points);
+      return item;
+    }
+    function hydrateKeyframes(edit, id, points) {
+      if (points.length > 0 && points.length < 2)
+        throw new Error("\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u306F 2 \u70B9\u4EE5\u4E0A\u5FC5\u8981\u3067\u3059\u3002");
+      const item = requireLocation(edit, id).item;
+      item.keyframes = normalizeKeyframes(points.map((point) => clone(point)));
+      return item;
+    }
+    function moveItem(edit, id, target) {
+      if (target.track === void 0 === (target.parent === void 0)) {
+        throw new Error("move \u306E\u7F6E\u304D\u5148\u306F track \u307E\u305F\u306F parent \u306E\u3069\u3061\u3089\u304B\u4E00\u65B9\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+      }
+      const source = requireLocation(edit, id);
+      const worldAt = absoluteAt(source);
+      const worldTransform = composeTransforms(worldTransformOfAncestors(source.ancestors), source.item.transform);
+      const worldOpacity = opacityOfAncestors(source.ancestors) * (source.item.opacity ?? 1);
+      let destinationItems;
+      let destinationTrack = source.track;
+      let destinationParent;
+      if (target.parent !== void 0) {
+        destinationParent = requireLocation(edit, target.parent);
+        const parent = destinationParent.item;
+        if (parent.id === id || containsItem(source.item, parent.id))
+          throw new Error("\u81EA\u5206\u81EA\u8EAB\u306E\u5B50\u3078 move \u3067\u304D\u307E\u305B\u3093\u3002");
+        if (worldAt < absoluteAt(destinationParent))
+          throw new Error("\u30AD\u30E3\u30F3\u30D0\u30B9\u3088\u308A\u524D\u306E item \u306F\u5165\u308C\u3089\u308C\u307E\u305B\u3093\u3002");
+        destinationItems = ensureChildren(parent);
+      } else {
+        destinationTrack = requireTrack(edit, target.track);
+        destinationItems = requireTrackItems(destinationTrack);
+      }
+      source.items.splice(source.index, 1);
+      if (source.parent?.source.kind === "captions" && source.item.source.kind === "caption") {
+        const excluded = source.parent.source.exclude ?? [];
+        if (!excluded.includes(source.item.source.id))
+          source.parent.source.exclude = [...excluded, source.item.source.id];
+      }
+      if (target.track !== void 0 && overlapsAny(source.item, destinationItems)) {
+        destinationTrack = createTrackAbove(edit, destinationTrack);
+        destinationItems = requireTrackItems(destinationTrack);
+      }
+      const inferredIndex = target.index === void 0 && destinationParent && !source.parent && (source.trackIndex < destinationParent.trackIndex || source.trackIndex === destinationParent.trackIndex && source.index < destinationParent.index) ? 0 : target.index;
+      const index = insertionIndex(inferredIndex, destinationItems.length);
+      const parentTransform = destinationParent ? composeTransforms(worldTransformOfAncestors(destinationParent.ancestors), destinationParent.item.transform) : void 0;
+      const parentOpacity = destinationParent ? opacityOfAncestors([...destinationParent.ancestors, destinationParent.item]) : 1;
+      source.item.at = worldAt - (destinationParent ? absoluteAt(destinationParent) : 0);
+      assignTransform(source.item, relativeTransform(parentTransform, worldTransform));
+      assignOpacity(source.item, parentOpacity === 0 ? worldOpacity : worldOpacity / parentOpacity);
+      destinationItems.splice(index, 0, source.item);
+      return source.item;
+    }
+    function createCanvas(edit, options) {
+      if (!Number.isInteger(options.at) || options.at < 0 || !Number.isInteger(options.duration) || options.duration <= 0) {
+        throw new Error("\u30AD\u30E3\u30F3\u30D0\u30B9\u306E\u4F4D\u7F6E\u3068\u5C3A\u306F\u30D5\u30EC\u30FC\u30E0\u5358\u4F4D\u306E\u6B63\u306E\u6574\u6570\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+      }
+      const canvas = {
+        origin: "user",
+        durationMode: "fixed",
+        ...options.intent === void 0 ? {} : { intent: options.intent },
+        ...options.background === void 0 ? {} : { background: options.background }
+      };
+      const item = {
+        id: nextGroupId(edit),
+        name: options.name ?? "\u30AD\u30E3\u30F3\u30D0\u30B9",
+        at: options.at,
+        duration: options.duration,
+        source: { kind: "group", canvas },
+        items: []
+      };
+      const visual = tracksOf(edit).filter((track2) => track2.lane === "visual");
+      let track = options.trackIndex === void 0 ? visual[visual.length - 1] : visual[options.trackIndex];
+      if (!track)
+        track = createTrackAt(edit, "visual", tracksOf(edit).length);
+      if (overlapsAny(item, requireTrackItems(track)))
+        track = createTrackAbove(edit, track);
+      requireTrackItems(track).push(item);
+      return item;
+    }
+    function putIntoCanvas(edit, itemIds, canvasId) {
+      const canvas = requireLocation(edit, canvasId).item;
+      if (canvas.source.kind !== "group")
+        throw new Error("\u7F6E\u304D\u5148\u304C\u30AD\u30E3\u30F3\u30D0\u30B9\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002");
+      return [...new Set(itemIds)].map((id) => moveItem(edit, id, { parent: canvasId }));
+    }
+    function putPlacedCaptionIntoCanvas(edit, caption, canvasId) {
+      const canvas = requireLocation(edit, canvasId);
+      if (canvas.item.source.kind !== "group")
+        throw new Error("\u7F6E\u304D\u5148\u304C\u30AD\u30E3\u30F3\u30D0\u30B9\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002");
+      const existing = allLocations(edit).find((location2) => location2.item.source.kind === "caption" && location2.item.source.id === caption.id);
+      if (existing)
+        return moveItem(edit, existing.item.id, { parent: canvasId });
+      if (!Number.isInteger(caption.at) || !Number.isInteger(caption.duration) || caption.duration <= 0) {
+        throw new Error("\u5B57\u5E55\u306E\u6642\u523B\u304C\u4E0D\u6B63\u3067\u3059\u3002");
+      }
+      if (caption.at < absoluteAt(canvas))
+        throw new Error("\u30AD\u30E3\u30F3\u30D0\u30B9\u3088\u308A\u524D\u306E\u5B57\u5E55\u306F\u5165\u308C\u3089\u308C\u307E\u305B\u3093\u3002");
+      const bag = ensurePlacedCaptionBag(edit, caption);
+      const exclude = bag.source.kind === "captions" ? bag.source.exclude ?? [] : [];
+      if (bag.source.kind === "captions" && !exclude.includes(caption.id))
+        bag.source.exclude = [...exclude, caption.id];
+      let id = `cap-${caption.id}`;
+      let serial = 1;
+      while (locate(edit, id))
+        id = `cap-${caption.id}-${serial++}`;
+      const item = {
+        id,
+        at: caption.at - absoluteAt(canvas),
+        duration: caption.duration,
+        source: { kind: "caption", path: "captions.json", id: caption.id }
+      };
+      ensureChildren(canvas.item).push(item);
+      return item;
+    }
+    function ensurePlacedCaptionBag(edit, caption) {
+      let bag = allLocations(edit).find((location2) => location2.item.source.kind === "captions" && location2.item.source.path === "captions.json")?.item;
+      if (!bag) {
+        const visual = tracksOf(edit).find((track) => track.lane === "visual");
+        const bagTrack = visual ? createTrackAbove(edit, visual) : createTrackAt(edit, "visual", tracksOf(edit).length);
+        let id = "captions-exclusions";
+        let serial = 1;
+        while (locate(edit, id))
+          id = `captions-exclusions-${serial++}`;
+        bag = {
+          id,
+          at: 0,
+          duration: Math.max(1, caption.at + caption.duration),
+          source: { kind: "captions", path: "captions.json", exclude: [] },
+          items: []
+        };
+        requireTrackItems(bagTrack).push(bag);
+      }
+      if (bag.duration < caption.at + caption.duration)
+        bag.duration = caption.at + caption.duration;
+      return bag;
+    }
+    function putPlacedCaptionIntoTrack(edit, caption, target) {
+      if (!Number.isInteger(caption.at) || caption.at < 0 || !Number.isInteger(caption.duration) || caption.duration <= 0)
+        throw new Error("\u5B57\u5E55\u306E\u6642\u523B\u304C\u4E0D\u6B63\u3067\u3059\u3002");
+      const existing = allLocations(edit).find((location2) => location2.item.source.kind === "caption" && location2.item.source.id === caption.id);
+      if (existing) {
+        const track2 = target.insertIndex === void 0 ? target.track : createTrackAt(edit, "visual", target.insertIndex).id;
+        if (!track2)
+          throw new Error("\u7F6E\u304D\u5148\u306E\u6BB5\u304C\u3042\u308A\u307E\u305B\u3093\u3002");
+        if (requireTrack(edit, track2).lane !== "visual")
+          throw new Error("\u7F6E\u304D\u5148\u306F\u6620\u50CF\u30C8\u30E9\u30C3\u30AF\u306B\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+        updateItem(edit, existing.item.id, {
+          at: existing.item.at + caption.at - absoluteAt(existing),
+          duration: caption.duration
+        });
+        return moveItem(edit, existing.item.id, { track: track2 });
+      }
+      const track = target.insertIndex === void 0 ? tracksOf(edit).find((candidate) => candidate.id === target.track) : createTrackAt(edit, "visual", target.insertIndex);
+      if (!track || track.lane !== "visual")
+        throw new Error("\u7F6E\u304D\u5148\u306F\u6620\u50CF\u30C8\u30E9\u30C3\u30AF\u306B\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+      const bag = ensurePlacedCaptionBag(edit, caption);
+      const exclude = bag.source.kind === "captions" ? bag.source.exclude ?? [] : [];
+      if (bag.source.kind === "captions" && !exclude.includes(caption.id))
+        bag.source.exclude = [...exclude, caption.id];
+      let id = `cap-${caption.id}`;
+      let serial = 1;
+      while (locate(edit, id))
+        id = `cap-${caption.id}-${serial++}`;
+      const item = {
+        id,
+        at: caption.at,
+        duration: caption.duration,
+        source: { kind: "caption", path: "captions.json", id: caption.id }
+      };
+      return insertItem(edit, track.id, item);
+    }
+    function returnPlacedCaptionToBag(edit, captionId) {
+      const item = allLocations(edit).find((location2) => location2.item.source.kind === "caption" && location2.item.source.id === captionId);
+      if (item)
+        removeItem(edit, item.item.id);
+      for (const location2 of allLocations(edit)) {
+        if (location2.item.source.kind !== "captions")
+          continue;
+        const exclude = location2.item.source.exclude ?? [];
+        if (exclude.includes(captionId))
+          location2.item.source.exclude = exclude.filter((id) => id !== captionId);
+      }
+    }
+    function takeOutOfCanvas(edit, itemIds) {
+      return [...new Set(itemIds)].map((id) => {
+        const location2 = requireLocation(edit, id);
+        if (location2.parent?.source.kind !== "group")
+          throw new Error("\u30AD\u30E3\u30F3\u30D0\u30B9\u306E\u4E2D\u8EAB\u3067\u306F\u3042\u308A\u307E\u305B\u3093\u3002");
+        return detachItem(edit, id, { track: "above" });
+      });
+    }
+    function insertItem(edit, target, item, index) {
+      if (locate(edit, item.id))
+        throw new Error(`item id \u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059: ${item.id}`);
+      const cloned = clone(item);
+      assertKnownItemTransitions(cloned, unknownTransitionTypesIn(edit));
+      const track = tracksOf(edit).find((candidate) => candidate.id === target);
+      if (track) {
+        let destination = requireTrackItems(track);
+        if (overlapsAny(cloned, destination))
+          destination = requireTrackItems(createTrackAbove(edit, track));
+        destination.splice(insertionIndex(index, destination.length), 0, cloned);
+        return cloned;
+      }
+      const parent = requireLocation(edit, target).item;
+      const children = ensureChildren(parent);
+      children.splice(insertionIndex(index, children.length), 0, cloned);
+      return cloned;
+    }
+    function removeItem(edit, id) {
+      const location2 = requireLocation(edit, id);
+      location2.items.splice(location2.index, 1);
+      return location2.item;
+    }
+    function detachItem(edit, id, target, projected) {
+      const source = locate(edit, id) ?? materializeProjectedPart(edit, id, projected);
+      if (!source.parent)
+        throw new Error(`\u6BB5\u76F4\u4E0B\u306E item \u306F detach \u3067\u304D\u307E\u305B\u3093: ${id}`);
+      const worldAt = absoluteAt(source);
+      const worldTransform = composeTransforms(worldTransformOfAncestors(source.ancestors), source.item.transform);
+      const worldOpacity = opacityOfAncestors(source.ancestors) * (source.item.opacity ?? 1);
+      if (source.parent.source.kind === "html" || source.parent.source.kind === "captions") {
+        const excluded = source.parent.source.exclude ?? [];
+        const partId = partIdOf(source.item.id, source.item.source);
+        if (!excluded.includes(partId))
+          source.parent.source.exclude = [...excluded, partId];
+      }
+      source.items.splice(source.index, 1);
+      const targetGroup = target.track === "above" ? void 0 : locate(edit, target.track);
+      if (targetGroup) {
+        const parentWorldTransform = composeTransforms(worldTransformOfAncestors(targetGroup.ancestors), targetGroup.item.transform);
+        const parentOpacity = opacityOfAncestors([...targetGroup.ancestors, targetGroup.item]);
+        source.item.at = worldAt - absoluteAt(targetGroup);
+        assignTransform(source.item, relativeTransform(parentWorldTransform, worldTransform));
+        assignOpacity(source.item, parentOpacity === 0 ? worldOpacity : worldOpacity / parentOpacity);
+        ensureChildren(targetGroup.item).push(source.item);
+        return source.item;
+      }
+      source.item.at = worldAt;
+      assignTransform(source.item, worldTransform);
+      assignOpacity(source.item, worldOpacity);
+      let destination;
+      if (target.track === "above") {
+        destination = createTrackAbove(edit, source.track);
+      } else {
+        destination = requireTrack(edit, target.track);
+        if (overlapsAny(source.item, requireTrackItems(destination)))
+          destination = createTrackAbove(edit, destination);
+      }
+      requireTrackItems(destination).push(source.item);
+      return source.item;
+    }
+    function materializeProjectedPart(edit, id, projected) {
+      const separator = id.lastIndexOf("#");
+      if (separator <= 0 || separator === id.length - 1) {
+        throw new Error(`item \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${id}`);
+      }
+      const bagId = id.slice(0, separator);
+      const part = id.slice(separator + 1);
+      const bag = requireLocation(edit, bagId);
+      if (bag.item.source.kind === "captions") {
+        const child2 = {
+          id: `cap-${part}`,
+          at: projected?.at ?? bag.item.at,
+          duration: projected?.duration ?? bag.item.duration,
+          source: { kind: "caption", path: "captions.json", id: part }
+        };
+        ensureChildren(bag.item).push(child2);
+        return requireLocation(edit, child2.id);
+      }
+      if (bag.item.source.kind !== "html")
+        throw new Error(`\u888B\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${bagId}`);
+      const source = { ...bag.item.source, part };
+      delete source.exclude;
+      const child = {
+        id,
+        at: 0,
+        duration: bag.item.duration,
+        source
+      };
+      ensureChildren(bag.item).push(child);
+      return requireLocation(edit, id);
+    }
+    function collectExcludedCaptionIds(edit) {
+      const result = /* @__PURE__ */ new Set();
+      const visit = (value) => {
+        if (!isRecord2(value))
+          return;
+        const source = value.source;
+        if (isRecord2(source) && source.kind === "captions" && Array.isArray(source.exclude)) {
+          for (const id of source.exclude)
+            if (typeof id === "string")
+              result.add(id);
+        }
+        for (const key of ["items", "children"]) {
+          const children = value[key];
+          if (Array.isArray(children))
+            for (const child of children)
+              visit(child);
+        }
+      };
+      if (isRecord2(edit) && Array.isArray(edit.tracks)) {
+        for (const track of edit.tracks) {
+          if (!isRecord2(track))
+            continue;
+          for (const key of ["items", "children"]) {
+            const items = track[key];
+            if (Array.isArray(items))
+              for (const item of items)
+                visit(item);
+          }
+        }
+      }
+      return result;
+    }
+    function filterCaptionRootByExcludedIds(root, excluded) {
+      const filter = (captions) => captions.filter((caption) => !isRecord2(caption) || typeof caption.id !== "string" || !excluded.has(caption.id));
+      if (Array.isArray(root))
+        return filter(root);
+      if (isRecord2(root) && Array.isArray(root.captions)) {
+        return { ...root, captions: filter(root.captions) };
+      }
+      return root;
+    }
+    function groupItems(edit, ids, options = {}) {
+      const uniqueIds = [...new Set(ids)];
+      if (uniqueIds.length < 2 || uniqueIds.length !== ids.length) {
+        throw new Error("group \u306F\u91CD\u8907\u3057\u306A\u3044 2 \u500B\u4EE5\u4E0A\u306E id \u3092\u5FC5\u8981\u3068\u3057\u307E\u3059\u3002");
+      }
+      const locations = uniqueIds.map((id) => requireLocation(edit, id));
+      const parentIds = new Set(locations.map((location2) => location2.parent?.id));
+      if (parentIds.size !== 1)
+        throw new Error("group \u306F\u540C\u3058\u5834\u6240\u306B\u3042\u308B item \u3060\u3051\u3092\u307E\u3068\u3081\u3089\u308C\u307E\u3059\u3002");
+      const inParent = locations[0].parent !== void 0;
+      if (inParent && new Set(locations.map((location2) => location2.items)).size !== 1) {
+        throw new Error("group \u306F\u540C\u3058\u30B0\u30EB\u30FC\u30D7\u5185\u306E item \u3060\u3051\u3092\u307E\u3068\u3081\u3089\u308C\u307E\u3059\u3002");
+      }
+      const ordered = [...locations].sort((left, right) => left.trackIndex - right.trackIndex || left.index - right.index);
+      const minimumAt = Math.min(...ordered.map((location2) => location2.item.at));
+      const maximumEnd = Math.max(...ordered.map((location2) => location2.item.at + location2.item.duration));
+      const group = {
+        id: nextGroupId(edit),
+        ...options.name === void 0 ? {} : { name: options.name },
+        at: minimumAt,
+        duration: maximumEnd - minimumAt,
+        source: { kind: "group", ...options.canvas ? { canvas: { origin: "user", durationMode: "fixed" } } : {} },
+        items: ordered.map((location2) => ({ ...location2.item, at: location2.item.at - minimumAt }))
+      };
+      const changedOrderIds = inParent ? [] : changedZOrderIds(edit, ordered, minimumAt, maximumEnd);
+      removeLocations(ordered);
+      if (inParent) {
+        const items = locations[0].items;
+        items.splice(Math.min(...locations.map((location2) => location2.index)), 0, group);
+      } else {
+        const target = ordered.reduce((front, location2) => location2.trackIndex > front.trackIndex ? location2 : front);
+        let targetTrack = target.track;
+        const targetItems = requireTrackItems(targetTrack);
+        if (overlapsAny(group, targetItems))
+          targetTrack = createTrackAbove(edit, targetTrack);
+        requireTrackItems(targetTrack).push(group);
+      }
+      return { group, changedOrderIds };
+    }
+    function ungroupItem(edit, id) {
+      const location2 = requireLocation(edit, id);
+      const group = location2.item;
+      if (group.source.kind === "html" || group.source.kind === "captions") {
+        throw new Error("\u888B\u30B0\u30EB\u30FC\u30D7\u306F ungroup \u3067\u304D\u307E\u305B\u3093\u3002");
+      }
+      if (group.source.kind !== "group")
+        throw new Error(`\u7D14\u30B0\u30EB\u30FC\u30D7\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${id}`);
+      if (group.keyframes !== void 0 || group.motion !== void 0 || group.animator !== void 0) {
+        throw new Error("v2.group-bake-blocked: keyframes / motion / animator \u3092\u6301\u3064\u30B0\u30EB\u30FC\u30D7\u306F ungroup \u3067\u304D\u307E\u305B\u3093\u3002");
+      }
+      const children = ensureChildren(group).map((child) => {
+        const item = child;
+        item.at = group.at + child.at;
+        assignTransform(item, composeTransforms(group.transform, child.transform));
+        if (group.opacity !== void 0)
+          assignOpacity(item, group.opacity * (child.opacity ?? 1));
+        return item;
+      });
+      location2.items.splice(location2.index, 1);
+      if (location2.parent) {
+        location2.items.splice(location2.index, 0, ...children);
+        return children;
+      }
+      let lastTrack = location2.track;
+      for (const child of children) {
+        const baseItems = requireTrackItems(location2.track);
+        if (overlapsAny(child, baseItems))
+          lastTrack = createTrackAbove(edit, lastTrack);
+        else
+          lastTrack = location2.track;
+        requireTrackItems(lastTrack).push(child);
+      }
+      return children;
+    }
+    function normalizeTracks(edit) {
+      edit.tracks = edit.tracks.filter((track) => !("items" in track) || !Array.isArray(track.items) || track.items.length > 0);
+    }
+    function allLocations(edit) {
+      const result = [];
+      tracksOf(edit).forEach((track, trackIndex) => {
+        if (!Array.isArray(track.items))
+          return;
+        const visit = (items, parent, ancestors) => {
+          items.forEach((item, index) => {
+            const location2 = { item, items, index, parent, ancestors, track, trackIndex };
+            result.push(location2);
+            if (Array.isArray(item.items))
+              visit(item.items, item, [...ancestors, item]);
+          });
+        };
+        visit(track.items, void 0, []);
+      });
+      const ids = /* @__PURE__ */ new Set();
+      for (const location2 of result) {
+        if (ids.has(location2.item.id))
+          throw new Error(`item id \u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059: ${location2.item.id}`);
+        ids.add(location2.item.id);
+      }
+      return result;
+    }
+    function locate(edit, id) {
+      return allLocations(edit).find((location2) => location2.item.id === id);
+    }
+    function createTrackAbove(edit, track) {
+      const current = typeof track === "string" ? requireTrack(edit, track) : track;
+      const tracks = tracksOf(edit);
+      const index = tracks.indexOf(current);
+      const created = { id: nextTrackId(edit, String(current.lane)), lane: current.lane, items: [] };
+      tracks.splice(index + 1, 0, created);
+      return created;
+    }
+    function createTrackAt(edit, lane, index) {
+      const tracks = tracksOf(edit);
+      if (!Number.isInteger(index) || index < 0 || index > tracks.length)
+        throw new Error("track index \u304C\u7BC4\u56F2\u5916\u3067\u3059\u3002");
+      const created = { id: nextTrackId(edit, lane), lane, items: [] };
+      tracks.splice(index, 0, created);
+      return created;
+    }
+    function nextTrackId(edit, lane) {
+      const ids = new Set(tracksOf(edit).map((track) => String(track.id)));
+      const prefix = lane === "audio" ? "a" : "v";
+      let serial = 1;
+      while (ids.has(`${prefix}${serial}`))
+        serial++;
+      return `${prefix}${serial}`;
+    }
+    function nextGroupId(edit) {
+      const ids = new Set(allLocations(edit).map((location2) => location2.item.id));
+      let serial = 1;
+      while (ids.has(`g-${serial}`))
+        serial++;
+      return `g-${serial}`;
+    }
+    function overlapsAny(item, items) {
+      return items.some((other) => item.at < other.at + other.duration && other.at < item.at + item.duration);
+    }
+    function changedZOrderIds(edit, members, start, end) {
+      const memberIds = new Set(members.map((location2) => location2.item.id));
+      const minTrack = Math.min(...members.map((location2) => location2.trackIndex));
+      const maxTrack = Math.max(...members.map((location2) => location2.trackIndex));
+      return allLocations(edit).filter((location2) => location2.parent === void 0 && location2.trackIndex >= minTrack && location2.trackIndex <= maxTrack && !memberIds.has(location2.item.id) && location2.item.at < end && start < location2.item.at + location2.item.duration).map((location2) => location2.item.id);
+    }
+    function absoluteAt(location2) {
+      return location2.ancestors.reduce((sum, item) => sum + item.at, 0) + location2.item.at;
+    }
+    function worldTransformOfAncestors(ancestors) {
+      return ancestors.reduce((result, item) => composeTransforms(result, item.transform), void 0);
+    }
+    function opacityOfAncestors(ancestors) {
+      return ancestors.reduce((result, item) => result * (item.opacity ?? 1), 1);
+    }
+    function composeTransforms(parent, child) {
+      if (parent === void 0)
+        return child === void 0 ? void 0 : (0, transform_1.normalizeTransform)(child);
+      if (child === void 0)
+        return { ...parent };
+      const scale = parent.scale ?? 1;
+      const radians = (parent.rotate ?? 0) * Math.PI / 180;
+      const childX = child.x ?? 0;
+      const childY = child.y ?? 0;
+      const result = {};
+      if (parent.x !== void 0 || child.x !== void 0 || child.y !== void 0) {
+        result.x = (parent.x ?? 0) + scale * (childX * Math.cos(radians) - childY * Math.sin(radians));
+      }
+      if (parent.y !== void 0 || child.x !== void 0 || child.y !== void 0) {
+        result.y = (parent.y ?? 0) + scale * (childX * Math.sin(radians) + childY * Math.cos(radians));
+      }
+      if (parent.scale !== void 0 || child.scale !== void 0)
+        result.scale = scale * (child.scale ?? 1);
+      if (child.scaleX !== void 0 || child.scaleY !== void 0) {
+        const axes = (0, transform_1.effectiveScale)(child);
+        result.scaleX = scale * axes.x;
+        result.scaleY = scale * axes.y;
+      }
+      if (parent.rotate !== void 0 || child.rotate !== void 0)
+        result.rotate = (parent.rotate ?? 0) + (child.rotate ?? 0);
+      return Object.keys(result).length === 0 ? void 0 : (0, transform_1.normalizeTransform)(result);
+    }
+    function relativeTransform(parent, world) {
+      if (parent === void 0)
+        return world === void 0 ? void 0 : (0, transform_1.normalizeTransform)(world);
+      world ??= {};
+      const scale = parent.scale ?? 1;
+      const radians = -(parent.rotate ?? 0) * Math.PI / 180;
+      const dx = (world.x ?? 0) - (parent.x ?? 0);
+      const dy = (world.y ?? 0) - (parent.y ?? 0);
+      const result = {};
+      if (world.x !== void 0 || world.y !== void 0 || parent.x !== void 0 || parent.y !== void 0) {
+        result.x = (dx * Math.cos(radians) - dy * Math.sin(radians)) / scale;
+        result.y = (dx * Math.sin(radians) + dy * Math.cos(radians)) / scale;
+      }
+      if (world.scale !== void 0 || parent.scale !== void 0)
+        result.scale = (world.scale ?? 1) / scale;
+      if (world.scaleX !== void 0 || world.scaleY !== void 0) {
+        const axes = (0, transform_1.effectiveScale)(world);
+        result.scaleX = axes.x / scale;
+        result.scaleY = axes.y / scale;
+      }
+      if (world.rotate !== void 0 || parent.rotate !== void 0)
+        result.rotate = (world.rotate ?? 0) - (parent.rotate ?? 0);
+      return Object.keys(result).length === 0 ? void 0 : (0, transform_1.normalizeTransform)(result);
+    }
+    function ensureChildren(item, create = true) {
+      if (Array.isArray(item.items))
+        return item.items;
+      if (!create)
+        return [];
+      item.items = [];
+      return item.items;
+    }
+    function clone(value) {
+      return structuredClone(value);
+    }
+    function editableKeyframes(item) {
+      if (item.keyframes === void 0)
+        return [];
+      if (!Array.isArray(item.keyframes)) {
+        throw new Error("motion \u888B\u3092 inline \u306B\u623B\u3057\u3066\u304B\u3089\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u3092\u7DE8\u96C6\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+      }
+      return item.keyframes.map((point) => clone(point));
+    }
+    function requireSegmentEasing(value) {
+      const cubic = /^cubic-bezier\(\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*,\s*-?\d*\.?\d+\s*\)$/u;
+      if (!SEGMENT_EASINGS.has(value) && !cubic.test(value))
+        throw new Error(`\u672A\u5BFE\u5FDC\u306E easing \u3067\u3059: ${value}`);
+    }
+    function requireKeyframeTime(t, duration) {
+      if (!Number.isInteger(t) || t < 0 || t > duration) {
+        throw new Error(`\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u6642\u523B\u306F 0\u301C${duration} \u306E\u6574\u6570\u30D5\u30EC\u30FC\u30E0\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002`);
+      }
+      return t;
+    }
+    function normalizeKeyframes(points) {
+      const result = points.map((point) => clone(point)).sort((left, right) => left.t - right.t);
+      for (let index = 1; index < result.length; index++) {
+        if (result[index - 1].t === result[index].t)
+          throw new Error("\u540C\u3058\u6642\u523B\u306B\u30AD\u30FC\u30D5\u30EC\u30FC\u30E0\u3092\u91CD\u306D\u3089\u308C\u307E\u305B\u3093\u3002");
+      }
+      return result;
+    }
+    function pointWithValue(t, property, value) {
+      const point = { t };
+      assignKeyframeValue(point, property, value);
+      return point;
+    }
+    function assignKeyframeValue(point, property, value) {
+      if (property.startsWith("transform.")) {
+        const key = property.slice("transform.".length);
+        point.transform = { ...point.transform ?? {}, [key]: clone(value) };
+      } else {
+        point[property] = clone(value);
+      }
+    }
+    function deleteKeyframeValue(point, property) {
+      if (property.startsWith("transform.")) {
+        const key = property.slice("transform.".length);
+        if (point.transform) {
+          delete point.transform[key];
+          if (Object.keys(point.transform).length === 0)
+            delete point.transform;
+        }
+      } else {
+        delete point[property];
+      }
+      if (isRecord2(point.easing)) {
+        delete point.easing[property];
+        if (Object.keys(point.easing).length === 0)
+          delete point.easing;
+      }
+    }
+    function keyframeValue(point, property) {
+      if (!property.startsWith("transform."))
+        return point[property];
+      return point.transform?.[property.slice("transform.".length)];
+    }
+    function keyframeProperties(point) {
+      const result = [];
+      for (const property of ["transform.x", "transform.y", "transform.scale", "transform.scaleX", "transform.scaleY", "transform.rotate"]) {
+        if (keyframeValue(point, property) !== void 0)
+          result.push(property);
+      }
+      for (const property of ["opacity", "crop", "perspective"]) {
+        if (keyframeValue(point, property) !== void 0)
+          result.push(property);
+      }
+      return result;
+    }
+    function hasKeyframeValue(point) {
+      return keyframeProperties(point).length > 0 || point.animator !== void 0;
+    }
+    function requireLocation(edit, id) {
+      const location2 = locate(edit, id);
+      if (!location2)
+        throw new Error(`item \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${id}`);
+      return location2;
+    }
+    function tracksOf(edit) {
+      return edit.tracks;
+    }
+    function requireTrack(edit, id) {
+      const track = tracksOf(edit).find((candidate) => candidate.id === id);
+      if (!track)
+        throw new Error(`track \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${id}`);
+      return track;
+    }
+    function requireTrackItems(track) {
+      if (!Array.isArray(track.items))
+        throw new Error(`item \u3092\u7F6E\u3051\u306A\u3044 track \u3067\u3059: ${String(track.id)}`);
+      return track.items;
+    }
+    function insertionIndex(value, length) {
+      const index = value ?? length;
+      if (!Number.isInteger(index) || index < 0 || index > length)
+        throw new Error("index \u304C\u7BC4\u56F2\u5916\u3067\u3059\u3002");
+      return index;
+    }
+    function removeLocations(locations) {
+      const containers = /* @__PURE__ */ new Map();
+      for (const location2 of locations) {
+        const entries = containers.get(location2.items) ?? [];
+        entries.push(location2);
+        containers.set(location2.items, entries);
+      }
+      for (const [items, entries] of containers) {
+        for (const location2 of entries.sort((left, right) => right.index - left.index))
+          items.splice(location2.index, 1);
+      }
+    }
+    function containsItem(item, id) {
+      return ensureChildren(item, false).some((child) => child.id === id || containsItem(child, id));
+    }
+    function assignTransform(item, transform) {
+      if (transform === void 0)
+        delete item.transform;
+      else
+        item.transform = transform;
+    }
+    function assignOpacity(item, opacity) {
+      if (opacity === 1)
+        delete item.opacity;
+      else
+        item.opacity = opacity;
+    }
+    function mergePatch(base, patch) {
+      const result = { ...base };
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === null || value === void 0)
+          delete result[key];
+        else if (key === "transition_out" && isRecord2(result[key]) && isRecord2(value)) {
+          result[key] = { ...result[key], ...clone(value) };
+        } else
+          result[key] = clone(value);
+      }
+      return result;
+    }
+    function partIdOf(itemId, source) {
+      if (source.kind === "caption")
+        return source.id;
+      if ("part" in source && typeof source.part === "string")
+        return source.part;
+      const hash = itemId.lastIndexOf("#");
+      return hash >= 0 ? itemId.slice(hash + 1) : itemId;
+    }
+    function isRecord2(value) {
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    }
+    function assertKnownTransitionChange(previousSource, nextSource) {
+      const previous = isRecord2(previousSource) && isRecord2(previousSource.transition_out) ? previousSource.transition_out.type : void 0;
+      const next = isRecord2(nextSource) && isRecord2(nextSource.transition_out) ? nextSource.transition_out.type : void 0;
+      if (next !== void 0 && next !== previous && !(0, transition_vocabulary_1.isTransitionType)(next)) {
+        throw new Error(`transition_out.type "${String(next)}" \u306F\u4F7F\u3048\u306A\u3044\u7A2E\u985E\u3067\u3059\u3002\u4F7F\u3048\u308B\u7A2E\u985E: ${transition_vocabulary_1.TRANSITION_TYPE_IDS.join(" / ")}`);
+      }
+    }
+    function unknownTransitionTypesIn(edit) {
+      const types = /* @__PURE__ */ new Set();
+      for (const track of edit.tracks) {
+        for (const item of track.items ?? [])
+          collectUnknownTransitionTypes(item, types);
+      }
+      return types;
+    }
+    function collectUnknownTransitionTypes(item, types) {
+      const source = item.source;
+      const transition = isRecord2(source) && isRecord2(source.transition_out) ? source.transition_out : void 0;
+      const type = transition?.type;
+      if (typeof type === "string" && type.length > 0 && !(0, transition_vocabulary_1.isTransitionType)(type))
+        types.add(type);
+      for (const child of item.items ?? [])
+        collectUnknownTransitionTypes(child, types);
+    }
+    function assertKnownItemTransitions(item, existingUnknownTypes = /* @__PURE__ */ new Set()) {
+      const source = item.source;
+      const transition = isRecord2(source) && isRecord2(source.transition_out) ? source.transition_out : void 0;
+      if (!existingUnknownTypes.has(transition?.type))
+        assertKnownTransitionChange(void 0, source);
+      for (const child of item.items ?? [])
+        assertKnownItemTransitions(child, existingUnknownTypes);
+    }
+  }
+});
+
+// ../edit-store/lib/cut-audio-split-ops.js
+var require_cut_audio_split_ops = __commonJS({
+  "../edit-store/lib/cut-audio-split-ops.js"(exports) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.canSplitCutAudio = canSplitCutAudio;
+    exports.splitCutAudio = splitCutAudio;
+    exports.linkedAudioItemIdOf = linkedAudioItemIdOf;
+    exports.linkedCutIdOf = linkedCutIdOf;
+    exports.unlinkCutAudio = unlinkCutAudio;
+    exports.moveLinkedCutAudio = moveLinkedCutAudio;
+    exports.removeCutAudioLinked = removeCutAudioLinked;
+    var tree_ops_1 = require_tree_ops();
+    var BLOCKER_MESSAGES = {
+      "not-found": "\u30AB\u30C3\u30C8\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093",
+      "not-visual-media": "\u6620\u50CF\u30C8\u30E9\u30C3\u30AF\u306E\u7D20\u6750\u30AB\u30C3\u30C8\u3060\u3051\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u3059",
+      nested: "\u5165\u308C\u5B50\u306E\u30AB\u30C3\u30C8\u306F\u307E\u3060\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093",
+      anchored: "\u5B57\u5E55\u306B\u56FA\u5B9A\u3057\u305F\u30AB\u30C3\u30C8\u306F\u307E\u3060\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093",
+      speed: "\u901F\u5EA6\u3092\u5909\u3048\u305F\u30AB\u30C3\u30C8\u306F\u307E\u3060\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093",
+      freeze: "\u9759\u6B62\u533A\u9593\u3092\u6301\u3064\u30AB\u30C3\u30C8\u306F\u307E\u3060\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093",
+      "transition-crossfade": "\u30C8\u30E9\u30F3\u30B8\u30B7\u30E7\u30F3\u3092\u6301\u3064\u30AB\u30C3\u30C8\u306F\u307E\u3060\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093",
+      "already-split": "\u3053\u306E\u30AB\u30C3\u30C8\u306E\u97F3\u58F0\u306F\u3059\u3067\u306B\u5206\u96E2\u3055\u308C\u3066\u3044\u307E\u3059",
+      "no-audio": "\u3053\u306E\u7D20\u6750\u306B\u306F\u97F3\u58F0\u304C\u3042\u308A\u307E\u305B\u3093"
+    };
+    function tree(doc) {
+      return doc;
+    }
+    function canSplitCutAudio(doc, cutId, options = {}) {
+      const location2 = (0, tree_ops_1.locate)(tree(doc), cutId);
+      let blocker;
+      if (!location2)
+        blocker = "not-found";
+      else if (location2.parent || location2.item.items !== void 0)
+        blocker = "nested";
+      else if (location2.track.lane !== "visual" || location2.item.source.kind !== "media")
+        blocker = "not-visual-media";
+      else if (location2.item.anchor !== void 0)
+        blocker = "anchored";
+      else if (location2.item.source.speed !== void 0 && location2.item.source.speed !== 1)
+        blocker = "speed";
+      else if (location2.item.source.freeze != null)
+        blocker = "freeze";
+      else if (location2.item.source.transition_out != null)
+        blocker = "transition-crossfade";
+      else if (location2.item.audio === false)
+        blocker = "already-split";
+      else if (options.hasAudio === false)
+        blocker = "no-audio";
+      return blocker ? { ok: false, blocker, message: BLOCKER_MESSAGES[blocker] } : { ok: true };
+    }
+    function splitCutAudio(doc, options) {
+      const eligible = canSplitCutAudio(doc, options.cutId, options);
+      if (eligible.ok === false)
+        throw new Error(eligible.message);
+      const document2 = structuredClone(doc);
+      const location2 = (0, tree_ops_1.locate)(tree(document2), options.cutId);
+      const cut = location2.item;
+      const visualIds = new Set(location2.track.items.map((item) => item.id));
+      let audioTrack = document2.tracks.find((track) => track.lane === "audio" && "items" in track && track.muted === true === (location2.track.muted === true) && track.items.length > 0 && track.items.every((item) => item.role === "speech" && visualIds.has(item.link)));
+      const createdTrack = audioTrack === void 0;
+      if (!audioTrack) {
+        let index = 0;
+        document2.tracks.forEach((track, i2) => {
+          if (track.lane === "audio")
+            index = i2 + 1;
+        });
+        audioTrack = (0, tree_ops_1.createTrackAt)(tree(document2), "audio", index);
+        const visualNumber = document2.tracks.filter((track) => track.lane === "visual").findIndex((track) => track.id === location2.track.id) + 1;
+        audioTrack.name = `${location2.track.name ?? `V${visualNumber}`}\u306E\u97F3\u58F0`;
+        if (location2.track.muted === true)
+          audioTrack.muted = true;
+      }
+      const ids = new Set((0, tree_ops_1.allLocations)(tree(document2)).map((entry) => entry.item.id));
+      const base = `${cut.id}-audio`;
+      let audioItemId = base;
+      for (let serial = 2; ids.has(audioItemId); serial++)
+        audioItemId = `${base}-${serial}`;
+      const audio = {
+        id: audioItemId,
+        role: "speech",
+        link: cut.id,
+        at: cut.at,
+        duration: cut.duration,
+        source: { kind: "media", src: cut.source.src, in: cut.source.in, out: cut.source.out }
+      };
+      if (cut.source.gain_db !== void 0) {
+        audio.gain_db = cut.source.gain_db;
+        delete cut.source.gain_db;
+      }
+      if (cut.source.mute === true) {
+        audio.mute = true;
+        delete cut.source.mute;
+      }
+      if (Array.isArray(cut.keyframes)) {
+        const visualPoints = [];
+        const audioPoints = [];
+        for (const point of cut.keyframes) {
+          if (point.gain_db === void 0) {
+            visualPoints.push(point);
+            continue;
+          }
+          audioPoints.push({
+            t: point.t,
+            gain_db: point.gain_db,
+            ...point.easing === void 0 ? {} : { easing: structuredClone(point.easing) }
+          });
+          delete point.gain_db;
+          if (Object.keys(point).some((key) => key !== "t" && key !== "easing"))
+            visualPoints.push(point);
+        }
+        if (audioPoints.length) {
+          if (audioPoints.length === 1) {
+            audio.gain_db = Math.max(-60, Math.min(12, (audio.gain_db ?? 0) + audioPoints[0].gain_db));
+          } else
+            audio.keyframes = audioPoints;
+          if (visualPoints.length >= 2)
+            cut.keyframes = visualPoints;
+          else if (visualPoints.length === 0)
+            delete cut.keyframes;
+        }
+      }
+      cut.audio = false;
+      audioTrack.items.push(audio);
+      return { document: document2, audioItemId, audioTrackId: audioTrack.id, createdTrack };
+    }
+    function linkedAudioItemIdOf(doc, cutId) {
+      return (0, tree_ops_1.allLocations)(tree(doc)).find((location2) => location2.track.lane === "audio" && location2.item.link === cutId)?.item.id;
+    }
+    function linkedCutIdOf(doc, audioItemId) {
+      const location2 = (0, tree_ops_1.locate)(tree(doc), audioItemId);
+      return location2?.track.lane === "audio" && typeof location2.item.link === "string" ? location2.item.link : void 0;
+    }
+    function unlinkCutAudio(doc, options) {
+      const document2 = structuredClone(doc);
+      const audio = requireAudio(document2, options.audioItemId);
+      delete audio.item.link;
+      return document2;
+    }
+    function moveLinkedCutAudio(doc, options) {
+      if (!Number.isInteger(options.deltaFrames))
+        throw new Error("\u79FB\u52D5\u91CF\u306F\u6574\u6570\u30D5\u30EC\u30FC\u30E0\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044");
+      const document2 = structuredClone(doc);
+      const cut = requireCut(document2, options.cutId);
+      const audioId = linkedAudioItemIdOf(document2, options.cutId);
+      const locations = [cut, ...audioId === void 0 ? [] : [requireAudio(document2, audioId)]];
+      if (locations.some((location2) => location2.item.at + options.deltaFrames < 0)) {
+        throw new Error("\u30AB\u30C3\u30C8\u307E\u305F\u306F\u97F3\u58F0\u304C\u30BF\u30A4\u30E0\u30E9\u30A4\u30F3\u306E\u5148\u982D\u3088\u308A\u524D\u306B\u306A\u308B\u305F\u3081\u79FB\u52D5\u3067\u304D\u307E\u305B\u3093");
+      }
+      for (const location2 of locations)
+        location2.item.at += options.deltaFrames;
+      return document2;
+    }
+    function removeCutAudioLinked(doc, options) {
+      const document2 = structuredClone(doc);
+      if (!["pair", "audio-only", "cut-only"].includes(options.target))
+        throw new Error("\u524A\u9664\u5BFE\u8C61\u304C\u4E0D\u6B63\u3067\u3059");
+      if (options.cutId === void 0 && options.audioItemId === void 0)
+        throw new Error("\u524A\u9664\u5BFE\u8C61\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044");
+      let cut = options.cutId === void 0 ? void 0 : requireCut(document2, options.cutId);
+      let audio = options.audioItemId === void 0 ? void 0 : requireAudio(document2, options.audioItemId);
+      if (cut && audio && audio.item.link !== cut.item.id)
+        throw new Error("\u6307\u5B9A\u3055\u308C\u305F\u6620\u50CF\u3068\u97F3\u58F0\u306F\u30EA\u30F3\u30AF\u3057\u3066\u3044\u307E\u305B\u3093");
+      if (!cut && typeof audio?.item.link === "string")
+        cut = requireCut(document2, audio.item.link);
+      if (!audio && cut) {
+        const audioId = linkedAudioItemIdOf(document2, cut.item.id);
+        if (audioId !== void 0)
+          audio = requireAudio(document2, audioId);
+      }
+      if (options.target === "audio-only" && !audio)
+        throw new Error("\u30EA\u30F3\u30AF\u3055\u308C\u305F\u97F3\u58F0\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093");
+      if (options.target === "cut-only" && !cut)
+        throw new Error("\u30EA\u30F3\u30AF\u3055\u308C\u305F\u30AB\u30C3\u30C8\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093");
+      if (options.target !== "audio-only" && cut)
+        removeLocation(cut);
+      if (options.target !== "cut-only" && audio)
+        removeLocation(audio);
+      if (options.target === "cut-only" && audio)
+        delete audio.item.link;
+      return document2;
+    }
+    function requireCut(doc, id) {
+      const location2 = (0, tree_ops_1.locate)(tree(doc), id);
+      if (!location2 || location2.track.lane !== "visual" || location2.item.source.kind !== "media") {
+        throw new Error("\u6620\u50CF\u306E\u7D20\u6750\u30AB\u30C3\u30C8\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093");
+      }
+      return location2;
+    }
+    function requireAudio(doc, id) {
+      const location2 = (0, tree_ops_1.locate)(tree(doc), id);
+      if (!location2 || location2.track.lane !== "audio")
+        throw new Error("\u97F3\u58F0\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093");
+      return location2;
+    }
+    function removeLocation(location2) {
+      location2.items.splice(location2.index, 1);
+    }
+  }
+});
+
+// ../edit-store/lib/slot.js
+var require_slot = __commonJS({
+  "../edit-store/lib/slot.js"(exports) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.slotState = slotState;
+    exports.slotExpectsKind = slotExpectsKind;
+    exports.mediaKindOfPath = mediaKindOfPath;
+    exports.resolveSlotTiming = resolveSlotTiming;
+    exports.deriveSlotGeometry = deriveSlotGeometry;
+    exports.bindSlot = bindSlot;
+    exports.unbindSlot = unbindSlot;
+    exports.locateSwapItem = locateSwapItem;
+    exports.planSlotDrop = planSlotDrop;
+    exports.swapPlannedSlot = swapPlannedSlot;
+    exports.replaceMaterial = replaceMaterial;
+    exports.materialSwapTarget = materialSwapTarget;
+    exports.planReplacement = planReplacement;
+    var tree_ops_1 = require_tree_ops();
+    var cut_audio_split_ops_1 = require_cut_audio_split_ops();
+    var VIDEO_EXTENSION = /\.(mp4|mov|m4v|webm|mkv|avi|mts|m2ts)$/iu;
+    var IMAGE_EXTENSION = /\.(png|jpe?g|webp|gif|avif|bmp|tiff?)$/iu;
+    var AUDIO_EXTENSION = /\.(wav|mp3|m4a|aac|flac|ogg|opus|aiff?)$/iu;
+    var SLOT_NAME_KIND = /\[(video|image|audio)\]$/u;
+    function diagnostic(severity, code, message, itemId, path) {
+      return { severity, code, message, ...itemId ? { itemId } : {}, ...path ? { path } : {} };
+    }
+    function slotState(item) {
+      if (!item)
+        return "empty";
+      if (item.locked === true)
+        return "locked";
+      if (item.source?.kind === "slot") {
+        return typeof item.source.standin === "string" && item.source.standin.trim().length > 0 ? "draft" : "empty";
+      }
+      return "filled";
+    }
+    function slotExpectsKind(item) {
+      const declared = item?.slot?.expects?.kind;
+      if (declared)
+        return declared;
+      const suffix = SLOT_NAME_KIND.exec(item?.name ?? "")?.[1];
+      return suffix === "video" || suffix === "image" || suffix === "audio" ? suffix : void 0;
+    }
+    function mediaKindOfPath(path) {
+      if (!path)
+        return void 0;
+      if (AUDIO_EXTENSION.test(path))
+        return "audio";
+      if (IMAGE_EXTENSION.test(path))
+        return "image";
+      if (VIDEO_EXTENSION.test(path))
+        return "video";
+      return void 0;
+    }
+    function round(value) {
+      return Number(value.toFixed(6));
+    }
+    function ensureSource(edit, path) {
+      const existing = edit.sources.find((source) => source.path === path);
+      if (existing)
+        return existing.id;
+      let serial = 1;
+      while (edit.sources.some((source) => source.id === `src-${serial}`))
+        serial++;
+      edit.sources.push({ id: `src-${serial}`, path });
+      return `src-${serial}`;
+    }
+    function durationOf(probe) {
+      const value = probe?.durationSeconds;
+      return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
+    }
+    function resolveSlotTiming(options) {
+      const { frameSeconds } = options;
+      const inSeconds = Math.max(0, options.inSeconds);
+      const actual = options.actualSeconds;
+      if (actual === void 0)
+        return { in: inSeconds, out: round(inSeconds + frameSeconds) };
+      const available = Math.max(0, actual - inSeconds);
+      if (available + 1e-6 < frameSeconds) {
+        const onShort = options.onShort ?? "freeze";
+        if (onShort === "speed") {
+          const speed = available > 0 ? round(available / frameSeconds) : 1;
+          return { in: inSeconds, out: round(inSeconds + available), speed: Math.max(0.01, speed) };
+        }
+        if (onShort === "extend")
+          return { in: inSeconds, out: round(inSeconds + frameSeconds) };
+        const freezeDuration = round(frameSeconds - available);
+        const out = round(inSeconds + available);
+        return {
+          in: inSeconds,
+          out,
+          freeze: freezeDuration > 1e-6 ? { at_sec: out, duration_sec: freezeDuration } : null
+        };
+      }
+      if (available > frameSeconds + 1e-6) {
+        const onLong = options.onLong ?? "trim_start";
+        if (onLong === "speed") {
+          return { in: inSeconds, out: round(inSeconds + available), speed: round(available / frameSeconds) };
+        }
+        if (onLong === "trim_center") {
+          const start = inSeconds + (available - frameSeconds) / 2;
+          return { in: round(start), out: round(start + frameSeconds) };
+        }
+        return { in: inSeconds, out: round(inSeconds + frameSeconds) };
+      }
+      return { in: inSeconds, out: round(inSeconds + frameSeconds) };
+    }
+    function deriveSlotGeometry(options) {
+      const { frame, probe, output } = options;
+      if (!frame)
+        return {};
+      const width = probe?.width;
+      const height = probe?.height;
+      if (!width || !height || !(width > 0) || !(height > 0)) {
+        return { warning: "frame \u3092\u5C0E\u51FA\u3059\u308B\u306B\u306F\u7D20\u6750\u306E\u5B9F\u5BF8 (probe.width / probe.height) \u304C\u5FC5\u8981\u3067\u3059" };
+      }
+      const boxWidth = frame.w * output.width;
+      const boxHeight = frame.h * output.height;
+      if (!(boxWidth > 0) || !(boxHeight > 0))
+        return { warning: "frame \u306E\u5E45\u30FB\u9AD8\u3055\u304C 0 \u3067\u3059" };
+      const fit = Math.min(output.width / width, output.height / height);
+      const fittedWidth = width * fit;
+      const fittedHeight = height * fit;
+      const centerX = round((frame.x + frame.w / 2 - 0.5) * output.width);
+      const centerY = round((frame.y + frame.h / 2 - 0.5) * output.height);
+      const cover = options.fit === "cover";
+      const sourceBasis = cover || output.geometry === "source";
+      if (!cover) {
+        const ratio = Math.min(boxWidth / fittedWidth, boxHeight / fittedHeight);
+        const scale2 = sourceBasis ? Math.min(boxWidth / width, boxHeight / height) : ratio;
+        return { transform: { x: centerX, y: centerY, scale: round(Math.max(Number.EPSILON, scale2)) } };
+      }
+      const sourceAspect = width / height;
+      const boxAspect = boxWidth / boxHeight;
+      let cropWidth = 1;
+      let cropHeight = 1;
+      if (boxAspect > sourceAspect)
+        cropHeight = sourceAspect / boxAspect;
+      else
+        cropWidth = boxAspect / sourceAspect;
+      const crop = {
+        x: round((1 - cropWidth) / 2),
+        y: round((1 - cropHeight) / 2),
+        w: round(cropWidth),
+        h: round(cropHeight),
+        rotate: 0
+      };
+      const scale = Math.max(boxWidth / (width * cropWidth), boxHeight / (height * cropHeight));
+      return { transform: { x: centerX, y: centerY, scale: round(Math.max(Number.EPSILON, scale)) }, crop };
+    }
+    function slotOf(item) {
+      return item.slot ?? {};
+    }
+    function checkFit(edit, item, material, probe, lane, diagnostics) {
+      const expects = item.slot?.expects;
+      const expected = expects?.kind ?? slotExpectsKind(item);
+      const actual = material.kind === "html" || material.kind === "part" ? "part" : lane === "audio" && material.kind === "media" ? mediaKindOfPath(material.path) : mediaKindOfPath(material.path);
+      const actualKind = material.kind === "media" ? actual ?? (probe?.width && probe?.height ? "image" : void 0) : "part";
+      if (expected === "audio" && lane !== "audio") {
+        diagnostics.push(diagnostic("error", "slot.lane-mismatch", "\u97F3\u306E\u4EEE\u67A0\u306F audio lane \u306E\u30C8\u30E9\u30C3\u30AF\u306B\u7F6E\u3044\u3066\u304F\u3060\u3055\u3044", item.id));
+        return false;
+      }
+      if (expected === "audio" && actualKind !== "audio") {
+        diagnostics.push(diagnostic("error", "slot.kind-mismatch", `expects.kind=audio \u3067\u3059\u304C\u7D20\u6750\u306F ${actualKind ?? "\u4E0D\u660E"} \u3067\u3059`, item.id));
+        return false;
+      }
+      if (expected === "part" && actualKind !== "part") {
+        diagnostics.push(diagnostic("error", "slot.kind-mismatch", `expects.kind=part \u3067\u3059\u304C\u7D20\u6750\u306F ${actualKind ?? "\u4E0D\u660E"} \u3067\u3059`, item.id));
+        return false;
+      }
+      if ((expected === "video" || expected === "image") && actualKind !== expected) {
+        diagnostics.push(diagnostic("error", "slot.kind-mismatch", `expects.kind=${expected} \u3067\u3059\u304C\u7D20\u6750\u306F ${actualKind ?? "\u4E0D\u660E"} \u3067\u3059`, item.id));
+        return false;
+      }
+      if (expects?.aspect && probe?.width && probe?.height) {
+        const expectedAspect = parseAspect(expects.aspect);
+        const actualAspect = probe.width / probe.height;
+        if (expectedAspect && Math.abs(actualAspect - expectedAspect) / expectedAspect > 0.02) {
+          diagnostics.push(diagnostic("warning", "slot.aspect-mismatch", `expects.aspect=${expects.aspect} \u3067\u3059\u304C\u7D20\u6750\u306F ${probe.width}x${probe.height} \u3067\u3059`, item.id));
+        }
+      }
+      if (expects?.min_px && probe?.width && probe?.height) {
+        if (probe.width < expects.min_px[0] || probe.height < expects.min_px[1]) {
+          diagnostics.push(diagnostic("warning", "slot.min-px", `expects.min_px=${expects.min_px.join("x")} \u306B\u8DB3\u308A\u307E\u305B\u3093\uFF08${probe.width}x${probe.height}\uFF09`, item.id));
+        }
+      }
+      if (expects?.alpha === true && probe?.alpha !== true) {
+        diagnostics.push(diagnostic("warning", "slot.alpha-missing", "expects.alpha=true \u3067\u3059\u304C\u7D20\u6750\u306B\u30A2\u30EB\u30D5\u30A1\u304C\u3042\u308A\u307E\u305B\u3093", item.id));
+      }
+      if (expects?.color && probe?.color && expects.color !== probe.color) {
+        diagnostics.push(diagnostic("warning", "slot.color-mismatch", `expects.color=${expects.color} \u3067\u3059\u304C\u7D20\u6750\u306F ${probe.color} \u3067\u3059`, item.id));
+      }
+      if (expects?.audio === "required" && probe?.hasAudio !== true) {
+        diagnostics.push(diagnostic("warning", "slot.audio-required", "expects.audio=required \u3067\u3059\u304C\u7D20\u6750\u306B\u97F3\u58F0\u304C\u3042\u308A\u307E\u305B\u3093", item.id));
+      }
+      if (expects?.audio === "none" && probe?.hasAudio === true) {
+        diagnostics.push(diagnostic("warning", "slot.audio-unexpected", "expects.audio=none \u3067\u3059\u304C\u7D20\u6750\u306B\u97F3\u58F0\u304C\u3042\u308A\u307E\u3059", item.id));
+      }
+      return true;
+    }
+    function parseAspect(value) {
+      const match = /^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/u.exec(value.trim());
+      if (!match)
+        return void 0;
+      const width = Number(match[1]);
+      const height = Number(match[2]);
+      return width > 0 && height > 0 ? width / height : void 0;
+    }
+    function buildMediaSource(edit, path, kind, frameSeconds, previousSource, slot, probe, diagnostics, itemId) {
+      const sourceId = ensureSource(edit, path);
+      const inSeconds = previousSource?.kind === "media" && typeof previousSource.in === "number" ? Math.max(0, previousSource.in) : 0;
+      const actual = kind === "image" ? void 0 : durationOf(probe);
+      if (kind !== "image" && actual === void 0) {
+        diagnostics.push(diagnostic("warning", "slot.probe-missing", "\u7D20\u6750\u306E\u5B9F\u5C3A\u304C\u6E21\u3055\u308C\u3066\u3044\u306A\u3044\u305F\u3081\u3001\u67A0\u306E\u5C3A\u3067 out \u3092\u6C7A\u3081\u307E\u3057\u305F", itemId));
+      }
+      const timing = resolveSlotTiming({
+        frameSeconds,
+        inSeconds,
+        actualSeconds: kind === "image" ? void 0 : actual,
+        onShort: slot.on_short,
+        onLong: slot.on_long
+      });
+      const carried = previousSource?.kind === "media" ? { ...previousSource } : { kind: "media" };
+      for (const key of ["kind", "src", "in", "out", "freeze", "speed"])
+        delete carried[key];
+      if (kind === "audio") {
+        for (const key of ["framing", "transition_out", "fx", "mute", "gain_db", "chroma_key"])
+          delete carried[key];
+      } else if (kind === "image") {
+        for (const key of ["mute", "pitch_semitones", "formant"])
+          delete carried[key];
+      } else {
+        for (const key of ["pitch_semitones", "formant"])
+          delete carried[key];
+      }
+      if (slot.frame)
+        delete carried.framing;
+      const resolved = {
+        ...carried,
+        kind: "media",
+        src: sourceId,
+        in: timing.in,
+        out: timing.out,
+        ...kind === "audio" ? {} : { ...timing.freeze !== void 0 ? { freeze: timing.freeze } : {} },
+        ...timing.speed !== void 0 ? { speed: timing.speed } : {}
+      };
+      return resolved;
+    }
+    function applyAudioDefaults(item, lane, defaults) {
+      if (!defaults)
+        return;
+      const target = item;
+      if (lane === "audio") {
+        if (defaults.gain_db !== void 0)
+          target.gain_db = defaults.gain_db;
+        if (defaults.mute !== void 0)
+          target.mute = defaults.mute;
+        if (defaults.fade_in !== void 0)
+          target.fade_in = defaults.fade_in;
+        if (defaults.fade_out !== void 0)
+          target.fade_out = defaults.fade_out;
+        if (defaults.ducking !== void 0)
+          target.ducking = defaults.ducking;
+        if (defaults.duck_db !== void 0)
+          target.duck_db = defaults.duck_db;
+        if (defaults.duck_attack !== void 0)
+          target.duck_attack = defaults.duck_attack;
+        if (defaults.duck_release !== void 0)
+          target.duck_release = defaults.duck_release;
+        return;
+      }
+      const source = target.source;
+      if (!source || typeof source !== "object")
+        return;
+      const sourceRecord = source;
+      if (defaults.gain_db !== void 0)
+        sourceRecord.gain_db = defaults.gain_db;
+      if (defaults.mute !== void 0)
+        sourceRecord.mute = defaults.mute;
+    }
+    function bindSlot(edit, input) {
+      const diagnostics = [];
+      const document2 = structuredClone(edit);
+      const location2 = (0, tree_ops_1.locate)(document2, input.itemId);
+      if (!location2) {
+        diagnostics.push(diagnostic("error", "slot.item-missing", `item \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${input.itemId}`, input.itemId));
+        return { edit: document2, diagnostics };
+      }
+      const { item, track } = location2;
+      const slot = slotOf(item);
+      const probe = { ...input.material.probe ?? {}, ...input.probe ?? {} };
+      const path = input.material.path;
+      if ((input.material.kind === "media" || input.material.kind === "html") && !path) {
+        diagnostics.push(diagnostic("error", "slot.material-path-missing", "\u7D20\u6750\u30D1\u30B9\u304C\u3042\u308A\u307E\u305B\u3093", input.itemId));
+        return { edit: document2, diagnostics };
+      }
+      if (!checkFit(document2, item, input.material, probe, track.lane, diagnostics)) {
+        return { edit: document2, diagnostics };
+      }
+      const fps = Number(document2.output.fps);
+      if (!(fps > 0)) {
+        diagnostics.push(diagnostic("error", "slot.invalid-fps", "output.fps \u304C\u6B63\u306E\u6570\u3067\u306F\u3042\u308A\u307E\u305B\u3093", input.itemId));
+        return { edit: document2, diagnostics };
+      }
+      const frameSeconds = item.duration / fps;
+      const previousSource = item.source;
+      const materialKind = input.material.kind === "media" ? mediaKindOfPath(path) ?? (probe.width && probe.height ? "image" : "video") : input.material.kind;
+      if (track.lane === "visual" && materialKind === "audio") {
+        diagnostics.push(diagnostic("error", "slot.lane-mismatch", "\u97F3\u306E\u7D20\u6750\u306F audio lane \u306E\u30C8\u30E9\u30C3\u30AF\u3078\u7F6E\u3044\u3066\u304F\u3060\u3055\u3044", item.id));
+        return { edit: document2, diagnostics };
+      }
+      if (materialKind === "html") {
+        const html = {
+          kind: "html",
+          path,
+          ...input.material.part !== void 0 ? { part: input.material.part } : {}
+        };
+        item.source = html;
+      } else if (materialKind === "image" || materialKind === "video" || materialKind === "audio") {
+        const source = buildMediaSource(document2, path, materialKind, frameSeconds, previousSource, slot, probe, diagnostics, item.id);
+        item.source = source;
+        if (materialKind !== "audio") {
+          const geometry = deriveSlotGeometry({ frame: slot.frame, fit: slot.fit, probe, output: document2.output });
+          if (geometry.warning)
+            diagnostics.push(diagnostic("warning", "slot.frame-unresolved", geometry.warning, item.id));
+          if (geometry.transform)
+            item.transform = geometry.transform;
+          if (geometry.crop)
+            item.crop = geometry.crop;
+        }
+      } else {
+        diagnostics.push(diagnostic("error", "slot.material-unsupported", `\u672A\u5BFE\u5FDC\u306E\u7D20\u6750\u7A2E\u5225\u3067\u3059: ${materialKind}`, input.itemId));
+        return { edit: document2, diagnostics };
+      }
+      const visualItem = item;
+      if (track.lane === "visual" && (materialKind === "video" || materialKind === "image")) {
+        const onAudio = slot.on_audio ?? "keep";
+        if (onAudio === "split-speech") {
+          if (materialKind === "image") {
+            diagnostics.push(diagnostic("warning", "slot.split-image", "\u753B\u50CF\u7D20\u6750\u306F\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093", item.id));
+          } else {
+            try {
+              const split = (0, cut_audio_split_ops_1.splitCutAudio)(document2, { cutId: item.id, hasAudio: probe.hasAudio });
+              applyToEdit(document2, split.document);
+            } catch (error) {
+              diagnostics.push(diagnostic("warning", "slot.split-blocked", `\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F: ${error instanceof Error ? error.message : String(error)}`, item.id));
+              visualItem.audio = false;
+            }
+          }
+        } else if (onAudio === "mute") {
+          visualItem.audio = false;
+        } else {
+          delete visualItem.audio;
+        }
+      }
+      if (true) {
+        const bound = (0, tree_ops_1.locate)(document2, item.id);
+        if (bound) {
+          applyAudioDefaults(bound.item, track.lane, slot.audio_defaults);
+          if (track.lane === "visual" && slot.look !== void 0) {
+            const current = bound.item.adjust;
+            if (!current?.lut) {
+              bound.item.adjust = {
+                ...current ?? {},
+                lut: { lut: slot.look }
+              };
+            }
+          }
+          if (track.lane === "visual" && slot.audio_defaults) {
+            for (const audioTrack of document2.tracks) {
+              if (audioTrack.lane !== "audio" || !("items" in audioTrack))
+                continue;
+              for (const audio of audioTrack.items) {
+                if (audio.link === item.id) {
+                  applyAudioDefaults(audio, "audio", slot.audio_defaults);
+                }
+              }
+            }
+          }
+        }
+      }
+      return { edit: document2, diagnostics };
+    }
+    function applyToEdit(target, source) {
+      target.sources = source.sources;
+      target.tracks = source.tracks;
+      target.sync_groups = source.sync_groups;
+    }
+    function unbindSlot(edit, options) {
+      const diagnostics = [];
+      const document2 = structuredClone(edit);
+      const location2 = (0, tree_ops_1.locate)(document2, options.itemId);
+      if (!location2) {
+        diagnostics.push(diagnostic("error", "slot.item-missing", `item \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${options.itemId}`, options.itemId));
+        return { edit: document2, diagnostics };
+      }
+      const item = location2.item;
+      const source = item.source;
+      if (source?.kind === "slot")
+        return { edit: document2, diagnostics };
+      item.source = { kind: "slot" };
+      for (const key of [
+        "audio",
+        "gain_db",
+        "mute",
+        "fade_in",
+        "fade_out",
+        "ducking",
+        "duck_db",
+        "duck_attack",
+        "duck_release",
+        "provenance",
+        "script",
+        "reading"
+      ]) {
+        delete item[key];
+      }
+      return { edit: document2, diagnostics };
+    }
+    function locateSwapItem(doc, itemId) {
+      return (0, tree_ops_1.locate)(doc, itemId);
+    }
+    function sourcePathOf(doc, src) {
+      return doc.sources.find((source) => source.id === src)?.path;
+    }
+    function planSlotDrop(doc, slotId, kind) {
+      const found = locateSwapItem(doc, slotId);
+      if (!found)
+        return { action: "insert" };
+      const item = found.item;
+      const source = item.source;
+      const expected = slotExpectsKind(item);
+      if (expected && expected !== "part" && expected !== kind) {
+        return { action: "reject", reason: "slot media kind differs" };
+      }
+      if (source?.kind === "slot") {
+        return { action: typeof source.standin === "string" && source.standin ? "swap" : "insert" };
+      }
+      if (source?.kind === "group" && source.canvas?.origin === "plan") {
+        const children = Array.isArray(item.items) ? item.items : [];
+        if (kind === "audio")
+          return { action: "reject", reason: "visual slot requires video or image" };
+        if (children.length === 0)
+          return { action: "insert" };
+        if (children.length !== 1 || children[0].source?.kind !== "media") {
+          return { action: "reject", reason: "slot has multiple items" };
+        }
+        const previous = sourcePathOf(doc, children[0].source.src);
+        const previousKind = mediaKindOfPath(previous);
+        return previousKind === kind ? { action: "swap" } : { action: "reject", reason: "slot media kind differs" };
+      }
+      if (source?.kind !== "media")
+        return { action: "insert" };
+      const current = mediaKindOfPath(sourcePathOf(doc, source.src));
+      if (kind === "audio")
+        return found.track.lane === "audio" ? { action: "swap" } : { action: "reject", reason: "visual slot requires video or image" };
+      if (current && current !== kind)
+        return { action: "reject", reason: "slot media kind differs" };
+      return { action: "swap" };
+    }
+    function swapPlannedSlot(doc, options) {
+      if (planSlotDrop(doc, options.slotId, options.kind).action !== "swap")
+        throw new Error("slot kind mismatch");
+      const frameSeconds = locateSwapItem(doc, options.slotId).item.duration / Number(doc.output.fps);
+      const result = bindSlot(doc, {
+        itemId: options.slotId,
+        material: {
+          kind: "media",
+          path: options.relativePath,
+          probe: { durationSeconds: options.actualDurationS }
+        }
+      });
+      const short = options.kind === "video" && Number.isFinite(options.actualDurationS) && options.actualDurationS < frameSeconds;
+      return { doc: result.edit, short };
+    }
+    function replaceMaterial(doc, options) {
+      const target = materialSwapTarget(doc, options.itemId);
+      if (!target || target.kind === "audio" !== (options.kind === "audio")) {
+        throw new Error("\u5DEE\u3057\u66FF\u3048\u306E\u5BFE\u8C61\u3067\u306F\u3042\u308A\u307E\u305B\u3093");
+      }
+      const found = locateSwapItem(doc, options.itemId);
+      if (found?.track.locked)
+        throw new Error("\u30ED\u30C3\u30AF\u3055\u308C\u305F\u30C8\u30E9\u30C3\u30AF\u306F\u5DEE\u3057\u66FF\u3048\u3067\u304D\u307E\u305B\u3093");
+      if (!options.relativePath)
+        throw new Error("\u7D20\u6750\u30D1\u30B9\u304C\u3042\u308A\u307E\u305B\u3093");
+      const fps = Number(doc.output?.fps ?? 30);
+      if (!Number.isFinite(fps) || fps <= 0)
+        throw new Error("fps \u304C\u4E0D\u6B63\u3067\u3059");
+      if (options.kind !== "image") {
+        const actual = options.actualDurationS;
+        if (!Number.isFinite(actual) || actual <= 0)
+          throw new Error("\u7D20\u6750\u306E\u5C3A\u304C\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093");
+      }
+      const result = bindSlot(doc, {
+        itemId: options.itemId,
+        material: {
+          kind: "media",
+          path: options.relativePath,
+          probe: { durationSeconds: options.actualDurationS }
+        }
+      });
+      const error = result.diagnostics.find((entry) => entry.severity === "error");
+      if (error)
+        throw new Error(error.message);
+      const next = result.edit;
+      if (options.kind === "audio")
+        clampAudioToNextLeaf(next, options.itemId, options.actualDurationS, fps);
+      return next;
+    }
+    function clampAudioToNextLeaf(edit, itemId, actualDurationS, fps) {
+      const found = locateSwapItem(edit, itemId);
+      if (!found)
+        return;
+      const absoluteAt = (location2) => location2.ancestors.reduce((sum, parent) => sum + Number(parent.at ?? 0), 0) + Number(location2.item.at ?? 0);
+      const foundAt = absoluteAt(found);
+      const starts = [];
+      const visit = (items, offset) => {
+        for (const item of items) {
+          const at2 = offset + Number(item.at ?? 0);
+          if (Array.isArray(item.items))
+            visit(item.items, at2);
+          else if (item.id !== itemId && at2 >= foundAt)
+            starts.push(at2);
+        }
+      };
+      visit(found.track.items, 0);
+      const nextStart = Math.min(Infinity, ...starts);
+      const actualFrames = Math.max(1, Math.floor(actualDurationS * fps));
+      const maximum = Math.min(actualFrames, nextStart - foundAt);
+      if (!(maximum > 0))
+        return;
+      found.item.duration = maximum;
+      const source = found.item.source;
+      if (source?.kind === "media") {
+        const inSeconds = typeof source.in === "number" ? source.in : 0;
+        source.out = Math.min(actualDurationS, inSeconds + maximum / fps);
+      }
+    }
+    function materialSwapTarget(doc, itemId) {
+      if (!doc || !itemId)
+        return void 0;
+      const found = locateSwapItem(doc, itemId);
+      if (!found)
+        return void 0;
+      const source = found.item.source;
+      if (source?.kind !== "media")
+        return void 0;
+      const path = sourcePathOf(doc, source.src);
+      if (typeof path !== "string")
+        return void 0;
+      if (found.track.lane === "audio") {
+        const role = found.item.role;
+        return role === "bgm" ? void 0 : { itemId, kind: "audio", currentRelativePath: path };
+      }
+      if (found.track.lane !== "visual")
+        return void 0;
+      const kind = mediaKindOfPath(path);
+      const broll = /(?:^|\/)assets\/(broll|still)\//u.test(path);
+      return kind === "image" || kind === "video" && broll ? { itemId, kind: "visual", currentRelativePath: path } : void 0;
+    }
+    function planReplacement({ actualDurationS, cutsDurationS }) {
+      if (!Number.isFinite(actualDurationS) || actualDurationS < 0 || !Number.isFinite(cutsDurationS) || cutsDurationS <= 0) {
+        throw new Error("\u5C3A\u304C\u4E0D\u6B63\u3067\u3059");
+      }
+      const round2 = (value) => Number(value.toFixed(6));
+      const mismatch_s = round2(Math.abs(actualDurationS - cutsDurationS));
+      const shorter = actualDurationS < cutsDurationS;
+      return {
+        in: 0,
+        out: round2(shorter ? actualDurationS : cutsDurationS),
+        freeze: shorter ? { at_sec: round2(actualDurationS), duration_sec: round2(cutsDurationS - actualDurationS) } : null,
+        mismatch_s,
+        warn: mismatch_s > 0.5
+      };
+    }
+  }
+});
+
+// ../edit-store/lib/transform-keyframe-edit.js
+var require_transform_keyframe_edit = __commonJS({
+  "../edit-store/lib/transform-keyframe-edit.js"(exports) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.ROTATION_3D_VARS = void 0;
+    exports.isScene3dItem = isScene3dItem;
+    exports.evaluatedItemTransform = evaluatedItemTransform;
+    exports.hasItemKeyframeGroup = hasItemKeyframeGroup;
+    exports.hasTransformKeyframe = hasTransformKeyframe;
+    exports.evaluatedItemOpacity = evaluatedItemOpacity;
+    exports.evaluatedItemVar = evaluatedItemVar;
+    exports.normalizeItemKeyframeGroup = normalizeItemKeyframeGroup;
+    exports.activateItemKeyframeGroup = activateItemKeyframeGroup;
+    exports.activateItemKeyframe = activateItemKeyframe;
+    exports.activateItemTransformKeyframe = activateItemTransformKeyframe;
+    exports.writeItemTransformAt = writeItemTransformAt;
+    exports.writeItemVarsAt = writeItemVarsAt;
+    exports.writeItemOpacityAt = writeItemOpacityAt;
+    exports.removeItemKeyframeGroup = removeItemKeyframeGroup;
+    exports.removeItemKeyframePoint = removeItemKeyframePoint;
+    exports.moveItemKeyframeGroup = moveItemKeyframeGroup;
+    var FIELDS = ["x", "y", "scale", "scaleX", "scaleY", "rotate"];
+    var finite4 = (value) => typeof value === "number" && Number.isFinite(value);
+    var isMedia = (item) => item.source.kind === "media";
+    var pointsOf = (item) => Array.isArray(item.keyframes) ? item.keyframes.slice().sort((a, b) => a.t - b.t) : [];
+    var frameOf = (item, frame) => Math.min(item.duration, Math.max(0, Math.round(frame)));
+    exports.ROTATION_3D_VARS = ["--akari-3d-rot-x", "--akari-3d-rot-y", "--akari-3d-rot-z"];
+    var isRotation3dVar = (name) => exports.ROTATION_3D_VARS.includes(name);
+    function isScene3dItem(item) {
+      if (item.source.kind !== "html")
+        return false;
+      if (/(^|\/)scene3d\//u.test(item.source.path ?? ""))
+        return true;
+      const vars = item.source.vars ?? {};
+      return exports.ROTATION_3D_VARS.some((name) => vars[name] !== void 0) || pointsOf(item).some((point) => exports.ROTATION_3D_VARS.some((name) => finite4(point.vars?.[name])));
+    }
+    function eased(point, field, u2, media) {
+      const raw = point.easing;
+      const name = typeof raw === "string" ? raw : field.startsWith("--") ? raw?.[`vars.${field}`] ?? "linear" : raw?.[`transform.${field}`] ?? raw?.transform ?? "linear";
+      if (media)
+        return name === "ease-in-out" ? u2 < 0.5 ? 4 * u2 ** 3 : 1 - (-2 * u2 + 2) ** 3 / 2 : u2;
+      if (name === "hold")
+        return 0;
+      if (name === "ease-in-out" || name === "in-out-cubic")
+        return u2 < 0.5 ? 4 * u2 ** 3 : 1 - (-2 * u2 + 2) ** 3 / 2;
+      if (name === "in-quad")
+        return u2 * u2;
+      if (name === "out-quad")
+        return 1 - (1 - u2) ** 2;
+      if (name === "in-out-quad")
+        return u2 < 0.5 ? 2 * u2 * u2 : 1 - (-2 * u2 + 2) ** 2 / 2;
+      if (name === "in-cubic")
+        return u2 ** 3;
+      if (name === "out-cubic")
+        return 1 - (1 - u2) ** 3;
+      if (name === "in-quart")
+        return u2 ** 4;
+      if (name === "out-quart")
+        return 1 - (1 - u2) ** 4;
+      if (name === "in-out-quart")
+        return u2 < 0.5 ? 8 * u2 ** 4 : 1 - (-2 * u2 + 2) ** 4 / 2;
+      if (name === "in-expo")
+        return u2 === 0 ? 0 : 2 ** (10 * u2 - 10);
+      if (name === "out-expo")
+        return u2 === 1 ? 1 : 1 - 2 ** (-10 * u2);
+      if (name === "in-out-expo")
+        return u2 === 0 || u2 === 1 ? u2 : u2 < 0.5 ? 2 ** (20 * u2 - 10) / 2 : (2 - 2 ** (-20 * u2 + 10)) / 2;
+      if (name === "in-back")
+        return 2.70158 * u2 ** 3 - 1.70158 * u2 ** 2;
+      if (name === "out-back")
+        return 1 + 2.70158 * (u2 - 1) ** 3 + 1.70158 * (u2 - 1) ** 2;
+      if (name === "in-out-back") {
+        const c = 1.70158 * 1.525;
+        return u2 < 0.5 ? (2 * u2) ** 2 * ((c + 1) * 2 * u2 - c) / 2 : ((2 * u2 - 2) ** 2 * ((c + 1) * (2 * u2 - 2) + c) + 2) / 2;
+      }
+      if (name === "out-bounce") {
+        const n2 = 7.5625, d2 = 2.75;
+        if (u2 < 1 / d2)
+          return n2 * u2 * u2;
+        if (u2 < 2 / d2)
+          return n2 * (u2 - 1.5 / d2) ** 2 + 0.75;
+        if (u2 < 2.5 / d2)
+          return n2 * (u2 - 2.25 / d2) ** 2 + 0.9375;
+        return n2 * (u2 - 2.625 / d2) ** 2 + 0.984375;
+      }
+      if (name === "out-elastic")
+        return u2 === 0 || u2 === 1 ? u2 : 2 ** (-10 * u2) * Math.sin((u2 * 10 - 0.75) * (2 * Math.PI / 3)) + 1;
+      const match = typeof name === "string" ? name.match(/^cubic-bezier\(([^,]+),([^,]+),([^,]+),([^,]+)\)$/u) : null;
+      if (match) {
+        const [x1, y1, x22, y2] = match.slice(1).map(Number);
+        if ([x1, y1, x22, y2].every(Number.isFinite) && x1 >= 0 && x1 <= 1 && x22 >= 0 && x22 <= 1) {
+          const curve = (p2, a, b) => 3 * (1 - p2) ** 2 * p2 * a + 3 * (1 - p2) * p2 ** 2 * b + p2 ** 3;
+          let low = 0, high = 1;
+          for (let i2 = 0; i2 < 32; i2++) {
+            const mid = (low + high) / 2;
+            if (curve(mid, x1, x22) < u2)
+              low = mid;
+            else
+              high = mid;
+          }
+          return curve((low + high) / 2, y1, y2);
+        }
+      }
+      return u2;
+    }
+    function valueAt2(points, frame, field, fallback, media, statics) {
+      const declared = points.flatMap((point) => {
+        const transform = point.transform;
+        if (!transform)
+          return [];
+        let value = transform[field];
+        if (!finite4(value) && (field === "scaleX" || field === "scaleY")) {
+          value = transform.scale ?? (media ? statics[field] ?? statics.scale ?? 1 : fallback);
+        }
+        return finite4(value) ? [{ point, value }] : [];
+      });
+      if (!declared.length)
+        return fallback;
+      if (frame <= declared[0].point.t)
+        return declared[0].value;
+      const last = declared[declared.length - 1];
+      if (frame >= last.point.t)
+        return last.value;
+      for (let i2 = 1; i2 < declared.length; i2++) {
+        const right = declared[i2], left = declared[i2 - 1];
+        if (frame > right.point.t)
+          continue;
+        const span = right.point.t - left.point.t;
+        const u2 = span > 0 ? eased(right.point, field, (frame - left.point.t) / span, media) : 1;
+        return left.value + (right.value - left.value) * u2;
+      }
+      return last.value;
+    }
+    function evaluatedItemTransform(item, frame) {
+      const staticValue = item.transform ?? {};
+      const base = {
+        x: staticValue.x ?? 0,
+        y: staticValue.y ?? 0,
+        scale: staticValue.scale ?? 1,
+        scaleX: staticValue.scaleX ?? staticValue.scale ?? 1,
+        scaleY: staticValue.scaleY ?? staticValue.scale ?? 1,
+        rotate: staticValue.rotate ?? 0
+      };
+      const points = pointsOf(item), media = isMedia(item);
+      if (!points.some((point) => point.transform))
+        return base;
+      const at2 = frameOf(item, frame);
+      return Object.fromEntries(FIELDS.map((field) => [
+        field,
+        valueAt2(points, at2, field, base[field], media, staticValue)
+      ]));
+    }
+    var GROUP_FIELDS = {
+      position: ["x", "y"],
+      size: ["scale", "scaleX", "scaleY"],
+      rotation: ["rotate"]
+    };
+    var groupOf = (field) => field === "x" || field === "y" ? "position" : field === "rotate" ? "rotation" : "size";
+    var declares = (point, group) => group === "opacity" ? finite4(point.opacity) : group === "rotation3d" ? exports.ROTATION_3D_VARS.some((name) => finite4(point.vars?.[name])) : GROUP_FIELDS[group].some((field) => finite4(point.transform?.[field]));
+    var groupPoints = (item, group) => pointsOf(item).filter((point) => declares(point, group));
+    var hasPointValue = (point) => Object.entries(point).some(([key, value]) => key !== "t" && key !== "easing" && value !== void 0);
+    function legalPointArray(item, points) {
+      const meaningful = points.filter(hasPointValue).sort((a, b) => a.t - b.t);
+      if (!meaningful.length)
+        return void 0;
+      if (meaningful.length > 1)
+        return meaningful;
+      const t = meaningful[0].t < item.duration ? meaningful[0].t + 1 : meaningful[0].t - 1;
+      return [...meaningful, { t }].sort((a, b) => a.t - b.t);
+    }
+    function hasItemKeyframeGroup(item, group) {
+      return groupPoints(item, group).length > 0;
+    }
+    function hasTransformKeyframe(item, field) {
+      return hasItemKeyframeGroup(item, groupOf(field));
+    }
+    function evaluatedItemOpacity(item, frame) {
+      const points = groupPoints(item, "opacity");
+      const fallback = item.opacity ?? 1;
+      if (!points.length)
+        return fallback;
+      const at2 = frameOf(item, frame);
+      if (at2 <= points[0].t)
+        return points[0].opacity;
+      const last = points[points.length - 1];
+      if (at2 >= last.t)
+        return last.opacity;
+      for (let index = 1; index < points.length; index++) {
+        const right = points[index], left = points[index - 1];
+        if (at2 > right.t)
+          continue;
+        const u2 = eased(right, "opacity", (at2 - left.t) / (right.t - left.t || 1), false);
+        return left.opacity + (right.opacity - left.opacity) * u2;
+      }
+      return fallback;
+    }
+    function staticRotation3d(item, name) {
+      const raw = item.source.kind === "html" ? item.source.vars?.[name] : void 0;
+      const value = typeof raw === "number" ? raw : Number.parseFloat(String(raw ?? ""));
+      return Number.isFinite(value) ? value : 0;
+    }
+    function evaluatedItemVar(item, frame, name) {
+      const fallback = staticRotation3d(item, name);
+      const points = pointsOf(item).filter((point) => finite4(point.vars?.[name]));
+      if (!points.length)
+        return fallback;
+      const at2 = frameOf(item, frame);
+      if (at2 <= points[0].t)
+        return points[0].vars[name];
+      const last = points[points.length - 1];
+      if (at2 >= last.t)
+        return last.vars[name];
+      for (let index = 1; index < points.length; index++) {
+        const right = points[index], left = points[index - 1];
+        if (at2 > right.t)
+          continue;
+        const u2 = eased(right, name, (at2 - left.t) / (right.t - left.t || 1), false);
+        return left.vars[name] + (right.vars[name] - left.vars[name]) * u2;
+      }
+      return fallback;
+    }
+    function validPatch(patch) {
+      for (const [field, value] of Object.entries(patch)) {
+        if (!FIELDS.includes(field) || !finite4(value) || (field === "scale" || field === "scaleX" || field === "scaleY") && value <= 0) {
+          throw new Error(`Invalid transform.${field}`);
+        }
+      }
+    }
+    function normalizedAxisPatch(current, patch) {
+      if (patch.scale === void 0 || patch.scaleX !== void 0 || patch.scaleY !== void 0)
+        return patch;
+      const previous = Math.sqrt(current.scaleX * current.scaleY);
+      const ratio = previous > 0 ? patch.scale / previous : 1;
+      return { ...patch, scaleX: current.scaleX * ratio, scaleY: current.scaleY * ratio };
+    }
+    function valuesAt(item, frame, group) {
+      if (group === "opacity")
+        return evaluatedItemOpacity(item, frame);
+      if (group === "rotation3d")
+        return Object.fromEntries(exports.ROTATION_3D_VARS.map((name) => [name, evaluatedItemVar(item, frame, name)]));
+      const pose = evaluatedItemTransform(item, frame);
+      if (group === "position")
+        return { x: pose.x, y: pose.y };
+      if (group === "rotation")
+        return { rotate: pose.rotate };
+      if (item.source.kind === "group")
+        return { scale: pose.scale };
+      return { scale: pose.scale, scaleX: pose.scaleX, scaleY: pose.scaleY };
+    }
+    var varText = (value) => String(Math.round(value * 1e3) / 1e3);
+    function withStaticGroup(item, group, value) {
+      if (group === "opacity")
+        return { ...item, opacity: value };
+      if (group === "rotation3d") {
+        if (item.source.kind !== "html")
+          throw new Error("3D \u306E\u56DE\u8EE2\u306F html \u30A2\u30A4\u30C6\u30E0\u306B\u3060\u3051\u66F8\u3051\u307E\u3059");
+        const vars = { ...item.source.vars };
+        for (const [name, number] of Object.entries(value)) {
+          if (finite4(number))
+            vars[name] = varText(number);
+        }
+        return { ...item, source: { ...item.source, vars } };
+      }
+      return { ...item, transform: { ...item.transform, ...value } };
+    }
+    function normalizeItemKeyframeGroup(item, group) {
+      const keyframes = pointsOf(item).map((point) => {
+        const copy = structuredClone(point);
+        if (!declares(point, group))
+          return copy;
+        const value = valuesAt(item, point.t, group);
+        if (group === "opacity")
+          copy.opacity = value;
+        else if (group === "rotation3d")
+          copy.vars = { ...copy.vars, ...value };
+        else
+          copy.transform = { ...copy.transform, ...value };
+        return copy;
+      });
+      return keyframes.length ? { ...item, keyframes } : item;
+    }
+    function fullMediaPoint(item, point) {
+      if (!point.transform)
+        return { ...point };
+      return { ...point, transform: evaluatedItemTransform(item, point.t) };
+    }
+    function addGroupPoint(item, frame, group, value) {
+      const at2 = frameOf(item, frame);
+      const normalized = normalizeItemKeyframeGroup(item, group);
+      const keyframes = pointsOf(normalized).map((point) => isMedia(item) ? fullMediaPoint(normalized, point) : structuredClone(point));
+      let seat = keyframes.find((point) => point.t === at2);
+      if (!seat) {
+        seat = { t: at2 };
+        keyframes.push(seat);
+      }
+      if (group === "opacity") {
+        seat.opacity = value;
+        if (isMedia(item))
+          seat.transform = evaluatedItemTransform(item, at2);
+      } else if (group === "rotation3d")
+        seat.vars = { ...seat.vars, ...value };
+      else
+        seat.transform = {
+          ...isMedia(item) ? evaluatedItemTransform(item, at2) : seat.transform,
+          ...value
+        };
+      return { ...normalized, keyframes: legalPointArray(item, keyframes) };
+    }
+    function activateItemKeyframeGroup(item, frame, group) {
+      const at2 = frameOf(item, frame);
+      const hadGroup = hasItemKeyframeGroup(item, group);
+      const value = valuesAt(item, at2, group);
+      if (groupPoints(item, group).some((point) => point.t === at2))
+        return normalizeItemKeyframeGroup(item, group);
+      const updated = addGroupPoint(item, at2, group, value);
+      return hadGroup ? updated : withStaticGroup(updated, group, value);
+    }
+    function activateItemKeyframe(item, frame) {
+      const groups = ["position", "size", "rotation", "opacity"];
+      if (isScene3dItem(item))
+        groups.push("rotation3d");
+      return groups.reduce((current, group) => activateItemKeyframeGroup(current, frame, group), item);
+    }
+    function activateItemTransformKeyframe(item, frame, field) {
+      return activateItemKeyframeGroup(item, frame, groupOf(field));
+    }
+    function patchedGroupValue(item, frame, group, patch) {
+      const current = evaluatedItemTransform(item, frame);
+      if (group === "position")
+        return { x: patch.x ?? current.x, y: patch.y ?? current.y };
+      if (group === "rotation")
+        return { rotate: patch.rotate ?? current.rotate };
+      if (item.source.kind === "group") {
+        const scale = patch.scaleX !== void 0 || patch.scaleY !== void 0 ? Math.sqrt((patch.scaleX ?? patch.scale ?? current.scale) * (patch.scaleY ?? patch.scale ?? current.scale)) : patch.scale ?? current.scale;
+        return { scale };
+      }
+      const adjusted = normalizedAxisPatch(current, patch);
+      const scaleX = adjusted.scaleX ?? current.scaleX, scaleY = adjusted.scaleY ?? current.scaleY;
+      return { scale: Math.sqrt(scaleX * scaleY), scaleX, scaleY };
+    }
+    function writeGroup(item, frame, group, patch) {
+      const value = patchedGroupValue(item, frame, group, patch);
+      if (!hasItemKeyframeGroup(item, group))
+        return withStaticGroup(item, group, value);
+      const initialPoint = groupPoints(item, group)[0];
+      const updated = addGroupPoint(item, frame, group, value);
+      return groupPoints(item, group).length === 1 ? withStaticGroup(updated, group, valuesAt(updated, initialPoint.t, group)) : updated;
+    }
+    function writeItemTransformAt(item, frame, input) {
+      validPatch(input);
+      return [...new Set(Object.keys(input).map((field) => groupOf(field)))].reduce((current, group) => writeGroup(current, frame, group, input), item);
+    }
+    function writeItemVarsAt(item, frame, values) {
+      for (const [name, value] of Object.entries(values)) {
+        if (!isRotation3dVar(name) || !finite4(value))
+          throw new Error(`Invalid vars.${name}`);
+      }
+      if (!hasItemKeyframeGroup(item, "rotation3d"))
+        return withStaticGroup(item, "rotation3d", values);
+      const initialPoint = groupPoints(item, "rotation3d")[0];
+      const merged = { ...valuesAt(item, frame, "rotation3d"), ...values };
+      const updated = addGroupPoint(item, frame, "rotation3d", merged);
+      return groupPoints(item, "rotation3d").length === 1 ? withStaticGroup(updated, "rotation3d", valuesAt(updated, initialPoint.t, "rotation3d")) : updated;
+    }
+    function writeItemOpacityAt(item, frame, opacity) {
+      if (!finite4(opacity) || opacity < 0 || opacity > 1)
+        throw new Error("Invalid opacity");
+      if (!hasItemKeyframeGroup(item, "opacity"))
+        return withStaticGroup(item, "opacity", opacity);
+      const initialPoint = groupPoints(item, "opacity")[0];
+      const updated = addGroupPoint(item, frame, "opacity", opacity);
+      return groupPoints(item, "opacity").length === 1 ? withStaticGroup(updated, "opacity", valuesAt(updated, initialPoint.t, "opacity")) : updated;
+    }
+    function removeItemKeyframeGroup(item, frame, group) {
+      const at2 = frameOf(item, frame);
+      if (!groupPoints(item, group).some((point) => point.t === at2))
+        return item;
+      const before = valuesAt(item, at2, group);
+      const normalized = normalizeItemKeyframeGroup(item, group);
+      const keyframes = pointsOf(normalized).map((point) => {
+        const copy = structuredClone(point);
+        if (copy.t !== at2)
+          return copy;
+        if (group === "opacity")
+          delete copy.opacity;
+        else if (group === "rotation3d") {
+          if (copy.vars) {
+            for (const name of exports.ROTATION_3D_VARS)
+              delete copy.vars[name];
+            if (!Object.keys(copy.vars).length)
+              delete copy.vars;
+          }
+        } else if (copy.transform) {
+          for (const field of GROUP_FIELDS[group])
+            delete copy.transform[field];
+          if (!Object.keys(copy.transform).length)
+            delete copy.transform;
+        }
+        return copy;
+      }).filter((point) => point.transform || point.opacity !== void 0 || point.crop || point.perspective || point.animator || point.gain_db !== void 0 || point.vars && Object.keys(point.vars).length);
+      let updated = { ...normalized, keyframes: legalPointArray(item, keyframes) };
+      const remaining = groupPoints(updated, group);
+      if (!remaining.length)
+        updated = withStaticGroup(updated, group, before);
+      else if (remaining.length === 1)
+        updated = withStaticGroup(updated, group, valuesAt(normalized, remaining[0].t, group));
+      return updated;
+    }
+    function removeItemKeyframePoint(item, frame) {
+      const at2 = frameOf(item, frame);
+      const point = pointsOf(item).find((entry) => entry.t === at2);
+      if (!point)
+        return item;
+      const values = ["position", "size", "rotation", "opacity", "rotation3d"].filter((group) => declares(point, group)).map((group) => [group, valuesAt(item, at2, group)]);
+      const keyframes = pointsOf(item).filter((entry) => entry.t !== at2).map((entry) => structuredClone(entry));
+      let updated = { ...item, keyframes: legalPointArray(item, keyframes) };
+      for (const [group, value] of values)
+        if (!hasItemKeyframeGroup(updated, group)) {
+          updated = withStaticGroup(updated, group, value);
+        }
+      return updated;
+    }
+    function moveItemKeyframeGroup(item, fromFrame, toFrame, group) {
+      const from = frameOf(item, fromFrame), to = frameOf(item, toFrame);
+      if (from === to)
+        return item;
+      const point = groupPoints(item, group).find((entry) => entry.t === from);
+      if (!point)
+        return item;
+      const value = valuesAt(item, from, group);
+      const removed = removeItemKeyframeGroup(item, from, group);
+      return addGroupPoint(removed, to, group, value);
+    }
+  }
+});
+
+// ../overlay-runtime/src/item-motion.js
+var require_item_motion = __commonJS({
+  "../overlay-runtime/src/item-motion.js"(exports, module) {
+    (function(root, factory) {
+      const api = factory();
+      if (typeof module === "object" && module.exports) module.exports = api;
+      if (root) {
+        root.akari = root.akari || {};
+        root.akari.itemMotion = api;
+      }
+    })(typeof window === "undefined" ? null : window, function() {
+      const number = (v2, fallback) => typeof v2 === "number" && Number.isFinite(v2) ? v2 : fallback;
+      const clamp5 = (v2) => Math.max(0, Math.min(1, v2));
+      const axes = ["x", "y", "scale", "scaleX", "scaleY", "rotate", "opacity"];
+      const read = (point, axis) => axis === "opacity" ? point.opacity : axis === "scaleX" || axis === "scaleY" ? point.transform?.[axis] ?? point.transform?.scale : point.transform?.[axis];
+      function ease2(name, value) {
+        const u2 = clamp5(value);
+        if (name === "hold") return u2 < 1 ? 0 : 1;
+        if (u2 === 0 || u2 === 1) return u2;
+        const polynomial = /^(in|out|in-out)-(quad|cubic|quart)$/.exec(name ?? "");
+        if (polynomial) {
+          const power = polynomial[2] === "quad" ? 2 : polynomial[2] === "cubic" ? 3 : 4;
+          if (polynomial[1] === "in") return u2 ** power;
+          if (polynomial[1] === "out") return 1 - (1 - u2) ** power;
+          return u2 < 0.5 ? (2 * u2) ** power / 2 : 1 - (2 * (1 - u2)) ** power / 2;
+        }
+        if (name === "ease-in-out" || name === "in-out-cubic") return u2 < 0.5 ? 4 * u2 ** 3 : 1 - (-2 * u2 + 2) ** 3 / 2;
+        if (name === "in-expo") return 2 ** (10 * u2 - 10);
+        if (name === "out-expo") return 1 - 2 ** (-10 * u2);
+        if (name === "in-out-expo") return u2 < 0.5 ? 2 ** (20 * u2 - 10) / 2 : (2 - 2 ** (-20 * u2 + 10)) / 2;
+        const back = 1.70158;
+        if (name === "in-back") return (back + 1) * u2 ** 3 - back * u2 ** 2;
+        if (name === "out-back") return 1 + (back + 1) * (u2 - 1) ** 3 + back * (u2 - 1) ** 2;
+        if (name === "in-out-back") {
+          const c = back * 1.525;
+          return u2 < 0.5 ? (2 * u2) ** 2 * ((c + 1) * 2 * u2 - c) / 2 : ((2 * u2 - 2) ** 2 * ((c + 1) * (2 * u2 - 2) + c) + 2) / 2;
+        }
+        if (name === "out-bounce") {
+          const n2 = 7.5625, d2 = 2.75;
+          if (u2 < 1 / d2) return n2 * u2 * u2;
+          if (u2 < 2 / d2) return n2 * (u2 - 1.5 / d2) ** 2 + 0.75;
+          if (u2 < 2.5 / d2) return n2 * (u2 - 2.25 / d2) ** 2 + 0.9375;
+          return n2 * (u2 - 2.625 / d2) ** 2 + 0.984375;
+        }
+        if (name === "out-elastic") return 2 ** (-10 * u2) * Math.sin((10 * u2 - 0.75) * (2 * Math.PI / 3)) + 1;
+        const bezier = /^cubic-bezier\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+)\s*\)$/.exec(name ?? "");
+        if (bezier) {
+          const [x1, y1, x22, y2] = bezier.slice(1).map(Number);
+          if ([x1, y1, x22, y2].every(Number.isFinite) && x1 >= 0 && x1 <= 1 && x22 >= 0 && x22 <= 1) {
+            const coordinate = (t, a, b) => 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t * t * b + t ** 3;
+            let low = 0, high = 1;
+            for (let i2 = 0; i2 < 48; i2++) {
+              const t = (low + high) / 2;
+              if (coordinate(t, x1, x22) < u2) low = t;
+              else high = t;
+            }
+            return coordinate((low + high) / 2, y1, y2);
+          }
+        }
+        return u2;
+      }
+      function keyframeValue(item, axis, localSeconds, fallback) {
+        const fps = number(item.fps, 30);
+        const t = item.keyframeUnit === "seconds" ? localSeconds : localSeconds * fps;
+        const points = (Array.isArray(item.keyframes) ? item.keyframes : []).filter((p2) => p2 && Number.isFinite(p2.t) && Number.isFinite(read(p2, axis))).slice().sort((a, b) => a.t - b.t);
+        if (!points.length) return fallback;
+        if (t <= points[0].t) return read(points[0], axis);
+        const last = points[points.length - 1];
+        if (t >= last.t) return read(last, axis);
+        for (let i2 = 1; i2 < points.length; i2++) {
+          const b = points[i2], a = points[i2 - 1];
+          if (t > b.t) continue;
+          const names = b.easing;
+          const name = typeof names === "string" ? names : names?.[axis] ?? names?.transform?.[axis] ?? names?.transform;
+          const u2 = ease2(name, (t - a.t) / (b.t - a.t || 1));
+          return read(a, axis) + (read(b, axis) - read(a, axis)) * u2;
+        }
+        return fallback;
+      }
+      function base(item, localSeconds) {
+        const statics = item.transform ?? {};
+        const result = {};
+        for (const axis of axes) {
+          const fallback = axis === "opacity" ? number(item.opacity, 1) : number(statics[axis], axis.startsWith("scale") ? number(statics.scale, 1) : 0);
+          result[axis] = keyframeValue(item, axis, localSeconds, fallback);
+        }
+        for (const axis of ["scaleX", "scaleY"]) {
+          if (statics[axis] === void 0 && !(Array.isArray(item.keyframes) ? item.keyframes : []).some((point) => Number.isFinite(point?.transform?.[axis]))) {
+            result[axis] = result.scale;
+          }
+        }
+        return result;
+      }
+      function effect(motion2, localSeconds, duration, fps) {
+        const result = { dx: 0, dy: 0, scale: 1, rotate: 0, opacity: 1 };
+        if (!motion2 || duration <= 0) return result;
+        for (const seat of ["in", "out"]) {
+          const spec = motion2[seat];
+          const span = number(spec?.duration, 0) / fps;
+          if (!spec || !Number.isFinite(span) || span <= 0) continue;
+          const progress = seat === "in" ? localSeconds / span : 1 - (duration - localSeconds) / span;
+          const hidden = seat === "in" ? 1 - ease2(spec.ease, progress) : ease2(spec.ease, progress);
+          const amount = number(spec.amount, { scale: 0.2, pop: 0.25, zoom: 0.55, twirl: 200 }[spec.preset] ?? 40);
+          switch (spec.preset) {
+            case "fade":
+              result.opacity *= clamp5(1 - hidden);
+              break;
+            case "slide-up":
+              result.dy += hidden * amount;
+              break;
+            case "slide-down":
+              result.dy -= hidden * amount;
+              break;
+            case "slide-left":
+              result.dx += hidden * amount;
+              break;
+            case "slide-right":
+              result.dx -= hidden * amount;
+              break;
+            case "scale":
+              result.scale *= 1 - hidden * amount;
+              break;
+            case "pop":
+              result.scale *= Math.max(0.01, 1 - hidden * (1 - amount));
+              result.opacity *= clamp5(1 - hidden);
+              break;
+            case "zoom":
+              result.scale *= 1 + hidden * amount;
+              result.opacity *= clamp5(1 - hidden);
+              break;
+            case "twirl":
+              result.rotate -= hidden * amount;
+              result.scale *= 1 - hidden * 0.65;
+              result.opacity *= clamp5(1 - hidden);
+              break;
+            case "wipe": {
+              const width = clamp5(1 - hidden);
+              result.reveal = { x: 0, y: 0, w: Math.min(result.reveal?.w ?? 1, width), h: 1 };
+              break;
+            }
+          }
+        }
+        const loop = motion2.loop;
+        const period = number(loop?.period, 0) / fps;
+        if (loop && Number.isFinite(period) && period > 0) {
+          const phase = ease2(loop.ease, (localSeconds % period + period) % period / period);
+          if (loop.preset === "pulse") result.scale *= 1 + number(loop.amount, 0.05) * Math.sin(2 * Math.PI * phase);
+          if (loop.preset === "float") result.dy += number(loop.amount, 6) * Math.sin(2 * Math.PI * phase);
+          if (loop.preset === "spin") result.rotate += 360 * phase * number(loop.amount, 1);
+          if (loop.preset === "blink") result.opacity *= clamp5(1 - number(loop.amount, 0.75) * (phase > 0.55 ? 1 : 0));
+          if (loop.preset === "jiggle") {
+            const strength = number(loop.amount, 1);
+            result.dx += Math.sin(18 * Math.PI * phase) * 4 * strength;
+            result.rotate += Math.sin(12 * Math.PI * phase) * 2.5 * strength;
+          }
+        }
+        return result;
+      }
+      function compose(parent, child) {
+        const angle = parent.rotate * Math.PI / 180;
+        const cos = Math.cos(angle), sin = Math.sin(angle);
+        const scale = parent.scale;
+        const a = parent.reveal, b = child.reveal;
+        const reveal = a && b ? (() => {
+          const x3 = Math.max(a.x, b.x), y2 = Math.max(a.y, b.y);
+          return {
+            x: x3,
+            y: y2,
+            w: Math.max(0, Math.min(a.x + a.w, b.x + b.w) - x3),
+            h: Math.max(0, Math.min(a.y + a.h, b.y + b.h) - y2)
+          };
+        })() : a ?? b;
+        return {
+          ...child,
+          x: parent.x + scale * (cos * child.x - sin * child.y),
+          y: parent.y + scale * (sin * child.x + cos * child.y),
+          scale: scale * child.scale,
+          scaleX: parent.scaleX * child.scaleX,
+          scaleY: parent.scaleY * child.scaleY,
+          rotate: parent.rotate + child.rotate,
+          opacity: parent.opacity * child.opacity,
+          ...reveal ? { reveal } : {}
+        };
+      }
+      function local(item, t) {
+        const localSeconds = t - number(item.at, 0);
+        const value = base(item, localSeconds);
+        const fx = effect(item.motion, localSeconds, number(item.duration, 0), number(item.fps, 30));
+        return {
+          x: value.x + fx.dx,
+          y: value.y + fx.dy,
+          scale: value.scale * fx.scale,
+          scaleX: value.scaleX * fx.scale,
+          scaleY: value.scaleY * fx.scale,
+          rotate: value.rotate + fx.rotate,
+          opacity: value.opacity * fx.opacity,
+          ...fx.reveal ? { reveal: fx.reveal } : {}
+        };
+      }
+      function evaluateItemMotion3(item, t, parentChain = []) {
+        let value = local(item, t);
+        for (const parent of parentChain) value = compose(local(parent, t), value);
+        return { ...value, opacity: clamp5(value.opacity) };
+      }
+      function evaluateOverlayMotion(record, t, fps) {
+        const item = record.motionSource ? { ...record.motionSource, fps } : {
+          at: number(record.start, 0),
+          duration: number(record.duration, 0),
+          fps,
+          keyframeUnit: record.keyframeUnit ?? "frames",
+          transform: record.transform,
+          opacity: record.opacity,
+          keyframes: record.keyframes,
+          motion: record.motion
+        };
+        const parents = (record.motionParents ?? []).map((parent) => ({ ...parent, fps }));
+        return evaluateItemMotion3(item, t, parents);
+      }
+      function evaluateOverlayVars(record, t, fps) {
+        const item = record.motionSource ? { ...record.motionSource, fps } : {
+          at: number(record.start, 0),
+          fps,
+          keyframeUnit: record.keyframeUnit ?? "frames",
+          keyframes: record.keyframes
+        };
+        const points = (Array.isArray(item.keyframes) ? item.keyframes : []).filter((p2) => p2 && Number.isFinite(p2.t) && p2.vars && typeof p2.vars === "object").slice().sort((a, b) => a.t - b.t);
+        const names = new Set(points.flatMap((p2) => Object.keys(p2.vars)));
+        const localSeconds = t - number(item.at, 0);
+        const frame = item.keyframeUnit === "seconds" ? localSeconds : localSeconds * number(item.fps, 30);
+        const values = {};
+        for (const name of names) {
+          const declared = points.filter((p2) => Number.isFinite(p2.vars[name]));
+          if (!declared.length) continue;
+          if (frame <= declared[0].t) {
+            values[name] = declared[0].vars[name];
+            continue;
+          }
+          const last = declared[declared.length - 1];
+          if (frame >= last.t) {
+            values[name] = last.vars[name];
+            continue;
+          }
+          for (let i2 = 1; i2 < declared.length; i2++) {
+            const b = declared[i2], a = declared[i2 - 1];
+            if (frame > b.t) continue;
+            const easing = typeof b.easing === "string" ? b.easing : b.easing?.["vars." + name];
+            const u2 = ease2(easing, (frame - a.t) / (b.t - a.t || 1));
+            values[name] = a.vars[name] + (b.vars[name] - a.vars[name]) * u2;
+            break;
+          }
+        }
+        return values;
+      }
+      function motionRevealCss(state) {
+        const box2 = state.reveal;
+        return box2 ? "inset(" + box2.y * 100 + "% " + (1 - box2.x - box2.w) * 100 + "% " + (1 - box2.y - box2.h) * 100 + "% " + box2.x * 100 + "%)" : "";
+      }
+      function invertItemMotionPosition(item, t, parentChain, finalX, finalY) {
+        let x3 = finalX, y2 = finalY;
+        for (const parent of [...parentChain].reverse()) {
+          const p2 = local(parent, t), angle = -p2.rotate * Math.PI / 180;
+          const dx = x3 - p2.x, dy = y2 - p2.y, scale = p2.scale;
+          if (!Number.isFinite(scale) || Math.abs(scale) < Number.EPSILON) {
+            throw new Error("\u89AA\u306E\u62E1\u7E2E\u3092\u9006\u7B97\u3067\u304D\u307E\u305B\u3093");
+          }
+          x3 = (Math.cos(angle) * dx - Math.sin(angle) * dy) / scale;
+          y2 = (Math.sin(angle) * dx + Math.cos(angle) * dy) / scale;
+        }
+        const fx = effect(item.motion, t - number(item.at, 0), number(item.duration, 0), number(item.fps, 30));
+        return { x: x3 - fx.dx, y: y2 - fx.dy };
+      }
+      function dragItemMotionPosition(item, t, parentChain, visibleStart, dx, dy) {
+        const visible = { x: visibleStart.x + dx, y: visibleStart.y + dy };
+        return { visible, base: invertItemMotionPosition(item, t, parentChain, visible.x, visible.y) };
+      }
+      return Object.freeze({
+        evaluateItemMotion: evaluateItemMotion3,
+        evaluateOverlayMotion,
+        evaluateOverlayVars,
+        motionRevealCss,
+        invertItemMotionPosition,
+        dragItemMotionPosition
+      });
+    });
+  }
+});
+
+// ../edit-store/lib/motion-keyframe-replace.js
+var require_motion_keyframe_replace = __commonJS({
+  "../edit-store/lib/motion-keyframe-replace.js"(exports) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.replaceXYKeyframes = replaceXYKeyframes;
+    function replaceXYKeyframes(existing, drawn, duration) {
+      if (drawn.length < 2 || !Number.isInteger(duration) || duration < 1) {
+        throw new Error("\u9053\u7B4B\u306B\u306F 2 \u70B9\u4EE5\u4E0A\u5FC5\u8981\u3067\u3059\u3002");
+      }
+      const sorted = drawn.slice().sort((a, b) => a.t - b.t);
+      if (sorted.some((point) => !Number.isInteger(point.t) || point.t < 0 || point.t > duration || !Number.isFinite(point.transform.x) || !Number.isFinite(point.transform.y)) || sorted.some((point, index) => index > 0 && point.t === sorted[index - 1].t)) {
+        throw new Error("\u9053\u7B4B\u306E\u6642\u523B\u307E\u305F\u306F\u4F4D\u7F6E\u304C\u6B63\u3057\u304F\u3042\u308A\u307E\u305B\u3093\u3002");
+      }
+      const first = sorted[0].t, last = sorted[sorted.length - 1].t;
+      const byTime = /* @__PURE__ */ new Map();
+      for (const point of existing ?? []) {
+        const copy = structuredClone(point);
+        if (point.t >= first && point.t <= last && copy.transform) {
+          delete copy.transform.x;
+          delete copy.transform.y;
+          if (Object.keys(copy.transform).length === 0)
+            delete copy.transform;
+        }
+        if (copy.transform || copy.opacity !== void 0 || copy.crop || copy.perspective || copy.animator) {
+          byTime.set(copy.t, copy);
+        }
+      }
+      for (const point of sorted) {
+        const current = byTime.get(point.t) ?? { t: point.t };
+        current.transform = { ...current.transform, x: point.transform.x, y: point.transform.y };
+        byTime.set(point.t, current);
+      }
+      return [...byTime.values()].sort((a, b) => a.t - b.t);
+    }
+  }
+});
+
+// ../edit-store/lib/edit-v2-item-write.js
+var require_edit_v2_item_write = __commonJS({
+  "../edit-store/lib/edit-v2-item-write.js"(exports) {
+    "use strict";
+    Object.defineProperty(exports, "__esModule", { value: true });
+    exports.resolvePreviewItemWrite = resolvePreviewItemWrite;
+    exports.resolvePreviewItemWriteBatch = resolvePreviewItemWriteBatch;
+    var edit_v2_1 = require_edit_v2();
+    var transform_1 = require_transform();
+    var transform_keyframe_edit_1 = require_transform_keyframe_edit();
+    var item_motion_js_1 = require_item_motion();
+    var motion_keyframe_replace_1 = require_motion_keyframe_replace();
+    var isRecord2 = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+    var recordOf = (value) => isRecord2(value) ? value : {};
+    var stringifyEdit = (value) => `${JSON.stringify(value, void 0, 2)}
+`;
+    var transformKeys = ["x", "y", "scale", "scaleX", "scaleY", "rotate"];
+    function mergeTransform(original, patch) {
+      const merged = (0, transform_1.normalizeTransform)({ ...recordOf(original), ...patch });
+      if (merged.scaleX !== void 0 || merged.scaleY !== void 0) {
+        const axes = (0, transform_1.effectiveScale)(merged);
+        merged.scaleX = axes.x;
+        merged.scaleY = axes.y;
+      }
+      const ordered = {};
+      for (const key of transformKeys) {
+        if (merged[key] !== void 0)
+          ordered[key] = merged[key];
+      }
+      for (const [key, value] of Object.entries(merged)) {
+        if (!transformKeys.includes(key))
+          ordered[key] = value;
+      }
+      return ordered;
+    }
+    function resolvePreviewItemWrite(editText, command) {
+      const parsed = JSON.parse(editText);
+      if (!isRecord2(parsed)) {
+        throw new Error("edit.json \u304C object \u3067\u306F\u3042\u308A\u307E\u305B\u3093");
+      }
+      return parsed.version === 2 ? resolveV2Write(parsed, command) : resolveLegacyWrite(parsed, command);
+    }
+    function resolvePreviewItemWriteBatch(editText, commands) {
+      if (!Array.isArray(commands) || commands.length === 0) {
+        throw new Error("\u66F8\u304D\u8FBC\u307F\u30D0\u30C3\u30C1\u304C\u7A7A\u3067\u3059");
+      }
+      let candidateText = editText;
+      for (const command of commands) {
+        if (command.kind === "overlay" && ("html" in command.patch || "element" in command.patch)) {
+          throw new Error("\u30D0\u30C3\u30C1\u3067\u306F\u5916\u90E8 HTML \u672C\u6587\u3092\u66F8\u304D\u8FBC\u3081\u307E\u305B\u3093");
+        }
+        const resolved = resolvePreviewItemWrite(candidateText, command);
+        candidateText = resolved.candidateText ?? candidateText;
+      }
+      return { candidateText };
+    }
+    function resolveV2Write(parsed, command) {
+      (0, edit_v2_1.readEditV2)(parsed);
+      const edit = parsed;
+      const itemId = command.itemId;
+      if (!itemId) {
+        throw new Error("v2 \u30A2\u30A4\u30C6\u30E0\u306E id \u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093");
+      }
+      const children = (item2) => item2.items ?? (Array.isArray(item2.children) ? item2.children : []);
+      const find = (items, id, ancestors = []) => {
+        for (const candidate of items) {
+          if (candidate.id === id)
+            return { item: candidate, ancestors };
+          const nested = find(children(candidate), id, [...ancestors, candidate]);
+          if (nested)
+            return nested;
+        }
+        return void 0;
+      };
+      const roots = edit.tracks.flatMap((track) => track.lane === "visual" && "items" in track ? track.items : []);
+      let target = command.kind === "overlay" ? find(roots, itemId) : roots.filter((candidate) => candidate.id === itemId).map((item2) => ({ item: item2, ancestors: [] }))[0];
+      let materialized = false;
+      if (!target && command.kind === "overlay" && itemId.includes("#")) {
+        const separator = itemId.lastIndexOf("#");
+        const bag = find(roots, itemId.slice(0, separator));
+        const part = itemId.slice(separator + 1);
+        if (bag?.item.source.kind === "html" && !bag.item.source.part && part && !bag.item.source.exclude?.includes(part)) {
+          const existing = children(bag.item).find((child) => child.source.kind === "html" && child.source.part === part);
+          if (existing)
+            target = { item: existing, ancestors: [...bag.ancestors, bag.item] };
+          else {
+            const ids = /* @__PURE__ */ new Set();
+            const collect = (items) => {
+              for (const entry of items) {
+                ids.add(entry.id);
+                collect(children(entry));
+              }
+            };
+            for (const track of edit.tracks)
+              if ("items" in track)
+                collect(track.items);
+            const base = `${bag.item.id}.${part}`;
+            let id = base;
+            for (let suffix = 2; ids.has(id); suffix++)
+              id = `${base}-${suffix}`;
+            const child = {
+              id,
+              at: 0,
+              duration: bag.item.duration,
+              source: { kind: "html", path: bag.item.source.path, part }
+            };
+            (bag.item.items ??= []).push(child);
+            target = { item: child, ancestors: [...bag.ancestors, bag.item] };
+            materialized = true;
+          }
+        }
+      }
+      if (!target)
+        throw new Error(`\u30A2\u30A4\u30C6\u30E0\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${itemId}`);
+      const item = target.item;
+      const writeTransform = (patch) => {
+        const seconds = command.playheadSeconds;
+        const positionOnly = Object.keys(patch).length > 0 && Object.keys(patch).every((key) => key === "x" || key === "y");
+        if (positionOnly || Number.isFinite(seconds)) {
+          const start = [...target.ancestors, item].reduce((sum, entry) => sum + entry.at, 0);
+          const frame = Number.isFinite(seconds) ? Math.max(0, Math.min(item.duration, Math.round(seconds * edit.output.fps) - start)) : 0;
+          const updated = (0, transform_keyframe_edit_1.writeItemTransformAt)(item, frame, patch);
+          item.transform = updated.transform;
+          item.keyframes = updated.keyframes;
+        } else {
+          item.transform = mergeTransform(item.transform, patch);
+        }
+      };
+      if (command.kind === "overlay") {
+        if (command.patch.element) {
+          const { ref, tag, style } = command.patch.element;
+          if (item.source.kind !== "html" || item.source.part) {
+            throw new Error(`\u8981\u7D20\u306E\u66F8\u304D\u623B\u3057\u5BFE\u8C61\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${itemId}`);
+          }
+          if (["transform", "html", "text", "duplicate", "params", "vars", "varsAt", "xyKeyframes"].some((key) => key in command.patch) || !/^[#.][^\s\[\]]+\[(0|[1-9]\d*)\]$/u.test(ref) || !/^[a-z][a-z0-9-]*$/u.test(tag) || !isRecord2(style) || Object.keys(style).length === 0) {
+            throw new Error("\u8981\u7D20\u306E\u66F8\u304D\u623B\u3057\u6307\u5B9A\u304C\u4E0D\u6B63\u3067\u3059");
+          }
+          const source = item.source;
+          const elements = { ...source.elements };
+          const current = { ...elements[ref]?.style };
+          for (const [key, value] of Object.entries(style)) {
+            if (!/^[a-z][a-z0-9-]*$/u.test(key) || value !== null && typeof value !== "string") {
+              throw new Error("\u8981\u7D20\u306E style \u304C\u4E0D\u6B63\u3067\u3059");
+            }
+            if (value === null || value === "")
+              delete current[key];
+            else
+              current[key] = value;
+          }
+          if (Object.keys(current).length)
+            elements[ref] = { style: current };
+          else
+            delete elements[ref];
+          if (Object.keys(elements).length)
+            source.elements = elements;
+          else
+            delete source.elements;
+          return { candidateText: stringifyEdit(edit) };
+        }
+        if ("text" in command.patch) {
+          if (typeof command.patch.text !== "string") {
+            throw new Error("\u90E8\u54C1\u306E text \u306F\u6587\u5B57\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+          }
+          if (item.source.kind !== "html" || !item.source.part) {
+            throw new Error(`\u90E8\u54C1\u3067\u306A\u3044\u30A2\u30A4\u30C6\u30E0\u306B\u306F text \u3092\u66F8\u304D\u623B\u305B\u307E\u305B\u3093: ${itemId}`);
+          }
+        }
+        if (item.source.kind === "html" && item.source.part && "html" in command.patch) {
+          throw new Error(`\u90E8\u54C1\u306E\u6587\u5B57\u306F source.text \u306B\u4FDD\u5B58\u3057\u307E\u3059: ${itemId}`);
+        }
+        if (command.patch.transform && (target.ancestors.length || item.motion || item.keyframes?.length)) {
+          const compose = (parent2, child = {}) => {
+            const angle = parent2.rotate * Math.PI / 180;
+            const x3 = child.x ?? 0, y2 = child.y ?? 0;
+            return {
+              x: parent2.x + parent2.scale * (Math.cos(angle) * x3 - Math.sin(angle) * y2),
+              y: parent2.y + parent2.scale * (Math.sin(angle) * x3 + Math.cos(angle) * y2),
+              scale: parent2.scale * (child.scale ?? 1),
+              rotate: parent2.rotate + (child.rotate ?? 0)
+            };
+          };
+          const parent = target.ancestors.filter((ancestor) => ancestor.source.kind === "group").reduce((world2, ancestor) => compose(world2, ancestor.transform), { x: 0, y: 0, scale: 1, rotate: 0 });
+          if (!Number.isFinite(parent.scale) || parent.scale === 0) {
+            throw new Error(`\u89AA\u306E\u5909\u5F62\u3092\u9006\u5909\u63DB\u3067\u304D\u307E\u305B\u3093: ${itemId}`);
+          }
+          const patch = command.patch.transform;
+          const bag = target.ancestors[target.ancestors.length - 1];
+          const bagDefaults = item.source.kind === "html" && item.source.part && bag?.source.kind === "html" ? bag.transform : void 0;
+          const world = { ...compose(parent, { ...bagDefaults, ...item.transform }), ...patch };
+          const local = {};
+          if (patch.x !== void 0 || patch.y !== void 0) {
+            const fps = edit.output.fps;
+            let at2 = 0;
+            const ancestors = target.ancestors.filter((ancestor) => ancestor.source.kind === "group");
+            const parentChain = ancestors.map((ancestor) => {
+              at2 += ancestor.at;
+              return {
+                at: at2 / fps,
+                duration: ancestor.duration / fps,
+                fps,
+                transform: ancestor.transform,
+                opacity: ancestor.opacity,
+                keyframes: ancestor.keyframes,
+                motion: ancestor.motion
+              };
+            }).reverse();
+            const currentAt = [...target.ancestors, item].reduce((sum, entry) => sum + entry.at, 0);
+            const base = (0, item_motion_js_1.invertItemMotionPosition)({
+              at: currentAt / fps,
+              duration: item.duration / fps,
+              fps,
+              transform: item.transform,
+              opacity: item.opacity,
+              keyframes: item.keyframes,
+              motion: item.motion
+            }, command.playheadSeconds ?? currentAt / fps, parentChain, world.x, world.y);
+            local.x = base.x;
+            local.y = base.y;
+          }
+          if (patch.scale !== void 0)
+            local.scale = world.scale / parent.scale;
+          if (patch.scaleX !== void 0)
+            local.scaleX = patch.scaleX / parent.scale;
+          if (patch.scaleY !== void 0)
+            local.scaleY = patch.scaleY / parent.scale;
+          if (patch.rotate !== void 0)
+            local.rotate = world.rotate - parent.rotate;
+          command = { ...command, patch: { ...command.patch, transform: local } };
+        }
+        if (item.source.kind === "group") {
+          if (command.patch.html !== void 0 || command.patch.vars !== void 0 || command.patch.varsAt !== void 0 || command.patch.params !== void 0) {
+            throw new Error(`\u30B0\u30EB\u30FC\u30D7\u30A2\u30A4\u30C6\u30E0\u306B\u306F HTML \u672C\u6587\u30FBvars\u30FBHTML params \u3092\u66F8\u304D\u623B\u305B\u307E\u305B\u3093: ${itemId}`);
+          }
+          if (command.patch.xyKeyframes)
+            item.keyframes = (0, transform_keyframe_edit_1.normalizeItemKeyframeGroup)({
+              ...item,
+              keyframes: (0, motion_keyframe_replace_1.replaceXYKeyframes)(item.keyframes, command.patch.xyKeyframes, item.duration)
+            }, "position").keyframes;
+          if (command.patch.transform) {
+            const transform = command.patch.transform;
+            if (transform.scaleX !== void 0 || transform.scaleY !== void 0) {
+              const currentScale = item.transform?.scale ?? 1;
+              const scale = Math.sqrt((transform.scaleX ?? transform.scale ?? currentScale) * (transform.scaleY ?? transform.scale ?? currentScale));
+              const { scaleX: _scaleX, scaleY: _scaleY, ...uniform2 } = transform;
+              writeTransform({ ...uniform2, scale });
+            } else
+              writeTransform(transform);
+          }
+          if (!command.patch.transform && !command.patch.xyKeyframes)
+            return {};
+          return { candidateText: stringifyEdit(edit) };
+        }
+      }
+      let htmlPath;
+      let editChanged = materialized;
+      if (command.kind === "overlay") {
+        if (item.source.kind !== "html" && item.source.kind !== "shape") {
+          throw new Error(`HTML/\u56F3\u5F62\u30A2\u30A4\u30C6\u30E0\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${itemId}`);
+        }
+        if (item.source.kind === "html") {
+          const source = item.source;
+          if (typeof command.patch.text === "string") {
+            source.text = command.patch.text;
+            editChanged = true;
+          }
+          if (typeof command.patch.html === "string") {
+            htmlPath = source.path;
+          }
+          if (command.patch.params) {
+            for (const [name, value] of Object.entries(command.patch.params)) {
+              if (!name || typeof value !== "string") {
+                throw new Error("HTML params \u306F\u7A7A\u3067\u306A\u3044\u30AD\u30FC\u3068\u6587\u5B57\u5217\u5024\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+              }
+            }
+            source.params = { ...source.params, ...command.patch.params };
+            editChanged = true;
+          }
+          if (command.patch.vars) {
+            source.vars = { ...recordOf(source.vars), ...command.patch.vars };
+            editChanged = true;
+          }
+          if (command.patch.varsAt) {
+            const seconds = command.playheadSeconds;
+            const start = [...target.ancestors, item].reduce((sum, entry) => sum + entry.at, 0);
+            const frame = Number.isFinite(seconds) ? Math.max(0, Math.min(item.duration, Math.round(seconds * edit.output.fps) - start)) : 0;
+            const updated = (0, transform_keyframe_edit_1.writeItemVarsAt)(item, frame, command.patch.varsAt);
+            item.source = updated.source;
+            item.keyframes = updated.keyframes;
+            editChanged = true;
+          }
+        } else if (command.patch.html !== void 0 || command.patch.params !== void 0 || command.patch.vars !== void 0 || command.patch.varsAt !== void 0) {
+          throw new Error(`\u56F3\u5F62\u30A2\u30A4\u30C6\u30E0\u306B\u306F HTML \u672C\u6587\u30FBvars\u30FBHTML params \u3092\u66F8\u304D\u623B\u305B\u307E\u305B\u3093: ${itemId}`);
+        }
+        if (command.patch.transform) {
+          writeTransform(command.patch.transform);
+          editChanged = true;
+        }
+        if (command.patch.xyKeyframes) {
+          item.keyframes = (0, transform_keyframe_edit_1.normalizeItemKeyframeGroup)({
+            ...item,
+            keyframes: (0, motion_keyframe_replace_1.replaceXYKeyframes)(item.keyframes, command.patch.xyKeyframes, item.duration)
+          }, "position").keyframes;
+          editChanged = true;
+        }
+      } else if (command.kind === "layer") {
+        if (command.patch.xyKeyframes) {
+          item.keyframes = (0, transform_keyframe_edit_1.normalizeItemKeyframeGroup)({
+            ...item,
+            keyframes: (0, motion_keyframe_replace_1.replaceXYKeyframes)(item.keyframes, command.patch.xyKeyframes, item.duration)
+          }, "position").keyframes;
+          editChanged = true;
+        }
+        if (command.patch.transform) {
+          writeTransform(command.patch.transform);
+          editChanged = true;
+        }
+        if (command.patch.crop) {
+          item.crop = { ...command.patch.crop };
+          editChanged = true;
+        }
+        if (command.patch.perspective !== void 0) {
+          if (command.patch.perspective === null) {
+            delete item.perspective;
+          } else {
+            item.perspective = {
+              corners: command.patch.perspective.corners.map(([x3, y2]) => [x3, y2])
+            };
+          }
+          editChanged = true;
+        }
+      } else {
+        if (item.source.kind !== "media") {
+          throw new Error(`\u6620\u50CF\u30A2\u30A4\u30C6\u30E0\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${itemId}`);
+        }
+        if (command.patch.xyKeyframes) {
+          item.keyframes = (0, transform_keyframe_edit_1.normalizeItemKeyframeGroup)({
+            ...item,
+            keyframes: (0, motion_keyframe_replace_1.replaceXYKeyframes)(item.keyframes, command.patch.xyKeyframes, item.duration)
+          }, "position").keyframes;
+          editChanged = true;
+        }
+        if (command.patch.transform) {
+          writeTransform(command.patch.transform);
+          editChanged = true;
+        }
+        if (command.patch.crop) {
+          item.crop = { ...command.patch.crop };
+          editChanged = true;
+        }
+      }
+      return {
+        ...editChanged ? { candidateText: stringifyEdit(edit) } : {},
+        ...htmlPath !== void 0 ? { htmlPath } : {}
+      };
+    }
+    function resolveLegacyWrite(edit, command) {
+      if (command.kind === "overlay") {
+        if (!Array.isArray(edit.overlays)) {
+          throw new Error("edit.json \u306E overlays \u304C\u914D\u5217\u3067\u306F\u3042\u308A\u307E\u305B\u3093");
+        }
+        const overlay = edit.overlays.find((value) => isRecord2(value) && String(value.id) === command.itemId);
+        if (!isRecord2(overlay)) {
+          throw new Error(`\u30AA\u30FC\u30D0\u30FC\u30EC\u30A4\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${command.itemId}`);
+        }
+        const htmlPath = typeof command.patch.html === "string" ? typeof overlay.html === "string" ? overlay.html : void 0 : void 0;
+        if (typeof command.patch.html === "string" && !htmlPath) {
+          throw new Error(`overlays[].html \u304C\u30D5\u30A1\u30A4\u30EB\u53C2\u7167\u3067\u306F\u3042\u308A\u307E\u305B\u3093: ${command.itemId}`);
+        }
+        let editChanged = false;
+        if (command.patch.params) {
+          throw new Error("HTML params \u306E\u66F8\u304D\u623B\u3057\u306B\u306F edit.json version 2 \u304C\u5FC5\u8981\u3067\u3059");
+        }
+        if (command.patch.vars) {
+          overlay.vars = { ...recordOf(overlay.vars), ...command.patch.vars };
+          editChanged = true;
+        }
+        if (command.patch.transform) {
+          overlay.transform = mergeTransform(overlay.transform, command.patch.transform);
+          editChanged = true;
+        }
+        return {
+          ...editChanged ? { candidateText: stringifyEdit(edit) } : {},
+          ...htmlPath !== void 0 ? { htmlPath } : {}
+        };
+      }
+      if (command.kind === "layer") {
+        if (!Array.isArray(edit.layers)) {
+          throw new Error("edit.json \u306E layers \u304C\u914D\u5217\u3067\u306F\u3042\u308A\u307E\u305B\u3093");
+        }
+        const layer = edit.layers.find((value) => isRecord2(value) && String(value.id) === command.itemId);
+        if (!isRecord2(layer)) {
+          throw new Error(`\u7D20\u6750\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${command.itemId}`);
+        }
+        if (command.patch.transform) {
+          layer.transform = mergeTransform(layer.transform, command.patch.transform);
+        }
+        if (command.patch.crop) {
+          layer.crop = { ...command.patch.crop };
+        }
+        if (command.patch.perspective !== void 0) {
+          if (command.patch.perspective === null) {
+            delete layer.perspective;
+          } else {
+            layer.perspective = {
+              corners: command.patch.perspective.corners.map(([x3, y2]) => [x3, y2])
+            };
+          }
+        }
+        return { candidateText: stringifyEdit(edit) };
+      }
+      if (!Array.isArray(edit.cuts)) {
+        throw new Error("edit.json \u306E cuts \u304C\u914D\u5217\u3067\u306F\u3042\u308A\u307E\u305B\u3093");
+      }
+      const cut = edit.cuts[command.legacyIndex];
+      if (!isRecord2(cut)) {
+        throw new Error(`\u30AB\u30C3\u30C8\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: index ${command.legacyIndex}`);
+      }
+      if (command.patch.crop) {
+        throw new Error("\u30AB\u30C3\u30C8\u306E crop \u66F8\u304D\u623B\u3057\u306B\u306F edit.json version 2 \u304C\u5FC5\u8981\u3067\u3059");
+      }
+      if (command.patch.transform) {
+        cut.transform = mergeTransform(cut.transform, command.patch.transform);
+      }
+      return { candidateText: stringifyEdit(edit) };
     }
   }
 });
@@ -19768,213 +20750,13 @@ var require_audio_schedule = __commonJS({
   }
 });
 
-// ../edit-store/lib/cut-audio-split-ops.js
-var require_cut_audio_split_ops = __commonJS({
-  "../edit-store/lib/cut-audio-split-ops.js"(exports) {
-    "use strict";
-    Object.defineProperty(exports, "__esModule", { value: true });
-    exports.canSplitCutAudio = canSplitCutAudio;
-    exports.splitCutAudio = splitCutAudio;
-    exports.linkedAudioItemIdOf = linkedAudioItemIdOf;
-    exports.linkedCutIdOf = linkedCutIdOf;
-    exports.unlinkCutAudio = unlinkCutAudio;
-    exports.moveLinkedCutAudio = moveLinkedCutAudio;
-    exports.removeCutAudioLinked = removeCutAudioLinked;
-    var tree_ops_1 = require_tree_ops();
-    var BLOCKER_MESSAGES = {
-      "not-found": "\u30AB\u30C3\u30C8\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093",
-      "not-visual-media": "\u6620\u50CF\u30C8\u30E9\u30C3\u30AF\u306E\u7D20\u6750\u30AB\u30C3\u30C8\u3060\u3051\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u3059",
-      nested: "\u5165\u308C\u5B50\u306E\u30AB\u30C3\u30C8\u306F\u307E\u3060\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093",
-      anchored: "\u5B57\u5E55\u306B\u56FA\u5B9A\u3057\u305F\u30AB\u30C3\u30C8\u306F\u307E\u3060\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093",
-      speed: "\u901F\u5EA6\u3092\u5909\u3048\u305F\u30AB\u30C3\u30C8\u306F\u307E\u3060\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093",
-      freeze: "\u9759\u6B62\u533A\u9593\u3092\u6301\u3064\u30AB\u30C3\u30C8\u306F\u307E\u3060\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093",
-      "transition-crossfade": "\u30C8\u30E9\u30F3\u30B8\u30B7\u30E7\u30F3\u3092\u6301\u3064\u30AB\u30C3\u30C8\u306F\u307E\u3060\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093",
-      "already-split": "\u3053\u306E\u30AB\u30C3\u30C8\u306E\u97F3\u58F0\u306F\u3059\u3067\u306B\u5206\u96E2\u3055\u308C\u3066\u3044\u307E\u3059",
-      "no-audio": "\u3053\u306E\u7D20\u6750\u306B\u306F\u97F3\u58F0\u304C\u3042\u308A\u307E\u305B\u3093"
-    };
-    function tree(doc) {
-      return doc;
-    }
-    function canSplitCutAudio(doc, cutId, options = {}) {
-      const location2 = (0, tree_ops_1.locate)(tree(doc), cutId);
-      let blocker;
-      if (!location2)
-        blocker = "not-found";
-      else if (location2.parent || location2.item.items !== void 0)
-        blocker = "nested";
-      else if (location2.track.lane !== "visual" || location2.item.source.kind !== "media")
-        blocker = "not-visual-media";
-      else if (location2.item.anchor !== void 0)
-        blocker = "anchored";
-      else if (location2.item.source.speed !== void 0 && location2.item.source.speed !== 1)
-        blocker = "speed";
-      else if (location2.item.source.freeze != null)
-        blocker = "freeze";
-      else if (location2.item.source.transition_out != null)
-        blocker = "transition-crossfade";
-      else if (location2.item.audio === false)
-        blocker = "already-split";
-      else if (options.hasAudio === false)
-        blocker = "no-audio";
-      return blocker ? { ok: false, blocker, message: BLOCKER_MESSAGES[blocker] } : { ok: true };
-    }
-    function splitCutAudio(doc, options) {
-      const eligible = canSplitCutAudio(doc, options.cutId, options);
-      if (eligible.ok === false)
-        throw new Error(eligible.message);
-      const document2 = structuredClone(doc);
-      const location2 = (0, tree_ops_1.locate)(tree(document2), options.cutId);
-      const cut = location2.item;
-      const visualIds = new Set(location2.track.items.map((item) => item.id));
-      let audioTrack = document2.tracks.find((track) => track.lane === "audio" && "items" in track && track.muted === true === (location2.track.muted === true) && track.items.length > 0 && track.items.every((item) => item.role === "speech" && visualIds.has(item.link)));
-      const createdTrack = audioTrack === void 0;
-      if (!audioTrack) {
-        let index = 0;
-        document2.tracks.forEach((track, i2) => {
-          if (track.lane === "audio")
-            index = i2 + 1;
-        });
-        audioTrack = (0, tree_ops_1.createTrackAt)(tree(document2), "audio", index);
-        const visualNumber = document2.tracks.filter((track) => track.lane === "visual").findIndex((track) => track.id === location2.track.id) + 1;
-        audioTrack.name = `${location2.track.name ?? `V${visualNumber}`}\u306E\u97F3\u58F0`;
-        if (location2.track.muted === true)
-          audioTrack.muted = true;
-      }
-      const ids = new Set((0, tree_ops_1.allLocations)(tree(document2)).map((entry) => entry.item.id));
-      const base = `${cut.id}-audio`;
-      let audioItemId = base;
-      for (let serial = 2; ids.has(audioItemId); serial++)
-        audioItemId = `${base}-${serial}`;
-      const audio = {
-        id: audioItemId,
-        role: "speech",
-        link: cut.id,
-        at: cut.at,
-        duration: cut.duration,
-        source: { kind: "media", src: cut.source.src, in: cut.source.in, out: cut.source.out }
-      };
-      if (cut.source.gain_db !== void 0) {
-        audio.gain_db = cut.source.gain_db;
-        delete cut.source.gain_db;
-      }
-      if (cut.source.mute === true) {
-        audio.mute = true;
-        delete cut.source.mute;
-      }
-      if (Array.isArray(cut.keyframes)) {
-        const visualPoints = [];
-        const audioPoints = [];
-        for (const point of cut.keyframes) {
-          if (point.gain_db === void 0) {
-            visualPoints.push(point);
-            continue;
-          }
-          audioPoints.push({
-            t: point.t,
-            gain_db: point.gain_db,
-            ...point.easing === void 0 ? {} : { easing: structuredClone(point.easing) }
-          });
-          delete point.gain_db;
-          if (Object.keys(point).some((key) => key !== "t" && key !== "easing"))
-            visualPoints.push(point);
-        }
-        if (audioPoints.length) {
-          if (audioPoints.length === 1) {
-            audio.gain_db = Math.max(-60, Math.min(12, (audio.gain_db ?? 0) + audioPoints[0].gain_db));
-          } else
-            audio.keyframes = audioPoints;
-          if (visualPoints.length >= 2)
-            cut.keyframes = visualPoints;
-          else if (visualPoints.length === 0)
-            delete cut.keyframes;
-        }
-      }
-      cut.audio = false;
-      audioTrack.items.push(audio);
-      return { document: document2, audioItemId, audioTrackId: audioTrack.id, createdTrack };
-    }
-    function linkedAudioItemIdOf(doc, cutId) {
-      return (0, tree_ops_1.allLocations)(tree(doc)).find((location2) => location2.track.lane === "audio" && location2.item.link === cutId)?.item.id;
-    }
-    function linkedCutIdOf(doc, audioItemId) {
-      const location2 = (0, tree_ops_1.locate)(tree(doc), audioItemId);
-      return location2?.track.lane === "audio" && typeof location2.item.link === "string" ? location2.item.link : void 0;
-    }
-    function unlinkCutAudio(doc, options) {
-      const document2 = structuredClone(doc);
-      const audio = requireAudio(document2, options.audioItemId);
-      delete audio.item.link;
-      return document2;
-    }
-    function moveLinkedCutAudio(doc, options) {
-      if (!Number.isInteger(options.deltaFrames))
-        throw new Error("\u79FB\u52D5\u91CF\u306F\u6574\u6570\u30D5\u30EC\u30FC\u30E0\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044");
-      const document2 = structuredClone(doc);
-      const cut = requireCut(document2, options.cutId);
-      const audioId = linkedAudioItemIdOf(document2, options.cutId);
-      const locations = [cut, ...audioId === void 0 ? [] : [requireAudio(document2, audioId)]];
-      if (locations.some((location2) => location2.item.at + options.deltaFrames < 0)) {
-        throw new Error("\u30AB\u30C3\u30C8\u307E\u305F\u306F\u97F3\u58F0\u304C\u30BF\u30A4\u30E0\u30E9\u30A4\u30F3\u306E\u5148\u982D\u3088\u308A\u524D\u306B\u306A\u308B\u305F\u3081\u79FB\u52D5\u3067\u304D\u307E\u305B\u3093");
-      }
-      for (const location2 of locations)
-        location2.item.at += options.deltaFrames;
-      return document2;
-    }
-    function removeCutAudioLinked(doc, options) {
-      const document2 = structuredClone(doc);
-      if (!["pair", "audio-only", "cut-only"].includes(options.target))
-        throw new Error("\u524A\u9664\u5BFE\u8C61\u304C\u4E0D\u6B63\u3067\u3059");
-      if (options.cutId === void 0 && options.audioItemId === void 0)
-        throw new Error("\u524A\u9664\u5BFE\u8C61\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044");
-      let cut = options.cutId === void 0 ? void 0 : requireCut(document2, options.cutId);
-      let audio = options.audioItemId === void 0 ? void 0 : requireAudio(document2, options.audioItemId);
-      if (cut && audio && audio.item.link !== cut.item.id)
-        throw new Error("\u6307\u5B9A\u3055\u308C\u305F\u6620\u50CF\u3068\u97F3\u58F0\u306F\u30EA\u30F3\u30AF\u3057\u3066\u3044\u307E\u305B\u3093");
-      if (!cut && typeof audio?.item.link === "string")
-        cut = requireCut(document2, audio.item.link);
-      if (!audio && cut) {
-        const audioId = linkedAudioItemIdOf(document2, cut.item.id);
-        if (audioId !== void 0)
-          audio = requireAudio(document2, audioId);
-      }
-      if (options.target === "audio-only" && !audio)
-        throw new Error("\u30EA\u30F3\u30AF\u3055\u308C\u305F\u97F3\u58F0\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093");
-      if (options.target === "cut-only" && !cut)
-        throw new Error("\u30EA\u30F3\u30AF\u3055\u308C\u305F\u30AB\u30C3\u30C8\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093");
-      if (options.target !== "audio-only" && cut)
-        removeLocation(cut);
-      if (options.target !== "cut-only" && audio)
-        removeLocation(audio);
-      if (options.target === "cut-only" && audio)
-        delete audio.item.link;
-      return document2;
-    }
-    function requireCut(doc, id) {
-      const location2 = (0, tree_ops_1.locate)(tree(doc), id);
-      if (!location2 || location2.track.lane !== "visual" || location2.item.source.kind !== "media") {
-        throw new Error("\u6620\u50CF\u306E\u7D20\u6750\u30AB\u30C3\u30C8\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093");
-      }
-      return location2;
-    }
-    function requireAudio(doc, id) {
-      const location2 = (0, tree_ops_1.locate)(tree(doc), id);
-      if (!location2 || location2.track.lane !== "audio")
-        throw new Error("\u97F3\u58F0\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093");
-      return location2;
-    }
-    function removeLocation(location2) {
-      location2.items.splice(location2.index, 1);
-    }
-  }
-});
-
 // ../edit-store/lib/generated/edit-v2-keys.js
 var require_edit_v2_keys = __commonJS({
   "../edit-store/lib/generated/edit-v2-keys.js"(exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.ITEM_SOURCE_V2_KEYS_BY_DEFINITION = exports.ITEM_V2_KEYS_BY_DEFINITION = exports.SOURCE_KIND_V2 = exports.MOTION_FILE_V0_KEYS = exports.ANIMATOR_V0_KEYS = exports.MOTION_V0_KEYS = exports.KEYFRAME_V2_KEYS = exports.ITEM_SOURCE_V2_KEYS = exports.ITEM_V2_KEYS = void 0;
-    exports.ITEM_V2_KEYS = ["id", "name", "hidden", "locked", "at", "duration", "anchor", "transform", "opacity", "blend", "crop", "adjust", "perspective", "motion", "animator", "keyframes", "items", "mask", "maskFeather", "regions", "erase", "flip", "frame", "source", "audio", "cut_edge", "role", "link", "reason", "label", "mute", "gain_db", "denoise", "lowcut_hz", "fade_in", "fade_out", "fade_in_shape", "fade_out_shape", "ducking", "duck_db", "duck_attack", "duck_release", "script", "reading", "caption_ref", "provenance"];
+    exports.ITEM_V2_KEYS = ["id", "name", "hidden", "locked", "at", "duration", "anchor", "slot", "transform", "opacity", "blend", "crop", "adjust", "perspective", "motion", "animator", "keyframes", "items", "mask", "maskFeather", "regions", "erase", "flip", "frame", "source", "audio", "cut_edge", "role", "link", "reason", "label", "mute", "gain_db", "denoise", "lowcut_hz", "fade_in", "fade_out", "fade_in_shape", "fade_out_shape", "ducking", "duck_db", "duck_attack", "duck_release", "script", "reading", "caption_ref", "provenance"];
     exports.ITEM_SOURCE_V2_KEYS = ["kind", "src", "in", "out", "framing", "transition_out", "freeze", "fx", "speed", "gain_db", "mute", "chroma_key", "pitch_semitones", "formant", "path", "part", "style", "text", "elements", "exclude", "derivedFrom", "vars", "params", "shape", "preset", "baked", "from", "filter", "canvas", "id"];
     exports.KEYFRAME_V2_KEYS = ["t", "transform", "crop", "perspective", "opacity", "gain_db", "animator", "vars", "easing"];
     exports.MOTION_V0_KEYS = ["in", "out", "loop"];
@@ -19990,6 +20772,7 @@ var require_edit_v2_keys = __commonJS({
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -20018,6 +20801,7 @@ var require_edit_v2_keys = __commonJS({
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -20038,6 +20822,7 @@ var require_edit_v2_keys = __commonJS({
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -20057,6 +20842,7 @@ var require_edit_v2_keys = __commonJS({
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -20077,6 +20863,7 @@ var require_edit_v2_keys = __commonJS({
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -20097,6 +20884,7 @@ var require_edit_v2_keys = __commonJS({
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -20116,6 +20904,7 @@ var require_edit_v2_keys = __commonJS({
         "locked",
         "at",
         "duration",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -20135,6 +20924,7 @@ var require_edit_v2_keys = __commonJS({
         "locked",
         "at",
         "duration",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -20155,6 +20945,7 @@ var require_edit_v2_keys = __commonJS({
         "at",
         "duration",
         "anchor",
+        "slot",
         "role",
         "link",
         "cut_edge",
@@ -23307,6 +24098,7 @@ var require_lib = __commonJS({
     __exportStar(require_generation_meta(), exports);
     __exportStar(require_edit_v2(), exports);
     __exportStar(require_empty_edit_v2(), exports);
+    __exportStar(require_slot(), exports);
     __exportStar(require_edit_v2_item_write(), exports);
     __exportStar(require_internal_model(), exports);
     __exportStar(require_legacy_audio_view(), exports);
@@ -34187,6 +34979,20 @@ function collectPlanPlaceholderCards(tracks, fps) {
       const at2 = parentAt + Number(item.at ?? 0);
       const children = Array.isArray(item.items) ? item.items : [];
       const hasContent = (node) => node.hidden === true ? false : node.source?.kind !== "group" || (node.items ?? []).some(hasContent);
+      if (item.source?.kind === "slot" && Number(item.duration) > 0) {
+        const slot = item.slot ?? item.source.slot;
+        const frame = slot?.frame;
+        cards.push({
+          id: String(item.id ?? ""),
+          name: String(item.name ?? ""),
+          ...slot?.intent ? { intent: slot.intent } : {},
+          at: at2 / fps,
+          duration: Number(item.duration) / fps,
+          track: index,
+          ...isFrameBox(frame) ? { frame } : {},
+          ...item.source.standin ? { standin: item.source.standin } : {}
+        });
+      }
       if (item.source?.kind === "group" && item.source.canvas?.origin === "plan" && !children.some(hasContent) && Number(item.duration) > 0) {
         cards.push({
           id: String(item.id ?? ""),
@@ -34223,17 +35029,79 @@ function lines(context, value, maxWidth, maxLines) {
   }
   return result;
 }
+function isFrameBox(value) {
+  if (!value || typeof value !== "object") return false;
+  const box2 = value;
+  return [box2.x, box2.y, box2.w, box2.h].every((entry) => typeof entry === "number" && Number.isFinite(entry)) && box2.w > 0 && box2.h > 0;
+}
+function drawCover(context, image, box2) {
+  const scale = Math.max(box2.w / image.width, box2.h / image.height);
+  const width = image.width * scale;
+  const height = image.height * scale;
+  context.save();
+  context.beginPath();
+  context.rect(box2.x, box2.y, box2.w, box2.h);
+  context.clip();
+  context.drawImage(image.bitmap, box2.x + (box2.w - width) / 2, box2.y + (box2.h - height) / 2, width, height);
+  context.restore();
+  context.strokeStyle = "rgba(255,255,255,0.18)";
+  context.lineWidth = Math.max(2, Math.min(box2.w, box2.h) * 2e-3);
+  context.strokeRect(box2.x, box2.y, box2.w, box2.h);
+}
+function drawCard(context, box2, short, metrics, card, text) {
+  context.save();
+  context.beginPath();
+  context.rect(box2.x, box2.y, box2.w, box2.h);
+  context.clip();
+  context.fillStyle = "#23262d";
+  context.fillRect(box2.x, box2.y, box2.w, box2.h);
+  context.strokeStyle = "rgba(255,255,255,0.055)";
+  context.lineWidth = Math.max(1, short * 15e-4);
+  const step = Math.max(24, short * 0.042);
+  for (let x3 = box2.x - box2.h; x3 < box2.x + box2.w; x3 += step) {
+    context.beginPath();
+    context.moveTo(x3, box2.y);
+    context.lineTo(x3 + box2.h, box2.y + box2.h);
+    context.stroke();
+  }
+  const { inset } = metrics;
+  context.strokeStyle = "rgba(255,255,255,0.18)";
+  context.lineWidth = Math.max(2, short * 2e-3);
+  context.strokeRect(box2.x + inset, box2.y + inset, box2.w - 2 * inset, box2.h - 2 * inset);
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.font = `600 ${metrics.titleSize}px sans-serif`;
+  const title = lines(context, card.name || text.defaultName, metrics.textWidth, 3);
+  const titleCenterY = box2.y + box2.h * 0.42;
+  const titleTop = titleCenterY - (title.length - 1) * metrics.titleLineHeight / 2;
+  context.fillStyle = "#f1f2f4";
+  title.forEach((line, index) => context.fillText(line, box2.x + box2.w / 2, titleTop + index * metrics.titleLineHeight));
+  if (card.intent && card.intent !== card.name) {
+    context.font = `400 ${metrics.intentSize}px sans-serif`;
+    context.fillStyle = "#c1c5cd";
+    const intentTop = titleTop + (title.length - 1) * metrics.titleLineHeight + metrics.titleLineHeight * 0.7 + metrics.intentLineHeight * 0.5;
+    lines(context, card.intent, metrics.textWidth, 3).forEach((line, index) => context.fillText(line, box2.x + box2.w / 2, intentTop + index * metrics.intentLineHeight));
+  }
+  context.font = `400 ${metrics.hintSize}px sans-serif`;
+  context.fillStyle = "#a7adb7";
+  const hint = lines(context, text.replaceHint, metrics.textWidth, 2);
+  const hintTop = box2.y + box2.h - metrics.inset * 2 - (hint.length - 1) * metrics.hintLineHeight;
+  hint.forEach((line, index) => context.fillText(line, box2.x + box2.w / 2, hintTop + index * metrics.hintLineHeight));
+  context.restore();
+}
 var PlaceholderCardSource = class {
   image;
   card;
   width;
   height;
   text;
-  constructor(card, width, height, text) {
+  standin;
+  constructor(card, width, height, text, standin) {
     this.card = card;
     this.width = width;
     this.height = height;
     this.text = text;
+    this.standin = standin;
   }
   load() {
     if (!this.image) this.image = this.draw();
@@ -34250,53 +35118,46 @@ var PlaceholderCardSource = class {
     canvas.height = this.height;
     const context = canvas.getContext("2d");
     if (!context) throw new Error("placeholder card context unavailable");
-    const metrics = placeholderCardMetrics(this.width, this.height);
-    const short = Math.min(this.width, this.height);
-    context.fillStyle = "#23262d";
-    context.fillRect(0, 0, this.width, this.height);
-    context.strokeStyle = "rgba(255,255,255,0.055)";
-    context.lineWidth = Math.max(1, short * 15e-4);
-    const step = Math.max(24, short * 0.042);
-    for (let x3 = -this.height; x3 < this.width; x3 += step) {
-      context.beginPath();
-      context.moveTo(x3, 0);
-      context.lineTo(x3 + this.height, this.height);
-      context.stroke();
+    const box2 = this.card.frame ? {
+      x: this.card.frame.x * this.width,
+      y: this.card.frame.y * this.height,
+      w: this.card.frame.w * this.width,
+      h: this.card.frame.h * this.height
+    } : { x: 0, y: 0, w: this.width, h: this.height };
+    const metrics = placeholderCardMetrics(box2.w, box2.h);
+    const short = Math.min(box2.w, box2.h);
+    if (this.standin) {
+      try {
+        const image = await this.standin.load();
+        drawCover(context, image, box2);
+      } catch {
+        drawCard(context, box2, short, metrics, this.card, this.text);
+      }
+    } else {
+      drawCard(context, box2, short, metrics, this.card, this.text);
     }
-    const { inset } = metrics;
-    context.strokeStyle = "rgba(255,255,255,0.18)";
-    context.lineWidth = Math.max(2, short * 2e-3);
-    context.strokeRect(inset, inset, this.width - 2 * inset, this.height - 2 * inset);
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.font = `600 ${metrics.titleSize}px sans-serif`;
-    const title = lines(context, this.card.name || this.text.defaultName, metrics.textWidth, 3);
-    const titleTop = metrics.titleCenterY - (title.length - 1) * metrics.titleLineHeight / 2;
-    context.fillStyle = "#f1f2f4";
-    title.forEach((line, index) => context.fillText(line, this.width / 2, titleTop + index * metrics.titleLineHeight));
-    if (this.card.intent && this.card.intent !== this.card.name) {
-      context.font = `400 ${metrics.intentSize}px sans-serif`;
-      context.fillStyle = "#c1c5cd";
-      const intentTop = titleTop + (title.length - 1) * metrics.titleLineHeight + metrics.titleLineHeight * 0.7 + metrics.intentLineHeight * 0.5;
-      lines(context, this.card.intent, metrics.textWidth, 3).forEach((line, index) => context.fillText(line, this.width / 2, intentTop + index * metrics.intentLineHeight));
-    }
-    context.font = `400 ${metrics.hintSize}px sans-serif`;
-    context.fillStyle = "#a7adb7";
-    const hint = lines(context, this.text.replaceHint, metrics.textWidth, 2);
-    const hintTop = metrics.hintBottomY - (hint.length - 1) * metrics.hintLineHeight;
-    hint.forEach((line, index) => context.fillText(line, this.width / 2, hintTop + index * metrics.hintLineHeight));
     return { bitmap: await createImageBitmap(canvas), width: this.width, height: this.height };
   }
 };
 var cardSources = /* @__PURE__ */ new Map();
-function placeholderCardSource(card, width, height, text) {
-  const key = JSON.stringify([card.id, card.name, card.intent, width, height, text]);
+function placeholderCardSource(card, width, height, text, standin) {
+  const key = JSON.stringify([
+    card.id,
+    card.name,
+    card.intent,
+    card.frame,
+    card.standin,
+    width,
+    height,
+    text,
+    standin ? "standin" : "card"
+  ]);
   let source = cardSources.get(key);
   if (source) {
     cardSources.delete(key);
     cardSources.set(key, source);
   } else {
-    source = new PlaceholderCardSource(card, width, height, text);
+    source = new PlaceholderCardSource(card, width, height, text, standin);
     cardSources.set(key, source);
     if (cardSources.size > 8) {
       const oldest = cardSources.keys().next().value;
@@ -35001,13 +35862,17 @@ function evaluationPlanFromResolvedTimeline(timeline, timeUs, sources, output) {
   const baseLayers = keepBase ? [layerFromPlacement(bottom.placement, bottom.index, outputSeconds, sources, timeline.fps)] : [];
   if (baseLayers.length === 0 && stack.length === 0) {
     const card = timeline.placeholders.filter((candidate) => outputSeconds >= candidate.at && outputSeconds < candidate.at + candidate.duration).sort((a, b) => a.track - b.track || a.at - b.at)[0];
-    if (card && timeline.placeholderText) baseLayers.push({
-      kind: "image",
-      id: `placeholder:${card.id}`,
-      image: placeholderCardSource(card, output.width, output.height, timeline.placeholderText),
-      sourceTimeUs: 0,
-      visual: DEFAULT_VISUAL
-    });
+    if (card && timeline.placeholderText) {
+      const registered = card.standin ? sources.get(card.standin) : void 0;
+      const standin = registered && "load" in registered ? registered : void 0;
+      baseLayers.push({
+        kind: "image",
+        id: `placeholder:${card.id}`,
+        image: placeholderCardSource(card, output.width, output.height, timeline.placeholderText, standin),
+        sourceTimeUs: 0,
+        visual: DEFAULT_VISUAL
+      });
+    }
   }
   return {
     timeUs,

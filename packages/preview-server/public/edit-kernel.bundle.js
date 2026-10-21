@@ -4665,7 +4665,8 @@ var ITEM_KEYS = /* @__PURE__ */ new Set([
   "frame",
   "source",
   "audio",
-  "anchor"
+  "anchor",
+  "slot"
 ]);
 var MEDIA_ITEM_KEYS = /* @__PURE__ */ new Set([...ITEM_KEYS, "captions", "cut_edge"]);
 var AUDIO_ITEM_KEYS = /* @__PURE__ */ new Set([
@@ -4698,7 +4699,8 @@ var AUDIO_ITEM_KEYS = /* @__PURE__ */ new Set([
   "reading",
   "caption_ref",
   "provenance",
-  "anchor"
+  "anchor",
+  "slot"
 ]);
 function readEditV2(json) {
   const parsed = parseInput(json);
@@ -4907,7 +4909,9 @@ function validateAudioItem(value, path, ids, sourceIds) {
     throw invalid(`${path}.caption_ref`, "\u5B57\u5E55 id \u304C\u5FC5\u8981\u3067\u3059");
   }
   if (hasOwn(value, "provenance")) validateNarrationProvenance(value.provenance, `${path}.provenance`);
-  validateAudioMediaSource(value.source, `${path}.source`, sourceIds);
+  if (hasOwn(value, "slot")) validateSlot(value.slot, `${path}.slot`);
+  if (value.source !== null && typeof value.source === "object" && !Array.isArray(value.source) && value.source.kind === "slot") validateSlotSource(value.source, `${path}.source`);
+  else validateAudioMediaSource(value.source, `${path}.source`, sourceIds);
 }
 function validateNarrationProvenance(value, path) {
   requireRecord2(value, path);
@@ -4920,6 +4924,129 @@ function validateNarrationProvenance(value, path) {
   if (value.provider === "voicevox" && (!hasOwn(value, "credit") || typeof value.credit !== "string" || value.credit.trim().length === 0)) {
     throw invalid(`${path}.credit`, "provider \u304C voicevox \u306E\u3068\u304D\u306F\u7A7A\u3067\u306A\u3044\u6587\u5B57\u5217\u304C\u5FC5\u8981\u3067\u3059");
   }
+}
+var SLOT_KEYS = /* @__PURE__ */ new Set([
+  "intent",
+  "expects",
+  "role",
+  "route",
+  "drafts",
+  "frame",
+  "fit",
+  "on_audio",
+  "on_short",
+  "on_long",
+  "look",
+  "depends",
+  "notes",
+  "from",
+  "audio_defaults"
+]);
+function validateSlot(value, path) {
+  requireRecord2(value, path);
+  requireExactKeys(value, SLOT_KEYS, path);
+  if (hasOwn(value, "intent") && typeof value.intent !== "string") throw invalid(`${path}.intent`, "\u6587\u5B57\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+  if (hasOwn(value, "role") && typeof value.role !== "string") throw invalid(`${path}.role`, "\u6587\u5B57\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+  if (hasOwn(value, "look")) requireText(value.look, `${path}.look`);
+  if (hasOwn(value, "from")) requireText(value.from, `${path}.from`);
+  if (hasOwn(value, "route") && !["shoot", "import", "author", "generate", "external", "undecided"].includes(value.route)) {
+    throw invalid(`${path}.route`, "shoot/import/author/generate/external/undecided \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+  }
+  if (hasOwn(value, "fit") && value.fit !== "contain" && value.fit !== "cover") throw invalid(`${path}.fit`, "contain/cover \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+  if (hasOwn(value, "on_audio") && !["mute", "keep", "split-speech"].includes(value.on_audio)) {
+    throw invalid(`${path}.on_audio`, "mute/keep/split-speech \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+  }
+  if (hasOwn(value, "on_short") && !["freeze", "speed", "extend"].includes(value.on_short)) {
+    throw invalid(`${path}.on_short`, "freeze/speed/extend \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+  }
+  if (hasOwn(value, "on_long") && !["trim_start", "trim_center", "speed"].includes(value.on_long)) {
+    throw invalid(`${path}.on_long`, "trim_start/trim_center/speed \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+  }
+  if (hasOwn(value, "expects")) {
+    const expects = value.expects;
+    requireRecord2(expects, `${path}.expects`);
+    requireExactKeys(expects, /* @__PURE__ */ new Set(["kind", "aspect", "min_px", "audio", "alpha", "color"]), `${path}.expects`);
+    if (!["video", "image", "audio", "part"].includes(expects.kind)) {
+      throw invalid(`${path}.expects.kind`, "video/image/audio/part \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+    }
+    if (hasOwn(expects, "aspect")) requireText(expects.aspect, `${path}.expects.aspect`);
+    if (hasOwn(expects, "min_px")) {
+      if (!Array.isArray(expects.min_px) || expects.min_px.length !== 2) throw invalid(`${path}.expects.min_px`, "[width, height] \u304C\u5FC5\u8981\u3067\u3059");
+      expects.min_px.forEach((entry, index) => requirePositiveNumber(entry, `${path}.expects.min_px[${index}]`));
+    }
+    if (hasOwn(expects, "audio") && !["none", "optional", "required"].includes(expects.audio)) {
+      throw invalid(`${path}.expects.audio`, "none/optional/required \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+    }
+    if (hasOwn(expects, "alpha") && typeof expects.alpha !== "boolean") throw invalid(`${path}.expects.alpha`, "boolean \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+    if (hasOwn(expects, "color") && expects.color !== "rec709" && expects.color !== "log") {
+      throw invalid(`${path}.expects.color`, "rec709/log \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+    }
+  }
+  if (hasOwn(value, "frame")) {
+    const frame = value.frame;
+    requireRecord2(frame, `${path}.frame`);
+    requireExactKeys(frame, /* @__PURE__ */ new Set(["x", "y", "w", "h"]), `${path}.frame`);
+    requireRange(frame.x, 0, 1, `${path}.frame.x`);
+    requireRange(frame.y, 0, 1, `${path}.frame.y`);
+    requireRange(frame.w, Number.EPSILON, 1, `${path}.frame.w`);
+    requireRange(frame.h, Number.EPSILON, 1, `${path}.frame.h`);
+    if (frame.x + frame.w > 1 + 1e-9 || frame.y + frame.h > 1 + 1e-9) {
+      throw invalid(`${path}.frame`, "x + w / y + h \u306F 1 \u4EE5\u4E0B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+    }
+  }
+  if (hasOwn(value, "drafts")) {
+    requireRecord2(value.drafts, `${path}.drafts`);
+    for (const [route, draft] of Object.entries(value.drafts)) {
+      const at = `${path}.drafts.${route}`;
+      requireRecord2(draft, at);
+      requireExactKeys(draft, /* @__PURE__ */ new Set(["ref"]), at);
+      requireText(draft.ref, `${at}.ref`);
+    }
+  }
+  if (hasOwn(value, "depends")) {
+    if (!Array.isArray(value.depends)) throw invalid(`${path}.depends`, "\u914D\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+    value.depends.forEach((dependency, index) => {
+      const at = `${path}.depends[${index}]`;
+      requireRecord2(dependency, at);
+      requireExactKeys(dependency, /* @__PURE__ */ new Set(["slot", "as"]), at);
+      requireText(dependency.slot, `${at}.slot`);
+      if (!["first_frame", "last_frame", "reference"].includes(dependency.as)) {
+        throw invalid(`${at}.as`, "first_frame/last_frame/reference \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+      }
+    });
+  }
+  if (hasOwn(value, "notes")) {
+    if (!Array.isArray(value.notes)) throw invalid(`${path}.notes`, "\u914D\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+    const ids = /* @__PURE__ */ new Set();
+    value.notes.forEach((note, index) => {
+      const at = `${path}.notes[${index}]`;
+      requireRecord2(note, at);
+      requireExactKeys(note, /* @__PURE__ */ new Set(["id", "by", "text"]), at);
+      requireText(note.id, `${at}.id`);
+      if (ids.has(note.id)) throw invalid(`${at}.id`, "\u30E1\u30E2 id \u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059");
+      ids.add(note.id);
+      if (!["plan", "user", "agent"].includes(note.by)) throw invalid(`${at}.by`, "plan/user/agent \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+      if (typeof note.text !== "string") throw invalid(`${at}.text`, "\u6587\u5B57\u5217\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+    });
+  }
+  if (hasOwn(value, "audio_defaults")) {
+    const defaults = value.audio_defaults;
+    requireRecord2(defaults, `${path}.audio_defaults`);
+    requireExactKeys(defaults, /* @__PURE__ */ new Set(["gain_db", "mute", "fade_in", "fade_out", "ducking", "duck_db", "duck_attack", "duck_release"]), `${path}.audio_defaults`);
+    if (hasOwn(defaults, "gain_db")) requireRange(defaults.gain_db, -60, 12, `${path}.audio_defaults.gain_db`);
+    if (hasOwn(defaults, "mute") && typeof defaults.mute !== "boolean") throw invalid(`${path}.audio_defaults.mute`, "boolean \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+    for (const key of ["fade_in", "fade_out"]) if (hasOwn(defaults, key)) requireNonNegativeNumber(defaults[key], `${path}.audio_defaults.${key}`);
+    if (hasOwn(defaults, "ducking") && typeof defaults.ducking !== "boolean") throw invalid(`${path}.audio_defaults.ducking`, "boolean \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+    if (hasOwn(defaults, "duck_db")) requireRange(defaults.duck_db, -40, 0, `${path}.audio_defaults.duck_db`);
+    if (hasOwn(defaults, "duck_attack")) requireRange(defaults.duck_attack, 0, 2, `${path}.audio_defaults.duck_attack`);
+    if (hasOwn(defaults, "duck_release")) requireRange(defaults.duck_release, 0, 5, `${path}.audio_defaults.duck_release`);
+  }
+}
+function validateSlotSource(value, path) {
+  requireRecord2(value, path);
+  requireExactKeys(value, /* @__PURE__ */ new Set(["kind", "standin"]), path);
+  if (value.kind !== "slot") throw invalid(`${path}.kind`, "slot \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+  if (hasOwn(value, "standin")) requireText(value.standin, `${path}.standin`);
 }
 function validateAudioMediaSource(value, path, sourceIds) {
   requireRecord2(value, path);
@@ -4973,6 +5100,7 @@ function validateItem(value, path, ids, sourceIds) {
   if (hasOwn(value, "motion")) validateMotion(value.motion, `${path}.motion`);
   if (hasOwn(value, "animator")) validateAnimators(value.animator, `${path}.animator`);
   if (hasOwn(value, "keyframes")) validateKeyframes(value.keyframes, `${path}.keyframes`);
+  if (hasOwn(value, "slot")) validateSlot(value.slot, `${path}.slot`);
   validateItemSource(value.source, `${path}.source`, sourceIds);
   if (hasOwn(value, "cut_edge")) validateCutEdge(value.cut_edge, `${path}.cut_edge`);
   if (hasOwn(value, "captions") && value.captions !== "on" && value.captions !== "off") {
@@ -5199,8 +5327,11 @@ function validateItemSource(value, path, sourceIds) {
       if (value.path !== "captions.json") throw invalid(`${path}.path`, "captions.json \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
       requireText(value.id, `${path}.id`);
       return;
+    case "slot":
+      validateSlotSource(value, path);
+      return;
     default:
-      throw invalid(`${path}.kind`, "media/html/telop/filter/group/captions/caption \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+      throw invalid(`${path}.kind`, "media/html/telop/filter/group/captions/caption/slot \u306E\u3044\u305A\u308C\u304B\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
   }
 }
 function validateStringMap(value, path) {
@@ -6769,6 +6900,7 @@ function buildV2VisualItem(item, fps, ref, pathOf, chromaKeyOf, legacyIndexCount
     ...item.motion !== void 0 ? { motion: structuredClone(item.motion) } : {},
     ...item.animator !== void 0 ? { animator: structuredClone(item.animator) } : {},
     ...keyframes !== void 0 ? { keyframes } : {},
+    ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {},
     ...item.source.kind === "media" && "mask" in item && item.mask !== void 0 ? { mask: pathOf(item.mask) ?? item.mask } : {},
     ...item.source.kind === "media" && captionSwitch !== void 0 ? { captions: captionSwitch } : {}
   };
@@ -7025,6 +7157,25 @@ function buildV2VisualItem(item, fps, ref, pathOf, chromaKeyOf, legacyIndexCount
         }
       });
     }
+    case "slot":
+      return finish({ item: {
+        id: item.id,
+        atFrames,
+        durationFrames,
+        at,
+        duration,
+        children: [],
+        source: {
+          kind: "placeholder",
+          ...item.slot?.intent !== void 0 ? { intent: item.slot.intent } : {},
+          ...item.source.standin !== void 0 ? { standin: item.source.standin } : {},
+          ...item.slot?.frame !== void 0 ? { frame: { ...item.slot.frame } } : {},
+          ...item.slot?.fit !== void 0 ? { fit: item.slot.fit } : {},
+          ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
+        },
+        declaration: { id: item.id, ...item.name ? { name: item.name } : {}, at: item.at, duration: item.duration, ...common },
+        legacy: { collection: "items", index: nextLegacyIndex(legacyIndexCounters, "items") }
+      } });
     case "group":
       return finish({ item: {
         id: item.id,
@@ -7068,6 +7219,31 @@ function buildV2AudioItem(item, fps, ref, pathOf, legacyIndexCounters) {
   const durationFrames = item.duration;
   const at = atFrames / fps;
   const duration = durationFrames / fps;
+  if (item.source.kind === "slot") {
+    return { item: {
+      id: item.id,
+      atFrames,
+      durationFrames,
+      at,
+      duration,
+      children: [],
+      source: {
+        kind: "placeholder",
+        ...item.slot?.intent !== void 0 ? { intent: item.slot.intent } : {},
+        ...item.source.standin !== void 0 ? { standin: item.source.standin } : {},
+        ...item.slot?.frame !== void 0 ? { frame: { ...item.slot.frame } } : {},
+        ...item.slot?.fit !== void 0 ? { fit: item.slot.fit } : {},
+        ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
+      },
+      declaration: {
+        id: item.id,
+        at: item.at,
+        duration: item.duration,
+        ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
+      },
+      legacy: { collection: "items", index: nextLegacyIndex(legacyIndexCounters, "items") }
+    } };
+  }
   const inSeconds = item.source.in ?? 0;
   const sourceClipFx = {
     ...item.source.speed !== void 0 ? { speed: item.source.speed } : {},
