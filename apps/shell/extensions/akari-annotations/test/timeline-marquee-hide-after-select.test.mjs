@@ -96,7 +96,11 @@ test('right-clicking a committed empty range offers canvas creation with that ra
   const state = marqueeState(0);
   state.openEmptyTimelineCanvasMenu = method('openEmptyTimelineCanvasMenu', {
     closeTimelineContextMenu() {},
-    openTimelineContextMenu(options) { menu = options; }
+    openTimelineContextMenu(options) { menu = options; },
+    // 「＋ 仮枠」のメニュー項目はこのテストの関心外（slot-menu-wiring.test.mjs が見る）。
+    SLOT_MENU_ENTRIES: [],
+    newSlotMenuItemId: route => `new-slot-${route}`,
+    menuRouteForMenuItemId: () => undefined
   });
   const created = [];
   state.createCanvasAt = (...args) => { created.push(args); };

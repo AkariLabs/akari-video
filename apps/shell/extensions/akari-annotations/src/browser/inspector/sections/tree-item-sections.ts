@@ -13,6 +13,7 @@ import { MASK_FIELDS, PHOTO_FLIP_FIELDS, PHOTO_FRAME_FIELDS, PHOTO_CROP_OPEN_FIE
 import { MOTION_SECTIONS, MOTION_SUMMARY_SECTION } from './motion-sections';
 import { ANIMATOR_SECTION } from './animator-section';
 import { scene3dSection, type Scene3dSectionContext } from '../scene3d-section';
+import { slotSections } from '../slot-sections';
 
 export function TREE_ITEM_SECTIONS(
     snapshot: TimelineTreeItemSnapshot,
@@ -140,6 +141,9 @@ export function TREE_ITEM_SECTIONS(
             value: Number(snapshot.shapeParams?.seed ?? 0) + 1 })
     });
     return composeInspectorSections([
+        // 仮枠（slot 欄を持つ item）は、上から 目的とメモ → 作り方 → 入ったら効く設定 → 依存
+        // （contract-2026-10-21-placeholder-v1.md §10）。
+        ...(snapshot.slot ? slotSections(snapshot, requestWrite as any) : []),
         ...(snapshot.itemKind === 'group' ? [{ id: 'canvas', label: t('inspector.treeItemSections.label.canvas'), fields: [
             { name: 'canvas-name', label: t('inspector.treeItemSections.label.name'), inputKind: 'text' as const,
                 getValue: () => snapshot.clipName, getEditValue: () => snapshot.clipName,

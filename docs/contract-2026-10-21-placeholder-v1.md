@@ -125,7 +125,7 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
 
 ## 6. 限界（後続の票）
 
-- 右パネル（仮枠の編集 UI）と「＋ 仮枠」メニュー
+- 右パネル（仮枠の編集 UI）と「＋ 仮枠」メニューは §10 に移した（2026-10-22 実装済み）
 - 動画 standin の仮枠経路での解決
 - `frame` の contain は「箱へ収める」まで。焦点（どこを切るか）の指定は持たない
 - 骨組み（template）への引き取りは §9 に移した（2026-10-22 実装済み）
@@ -163,8 +163,7 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
   （`harvest-playbook --template`）、`akari new --from` による slot の葉の生成は
   [contract-2026-10-16-template-v0.md](contract-2026-10-16-template-v0.md) §8 が正本。本契約の欄（`slot` の形・`slotState`・
   `bindSlot` / `unbindSlot`・lint）は変えない
-- 仮枠の葉は `source` に `transition_out` を持てない（§1.1 の `itemSourceSlotV2` は `kind` / `standin` だけ）。
-  のりしろを骨組みに残すには本契約側の拡張が別途要る（template-v0 §8.5）
+- 仮枠の葉の `source` は `transition_out` を持てる（2026-10-22 Station 8-d で追加・§1.1）。骨組みにのりしろが残る
 
 ### 9.1 plan-edit が仮枠を並べる（2026-10-22）
 
@@ -175,3 +174,62 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
 `skills/plan-edit/bin/scaffold-slots.mjs` が対話結果から edit.json と `planning/script.json` の予定行（`slot` 参照）を書き、
 `edit-lint` は PASS（warning は `v2.slot-unfilled` だけ）、`render-cut --plan-only` と `--storyboard` で仮枠のまま確認できる。
 埋める作業は route ごとのスキル（`generate-*` / `author-*` / `generate-video` ほか）が担い、`bindSlot` が同じ item に入れる。
+
+## 10. 画面（最小・2026-10-22 実装）
+
+> 対象は Theia shell のタイムライン / 右パネル。見た目の最終判断はオーナー（モック =
+> `explainers/2026-10-21-placeholder-panel.html`）。レーンは `tsc -b` + `node --test` の headless まで。
+> 文言は `packages/i18n/locales/{ja,en}/annotations.json` の `annotations.slotPanel.*`。
+
+### 10.1 「＋ 仮枠」メニュー
+
+- コマンド `akari.timeline.newSlot.<route>`（route = `shoot` / `author` / `generate` / `external` / `undecided`）を
+  `annotations` のサブメニューに並べる。タイムラインの空白の右クリックメニューにも同じ 5 項目を出す
+- 並びと言葉はモックの 5 列。**撮る・手持ち / コードで書く / AI で作る / 外のソフト / 未定**
+- 選ぶと `source.kind: "slot"` の葉を**現在の再生位置**へ既定 **5 秒**で置く。書くのは §1.1 の
+  `source.kind` と item 直下の `slot` 欄だけ（`route` と、列から決まる `expects.kind`）。素材には触らない
+- `expects.kind` は列から決める: 撮る・手持ち = `video` / コード = `part` / AI = `video` /
+  外のソフト = `video` / 未定 = **持たない**（目的だけの仮枠）
+- 置く段は、希望の段（右クリックした段）が映像でロックされておらず範囲が空いていればそこ、
+  無ければ**いちばん上の空いている映像の段**、それも無ければ新しい段。1 回の commit で置き、置いた 1 枚を選んで開く
+- route 語彙には手持ち用の `import` がある（`SlotV2.route` の既存語彙）。メニューの 5 列には出さず、
+  右パネルの作り方の切り替えで選べる（色は `shoot` と同じ）
+
+### 10.2 右パネル（`slot` 欄を持つ item）
+
+上から 4 段。状態は `slotState` の導出値（空 / 下書き / 埋まった / 確定）で、欄には持たない（§1.2）。
+
+1. **目的とメモ**: 状態（段の表示つき）・`intent`・`notes[]`（`by` = plan / user / agent、追記と削除）
+2. **作り方**: `route` の切り替え・`expects.kind`・`drafts.<route>.ref`（今の route の下書きだけを見せ、
+   他の route の下書きは触らない）・`role`
+3. **入ったら効く設定**: `frame`（x / y / w / h）・`fit`（contain / cover）・`on_audio`（keep / mute / split-speech）・
+   `on_short`（freeze / speed / extend）・`on_long`（trim_start / trim_center / speed）・`look`・
+   `slot.audio_defaults`（gain_db / fade_in / fade_out / ducking など。音の仮枠向け）
+4. **依存**: `depends[]`（`slot` + `as` = first_frame / last_frame / reference。追記と削除）
+
+- 画面からの編集は既存の `updateItem` の作法で、パスの `slot.*` を `slotPanelPatch` 1 本に通して
+  edit.json の `slot` 欄へ書き戻す（空文字・null はその欄を消して既定へ戻す）
+- `slot.*` 以外の欄（`name`・`transform` など）は既存の欄のまま。保存時の妥当性は §5 の lint が正
+- 依存の参照切れ・循環の検査は保存時 lint（§5）に任せる。パネルは文字列の id を書くだけ
+
+### 10.3 タイムラインの仮枠
+
+- `slot` 欄を持つ葉は**点線**（1.5px dashed）で描く。色は route ごと（モックの 5 色）:
+
+  | route | 色 |
+  |---|---|
+  | `shoot` / `import`（撮る・手持ち） | `#a8b4c3` |
+  | `author`（コードで書く） | `#4fd39a` |
+  | `generate`（AI で作る） | `#b28dff` |
+  | `external`（外のソフト） | `#ff9f3d` |
+  | `undecided`（未定） | `#ffcf5c` |
+
+- `filled` / `locked`（埋まった / 確定）は**実線**。`locked` は不透明度を下げる
+- 既存の plan キャンバスの点線（プレビューの仮枠 overlay）は従来どおりで、この票では変えない
+- 素材を仮枠へ落とす・差し替える操作は既存どおり `bindSlot` を通る（§2。この票では変えない）
+
+### 10.4 テスト（headless）
+
+`apps/shell/extensions/akari-annotations/test/slot-*.test.mjs` が、メニューの 5 列と段の決め方、
+`slot` 欄 → パネルの写しと書き戻し、タイムラインの点線・色の CSS との結線を見る。
+画面の最終確認はオーナー（モックとの比較）。

@@ -464,6 +464,11 @@ import { canvasOperationReason } from '../common/canvas-operation-reason';
 import {
     buildShapeItem, insertShapeItem, nextShapeItemId, parseShapePlaceRequest, SHAPE_PLACE_DEFAULT_DURATION_SECONDS
 } from '../common/shape-place';
+import {
+    buildSlotItem, insertSlotItem, menuRouteForMenuItemId, newSlotMenuItemId, nextSlotItemId,
+    parseNewSlotRequest, SLOT_DEFAULT_DURATION_SECONDS, SLOT_MENU_ENTRIES, slotMenuEntry
+} from '../common/slot-creation';
+import { SlotFieldError, slotChip, slotPanelPatch } from '../common/slot-panel';
 import type { ShapePresetV1 } from '@akari-video/edit-store';
 import {
     applyTimelineCollapsedRows,
@@ -4617,7 +4622,16 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 itemId = request.id;
                 const raw = this.rawKeyframeItem(itemId);
                 if (!raw) throw new Error(t('annotations.timeline.text.clipNotFoundAlternate', { id: itemId }));
-                if (request.path.startsWith('transform.')) {
+                if (request.path.startsWith('slot.')) {
+                    // 仮枠の右パネル（contract-2026-10-21-placeholder-v1.md §10）。写しは純関数 1 本。
+                    try {
+                        patch = { slot: slotPanelPatch(raw, request.path, request.value) };
+                    } catch (error) {
+                        if (error instanceof SlotFieldError) throw new Error(t(error.key));
+                        throw error;
+                    }
+                    label = t('annotations.timeline.text.changePlaceholder');
+                } else if (request.path.startsWith('transform.')) {
                     const field = request.path.slice('transform.'.length);
                     const transform: Record<string, unknown> = { ...(raw.transform ?? {}) };
                     if (raw.source?.kind === 'group' && (field === 'scale' || field === 'scaleX' || field === 'scaleY')) {
@@ -6419,6 +6433,8 @@ export class AkariAnnotationsWidget extends BaseWidget {
                     ? { outputWidth: (this.editDocument!.output as { width: number }).width } : {})
             } : {}),
             ...(raw.source?.kind === 'group' && raw.source.canvas ? { canvas: raw.source.canvas } : {}),
+            ...(raw.slot && typeof raw.slot === 'object' && !Array.isArray(raw.slot)
+                ? { slot: raw.slot as Record<string, unknown> } : {}),
             sourceKind: typeof raw.source?.kind === 'string' ? raw.source.kind : selection.itemKind,
             trackName: this.trackDisplayNameForItem(selection.id),
             clipName: typeof raw.name === 'string' && raw.name.trim() ? raw.name : selection.id
@@ -8334,6 +8350,77 @@ export class AkariAnnotationsWidget extends BaseWidget {
             this.messages.error(t('annotations.timeline.text.unableToPlaceShape', { reason: detail }));
             return undefined;
         }
+    }
+
+    /**
+     * 「＋ 仮枠」（`akari.timeline.newSlot.<route>`）の受け側。作り方を選んで空の仮枠
+     * （contract-2026-10-21-placeholder-v1.md §10）を再生位置へ置き、選び直す。
+     * 置く段は希望の段（`trackId`）→ いちばん上の空いている映像の段 → 新しい段（common/slot-creation.ts）。
+     * 引数は `{ route, t?, durationSeconds?, trackId?, intent?, expectsKind? }`。
+     */
+    async insertSlotAt(request: unknown): Promise<string | undefined> {
+        const options = parseNewSlotRequest(request);
+        if (!options) {
+            this.messages.warn(t('annotations.slotPanel.text.cannotPlacePlaceholder'));
+            return undefined;
+        }
+        if (!this.location) {
+            this.messages.warn(t('annotations.slotPanel.text.openAProjectFirst'));
+            return undefined;
+        }
+        try {
+            if (!this.location.editUri && !await this.ensureTimelineEdit()) return undefined;
+            const entry = slotMenuEntry(options.route);
+            const timeValue = Math.max(0, options.t ?? (Number.isFinite(this.playheadT) ? this.playheadT : 0));
+            const durationSeconds = options.durationSeconds ?? SLOT_DEFAULT_DURATION_SECONDS;
+            const placement: { placed?: { id: string; createdTrack: boolean } } = {};
+            await this.commitEditMutation(t('annotations.slotPanel.text.placePlaceholder'), doc => {
+                const id = nextSlotItemId(doc);
+                const item = buildSlotItem({
+                    route: options.route, id,
+                    at: this.frameAt(timeValue), duration: this.frameAt(durationSeconds),
+                    expectsKind: options.expectsKind ?? entry?.expectsKind,
+                    name: t('annotations.slotPanel.text.itemName'),
+                    intent: options.intent
+                });
+                const tracks = Array.isArray(doc.tracks) ? doc.tracks as Array<{ id?: unknown }> : [];
+                const locked = new Set(tracks.map(track => String(track.id))
+                    .filter(trackId => this.isTrackLocked(trackId)));
+                const inserted = insertSlotItem(doc, item, {
+                    lockedTrackIds: locked, ...(options.trackId ? { trackId: options.trackId } : {})
+                });
+                placement.placed = { id, createdTrack: inserted.createdTrack };
+                return inserted.doc;
+            });
+            const placed = placement.placed;
+            if (!placed) return undefined;
+            await this.focusTimelineItem(placed.id, { seek: true, reveal: true, pulse: true });
+            this.hideNotice();
+            this.footer.textContent = placed.createdTrack
+                ? t('annotations.slotPanel.text.placedOnANewTrack') : t('annotations.slotPanel.text.placePlaceholder');
+            return placed.id;
+        } catch (error) {
+            const detail = this.errorMessage(error);
+            this.showNotice(t('annotations.slotPanel.text.cannotPlacePlaceholderReason', { reason: detail }));
+            this.messages.error(t('annotations.slotPanel.text.cannotPlacePlaceholderReason', { reason: detail }));
+            return undefined;
+        }
+    }
+
+    /**
+     * 仮枠の葉を点線と作り方の色で描く（contract-2026-10-21-placeholder-v1.md §10）。
+     * 色は style/annotations-widget-style.ts が `data-akari-slot-route` で持つ。状態は `slotState` の導出値。
+     */
+    protected applySlotChip(element: HTMLElement, raw: Record<string, any> | undefined): void {
+        const chip = slotChip(raw);
+        element.classList.toggle('akari-timeline-slot-chip', chip.isSlot);
+        if (!chip.isSlot || !chip.route || !chip.state) {
+            delete element.dataset.akariSlotRoute;
+            delete element.dataset.akariSlotState;
+            return;
+        }
+        element.dataset.akariSlotRoute = chip.route;
+        element.dataset.akariSlotState = chip.state;
     }
 
     protected updateTextStyleDropGhost(clientX: number, clientY: number): void {
@@ -12281,6 +12368,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
             element.dataset.akariTreeItemKind = row.itemKind;
             element.dataset.akariTreeParentId = row.parentId ?? '';
             element.dataset.akariTreeTrackId = row.trackId;
+            this.applySlotChip(element, raw);
             element.setAttribute('data-akari-ui', row.sourceKind === 'group' ? 'timeline-canvas-chip' : 'timeline-tree-chip');
             element.style.pointerEvents = 'auto';
             this.applyGenerationChip(element, generation);
@@ -21385,17 +21473,28 @@ export class AkariAnnotationsWidget extends BaseWidget {
         event.preventDefault();
         closeTimelineContextMenu();
         const range = this.canvasRange;
+        // 「＋ 仮枠」（contract-2026-10-21-placeholder-v1.md §10）は作り方を選ぶ 5 項目を先頭に出す。
+        const slotItems = SLOT_MENU_ENTRIES.map(entry => ({
+            id: newSlotMenuItemId(entry.route), label: t(entry.labelKey)
+        }));
         openTimelineContextMenu({ x: event.clientX, y: event.clientY,
-            items: range ? [{ id: 'create-canvas-range', label: t('annotations.timeline.text.makeACanvas') },
+            items: range ? [...slotItems,
+                { id: 'create-canvas-range', label: t('annotations.timeline.text.makeACanvas') },
                 { id: 'create-canvas-here', label: t('annotations.timeline.text.createACanvasHere') },
                 { id: 'annotate', label: t('annotations.timeline.text.notes') }]
-                : [{ id: 'create-canvas-here', label: t('annotations.timeline.text.createACanvasHere') },
+                : [...slotItems,
+                    { id: 'create-canvas-here', label: t('annotations.timeline.text.createACanvasHere') },
                     { id: 'annotate', label: t('annotations.timeline.text.notes') },
                     ...(completeTimelineRange(this.timelineRange) ? [
                         { id: 'ripple-delete', label: t('annotations.timeline.text.fillAndDeleteDelete') },
                         { id: 'lift-delete', label: t('annotations.timeline.text.deleteLeavingAGapDelete') },
                         { id: 'split-at-playhead', label: t('annotations.timeline.text.splitByPlayheadB') }] : [])],
             onSelect: id => {
+                const slotRoute = menuRouteForMenuItemId(id);
+                if (slotRoute) {
+                    void this.insertSlotAt({ route: slotRoute, t: this.playheadT });
+                    return;
+                }
                 if (id === 'create-canvas-range' && range) {
                     void this.createCanvasAt(range.at / this.fps, range.duration / this.fps);
                     this.canvasRange = undefined;

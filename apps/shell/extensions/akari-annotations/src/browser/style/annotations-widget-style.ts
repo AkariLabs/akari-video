@@ -215,6 +215,37 @@ export const ANNOTATIONS_WIDGET_CSS = `
     .akari-annotations-widget .akari-annotations-strip-overlay[data-akari-clip-face="html"][data-akari-clip-face-preview="true"]:not([data-akari-visual-thumbnail="ready"]) {
         overflow: hidden;
     }
+    /* 仮枠 v1（contract-2026-10-21-placeholder-v1.md §10）: slot 欄を持つ葉は点線で描き、
+       作り方（route）ごとに色を変える。空 / 下書きは点線、埋まった / 確定は実線（モックの .ph / .ph.full）。 */
+    .akari-annotations-widget .akari-timeline-slot-chip[data-akari-slot-route] {
+        background: transparent;
+        opacity: 1;
+        border: 1.5px dashed var(--akari-slot-route-color, #ffcf5c);
+        box-sizing: border-box;
+    }
+    .akari-annotations-widget .akari-timeline-slot-chip[data-akari-slot-route="shoot"],
+    .akari-annotations-widget .akari-timeline-slot-chip[data-akari-slot-route="import"] {
+        --akari-slot-route-color: #a8b4c3;
+    }
+    .akari-annotations-widget .akari-timeline-slot-chip[data-akari-slot-route="author"] {
+        --akari-slot-route-color: #4fd39a;
+    }
+    .akari-annotations-widget .akari-timeline-slot-chip[data-akari-slot-route="generate"] {
+        --akari-slot-route-color: #b28dff;
+    }
+    .akari-annotations-widget .akari-timeline-slot-chip[data-akari-slot-route="external"] {
+        --akari-slot-route-color: #ff9f3d;
+    }
+    .akari-annotations-widget .akari-timeline-slot-chip[data-akari-slot-route="undecided"] {
+        --akari-slot-route-color: #ffcf5c;
+    }
+    .akari-annotations-widget .akari-timeline-slot-chip[data-akari-slot-state="filled"],
+    .akari-annotations-widget .akari-timeline-slot-chip[data-akari-slot-state="locked"] {
+        border-style: solid;
+    }
+    .akari-annotations-widget .akari-timeline-slot-chip[data-akari-slot-state="locked"] {
+        opacity: .78;
+    }
     .akari-annotations-widget .akari-annotations-strip-layer,
     .akari-annotations-widget .akari-annotations-strip-audio {
         border-radius: 5px;
