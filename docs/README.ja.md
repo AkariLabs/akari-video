@@ -90,6 +90,7 @@
 
 | ファイル | 内容 |
 |---|---|
+| [contract-2026-10-21-placeholder-v1.md](./contract-2026-10-21-placeholder-v1.md) | 仮枠 v1 — 葉の仮枠（`source.kind: "slot"` と item 直下の `slot` 欄）・状態の導出・`bindSlot` 1 本・保存時 lint・既存 2 系統との後方互換 |
 | [contract-2026-09-25-canvas-v0.md](./contract-2026-09-25-canvas-v0.md) | キャンバス v0 — 明示的な器・固定尺・背景・表示だけの畳み |
 | [contract-2026-09-25-motion-layers-v0.md](./contract-2026-09-25-motion-layers-v0.md) | 動きの重ね方 v0 — 評価順・時間基準・座標系・ドラッグの逆算 |
 | [contract-2026-07-13-m1-m4.md](./contract-2026-07-13-m1-m4.md) | edit.json スキーマ v0 の確定契約 |

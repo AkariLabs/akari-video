@@ -1,0 +1,123 @@
+# 仮枠 v1（placeholder slot）契約 — 葉の `source.kind: "slot"`・`slot` 欄・`bindSlot`
+
+> 2026-10-21 起票。対象 = edit.json v2 の仮枠。plan.json の仮枠役は **2026-09-13 に退役済みで、復活しない**。
+> 企画の正本は `research-plan.json` / `planning/`、タイムラインの正本は edit.json。plan-edit は既存どおり edit.json を書く。
+
+## 1. 形
+
+### 1.1 空の仮枠 = 葉の `source.kind: "slot"`
+
+```jsonc
+{
+  "id": "slot-closeup", "name": "商品の寄り [video]", "at": 240, "duration": 120,
+  "transform": { "scale": 1.25 },                 // 入ったら効く見た目の設定（任意）
+  "source": { "kind": "slot", "standin": "assets/standin.png" },
+  "slot": {
+    "intent": "手触りが伝わる寄り。ゆっくり回り込む",
+    "expects": { "kind": "video", "aspect": "16:9", "min_px": [1920, 1080],
+                 "audio": "optional", "alpha": false, "color": "rec709" },
+    "role": "broll",
+    "route": "generate",
+    "drafts": { "generate": { "ref": "drafts/gen.json" } },
+    "frame": { "x": 0.2, "y": 0.1, "w": 0.6, "h": 0.6 },
+    "fit": "cover",
+    "on_audio": "keep",
+    "on_short": "freeze",
+    "on_long": "trim_start",
+    "look": "presets/looks/warm.json",
+    "depends": [{ "slot": "slot-hands", "as": "first_frame" }],
+    "notes": [{ "id": "n1", "by": "plan", "text": "価格の吹き出しと重ならない右側に" }],
+    "from": "legacy-slot-1"
+  }
+}
+```
+
+- `standin` は**見た目用の下書き**。無ければ intent の仮枠カードを描く。
+- `frame` は**出力座標 0..1 の箱**（`x + w <= 1` / `y + h <= 1`）。`transform` / `crop` は束縛時に導出する。
+- `expects.kind: "part"` は HTML / 3D などのコード部品を受ける。`kind: "video"` は HTML を拒まない（R1）。
+- `drafts` は**ファイル参照**だけを持つ。生成 meta・指示書・撮影表の本文を edit.json へ入れない。
+- `slot` 欄は **item 直下**。`source.kind` が `slot` でなくなった後（埋まった後）も残す。
+- 音の仮枠は **audio lane** の item で `source.kind: "slot"`・`expects.kind: "audio"`。音量・フェード・ダッキングは `slot.audio_defaults` に先に置き、`bindSlot` が既存の item 直下の欄へ写す（欄の位置は変えない）。
+- edit.json v2 のトップレベルは従来の 7 欄のまま。`markers[]` は足さない（時刻メモは `script.json` の memo 行）。
+
+### 1.2 状態は導出する（欄を持たない）
+
+`slotState(item)` の 1 関数だけが状態を決める。
+
+| 条件 | 状態 |
+|---|---|
+| `item.locked === true` | `locked`（確定） |
+| `source.kind === "slot"` かつ `standin` が無い | `empty` |
+| `source.kind === "slot"` かつ `standin` がある | `draft` |
+| `source.kind !== "slot"` | `filled` |
+
+生成ジョブの状態は従来どおり `generation-meta` が持つ。素材の束縛・承認/ロック・生成ジョブを 1 本の梯子にしない。
+
+### 1.3 種類の判定
+
+`slot.expects.kind` を優先する。無いときだけ名前末尾の `[video]` / `[image]` / `[audio]` に落ちる（後方互換）。
+`expects.kind` と名前末尾が食い違うときは保存時 lint が warning を出し、`edit-lint fix` が名前末尾に合わせて `expects.kind` を直す。
+
+## 2. `bindSlot` — 埋める唯一の入口
+
+```ts
+bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? } })
+  → { edit, diagnostics[] }
+```
+
+純関数。I/O せず、寸法・尺・音声の有無・色は呼び手が `probe` で渡す。UI の drop（`planSlotDrop` / `swapPlannedSlot`）も差し替え（`replaceMaterial`）も内部でこの関数を呼ぶ。
+
+1. **適合検査**: `expects` と照合する。種類違いは **error**（source を変えない）。縦横比・最小画素・alpha・音声・色の不一致は **warning** で束縛は続ける。`expects.kind: "audio"` の item は audio lane にだけ置ける。
+2. **時間の解決**: **枠の尺が正**。素材が短ければ `on_short`（既定 `freeze`）、長ければ `on_long`（既定 `trim_start`）。既にある `media.in` を 0 に上書きしない。`speed` を選んだときは `speed = 素材の使える尺 / 枠の尺`。
+3. **空間の解決**: `frame` + `fit` から `transform` / `crop` を導出する。`output.geometry` が無い（fit 互換）ときは contain を fit 基準の scale へ直し、`cover` または `output.geometry: "source"` では素材実寸基準の scale と crop を使う。`frame` が無ければ従来の全面 contain。
+4. **音の関連**: `on_audio` は `mute`（`item.audio: false`）/ `keep`（指定を消す）/ `split-speech`（`cut-audio-split` と同じ形 = 映像 `audio: false` + `role: "speech"` の audio item を `link` で結ぶ）。`slot.audio_defaults` は audio item の既存欄（visual は `source.gain_db` / `source.mute`）へ写す。
+5. **参照更新**: `source` だけを素材へ差し替える。`slot` 欄（`from` を含む）・id・トラック・尺は不変。
+
+`unbindSlot(edit, { itemId })` は素材を抜いて `source.kind: "slot"` に戻す。`slot` 欄はそのまま残す（使い回しの入口。template 拡張は別票）。
+
+## 3. 後方互換（既存 2 系統）
+
+(a) `group` + `canvas.origin: "plan"` は**場面の器**として有効のまま。子が無い plan キャンバスを仮枠として扱う読み手の挙動は変えない。
+(b) generation-v0 の文字カード仮枠（media item + 隣の `.meta.json`）は `slot` 欄を**任意で**持てる。sha256 結線は壊さない。
+既存 fixture（schemas / edit-store / render-cut）は無変更で通る。
+
+`planSlotDrop` / `replaceMaterial` の既存呼び出しはそのまま動くが、意図的に次が変わる。
+
+- 差し替え時に `source.in` を **0 に戻さない**（利用者が決めた in を尊重する）。
+- 種類の判定は `expects.kind` が先。名前末尾は fallback。
+
+## 4. 時間軸評価（frame-engine）
+
+`source.kind: "slot"` の葉は、既存の plan キャンバスと同じ**仮枠カード**で描く。
+
+- `standin` があればその画像を箱へ cover で描く（動画 standin は通常の media 経路が別途解決する。frame-engine の仮枠経路は静止画のみ）。
+- 無ければ `intent` のカード。`frame` があればその箱の中だけに描き、外は透明。無ければ全面。
+- `internal-model` の投影は `kind: "placeholder"`。既存の plan キャンバス投影に揃える。
+- **golden 不変**（既存 fixture に slot は無い）。書き出しの門はこの票では **warning のみ**（空の仮枠が N 件）。error 化と「仮枠のまま書き出すビデオコンテ」は別票。
+
+## 5. 保存時 lint（edit-lint）
+
+**error**
+
+- 型・単位・ID 一意・`depends` の参照切れ・自己依存・循環
+- `lane` 不整合（`expects.kind: "audio"` の仮枠が visual トラックに居る等）
+- `frame` が 0..1 の外、`w` / `h` が 0 以下、`x + w > 1` / `y + h > 1`
+- `standin` の参照切れ
+- `source.kind: "slot"` なのに `slot` 欄が無い
+
+**warning**
+
+- `expects.kind` と名前末尾 `[video]` の不一致
+- `drafts` の参照切れ
+- 空の仮枠が残っている件数（`v2.slot-unfilled`）
+
+`edit-lint fix` は「名前末尾 `[video]` / `[image]` / `[audio]` → `expects.kind`」の 1 つを自動修正する。
+
+## 6. 限界（後続の票）
+
+- 右パネル（仮枠の編集 UI）と「＋ 仮枠」メニュー
+- template-v0 の拡張（複数トラック・依存・ID 再配線）と harvest-playbook の骨組み抽出
+- ビデオコンテ（仮枠のまま書き出す明示モード）
+- `script.json` の memo 行から `slot` を参照する欄と export-nle の sequence marker
+- 動画 standin の仮枠経路での解決
+- `frame` の contain は「箱へ収める」まで。焦点（どこを切るか）の指定は持たない
