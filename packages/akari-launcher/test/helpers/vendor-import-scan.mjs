@@ -4,6 +4,10 @@ import path from 'node:path';
 // These test-only references ship under VENDOR_SOURCES but are not runtime
 // imports. Keep every source file in the scan and pin each exception exactly.
 export const ALLOWED_MISSING = new Map([
+  // export-gate resolves the Electron launcher through an optional dynamic import so the
+  // distribution closure stays pure. When runner.mjs is not vendored the import fails and the
+  // gate continues with capabilities = null (the conservative eligibility result).
+  ['packages/render-cut/src/export-gate.mjs: ../../gpu-export/src/runner.mjs', 'optional launcher probe outside the vendor closure'],
   // This preview generator is a development-only bake script, never a launcher runtime entry.
   ['presets/luts/bake-previews.mjs: ../transitions/preview-art.mjs', 'development-only preview baker'],
   // The preview test is shipped as source but is not run by the launcher.

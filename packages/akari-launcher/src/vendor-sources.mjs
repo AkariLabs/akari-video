@@ -61,6 +61,8 @@ export const VENDOR_SOURCES = [
   'packages/overlay-runtime/runtimes.mjs',
   'packages/overlay-runtime/src',
   'packages/overlay-runtime/test-harness/fonts/ZenKakuGothicNew-Black.ttf',
+  // runtimes.mjs の classify が three 合成の判定に使う（html-scan.mjs は同梱済み）。
+  'packages/gpu-export/src/three-entrance.mjs',
   // edit-lint と world-map validator が参照する実行時閉包。
   'packages/render-cut/src/fragment-assets.mjs',
   // The selected render-cut helpers read the render catalog through this sibling module.
@@ -71,6 +73,30 @@ export const VENDOR_SOURCES = [
   'packages/render-cut/src/font-cmap.mjs',
   'packages/render-cut/src/fragment-text.mjs',
   'packages/render-cut/src/library-reference.mjs',
+  // 配布版 `akari lint` の書き出し予告（契約 §6 / 2026-10-22-vendor-closure）。
+  // export-gate は「選別（part-bake-select）」だけを引き、焼き器（part-bake / osr-export）と
+  // runner.mjs（Electron 系）は閉包に入れない。実行時閉包をファイル単位で列挙する。
+  'packages/render-cut/src/export-gate.mjs',
+  'packages/render-cut/src/part-bake-select.mjs',
+  'packages/render-cut/src/caption-resolve.mjs',
+  'packages/render-cut/src/caption-animation-recipes.json',
+  'packages/render-cut/src/caption-ink-clip.mjs',
+  'packages/render-cut/src/caption-typewriter.mjs',
+  'packages/render-cut/src/cut-freeze.mjs',
+  'packages/render-cut/src/cut-timeline.mjs',
+  'packages/render-cut/src/errors.mjs',
+  'packages/render-cut/src/captions.mjs',
+  'packages/render-cut/src/caption-font-faces.mjs',
+  'packages/render-cut/src/caption-font-faces.json',
+  'packages/render-cut/src/content-duration.mjs',
+  'packages/render-cut/src/audio-qc.mjs',
+  'packages/render-cut/src/audio-capture.mjs',
+  'packages/render-cut/src/internal-render.mjs',
+  'packages/render-cut/src/encode-preset.mjs',
+  'packages/render-cut/src/plan.mjs',
+  'packages/gpu-export/src/eligibility.mjs',
+  'packages/gpu-export/src/capability-cache.mjs',
+  'packages/gpu-export/src/inline-fragment-scripts.mjs',
   'packages/word-book/src/index.mjs',
   'packages/akari-tools/src/world/invariants.mjs',
   'packages/akari-tools/src/world/normalize.mjs',
