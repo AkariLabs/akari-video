@@ -48,7 +48,8 @@ Station 5 の 11 部品 fixture（1080p30・12 秒）を `--engine auto` で 4 �
 - 進捗は `PROGRESS stage=bake overlay=<id> status=cache-hit ms=<n>`（ミスは従来の start / end）。
   `R2.log` の先頭 6 行がヒット 4 件、`R3.log` は backface だけ start / end になっている。
 - `.akari/cache/part-bake/` は**いつ消してもよい**（上限・LRU は後続）。消せば次回ミスとして
-  焼き直すだけ。
+  焼き直すだけ。既存の `prepareAlphaLayers` が同じディレクトリへ `<key>.color.mp4` /
+  `<key>.mask.mp4`（matte の既存キャッシュ）も書くが、これらも一緒に消してよい。
 
 ## 再現
 
