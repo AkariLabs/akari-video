@@ -348,19 +348,23 @@ test('GPU page mount, per-frame render and summary forward fps and count runtime
       : { status: 'ready', stateful: false, replaySteps: 0, deviceLost: false },
   };
   const records = new Map([['fluid', { container: c, canvas }], ['pure', { container: {} }]]);
-  const start = pageSource.indexOf('          for (const value of config.spriteManifest.vgpu ?? [])');
-  const end = pageSource.indexOf('          stages.three.push', start);
-  runInNewContext(pageSource.slice(start, end), { seconds: 2, config: { fps: 30, spriteManifest: { vgpu: [{ id: 'fluid', start: 0.5 }] } },
-    activeAt: () => true, vgpuRecords: records, vgpuRuntime: runtime, spriteCompositor: { updateSprite() {} },
+  const start = pageSource.indexOf('      const frameVgpu = async (seconds) => {');
+  const end = pageSource.indexOf('      const drawThree = (seconds) => {', start);
+  const body = pageSource.slice(start, end);
+  return runInNewContext(`(async () => { ${body} await frameVgpu(2); })()`, { config: { fps: 30, spriteManifest: { vgpu: [{ id: 'fluid', start: 0.5 }] } },
+    activeAt: () => true, recordsFor: () => ({ entries: records, state: new Map(), draws: new Map() }),
+    vgpuRuntime: runtime, spriteCompositor: { updateSprite() {} },
+  }).then(() => {
+    assert.deepEqual(calls, [{ container: c, time: 1.5, options: { fps: 30 } }]);
+    const summaryStart = pageSource.indexOf('    const vgpuSummary =');
+    const summaryEnd = pageSource.indexOf('\n    };', summaryStart) + '\n    };'.length;
+    const result = runInNewContext(`${pageSource.slice(summaryStart, summaryEnd)} vgpuSummary();`, {
+      recordsFor: () => ({ entries: records, state: new Map(), draws: new Map() }),
+      vgpuRuntime: runtime, vgpuProbe: { adapter: {}, ms: 1 },
+    });
+    assert.equal(result.vgpu.stateful, 1); assert.equal(result.vgpu.replaySteps, 90);
+    assert.match(pageSource, /vgpuRuntime\.render\(container, 0, \{ fps: config\.fps \}\)/);
   });
-  assert.deepEqual(calls, [{ container: c, time: 1.5, options: { fps: 30 } }]);
-  const summaryStart = pageSource.indexOf('    const vgpuSummary =');
-  const summaryEnd = pageSource.indexOf('\n    } } : {};', summaryStart) + '\n    } } : {};'.length;
-  const result = runInNewContext(`${pageSource.slice(summaryStart, summaryEnd)} vgpuSummary();`, {
-    vgpuRecords: records, vgpuRuntime: runtime, vgpuProbe: { adapter: {}, ms: 1 },
-  });
-  assert.equal(result.vgpu.stateful, 1); assert.equal(result.vgpu.replaySteps, 90);
-  assert.match(pageSource, /vgpuRuntime\.render\(container, 0, \{ fps: config\.fps \}\)/);
 });
 
 test('vgpu overlay sheet passes output fps without adding stateful clocks', () => {

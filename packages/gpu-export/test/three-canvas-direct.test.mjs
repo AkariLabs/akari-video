@@ -273,7 +273,7 @@ test("rounded anisotropic rotation remains representable but real shear fails", 
 });
 
 test("host and ancestor opacity reach the direct draw", async () => {
-  const { threeCanvasStateFromStyles, orderedSpriteDraws } = await runtimeInternals();
+  const { threeCanvasStateFromStyles, orderedSpriteDraws, threeRuntimeDraws } = await runtimeInternals();
   const rect = { left: 0, top: 0, width: 640, height: 360 };
   const layout = { width: 640, height: 360 };
   const plain = threeCanvasStateFromStyles(rect, layout, [{ transform: "none", opacity: "1" }], 640, 360);
@@ -286,7 +286,11 @@ test("host and ancestor opacity reach the direct draw", async () => {
     { transform: "none", opacity: "2" }, { transform: "none", opacity: "-0.25" },
   ], 640, 360) }, { opacity: 0 });
   const manifest = { statics: [], three: [{ id: "scene", index: 0, start: 0, duration: 2, entranceMode: "none" }], vgpu: [], dom: [] };
-  const ordered = (draw) => orderedSpriteDraws(manifest, 1, {}, null, null, new Map([["scene", { draw }]]));
+  const ordered = (draw) => {
+    const record = { entries: new Map([["scene", { draw }]]), state: new Map(), draws: new Map() };
+    threeRuntimeDraws(manifest, 1, record);
+    return orderedSpriteDraws(manifest, 1, { activeAt: () => false }, new Map([["three", record]]));
+  };
   assert.equal(ordered(plain)[0].opacity, 1);
   assert.equal(ordered(half)[0].opacity, 0.5);
 });
@@ -310,9 +314,13 @@ test("canvas placement reads the host chain and rejects unsupported DOM transfor
 });
 
 test("ordered draws keep plain state and skip zero area", async () => {
-  const { orderedSpriteDraws } = await runtimeInternals();
+  const { orderedSpriteDraws, threeRuntimeDraws } = await runtimeInternals();
   const manifest = { statics: [], three: [{ id: "scene", index: 0, start: 0, duration: 2, entranceMode: "none" }], vgpu: [], dom: [] };
-  const ordered = (draw) => orderedSpriteDraws(manifest, 1, {}, null, null, new Map([["scene", { draw }]]));
+  const ordered = (draw) => {
+    const record = { entries: new Map([["scene", { draw }]]), state: new Map(), draws: new Map() };
+    threeRuntimeDraws(manifest, 1, record);
+    return orderedSpriteDraws(manifest, 1, { activeAt: () => false }, new Map([["three", record]]));
+  };
   assert.deepEqual({ ...ordered(null)[0] }, { z: 0, index: 0, id: "scene", opacity: 1 });
   assert.deepEqual({ ...ordered({ translateX: 160, scaleX: 0.5 })[0] },
     { z: 0, index: 0, id: "scene", translateX: 160, scaleX: 0.5, opacity: 1 });

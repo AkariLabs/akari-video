@@ -36,11 +36,14 @@ test("DOM activity and cross-kind draw order use track z then declaration indexe
   assert.equal(value.runActiveAt(run, 0.5), false);
   assert.equal(value.runActiveAt(run, 1), true);
   assert.equal(value.runActiveAt(run, 3), false);
+  const records = new Map([["three", { entries: new Map(), state: new Map(), draws: new Map([
+    ["three", { z: 2, index: 0, id: "three", start: 0, duration: 4, value: { z: 2, index: 0, id: "three", opacity: 1 } }],
+  ]) }]]);
   const draws = value.orderedSpriteDraws({
     statics: [{ id: "static", z: 0, index: 2, start: 0, duration: 4 }],
     three: [{ id: "three", z: 2, index: 0, start: 0, duration: 4 }],
     dom: [run],
-  }, 1.5, { activeAt: value.runActiveAt });
+  }, 1.5, { activeAt: value.runActiveAt }, records);
   assert.deepEqual(Array.from(draws, (draw) => draw.id), ["static", "dom-0", "three"]);
   assert.deepEqual(Array.from(draws, ({ z, index }) => [z, index]), [[0, 2], [1, 1], [2, 0]]);
 });

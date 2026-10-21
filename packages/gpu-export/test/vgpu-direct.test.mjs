@@ -177,12 +177,13 @@ test('receipt includes vgpu only for vgpu runs and normalizes its fields', () =>
 async function mountPage(runtime) {
   const h = harness(); const c = h.container(); c.parentElement = { style: {} };
   const overlayFrame = { contentDocument: { readyState: 'complete', querySelector: () => c }, contentWindow: { akari: { vgpuRuntime: runtime } } };
-  const start = pageSource.indexOf('      const overlayFrame = document.getElementById("akari-overlays");');
-  const end = pageSource.indexOf('      overlaySheetHasVideo =', start);
-  return runInNewContext(`(async () => { let threeRuntime, vgpuRuntime, vgpuProbe; const threeRecords = new Map(), vgpuRecords = new Map(); ${pageSource.slice(start, end)} })()`, {
-    document: { getElementById: () => overlayFrame }, CSS: { escape: x => x },
-    config: { spriteManifest: { three: [], vgpu: [{ id: 'test' }] } },
+  const start = pageSource.indexOf('      const mountVgpu = async () => {');
+  const end = pageSource.indexOf('      const afterMountThree = async () => {', start);
+  return runInNewContext(`(async () => { let vgpuRuntime = null, vgpuProbe = null; ${pageSource.slice(start, end)} await mountVgpu(); })()`, {
+    overlayFrame, CSS: { escape: x => x },
+    config: { fps: 30, spriteManifest: { three: [], vgpu: [{ id: 'test' }] } },
     spriteCompositor: { registerSprite() {} }, vgpuDrawState: () => ({ opacity: 1 }),
+    recordsFor: () => ({ entries: new Map(), state: new Map(), draws: new Map() }),
   });
 }
 
@@ -194,17 +195,22 @@ test('GPU page refuses absent or failed vgpu probe without requiring threeRuntim
 });
 
 test('GPU frame transfers canvas immediately after render and propagates device loss', () => {
-  const start = pageSource.indexOf('          for (const value of config.spriteManifest.vgpu ?? [])');
-  const end = pageSource.indexOf('          stages.three.push', start);
+  const start = pageSource.indexOf('      const frameVgpu = async (seconds) => {');
+  const end = pageSource.indexOf('      const drawThree = (seconds) => {', start);
+  const body = pageSource.slice(start, end);
   const calls = []; const canvas = {}; const container = {};
-  const context = { config: { spriteManifest: { vgpu: [{ id: 'v', start: 0.5 }] } }, seconds: 1.5,
-    activeAt: () => true, vgpuRecords: new Map([['v', { canvas, container }]]),
+  const context = { config: { fps: 30, spriteManifest: { vgpu: [{ id: 'v', start: 0.5 }] } },
+    activeAt: () => true,
+    recordsFor: () => ({ entries: new Map([['v', { canvas, container }]]), state: new Map(), draws: new Map() }),
     vgpuRuntime: { render(c, t) { assert.equal(c, container); assert.equal(t, 1); calls.push('render'); }, inspect: () => ({ status: 'ready' }) },
     spriteCompositor: { updateSprite(id, c) { assert.equal(id, 'v'); assert.equal(c, canvas); calls.push('upload'); } },
   };
-  runInNewContext(pageSource.slice(start, end), context); assert.deepEqual(calls, ['render', 'upload']);
-  context.vgpuRuntime.render = () => { throw new Error('VGPU-DEVICE-LOST: gone'); };
-  assert.throws(() => runInNewContext(pageSource.slice(start, end), context), /VGPU-DEVICE-LOST/);
+  const run = () => runInNewContext(`(async () => { ${body} await frameVgpu(1.5); })()`, context);
+  return run().then(() => {
+    assert.deepEqual(calls, ['render', 'upload']);
+    context.vgpuRuntime.render = () => { throw new Error('VGPU-DEVICE-LOST: gone'); };
+    return assert.rejects(run(), /VGPU-DEVICE-LOST/);
+  });
 });
 
 test('device loss during the probe rejects with VGPU-UNAVAILABLE', async () => {
@@ -236,9 +242,11 @@ test('GPU draw placement retains container translation, half scale, time window 
   assert.deepEqual(plain(draw), { opacity: 1, translateX: -480, translateY: -270, scaleX: 0.5, scaleY: 0.5, rotateDeg: 0 });
   const manifest = { statics: [{ id: 'front', start: 0, duration: 2, index: 0, z: 2 }], three: [],
     vgpu: [{ id: 'v', start: 0.5, duration: 1, index: 1, z: 1 }], dom: [] };
-  const records = new Map([['v', { draw }]]);
-  const draws = api.orderedSpriteDraws(manifest, 1, {}, null, records);
+  const record = { entries: new Map([['v', { draw }]]), state: new Map(), draws: new Map() };
+  api.vgpuRuntimeDraws(manifest, 1, record);
+  const draws = api.orderedSpriteDraws(manifest, 1, {}, new Map([['vgpu', record]]));
   assert.deepEqual(plain(draws).map(value => value.id), ['v', 'front']);
   assert.equal(draws[0].scaleX, 0.5); assert.equal(draws[0].translateX, -480);
-  assert.deepEqual(plain(api.orderedSpriteDraws(manifest, 1.5, {}, null, records)).map(value => value.id), ['front']);
+  api.vgpuRuntimeDraws(manifest, 1.5, record);
+  assert.deepEqual(plain(api.orderedSpriteDraws(manifest, 1.5, {}, new Map([['vgpu', record]]))).map(value => value.id), ['front']);
 });

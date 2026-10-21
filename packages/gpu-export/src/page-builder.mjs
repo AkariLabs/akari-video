@@ -11,6 +11,7 @@ import { renderOverlaySheet } from "../../render-cut/src/rasterize.mjs";
 import { scopeFragmentCss } from "../../overlay-runtime/src/fragment-css-scope.mjs";
 import { embedFragmentAssets } from "../../render-cut/src/fragment-assets.mjs";
 import { inlineFragmentScripts } from "./inline-fragment-scripts.mjs";
+import { runtimeTable } from "../../overlay-runtime/runtimes.mjs";
 import { resolveDeclaredProjectInput, resolveLutPath } from "../../render-cut/src/render-inputs.mjs";
 import { readRenderEdit } from "../../render-cut/src/internal-render.mjs";
 import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
@@ -165,6 +166,19 @@ export function buildGpuPage({
   const statics = indexedOverlays.filter(({ overlay }) => classifications.get(String(overlay.id)) === "same");
   const three = indexedOverlays.filter(({ overlay }) => classifications.get(String(overlay.id)) === "three");
   const vgpu = indexedOverlays.filter(({ overlay }) => classifications.get(String(overlay.id)) === "vgpu");
+  // 宣言ランタイムの数は runtimes.mjs が正本。three / vgpu 以外（テスト専用の noop 等）も
+  // 同じ形で manifest に載せ、page-runtime は config.runtimeTable の hooks で走査する。
+  const runtimeDescriptors = runtimeTable();
+  const runtimeIds = new Set(runtimeDescriptors.map((entry) => entry.id));
+  const runtimeParts = {};
+  for (const { overlay, index } of indexedOverlays) {
+    const classification = classifications.get(String(overlay.id));
+    if (!runtimeIds.has(classification) || classification === "three" || classification === "vgpu") continue;
+    (runtimeParts[classification] ??= []).push({
+      id: String(overlay.id), ...overlayWindow(overlay, classification), index,
+      z: Number.isInteger(overlay.z) && overlay.z >= 0 ? overlay.z : 0,
+    });
+  }
   const compositeIds = new Set(effectiveEligibility.entries
     .filter((entry) => entry.kind === "overlay" && entry.reason === "three-scene-sampled-composite")
     .map((entry) => entry.id));
@@ -249,6 +263,7 @@ export function buildGpuPage({
       id: String(overlay.id), ...overlayWindow(overlay, "vgpu"), index,
       z: Number.isInteger(overlay.z) && overlay.z >= 0 ? overlay.z : 0,
     })),
+    ...(Object.keys(runtimeParts).length > 0 ? { runtimeParts } : {}),
     dom,
   };
   const overlaySheetHtml = three.length + vgpu.length > 0
@@ -259,6 +274,7 @@ export function buildGpuPage({
     cubeText: lutCubeText,
     intensity: Number(edit?.output?.look?.intensity ?? 1),
   };
+  const usesDeclaredRuntimes = three.length + vgpu.length > 0 || Object.keys(runtimeParts).length > 0;
   const config = {
     edit: projectedEdit,
     fps,
@@ -269,6 +285,8 @@ export function buildGpuPage({
     look: lookDeclaration,
     adjustLutCubeTexts,
     spriteManifest,
+    // 宣言ランタイムを使うページだけ表を載せる（字幕・DOM だけのページは既存バイト列を保つ）。
+    ...(usesDeclaredRuntimes ? { runtimeTable: runtimeDescriptors } : {}),
     eligibility: effectiveEligibility,
     // The isolated document installs this before any fragment script runs. Keep the source out of
     // pages that have no dom-isolated overlay so existing pages keep their bytes.
@@ -355,6 +373,7 @@ export function buildGpuPage({
       threeSpriteCount: spriteManifest.three.length,
       domRunCount: spriteManifest.dom.length,
       domOverlayCount: spriteManifest.dom.reduce((sum, run) => sum + run.entries.length, 0),
+      runtimes: runtimeDescriptors.map((entry) => entry.id),
       textSlotOverlayCount,
       lutApplication: lookDeclaration ? "engine-canvas" : "none",
       adjustApplication: hasEffectiveItemAdjust(projectedEdit) ? "engine-item-source" : "none",

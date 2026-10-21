@@ -2192,35 +2192,60 @@
       { width: canvas.offsetWidth, height: canvas.offsetHeight }, styles, width, height);
   }
 
-  function orderedSpriteDraws(manifest, seconds, domRuntime, threeStates = null, vgpuRecords = null, threeRecords = null) {
+  function orderedSpriteDraws(manifest, seconds, domRuntime, records = null) {
     const values = [];
     for (const value of manifest.statics) {
       const z = Number.isInteger(value.z) && value.z >= 0 ? value.z : 0;
       if (activeAt(value, seconds)) values.push({ z, index: value.index, id: value.id, opacity: 1 });
     }
-    for (const value of manifest.three) {
-      if (value.entranceMode === "composite") continue;
-      if (!activeAt(value, seconds)) continue;
-      const state = value.entranceMode === "sampled" && threeStates?.has(value.id)
-        ? threeStates.get(value.id)
-        : value.entrance
-          ? threeEntranceStateAt(value.entrance, seconds - value.start)
-          : { opacity: 1 };
-      const z = Number.isInteger(value.z) && value.z >= 0 ? value.z : 0;
-      // false はその 3D を飛ばし、null は従来どおり配置なしの draw にする。
-      const placement = value.entranceMode === "none" ? threeRecords?.get(value.id)?.draw : null;
-      if (placement === false) continue;
-      const drawState = value.entranceMode === "none" ? { ...state, opacity: placement?.opacity ?? 1 } : state;
-      values.push({ z, index: value.index, id: value.id, ...placement, ...drawState });
-    }
-    for (const value of manifest.vgpu ?? []) {
-      if (activeAt(value, seconds)) values.push({ z: value.z ?? 0, index: value.index, id: value.id, opacity: 1, ...vgpuRecords?.get(value.id)?.draw });
+    // 宣言ランタイムの draw は各 frame hook が records に積む（three → vgpu の順）。
+    for (const record of records?.values?.() ?? []) {
+      for (const draw of record.draws.values()) {
+        if (activeAt(draw, seconds)) values.push(draw.value);
+      }
     }
     for (const run of manifest.dom ?? []) {
       const z = Number.isInteger(run.z) && run.z >= 0 ? run.z : 0;
       if (domRuntime.activeAt(run, seconds)) values.push({ z, index: run.index, id: run.runId, opacity: 1 });
     }
     return values.sort((left, right) => (left.z - right.z) || (left.index - right.index));
+  }
+
+  // 宣言ランタイムの draw 生成。records は { entries, state, draws } の 1 つの束。
+  function threeRuntimeDraws(manifest, seconds, record) {
+    record.draws.clear();
+    for (const value of manifest.three ?? []) {
+      if (value.entranceMode === "composite") continue;
+      if (!activeAt(value, seconds)) continue;
+      const state = value.entranceMode === "sampled" && record.state.has(value.id)
+        ? record.state.get(value.id)
+        : value.entrance
+          ? threeEntranceStateAt(value.entrance, seconds - value.start)
+          : { opacity: 1 };
+      const z = Number.isInteger(value.z) && value.z >= 0 ? value.z : 0;
+      // false はその 3D を飛ばし、null は従来どおり配置なしの draw にする。
+      const placement = value.entranceMode === "none" ? record.entries.get(value.id)?.draw : null;
+      if (placement === false) continue;
+      const drawState = value.entranceMode === "none" ? { ...state, opacity: placement?.opacity ?? 1 } : state;
+      record.draws.set(value.id, {
+        z, index: value.index, id: value.id, start: value.start, duration: value.duration,
+        value: { z, index: value.index, id: value.id, ...placement, ...drawState },
+      });
+    }
+    return record;
+  }
+
+  function vgpuRuntimeDraws(manifest, seconds, record) {
+    record.draws.clear();
+    for (const value of manifest.vgpu ?? []) {
+      if (!activeAt(value, seconds)) continue;
+      const entry = record.entries.get(value.id);
+      record.draws.set(value.id, {
+        z: value.z ?? 0, index: value.index, id: value.id, start: value.start, duration: value.duration,
+        value: { z: value.z ?? 0, index: value.index, id: value.id, opacity: 1, ...entry?.draw },
+      });
+    }
+    return record;
   }
 
   // The canvas pixels exclude the overlay host's CSS placement. Restore that placement
@@ -3190,6 +3215,7 @@
 
   window.__akariGpuDomInternals = {
     sentinelColor, chooseSettlePolicy, runActiveAt, threeEntranceStateAt, orderedSpriteDraws,
+    threeRuntimeDraws, vgpuRuntimeDraws,
     sampledDrawStateFromMatrix, isSupported2DMatrix, boxMatchesFrame, preserve3dSampleTimes,
     detectPreserve3dOrderConflicts, domLayerLayoutAttribute, vgpuDrawState, threeCanvasDrawState,
     threeCanvasStateFromStyles, threeCanvasPlacement, syncAnchorElementStyles,
@@ -3401,19 +3427,40 @@
     const frameHashes = [];
     const sinkReadbackMs = [];
     const sinkOutputs = [];
-    const threeRecords = new Map();
+    // ランタイム 1 つにつき 1 つの record 束（entries / state / draws）。three / vgpu の
+    // 個別 Map は持たず、config.runtimeTable（runtimes.mjs）の id で引く。
+    const runtimeRecords = new Map();
+    const recordsFor = (id) => {
+      let record = runtimeRecords.get(id);
+      if (!record) {
+        record = { entries: new Map(), state: new Map(), draws: new Map() };
+        runtimeRecords.set(id, record);
+      }
+      return record;
+    };
+    const runtimeDescriptors = Array.isArray(config.runtimeTable) && config.runtimeTable.length > 0
+      ? config.runtimeTable
+      // 旧 page config（runtimeTable 以前）でも従来どおり描くための互換。表が来たらそちらが正本。
+      : [
+          { id: "three", hooks: { mount: "mountThree", frame: "frameThree", draw: "drawThree", afterMount: "afterMountThree", afterDomMount: "afterDomMountThree" } },
+          { id: "vgpu", hooks: { mount: "mountVgpu", frame: "frameVgpu", draw: "drawVgpu" } },
+          { id: "dom", hooks: { mount: "mountDom", frame: "frameDom" } },
+        ];
+    for (const runtime of runtimeDescriptors) recordsFor(runtime.id);
     const threeItemsById = new Map((config.edit.overlays ?? [])
       .map((item) => [String(item.id), item]));
-    const vgpuRecords = new Map();
     let vgpuRuntime = null;
     let vgpuProbe = null;
-    const vgpuSummary = () => vgpuProbe ? { vgpu: {
-      overlays: vgpuRecords.size, adapter: vgpuProbe.adapter, previewScale: null,
-      deviceLost: [...vgpuRecords.values()].some(record => vgpuRuntime.inspect(record.container).deviceLost),
-      probeMs: vgpuProbe.ms,
-      stateful: [...vgpuRecords.values()].filter(record => vgpuRuntime.inspect(record.container).stateful).length,
-      replaySteps: [...vgpuRecords.values()].reduce((sum, record) => sum + vgpuRuntime.inspect(record.container).replaySteps, 0),
-    } } : {};
+    const vgpuSummary = () => {
+      const vgpuRecords = recordsFor("vgpu").entries;
+      return vgpuProbe ? { vgpu: {
+        overlays: vgpuRecords.size, adapter: vgpuProbe.adapter, previewScale: null,
+        deviceLost: [...vgpuRecords.values()].some(record => vgpuRuntime.inspect(record.container).deviceLost),
+        probeMs: vgpuProbe.ms,
+        stateful: [...vgpuRecords.values()].filter(record => vgpuRuntime.inspect(record.container).stateful).length,
+        replaySteps: [...vgpuRecords.values()].reduce((sum, record) => sum + vgpuRuntime.inspect(record.container).replaySteps, 0),
+      } } : {};
+    };
     const captionUnits = [];
     const captionRecords = [];
     const captionMeasureAttemptValues = [];
@@ -3539,6 +3586,16 @@
           else overlayFrame.addEventListener("load", resolve, { once: true });
         });
         await overlayFrame.contentWindow.__akariReady;
+      }
+      overlaySheetHasVideo = Boolean(overlayFrame)
+        && typeof overlayFrame.contentWindow?.__akariSeekVideos === "function"
+        && overlayFrame.contentDocument.querySelector("video") !== null;
+
+      // ランタイムの mount / 毎コマ / 描画は config.runtimeTable の hooks を順に呼ぶ。
+      // three / vgpu の個別配線はここには無く、表の id と hooks 名だけが分岐を持つ。
+      const mountThree = async () => {
+        if (!overlayFrame) return;
+        const records = recordsFor("three").entries;
         if (config.spriteManifest.three.length > 0) {
           threeRuntime = overlayFrame.contentWindow.akari?.threeRuntime;
           if (!threeRuntime || typeof threeRuntime.render !== "function" || typeof threeRuntime.inspect !== "function") {
@@ -3566,10 +3623,13 @@
           // 従来どおり登場・退場の経路（sampled / composite）に任せ、挙動を変えない
           const hasMotion = Array.isArray(item?.keyframes) || Array.isArray(item?.motionSource?.keyframes)
             || item?.motionParents?.some((parent) => Array.isArray(parent?.keyframes));
-          threeRecords.set(value.id, { container, canvas, canvasFor: threeRuntime.canvasFor,
+          records.set(value.id, { container, canvas, canvasFor: threeRuntime.canvasFor,
             draw, motionItem: hasMotion ? item : null });
           if (value.entranceMode !== "composite") spriteCompositor.registerSprite(value.id, canvas);
         }
+      };
+      const mountVgpu = async () => {
+        if (!overlayFrame) return;
         if (config.spriteManifest.vgpu?.length > 0) {
           vgpuRuntime = overlayFrame.contentWindow.akari?.vgpuRuntime;
           if (!vgpuRuntime || typeof vgpuRuntime.render !== "function" || typeof vgpuRuntime.probe !== "function") {
@@ -3577,6 +3637,7 @@
           }
           vgpuProbe = await vgpuRuntime.probe();
           if (!vgpuProbe?.ok) throw new Error("VGPU-UNAVAILABLE: probe failed");
+          const records = recordsFor("vgpu").entries;
           for (const value of config.spriteManifest.vgpu) {
             const container = overlayFrame.contentDocument.querySelector(`[data-overlay-id="${CSS.escape(value.id)}"] > .scene-content`);
             if (!container) throw new Error(`VGPU-RENDER: overlay container is missing: ${value.id}`);
@@ -3585,16 +3646,94 @@
             if (vgpuRuntime.inspect(container).status !== "ready") throw new Error(`VGPU-RENDER: overlay is not ready: ${value.id}`);
             const canvas = container.querySelector("canvas");
             if (!canvas) throw new Error(`VGPU-RENDER: sprite canvas is missing: ${value.id}`);
-            vgpuRecords.set(value.id, { container, canvas, draw: vgpuDrawState(container) });
+            records.set(value.id, { container, canvas, draw: vgpuDrawState(container) });
             spriteCompositor.registerSprite(value.id, canvas);
           }
         }
+      };
+      const afterMountThree = async () => {
+        threeSampling = new ThreeSamplingRuntime(config, spriteCompositor);
+        threeSampling.mount(overlayFrame, recordsFor("three").entries, config.spriteManifest);
+      };
+      const frameThree = async (seconds) => {
+        threeSampling.syncActive(seconds);
+        if (!threeRuntime) return;
+        // シーク → 提示フレーム確定 → 3D 描画 の順を守る（3d.md）。順序が逆だと <video> が
+        // 1 コマ前の絵のままテクスチャへ上がる。GPU 経路はシートの __akariSeek を呼ばないので
+        // video 部分だけをここで呼ぶ（呼ばないと動画テクスチャは 0 秒の絵に固定される。issue #53 (c)）
+        if (overlaySheetHasVideo) {
+          for (const message of await overlayFrame.contentWindow.__akariSeekVideos(seconds)) {
+            if (overlayVideoWarnings.has(message)) continue;
+            overlayVideoWarnings.add(message);
+            warn(message);
+          }
+        }
+        const threeRecord = recordsFor("three");
+        threeRecord.state.clear();
+        for (const value of config.spriteManifest.three) {
+          if (!activeAt(value, seconds)) continue;
+          const record = threeRecord.entries.get(value.id);
+          if (!record) throw new Error(`3D overlay record is missing: ${value.id}`);
+          if (record.motionItem) applyThreeItemMotion(record.container.parentElement,
+            record.motionItem, seconds, config.fps);
+          threeRuntime.render(record.container, seconds - value.start);
+          if (record.motionItem && value.entranceMode === "none") {
+            record.draw = threeCanvasPlacement(record.canvas, record.container, config.width, config.height);
+          }
+          if (value.entranceMode === "composite") {
+            threeComposite.syncAt(value, seconds);
+          } else if (value.entranceMode === "sampled") {
+            threeRecord.state.set(value.id, threeSampling.sampleAt(value, seconds));
+          } else {
+            spriteCompositor.updateSprite(value.id, record.canvas);
+          }
+        }
+      };
+      const frameVgpu = async (seconds) => {
+        for (const value of config.spriteManifest.vgpu ?? []) {
+          if (!activeAt(value, seconds)) continue;
+          const entry = recordsFor("vgpu").entries.get(value.id);
+          if (!entry) throw new Error(`VGPU-RENDER: overlay record is missing: ${value.id}`);
+          vgpuRuntime.render(entry.container, seconds - value.start, { fps: config.fps });
+          if (vgpuRuntime.inspect(entry.container).status !== "ready") throw new Error(`VGPU-RENDER: overlay failed: ${value.id}`);
+          spriteCompositor.updateSprite(value.id, entry.canvas);
+        }
+      };
+      const drawThree = (seconds) => {
+        threeRuntimeDraws(config.spriteManifest, seconds, recordsFor("three"));
+      };
+      const drawVgpu = (seconds) => {
+        vgpuRuntimeDraws(config.spriteManifest, seconds, recordsFor("vgpu"));
+      };
+      const mountDom = async () => {
+        domRuntime = new DomLayerRuntime(config, config.spriteManifest.dom, spriteCompositor, sentinelVerifier);
+        await domRuntime.mount();
+      };
+      const frameDom = async (seconds, frameNumber) => {
+        let activeRuns = 0;
+        for (const run of config.spriteManifest.dom ?? []) {
+          if (!domRuntime.activeAt(run, seconds)) continue;
+          activeRuns += 1;
+          await domRuntime.captureRun(run, seconds, frameNumber);
+        }
+        return { activeRuns };
+      };
+      const afterDomMountThree = async () => {
+        threeComposite = new ThreeCompositeRuntime(domRuntime);
+        threeComposite.mount(config.spriteManifest, recordsFor("three").entries);
+      };
+      const runtimeHooks = {
+        mountThree, mountVgpu, mountDom, afterMountThree, afterDomMountThree,
+        frameThree, frameVgpu, frameDom, drawThree, drawVgpu,
+      };
+      for (const runtime of runtimeDescriptors) {
+        if (!runtime.hooks?.mount || runtime.id === "dom") continue;
+        await runtimeHooks[runtime.hooks.mount](runtime);
       }
-      overlaySheetHasVideo = Boolean(overlayFrame)
-        && typeof overlayFrame.contentWindow?.__akariSeekVideos === "function"
-        && overlayFrame.contentDocument.querySelector("video") !== null;
-      threeSampling = new ThreeSamplingRuntime(config, spriteCompositor);
-      threeSampling.mount(overlayFrame, threeRecords, config.spriteManifest);
+      for (const runtime of runtimeDescriptors) {
+        if (!runtime.hooks?.afterMount) continue;
+        await runtimeHooks[runtime.hooks.afterMount](runtime);
+      }
       let verifyModule = null;
       if (config.verifyFrames || captureMode || sinkMode || dumpFrameNumbers.size > 0) {
         const moduleUrl = `data:text/javascript;charset=utf-8,${encodeURIComponent(config.verifyReadbackModule)}`;
@@ -3611,10 +3750,14 @@
       const sentinelVerifier = config.verifyFrames && config.spriteManifest.dom?.length > 0
         ? verifyModule.createDomLayerSentinelVerifier(config.width, config.height)
         : null;
-      domRuntime = new DomLayerRuntime(config, config.spriteManifest.dom, spriteCompositor, sentinelVerifier);
-      await domRuntime.mount();
-      threeComposite = new ThreeCompositeRuntime(domRuntime);
-      threeComposite.mount(config.spriteManifest, threeRecords);
+      for (const runtime of runtimeDescriptors) {
+        if (runtime.id !== "dom" || !runtime.hooks?.mount) continue;
+        await runtimeHooks[runtime.hooks.mount](runtime);
+      }
+      for (const runtime of runtimeDescriptors) {
+        if (!runtime.hooks?.afterDomMount) continue;
+        await runtimeHooks[runtime.hooks.afterDomMount](runtime);
+      }
       const hardwareAcceleration = config.soft ? "prefer-software" : "prefer-hardware";
       encoderSupport = captureMode || sinkMode ? null : await collectEncoderSupport(config);
       supported = captureMode || sinkMode || encoderSupport[hardwareAcceleration];
@@ -3680,59 +3823,27 @@
           if (frame.uploadPath !== "direct" || engine.compositor.uploadPath !== "direct") {
             throw new Error(`direct upload fallback at frame ${frameNumber}`);
           }
-          const threeStarted = performance.now();
-          const threeStates = new Map();
-          threeSampling.syncActive(seconds);
-          if (threeRuntime) {
-            // シーク → 提示フレーム確定 → 3D 描画 の順を守る（3d.md）。順序が逆だと <video> が
-            // 1 コマ前の絵のままテクスチャへ上がる。GPU 経路はシートの __akariSeek を呼ばないので
-            // video 部分だけをここで呼ぶ（呼ばないと動画テクスチャは 0 秒の絵に固定される。issue #53 (c)）
-            if (overlaySheetHasVideo) {
-              for (const message of await overlayFrame.contentWindow.__akariSeekVideos(seconds)) {
-                if (overlayVideoWarnings.has(message)) continue;
-                overlayVideoWarnings.add(message);
-                warn(message);
-              }
-            }
-            for (const value of config.spriteManifest.three) {
-              if (!activeAt(value, seconds)) continue;
-              const record = threeRecords.get(value.id);
-              if (!record) throw new Error(`3D overlay record is missing: ${value.id}`);
-              if (record.motionItem) applyThreeItemMotion(record.container.parentElement,
-                record.motionItem, seconds, config.fps);
-              threeRuntime.render(record.container, seconds - value.start);
-              if (record.motionItem && value.entranceMode === "none") {
-                record.draw = threeCanvasPlacement(record.canvas, record.container, config.width, config.height);
-              }
-              if (value.entranceMode === "composite") {
-                threeComposite.syncAt(value, seconds);
-              } else if (value.entranceMode === "sampled") {
-                threeStates.set(value.id, threeSampling.sampleAt(value, seconds));
-              } else {
-                spriteCompositor.updateSprite(value.id, record.canvas);
-              }
-            }
-          }
-          for (const value of config.spriteManifest.vgpu ?? []) {
-            if (!activeAt(value, seconds)) continue;
-            const record = vgpuRecords.get(value.id);
-            if (!record) throw new Error(`VGPU-RENDER: overlay record is missing: ${value.id}`);
-            vgpuRuntime.render(record.container, seconds - value.start, { fps: config.fps });
-            if (vgpuRuntime.inspect(record.container).status !== "ready") throw new Error(`VGPU-RENDER: overlay failed: ${value.id}`);
-            spriteCompositor.updateSprite(value.id, record.canvas);
-          }
-          stages.three.push(performance.now() - threeStarted);
-          const domStarted = performance.now();
+          // 毎コマも表の走査。runtime ごとの frame → draw を順に呼び、合成用の draw を集める。
+          let nonDomFrameCost = 0;
+          let domFrameCost = 0;
           let activeDomRuns = 0;
-          for (const run of config.spriteManifest.dom ?? []) {
-            if (!domRuntime.activeAt(run, seconds)) continue;
-            activeDomRuns += 1;
-            await domRuntime.captureRun(run, seconds, frameNumber);
+          for (const runtime of runtimeDescriptors) {
+            if (!runtime.hooks?.frame) continue;
+            const frameStarted = performance.now();
+            const result = await runtimeHooks[runtime.hooks.frame](seconds, frameNumber, runtime);
+            const elapsed = performance.now() - frameStarted;
+            if (runtime.id === "dom") {
+              domFrameCost += elapsed;
+              activeDomRuns += result?.activeRuns ?? 0;
+            } else {
+              nonDomFrameCost += elapsed;
+            }
+            if (runtime.hooks.draw) runtimeHooks[runtime.hooks.draw](seconds, runtime);
           }
-          const domFrameCost = performance.now() - domStarted;
+          stages.three.push(nonDomFrameCost);
           stages.dom.push(domFrameCost);
           if (activeDomRuns > 0) domRuntime.recordFrameCost(domFrameCost);
-          const draws = orderedSpriteDraws(config.spriteManifest, seconds, domRuntime, threeStates, vgpuRecords, threeRecords);
+          const draws = orderedSpriteDraws(config.spriteManifest, seconds, domRuntime, runtimeRecords);
           for (const unit of captionUnits) {
             if (seconds >= unit.cueStart + unit.cueDuration) {
               releaseCaptionUnit(unit, spriteCompositor);
@@ -3994,7 +4105,7 @@
         stages.luma.push(performance.now() - lumaFinishStarted);
       }
       runtimeTiming.luma_total = stages.luma.reduce((sum, value) => sum + value, 0);
-      for (const record of vgpuRecords.values()) {
+      for (const record of recordsFor("vgpu").entries.values()) {
         const state = vgpuRuntime.inspect(record.container);
         if (state.deviceLost) throw new Error("VGPU-DEVICE-LOST: device lost during export");
         if (state.status !== "ready") throw new Error("VGPU-RENDER: overlay failed during export");
@@ -4086,7 +4197,7 @@
       threeSampling?.dispose();
       threeComposite?.dispose();
       try { lumaReducer?.dispose(); } catch {}
-      for (const record of vgpuRecords.values()) vgpuRuntime?.dispose(record.container);
+      for (const record of recordsFor("vgpu").entries.values()) vgpuRuntime?.dispose(record.container);
       spriteCompositor.dispose();
       blender?.dispose();
       engine.dispose();

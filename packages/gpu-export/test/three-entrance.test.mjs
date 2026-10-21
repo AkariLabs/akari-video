@@ -378,18 +378,22 @@ test("ordered draws add entrance state only to entrance-enabled 3D sprites", asy
     ],
     dom: [],
   };
-  const draws = internals.orderedSpriteDraws(manifest, 1, { activeAt() { return false; } });
+  const record = { entries: new Map(), state: new Map(), draws: new Map() };
+  internals.threeRuntimeDraws(manifest, 1, record);
+  const draws = internals.orderedSpriteDraws(manifest, 1, { activeAt() { return false; } }, new Map([["three", record]]));
   assert.deepEqual(JSON.parse(JSON.stringify(draws)), [
     { z: 0, index: 0, id: "animated", opacity: 0, translateX: -380, translateY: 140, scaleX: 0.817, scaleY: 0.817 },
     { z: 0, index: 1, id: "direct", opacity: 1 },
     { z: 0, index: 2, id: "static", opacity: 1 },
   ]);
   manifest.three[1].entranceMode = "sampled";
+  const sampledRecord = { entries: new Map(), state: new Map([["direct", { opacity: 0.4, translateX: 12, scaleX: 0.9 }]]), draws: new Map() };
+  internals.threeRuntimeDraws(manifest, 1, sampledRecord);
   const sampled = internals.orderedSpriteDraws(
     manifest,
     1,
     { activeAt() { return false; } },
-    new Map([["direct", { opacity: 0.4, translateX: 12, scaleX: 0.9 }]]),
+    new Map([["three", sampledRecord]]),
   );
   assert.deepEqual(JSON.parse(JSON.stringify(sampled[1])), {
     z: 0, index: 1, id: "direct", opacity: 0.4, translateX: 12, scaleX: 0.9,
