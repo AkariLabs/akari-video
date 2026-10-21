@@ -35,7 +35,7 @@ test("three platforms resolve auto/gpu/osr identically", () => {
 test("provenance has no OSR fallback form", () => {
   assert.deepEqual(
     buildEngineProvenance("auto", "linux", undefined, { eligible: false }),
-    { engine_requested: "auto", engine: "osr" },
+    { engine_requested: "auto", engine: "osr", sink: null },
   );
 });
 
