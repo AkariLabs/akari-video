@@ -11,7 +11,10 @@
 {
   "id": "slot-closeup", "name": "商品の寄り [video]", "at": 240, "duration": 120,
   "transform": { "scale": 1.25 },                 // 入ったら効く見た目の設定（任意）
-  "source": { "kind": "slot", "standin": "assets/standin.png" },
+  "source": {
+    "kind": "slot", "standin": "assets/standin.png",
+    "transition_out": { "type": "dissolve", "duration": 0.4 }   // 次へのつなぎ（media と同じ形・任意）
+  },
   "slot": {
     "intent": "手触りが伝わる寄り。ゆっくり回り込む",
     "expects": { "kind": "video", "aspect": "16:9", "min_px": [1920, 1080],
@@ -33,6 +36,9 @@
 ```
 
 - `standin` は**見た目用の下書き**。無ければ intent の仮枠カードを描く。
+- `transition_out` は仮枠の段階で決めた**次へのつなぎ**（`media` の `source` と同じ欄名・同じ `$ref: transitionOut`、`null` 可）。
+  `bindSlot` が素材の `source` へ写し（仮枠の指定が正。未指定なら素材側を触らない）、`unbindSlot` が仮枠の `source` へ戻す。
+  空の仮枠のままでも、次のカット・次の仮枠カードとの境目で frame-engine の時間軸評価に載る（§4）。
 - `frame` は**出力座標 0..1 の箱**（`x + w <= 1` / `y + h <= 1`）。`transform` / `crop` は束縛時に導出する。
 - `expects.kind: "part"` は HTML / 3D などのコード部品を受ける。`kind: "video"` は HTML を拒まない（R1）。
 - `drafts` は**ファイル参照**だけを持つ。生成 meta・指示書・撮影表の本文を edit.json へ入れない。
@@ -92,7 +98,11 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
 
 - `standin` があればその画像を箱へ cover で描く（動画 standin は通常の media 経路が別途解決する。frame-engine の仮枠経路は静止画のみ）。
 - 無ければ `intent` のカード。`frame` があればその箱の中だけに描き、外は透明。無ければ全面。
-- `internal-model` の投影は `kind: "placeholder"`。既存の plan キャンバス投影に揃える。
+- `internal-model` の投影は `kind: "placeholder"`。既存の plan キャンバス投影に揃える。`source.transition_out` は
+  media の投影と同じ形で `source` と `declaration` に通す。
+- 仮枠カードの `transition_out` は、次のカット・次の仮枠カードとの境目で窓を作る（cut 同士の `transitionWindows` とは
+  別の `placeholderTransitions`）。窓の位置・長さは cut と同じ `planTrackTransitions` の規則（宣言尺・両側の余り・
+  取り合い）で決め、窓の中はカードと次のクリップを進行度つきで重ねる。**宣言がある境目だけ**動く。
 - **golden 不変**（既存 fixture に slot は無い）。書き出しの門は §7（render-cut は既定で止まり、`--storyboard` で仮枠のまま出せる）。
 
 ## 5. 保存時 lint（edit-lint）

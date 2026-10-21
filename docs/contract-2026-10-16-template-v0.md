@@ -76,6 +76,8 @@ updated: 2026-10-22
 - `template.media[]`: 断片が参照する素材を**全部**載せる（載っていない参照は fail・載っているのに使われていないものは警告）。
   `sha256` は必須。`source` は playbook-v0 の語彙のうち `builtin` / `lab` / `ai` / `own`（作った人が自分で作り権利を持つもの）。**`site` は fail**。
   `license` は必須。テンプレートそのものの `license` より緩いものは不可（例: テンプレートが `LicenseRef-AKARI-Assets-v0` なら素材はそれか CC0）
+- 断片の中の仮枠の葉（`source.kind: "slot"`）は `source.transition_out` を持てる（media の source と同じ欄名・同じ型）。
+  差し替え対象の「次へのつなぎ」は骨組みでも外さず残す
 - depth 3 は `template` が必須。depth 1・2 は `template` を持たない
 
 ### 検査（`validate-playbook.mjs` に足す）
@@ -192,8 +194,8 @@ v0 の形（`template.item` = `canvas.origin: user` の group 1 つ）はその�
 
 ### 8.5 分かっている限界（後続の票）
 
-- **トランジション**: `source.transition_out` は edit.schema では media の source にしか置けない。仮枠の葉は `source` に
-  それを持てないため、`harvest-playbook --template` は差し替え対象ののりしろを外し、FINDINGS に残す（黙って消さない）。
-  骨組みにのりしろを残すには edit.schema の拡張（`slot` 側の欄 + `bindSlot` の再適用）が要る
+- **トランジション（2026-10-22 解除）**: 仮枠の葉の `source` も `transition_out` を持てる（`slot` 欄には足さない）。
+  `harvest-playbook --template` は差し替え対象ののりしろを仮枠の葉に残し、`bindSlot` が素材へ引き継ぐ。
+  空の仮枠のままでのカード → 次のカットの評価は frame-engine の `placeholderTransitions` が担う
 - 生成の入力は、レシピか edit の item に解決できるものだけを依存にする（解決できない入力は残さない）
 - 部品の文字・画像の自動パラメータ化、Lab での販売・テンプレートのドラッグ書き出しの画面は v0 §7 の非スコープのまま
