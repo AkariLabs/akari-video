@@ -439,8 +439,45 @@ jobs:
           rm -rf node_modules/electron
           ln -s "$RUNNER_TEMP/electron-pkg/node_modules/electron" node_modules/electron
           test -x "$(node -e "process.stdout.write(require('electron'))")"
-      - name: Run required GPU export checks
-        run: npm --prefix packages/gpu-export run ci:required
+      - name: Force GPU export Electron runs through SwiftShader
+        shell: bash
+        run: |
+          electron_cli="$(pwd)/node_modules/electron/cli.js"
+          rm -f node_modules/.bin/electron
+          printf '%s\n' '#!/usr/bin/env bash' \
+            "exec node \"${electron_cli}\" --disable-gpu --enable-unsafe-swiftshader --use-angle=swiftshader \"\$@\"" \
+            > node_modules/.bin/electron
+          chmod +x node_modules/.bin/electron
+          # テストは .bin ではなく require("electron") の実行ファイルを直接 spawn するため、
+          # SwiftShader は AKARI_GPU_SOFT=1 を各テストが soft: true として子へ渡して効かせる。
+          # path.txt は書き換えない（子の process.execPath と能力キャッシュのキーをずらさない）。
+          test -x node_modules/electron/dist/electron
+          test -f node_modules/electron/dist/version
+      - name: Run required GPU export checks under SwiftShader
+        env:
+          AKARI_GPU_SOFT: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          # GitHub の ubuntu ランナーは Electron の SUID sandbox が未設定（SIGTRAP で即死）。CI に限りサンドボックスを外す
+          ELECTRON_DISABLE_SANDBOX: "1"
+        run: xvfb-run -a npm --prefix packages/gpu-export run ci:required
+      - name: Run render-cut part-bake Electron tests under SwiftShader
+        env:
+          AKARI_GPU_SOFT: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          ELECTRON_DISABLE_SANDBOX: "1"
+        run: |
+          xvfb-run -a node --import ./scripts/ci/default-test-language.mjs --test --test-concurrency=1 \
+            packages/render-cut/test/part-bake.test.mjs \
+            packages/render-cut/test/part-bake-cache.test.mjs \
+            packages/render-cut/test/export-gate.test.mjs
+      - name: Run osr-export part-bake Electron test under SwiftShader
+        env:
+          AKARI_GPU_SOFT: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          ELECTRON_DISABLE_SANDBOX: "1"
+        run: |
+          xvfb-run -a node --import ./scripts/ci/default-test-language.mjs --test --test-concurrency=1 \
+            packages/osr-export/test/part-bake.test.mjs
       - name: Build deterministic 360-frame audio fixture
         run: |
           npm --prefix packages/osr-export run ci:fixture -- "$RUNNER_TEMP/gpu-fixture" --verify
@@ -610,6 +647,159 @@ jobs:
             "$RUNNER_TEMP/gpu-fixture" --out "$RUNNER_TEMP/gpu-run-trap/composite.mp4" \
             --duration 12 --frames 360 --fps 30 --width 1920 --height 1080 --soft --trap-readback
           node -e "const r=require('$RUNNER_TEMP/gpu-run-trap/run.json'); if(r.status!=='completed'||Object.values(r.gpu.readbackCounters).some(Boolean)) process.exit(1)"
+
+  gpu-export-electron-matrix:
+    # 参考: DOM 能力プローブを Electron 39.8.7 / 45.0.0 で回し、Station 6 の実測と違う項目を
+    # Summary に警告として出す（required にしない）。43.1.1 は製品スイッチ
+    # --disable-frame-rate-limit で GPU プロセスが exit_code=11 になり capturePage が返らない
+    # （evidence/2026-10-21-dom-capability-probe/FINDINGS.md）ため入れない。
+    # Station 6 と同じ macOS（Apple silicon・VideoToolbox の H.264）で測り、比較条件を揃える。
+    # Linux の SwiftShader は prefer-hardware の H.264 を持たず、matrix runner は soft を受け取らない。
+    name: gpu-export-electron-matrix (reference)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        electron: ["39.8.7", "45.0.0"]
+    steps:
+      - uses: actions/checkout@v4
+        id: checkout
+        continue-on-error: true
+      - uses: actions/setup-node@v4
+        id: setup_node
+        continue-on-error: true
+        with:
+          node-version: '26.3.0'
+          cache: npm
+      - name: Resolve ffmpeg on the macOS runner
+        id: ffmpeg
+        continue-on-error: true
+        run: |
+          set -e
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            brew install ffmpeg
+          fi
+          command -v ffmpeg
+          command -v ffprobe
+      - name: Install GPU export dependencies without lifecycle scripts
+        id: install
+        continue-on-error: true
+        run: >-
+          npm install --ignore-scripts
+          --workspace @akari-video/gpu-export --workspace @akari-video/osr-export
+          --include-workspace-root=false --include=optional
+          --no-audit --no-fund --no-save
+      - name: Install Electron ${{ matrix.electron }} in an isolated directory
+        id: electron
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -e
+          pkg="$RUNNER_TEMP/electron-pkg-${matrix.electron}"
+          mkdir -p "$pkg" && cd "$pkg"
+          npm init -y >/dev/null
+          npm install --no-save --no-audit --no-fund --ignore-scripts "electron@${{ matrix.electron }}"
+          ver="$(node -p "require('./node_modules/electron/package.json').version")"
+          arch="$(uname -m)"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/electron-${ver}.zip" \
+            "https://github.com/electron/electron/releases/download/v${ver}/electron-v${ver}-darwin-${arch}.zip"
+          rm -rf node_modules/electron/dist && mkdir -p node_modules/electron/dist
+          unzip -q "$RUNNER_TEMP/electron-${ver}.zip" -d node_modules/electron/dist
+          printf 'Electron.app/Contents/MacOS/Electron' > node_modules/electron/path.txt
+          test -x node_modules/electron/dist/Electron.app/Contents/MacOS/Electron
+          test -f node_modules/electron/dist/version
+          echo "electron dist $(cat node_modules/electron/dist/version)"
+      - name: Link Electron ${{ matrix.electron }} into the repository
+        id: link_electron
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -e
+          rm -rf node_modules/electron
+          ln -s "$RUNNER_TEMP/electron-pkg-${{ matrix.electron }}/node_modules/electron" node_modules/electron
+          test -x "$(node -e "process.stdout.write(require('electron'))")"
+      - name: Run DOM capability matrix
+        id: capability_matrix
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_node.outcome == 'success' && steps.ffmpeg.outcome == 'success' && steps.install.outcome == 'success' && steps.electron.outcome == 'success' && steps.link_electron.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          node packages/gpu-export/scripts/dom-capability-matrix.mjs \
+            --electron "$RUNNER_TEMP/electron-pkg-${{ matrix.electron }}/node_modules/electron/dist" \
+            2>&1 | tee "$RUNNER_TEMP/gpu-export-electron-matrix-${{ matrix.electron }}.log"
+      - name: reference summary (matrix の 5 項目と Station 6 の実測)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          MATRIX_ELECTRON: ${{ matrix.electron }}
+        run: |
+          failed=()
+          if [ "${{ steps.checkout.outcome }}" = failure ]; then failed+=(checkout); fi
+          if [ "${{ steps.setup_node.outcome }}" = failure ]; then failed+=(setup-node); fi
+          if [ "${{ steps.ffmpeg.outcome }}" = failure ]; then failed+=(ffmpeg); fi
+          if [ "${{ steps.install.outcome }}" = failure ]; then failed+=(npm-install); fi
+          if [ "${{ steps.electron.outcome }}" = failure ]; then failed+=(Electron); fi
+          if [ "${{ steps.link_electron.outcome }}" = failure ]; then failed+=(link-Electron); fi
+          if [ "${#failed[@]}" -gt 0 ]; then
+            message="gpu-export-electron-matrix (reference) は準備が失敗して matrix が走らなかった（Electron ${MATRIX_ELECTRON}・失敗: ${failed[*]}）"
+            echo "::warning title=参考ジョブ::$message"
+            printf '%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.capability_matrix.outcome }}" != success ]; then
+            message="gpu-export-electron-matrix (reference) の runner が失敗した（Electron ${MATRIX_ELECTRON}）"
+            echo "::warning title=参考ジョブ::$message"
+            printf '%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            if [ -f "$RUNNER_TEMP/gpu-export-electron-matrix-${MATRIX_ELECTRON}.log" ]; then
+              tail -n 12 "$RUNNER_TEMP/gpu-export-electron-matrix-${MATRIX_ELECTRON}.log" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo 'ログなし' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            node --input-type=module - "$MATRIX_ELECTRON" \
+              packages/gpu-export/evidence/2026-10-21-dom-capability-probe/matrix.json <<'NODE'
+          import { appendFileSync, existsSync, readFileSync } from "node:fs";
+          const version = process.argv[2];
+          const matrixPath = process.argv[3];
+          const expected = {
+            "39.8.7": { drawElementImage: true, layoutAttribute: "layoutsubtree", backfaceHidden: false, video: false, requestPaint: false },
+            "45.0.0": { drawElementImage: true, layoutAttribute: "layoutsubtree", backfaceHidden: false, video: true, requestPaint: true },
+          }[version] ?? {};
+          const lines = [`### Electron ${version}（DOM 能力プローブ）`, ""];
+          const entry = existsSync(matrixPath)
+            ? JSON.parse(readFileSync(matrixPath, "utf8")).versions?.find((value) => value.version === version) ?? null
+            : null;
+          if (entry === null) {
+            lines.push("matrix.json にこの版の結果が無い（runner の失敗または版の取り違え）。");
+          } else {
+            const capabilities = entry.capabilities ?? {};
+            lines.push("| 項目 | 実測 | Station 6 の実測 |", "|---|---|---|");
+            for (const key of ["drawElementImage", "layoutAttribute", "backfaceHidden", "video", "requestPaint"]) {
+              const want = expected[key];
+              const got = capabilities[key];
+              const mark = want === undefined || got === want ? "" : " ⚠";
+              lines.push(`| ${key} | ${got ?? "—"}${mark} | ${want ?? "—"} |`);
+            }
+            lines.push("", `probeSource: ${entry.probeSource ?? "—"} / chromium: ${entry.chromium ?? "—"}`);
+            for (const [key, want] of Object.entries(expected)) {
+              if (capabilities[key] !== want) {
+                const warning = `Electron ${version} の ${key} が Station 6 の実測 (${want}) と違う: ${capabilities[key] ?? "—"}`;
+                lines.push(`- ⚠ ${warning}`);
+                console.log(`::warning title=参考ジョブ::${warning}`);
+              }
+            }
+          }
+          const text = `${lines.join("\n")}\n`;
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
+          process.stdout.write(text);
+          NODE
+          fi
+          echo '::group::reference summary (Summary と同じ内容)'
+          if [ -f "$GITHUB_STEP_SUMMARY" ]; then cat "$GITHUB_STEP_SUMMARY"; fi
+          echo '::endgroup::'
+          exit 0
 
   gpu-export-soft-windows:
     # 参考: Windows のソフト描画検証を緑のチェック + 警告で見せる。
