@@ -1,0 +1,214 @@
+import assert from "node:assert/strict";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import test from "node:test";
+
+import {
+  BAKE_BLOCKING_CONDITIONS,
+  buildBakeDerivedEdit,
+  buildBakedRuntimeEdit,
+  framesForWindow,
+  selectBakeCandidates,
+} from "../src/part-bake.mjs";
+import { renderProject } from "../src/render-cut.mjs";
+import { enumerateBakeRenderInputs } from "../src/render-inputs.mjs";
+import { PROGRESS_STAGES } from "../src/progress.mjs";
+
+function entry(id, reason, conditions) {
+  return {
+    kind: "overlay",
+    id,
+    classification: "degraded",
+    reason,
+    conditions: conditions.map((condition) => ({ condition, kind: "dynamic" })),
+  };
+}
+
+const edit = {
+  version: 2,
+  output: { width: 320, height: 180, fps: 30 },
+  sources: [{ id: "src", path: "assets/src.mp4" }],
+  tracks: [
+    { id: "v", lane: "visual", items: [
+      { id: "o1", at: 30, duration: 60, source: { kind: "html", path: "overlays/o1.html" } },
+      { id: "o2", at: 90, duration: 30, source: { kind: "html", path: "overlays/o2.html" } },
+    ] },
+  ],
+};
+
+const overlays = [
+  { id: "o1", start: 1, duration: 2, z: 3, opacity: 0.5, blend: "screen", html: "<div>one</div>" },
+  { id: "o2", start: 3, duration: 1, z: 4, opacity: 1, blend: "normal", html: "<div>two</div>" },
+];
+
+test("bake selection accepts backface / media / embedded / script but rejects external URLs", () => {
+  const eligibility = { eligible: false, entries: [entry("o1", "css-3d-backface-hidden", ["css-3d-backface-hidden"])] };
+  const accepted = selectBakeCandidates({ eligibility, overlays });
+  assert.equal(accepted.candidates.length, 1);
+  assert.deepEqual(accepted.candidates[0].entry.conditions, [{ condition: "css-3d-backface-hidden", kind: "dynamic" }]);
+
+  for (const condition of BAKE_BLOCKING_CONDITIONS) {
+    const rejected = selectBakeCandidates({ eligibility: { eligible: false, entries: [entry("o1", "x", [condition])] }, overlays });
+    assert.deepEqual(rejected.candidates, [], condition);
+    assert.match(rejected.reason, /uses/u);
+  }
+
+  for (const condition of ["media-element", "embedded-context", "script-runtime", "css-3d-transform"]) {
+    const result = selectBakeCandidates({ eligibility: { eligible: false, entries: [entry("o1", condition, [condition])] }, overlays });
+    assert.equal(result.candidates.length, 1, condition);
+  }
+});
+
+test("bake selection keeps whole OSR when an unsupported or non-overlay entry exists", () => {
+  const unsupported = selectBakeCandidates({
+    eligibility: { eligible: false, entries: [
+      entry("o1", "x", ["css-3d-backface-hidden"]),
+      { kind: "caption", id: "c1", classification: "unsupported", reason: "caption-style", conditions: [] },
+    ] },
+    overlays,
+  });
+  assert.deepEqual(unsupported.candidates, []);
+  assert.match(unsupported.reason, /caption:c1/u);
+
+  const missing = selectBakeCandidates({ eligibility: { eligible: false, entries: [entry("gone", "x", [])] }, overlays });
+  assert.deepEqual(missing.candidates, []);
+  assert.match(missing.reason, /not in the render edit/u);
+});
+
+test("derived bake edit contains only the overlay, starts at 0, and spans the window", () => {
+  const frames = framesForWindow(2, 30);
+  assert.equal(frames, 60);
+  const derived = buildBakeDerivedEdit({ edit, overlay: overlays[0], fps: 30, frames });
+  assert.equal(derived.version, 2);
+  assert.equal(derived.tracks.length, 1);
+  assert.equal(derived.tracks[0].items.length, 1);
+  const item = derived.tracks[0].items[0];
+  assert.equal(item.id, "o1");
+  assert.equal(item.at, 0);
+  assert.equal(item.duration, 60);
+  assert.equal(item.opacity, undefined);
+  assert.equal(item.blend, undefined);
+  assert.deepEqual(item.source, { kind: "html", path: "overlays/o1.html" });
+  assert.deepEqual(derived.sources, []);
+  assert.equal(derived.output.background, undefined);
+});
+
+test("runtime edit replaces the overlay with a baked layer at the original t / duration / z / opacity / blend", () => {
+  const bakes = [{
+    overlay: overlays[0], overlayId: "o1", src: ".akari/render-tmp/run/bake/o1.mov",
+    fps: 30, startFrames: 30, durationFrames: 60,
+  }];
+  const runtime = buildBakedRuntimeEdit({ edit, bakes });
+  assert.deepEqual(runtime.layers, [{
+    id: "bake-o1", kind: "baked", src: ".akari/render-tmp/run/bake/o1.mov",
+    t: 1, duration: 2, z: 3, opacity: 0.5, blend: "screen",
+  }]);
+  const original = runtime.edit.tracks.find((track) => track.id === "v");
+  assert.deepEqual(original.items.map((item) => item.id), ["o2"]);
+  const baked = runtime.edit.tracks.at(-1);
+  assert.equal(baked.lane, "visual");
+  const item = baked.items[0];
+  assert.equal(item.at, 30);
+  assert.equal(item.duration, 60);
+  assert.equal(item.opacity, 0.5);
+  assert.equal(item.blend, "screen");
+  assert.deepEqual(item.source, { kind: "telop", preset: "part-bake", baked: ".akari/render-tmp/run/bake/o1.mov" });
+});
+
+test("runtime edit orders multiple baked layers by z and keeps other layers below them", () => {
+  const bakes = [
+    { overlay: overlays[1], overlayId: "o2", src: "bake/o2.mov", fps: 30, startFrames: 90, durationFrames: 30 },
+    { overlay: overlays[0], overlayId: "o1", src: "bake/o1.mov", fps: 30, startFrames: 30, durationFrames: 60 },
+  ];
+  const runtime = buildBakedRuntimeEdit({ edit, bakes });
+  assert.deepEqual(runtime.layers.map((layer) => layer.id), ["bake-o1", "bake-o2"]);
+  assert.deepEqual(runtime.edit.tracks.slice(-2).map((track) => track.items[0].id), ["bake-o1", "bake-o2"]);
+});
+
+test("bake declared inputs use role bake:<overlayId>", async (t) => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "part-bake-inputs-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  await writeFile(join(projectRoot, "o1.mov"), "mov");
+  const inputs = enumerateBakeRenderInputs(projectRoot, [{ overlayId: "o1", src: "o1.mov" }]);
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].role, "bake:o1");
+  assert.equal(inputs[0].path, "o1.mov");
+});
+
+test("progress vocabulary carries bake before prepare", () => {
+  assert.deepEqual(PROGRESS_STAGES, ["bake", "prepare", "audio-cut", "render", "audio-mix", "verify"]);
+});
+
+// Electron を起こす統合 1 本（契約 §2・§14）。planOnly では焼けないので、
+// backface 1 枚の小 fixture を --engine auto で最後まで通し、degraded が焼かれて
+// GPU で終わること・receipt に bake が残ることを固定する。
+// 一時出力は /tmp でなく fixture 側の .akari/ に置き、テスト後に消す。
+function electronAvailable() {
+  const require = createRequire(import.meta.url);
+  try {
+    return existsSync(require("electron"));
+  } catch {
+    return false;
+  }
+}
+
+const FIXTURE_PROJECT = join(import.meta.dirname, "fixtures", "part-bake", "project");
+
+test("--engine auto bakes the degraded overlay and finishes on the GPU", {
+  skip: electronAvailable() ? false : "Electron is unavailable in this environment",
+  timeout: 300_000,
+}, async (t) => {
+  const fixtureRoot = join(import.meta.dirname, "fixtures", "part-bake", ".akari");
+  const scratch = join(fixtureRoot, `integration-${process.pid}-${Date.now()}`);
+  const projectRoot = join(scratch, "project");
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await cp(FIXTURE_PROJECT, projectRoot, { recursive: true });
+  await mkdir(join(projectRoot, ".akari"), { recursive: true });
+  await writeFile(join(projectRoot, ".akari", "lint.json"), '{"version":1,"verdict":"pass"}\n');
+
+  const env = { ...process.env };
+  delete env.AKARI_FORCE_GPU;
+  delete env.AKARI_OSR_ELECTRON;
+  delete env.AKARI_EXPORT_ALLOW_DESKTOP;
+  const state = await renderProject(projectRoot, {
+    engine: "auto",
+    out: ".akari/out/part-bake.mp4",
+    writeState: false,
+    progress: false,
+    env,
+  }, { log: () => {}, error: () => {} });
+
+  assert.equal(state.provenance.engine, "gpu");
+  assert.equal(state.gpu_forced, undefined);
+  const bakes = state.provenance.bake;
+  assert.equal(Array.isArray(bakes), true);
+  assert.equal(bakes.length, 1);
+  assert.equal(bakes[0].overlayId, "backface");
+  assert.match(bakes[0].src, /\.mov$/u);
+  assert.match(bakes[0].sha256, /^[0-9a-f]{64}$/u);
+  assert.equal(bakes[0].frames, 30);
+  assert.equal(bakes[0].osrLauncherTier, 2);
+  assert.ok(bakes[0].ms >= 0);
+  assert.ok(bakes[0].conditions.includes("css-3d-backface-hidden"));
+
+  // GPU 側は焼き直した実行時 edit で再評価され、元の degraded は eligibilityBeforeBake に残る。
+  const before = state.provenance.gpu?.eligibilityBeforeBake;
+  assert.ok(Array.isArray(before));
+  assert.ok(before.some((entry) => entry.kind === "overlay" && entry.id === "backface" && entry.classification === "degraded"));
+  assert.equal(state.provenance.bake_failures, undefined);
+
+  // receipt の宣言済み入力に role bake:<id> で mov の hash が入る（焼き直しはしない）。
+  const receipt = JSON.parse(await readFile(join(projectRoot, state.render_receipt.path), "utf8"));
+  const bakedInput = receipt.inputs.find((input) => input.role === "bake:backface");
+  assert.ok(bakedInput, "receipt inputs must carry bake:backface");
+  assert.equal(bakedInput.sha256, bakes[0].sha256);
+  const receiptBake = receipt.provenance.bake.find((entry) => entry.overlayId === "backface");
+  assert.ok(receiptBake);
+  assert.equal(receiptBake.sha256, bakes[0].sha256);
+  assert.ok(Array.isArray(receipt.provenance.gpu.gpu.eligibility));
+  assert.equal(receipt.provenance.gpu.gpu.eligibility.filter((entry) => entry.classification === "degraded").length, 0);
+  assert.equal(receipt.provenance.gpu.provenance.engine, "gpu");
+});
