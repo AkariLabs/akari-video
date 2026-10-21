@@ -40,7 +40,7 @@ updated: 2026-10-15
 
 - `version`: 整数 0（原則 1）。`kind`: 固定 `"akari-script"`
 - `lines[]`: 必須（空でよい）。各行は `id`（ファイル内で一意）・`kind`（`plan` / `memo`）・`at`（秒・0 以上）・`text`（1〜500 文字）が必須
-- 任意: `duration`（秒・0 より大。予定の区間）/ `placeholder`（作り方の仮枠の `id`）/ `beat`（作り方の内訳の `id`）/ `done`（予定が済んだか）/ `author`（`user` / `ai` / `playbook`）
+- 任意: `duration`（秒・0 より大。予定の区間）/ `placeholder`（作り方の仮枠の `id`）/ `beat`（作り方の内訳の `id`）/ `done`（予定が済んだか）/ `author`（`user` / `ai` / `playbook`）/ `slot`（仮枠 v1 の edit.json item id・文字列。`kind` は問わない。存在検査は edit-lint の warning `script.slot-ref` が行う。export-nle は memo 行を `memo:` / `memo[<slot>]:` の sequence marker にする）
 - 並び: `at` → `id` の安定ソートで保存。書き込みは tmp + rename。読み手は tolerant（未知フィールドは保持、壊れた行は捨てて残りを読む）
 - スキーマ: `packages/schemas/script.schema.json`（closed object・additive-only）と `validate-script.mjs`
 
