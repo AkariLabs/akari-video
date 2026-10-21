@@ -755,6 +755,21 @@ function applySettings(edit, intake, settings) {
     }
 }
 
+// template v0.1: 全体設定（output の background / look、既定の LUT）を新しいプロジェクトへ写す。
+function applyTemplateSettings(edit, book) {
+    const settings = book?.template?.settings;
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return;
+    const output = settings.output && typeof settings.output === 'object' ? settings.output : {};
+    for (const key of ['background', 'geometry']) {
+        if (output[key] === undefined || edit.output[key] !== undefined) continue;
+        edit.output[key] = structuredClone(output[key]);
+    }
+    if (edit.output.look == null) {
+        if (output.look !== undefined && output.look !== null) edit.output.look = structuredClone(output.look);
+        else if (typeof settings.lut === 'string') edit.output.look = { lut: settings.lut };
+    }
+}
+
 function addPlaceholders(edit, placeholders, beats, targetDurationSec) {
     const fps = edit.output.fps;
     const hasBeats = Array.isArray(beats) && beats.length > 0;
@@ -826,6 +841,22 @@ function mergePlaybookScript(existing, beats) {
     return { ...(existing ?? {}), version: 0, kind: 'akari-script', lines };
 }
 
+// template v0.1: ID を振り直したとき、作り方の写しの slots[].item と reuse_notes[].slot も
+// 置いたときと同じ対応表で更新する（Astra §5 の 5）。
+function remapTemplateReferences(book, placed) {
+    if (!book?.template) return;
+    const byPlaceholder = new Map((placed.slots ?? []).map(slot => [slot.placeholder, slot.item]));
+    if (Array.isArray(book.template.slots)) {
+        book.template.slots = book.template.slots.map(slot =>
+            byPlaceholder.has(slot.placeholder) ? { ...slot, item: byPlaceholder.get(slot.placeholder) } : slot);
+    }
+    const idMap = placed.idMap instanceof Map ? placed.idMap : new Map();
+    if (Array.isArray(book.template.reuse_notes) && idMap.size > 0) {
+        book.template.reuse_notes = book.template.reuse_notes.map(note =>
+            typeof note?.slot === 'string' && idMap.has(note.slot) ? { ...note, slot: idMap.get(note.slot) } : note);
+    }
+}
+
 /** Apply a validated playbook to an already scaffolded project. */
 export async function applyPlaybook({ projectDir, playbookDir, now = new Date(), hasTool = toolExists }) {
     const source = path.resolve(playbookDir);
@@ -873,10 +904,12 @@ export async function applyPlaybook({ projectDir, playbookDir, now = new Date(),
     }
     playbook.provenance.appliedFrom = { path: source, playbookVersion: playbook.playbookVersion, appliedAt: now.toISOString() };
     applySettings(edit, intake, playbook.settings);
+    applyTemplateSettings(edit, playbook);
     const activeBeats = playbook.beats?.length ? playbook.beats : undefined;
     const placed = playbook.depth === 3
         ? await placePlaybookProject({ projectDir: destination, playbookDir: source, book: playbook, edit, at: 0 }) : null;
     if (placed) Object.assign(edit, placed.edit);
+    if (placed?.slots) remapTemplateReferences(playbook, placed);
     const placeholdersAdded = placed ? 0 : addPlaceholders(edit, playbook.placeholders ?? [], activeBeats, playbook.settings.targetDurationSec);
     const scriptPath = path.join(planning, 'script.json');
     const existingScript = activeBeats ? await fs.readFile(scriptPath, 'utf8').then(JSON.parse).catch(error => {
@@ -979,6 +1012,7 @@ export async function applyPlaybookToExisting({ projectDir, playbookDir, dryRun 
         const placed = await placePlaybookProject({ projectDir: destination, playbookDir: source, book, edit,
             at: lastFrame, dryRun });
         Object.assign(edit, placed.edit);
+        if (placed.slots) remapTemplateReferences(book, placed);
         changes.push(`テンプレ: ${book.name}`);
     }
     const fps = edit.output.fps;
@@ -1197,6 +1231,93 @@ export function placeTemplateInEdit(edit, book, fragment, { at = 0, trackId, med
   return { edit: result, groupId: group.id, trackId: track.id };
 }
 
+// template v0.1: 生成のレシピ（slot.drafts[].ref）は template/drafts/ に同梱される。
+function collectTemplateDraftRefs(tracks) {
+  const refs = new Set();
+  const walk = items => items?.forEach(item => {
+    for (const draft of Object.values(item?.slot?.drafts ?? {})) {
+      if (typeof draft?.ref === 'string' && draft.ref.startsWith('template/drafts/') && !draft.ref.includes('..')) refs.add(draft.ref);
+    }
+    walk(item?.items);
+  });
+  tracks?.forEach(track => walk(track.items));
+  return [...refs];
+}
+
+function trackItemIds(edit) {
+  const itemIds = new Set();
+  const walk = items => items?.forEach(item => { itemIds.add(item.id); walk(item.items); });
+  edit.tracks.forEach(track => walk(track.items));
+  return itemIds;
+}
+
+/**
+ * template v0.1: template.tracks[] を edit へ写し、slot の葉を作る（`akari new --from` / `akari playbook apply`）。
+ * ID は衝突したときだけ振り直し、対応表で depends / 音声の link / slots[].item を同じように更新する。
+ */
+export function placeTemplateTracks(edit, book, { at = 0, mediaPaths = {}, draftPaths = {} } = {}) {
+  if (edit?.version !== 2 || !Number.isInteger(at) || at < 0) throw new Error('edit v2 と非負のフレームが必要です');
+  const tracks = book?.template?.tracks;
+  if (!Array.isArray(tracks) || tracks.length === 0) throw new Error('template.tracks がありません');
+  const result = structuredClone(edit);
+  const fps = result.output.fps;
+  const sourceFps = Number.isFinite(book.template.fps) && book.template.fps > 0 ? book.template.fps : fps;
+  const scale = value => Math.round(value * fps / sourceFps);
+  const itemIds = trackItemIds(result);
+  const trackIds = new Set(result.tracks.map(track => track.id));
+  const sourceIds = new Set(result.sources.map(source => source.id));
+  const sourceByPath = new Map(result.sources.map(source => [source.path, source.id]));
+  const sourceIdFor = file => {
+    let id = sourceByPath.get(file);
+    if (!id) { id = unique(`src-${book.id}`, sourceIds); result.sources.push({ id, path: file }); sourceByPath.set(file, id); }
+    return id;
+  };
+  // 全 item id を先に決める（depends / link が後から来る item を指すため）。
+  const idMap = new Map();
+  const planIds = items => items.forEach(item => {
+    const mapped = itemIds.has(item.id) ? unique(item.id, itemIds) : (itemIds.add(item.id), item.id);
+    idMap.set(item.id, mapped);
+    planIds(item.items ?? []);
+  });
+  for (const track of tracks) planIds(track.items);
+  const rewrite = (item, isTop) => {
+    const originalId = item.id;
+    const mapped = idMap.get(originalId) ?? originalId;
+    item.id = mapped;
+    if (mapped !== originalId && item.slot && typeof item.slot === 'object' && item.slot.from === undefined) item.slot.from = originalId;
+    const start = isTop ? scale(item.at) + at : scale(item.at);
+    const end = isTop ? scale(item.at + item.duration) + at : scale(item.at + item.duration);
+    item.at = start; item.duration = Math.max(1, end - start);
+    if (Array.isArray(item.slot?.depends)) {
+      for (const dependency of item.slot.depends) {
+        if (typeof dependency?.slot === 'string' && idMap.has(dependency.slot)) dependency.slot = idMap.get(dependency.slot);
+      }
+    }
+    if (typeof item.link === 'string' && idMap.has(item.link)) item.link = idMap.get(item.link);
+    const source = item.source ?? {};
+    if (source.kind === 'media' && typeof source.src === 'string') source.src = sourceIdFor(mediaPaths[source.src] ?? source.src);
+    if (typeof source.standin === 'string') source.standin = mediaPaths[source.standin] ?? source.standin;
+    for (const key of ['path', 'baked', 'derivedFrom']) if (typeof source[key] === 'string' && mediaPaths[source[key]]) source[key] = mediaPaths[source[key]];
+    if (typeof item.mask === 'string' && mediaPaths[item.mask]) item.mask = sourceIdFor(mediaPaths[item.mask]);
+    for (const draft of Object.values(item.slot?.drafts ?? {})) {
+      if (typeof draft?.ref === 'string' && draftPaths[draft.ref]) draft.ref = draftPaths[draft.ref];
+    }
+    for (const child of item.items ?? []) rewrite(child, false);
+  };
+  const placedTracks = [];
+  for (const original of tracks) {
+    const track = structuredClone(original);
+    track.id = trackIds.has(track.id) ? unique(track.id, trackIds) : (trackIds.add(track.id), track.id);
+    track.items = track.items.map(item => { rewrite(item, true); return item; });
+    track.items.sort((a, b) => a.at - b.at);
+    result.tracks.push(track);
+    placedTracks.push({ from: original.id, id: track.id, lane: track.lane });
+  }
+  const slots = (book.template.slots ?? []).map(slot => ({ placeholder: slot.placeholder,
+    item: idMap.get(slot.item) ?? slot.item }));
+  return { edit: result, idMap, tracks: placedTracks, slots };
+}
+
 async function writeAtomic(file, value) {
   const temporary = `${file}.${randomUUID()}.tmp`;
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -1241,44 +1362,82 @@ export async function importTemplateMedia(projectDir, playbookDir, book, created
   return paths;
 }
 
+/** Copy bundled draft recipes (template/drafts/) into assets/templates/<id>/. */
+export async function importTemplateDrafts(projectDir, playbookDir, book, refs = [], createdPaths = []) {
+  const paths = {};
+  if (refs.length === 0) return paths;
+  const targetDir = path.join(projectDir, 'assets', 'templates', book.id);
+  await fs.mkdir(targetDir, { recursive: true });
+  const root = await fs.realpath(playbookDir);
+  for (const ref of refs) {
+    const real = await fs.realpath(path.resolve(root, ref));
+    if (!real.startsWith(`${root}${path.sep}`)) throw new Error(`レシピが作り方の外を指しています: ${ref}`);
+    const extension = path.extname(ref); const stem = path.basename(ref, extension);
+    for (let number = 1; ; number++) {
+      const file = path.join(targetDir, `${stem}${number === 1 ? '' : `-${number}`}${extension}`);
+      try { await fs.copyFile(real, file, fsConstants.COPYFILE_EXCL); }
+      catch (error) { if (error.code === 'EEXIST') continue; throw error; }
+      paths[ref] = path.relative(projectDir, file).split(path.sep).join('/');
+      createdPaths.push(paths[ref]); break;
+    }
+  }
+  return paths;
+}
+
+async function recordTemplateRights(projectDir, book) {
+  const ledgerFile = path.join(projectDir, '.akari', 'asset-references.json');
+  const manifestFile = path.join(projectDir, '.akari', 'manifest.json');
+  const ledger = JSON.parse(await fs.readFile(ledgerFile, 'utf8').catch(error => error.code === 'ENOENT' ? '{"version":0,"references":[]}' : Promise.reject(error)));
+  ledger.version ??= 0; ledger.references ??= [];
+  for (const media of book.template.media ?? []) {
+    const id = book.id;
+    if (!ledger.references.some(ref => ref.category === 'templates' && ref.id === id))
+      ledger.references.push({ category: 'templates', id, sourceKind: media.source, license: media.license });
+  }
+  ledger.references.sort((a, b) => `${a.category}/${a.id}`.localeCompare(`${b.category}/${b.id}`));
+  await writeAtomic(ledgerFile, ledger);
+  const manifestText = await fs.readFile(manifestFile, 'utf8').catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
+  if (manifestText) {
+    const manifest = JSON.parse(manifestText); manifest.nodes ??= []; manifest.edges ??= [];
+    const projectName = String(manifest.project?.id ?? path.basename(projectDir)).toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'project';
+    const from = manifest.nodes.find(node => node.kind === 'project')?.id ?? `project:${projectName}`;
+    if (!manifest.nodes.some(node => node.id === from)) manifest.nodes.push({ id: from, kind: 'project', rev: 0, where: '.' });
+    for (const media of book.template.media ?? []) {
+      const where = `assets/templates/${book.id}`; const id = `asset:templates/${book.id}`;
+      if (!manifest.nodes.some(node => node.id === id)) manifest.nodes.push({ id, kind: 'asset', rev: 0, category: 'templates', where, source: media.source });
+      if (!manifest.edges.some(edge => edge.from === from && edge.uses === id)) manifest.edges.push({ from, uses: id });
+    }
+    await writeAtomic(manifestFile, manifest);
+  }
+}
+
 export async function placePlaybookProject({ projectDir, playbookDir, book, edit, at = 0, trackId, dryRun = false }) {
   if (book.depth !== 3) return placeTemplateInEdit(edit, book, null, { at, trackId });
   const validation = await validatePlaybookFiles(path.join(playbookDir, 'playbook.json'));
   if (!validation.ok) throw new Error(`テンプレが不正です: ${validation.errors.join('; ')}`);
-  const fragment = JSON.parse(await fs.readFile(path.join(playbookDir, book.template.item), 'utf8'));
   const ledgerFile = path.join(projectDir, '.akari', 'asset-references.json');
   const manifestFile = path.join(projectDir, '.akari', 'manifest.json');
   const readOptional = file => fs.readFile(file, 'utf8').catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
   const rollback = dryRun ? undefined : { createdPaths: [], ledgerBefore: await readOptional(ledgerFile),
     manifestBefore: await readOptional(manifestFile) };
-  const mediaPaths = dryRun ? Object.fromEntries(book.template.media.map(media => [media.path,
-    `assets/templates/${book.id}/${path.basename(media.path)}`])) : await importTemplateMedia(projectDir, playbookDir, book, rollback.createdPaths);
-  const result = placeTemplateInEdit(edit, book, fragment, { at, trackId, mediaPaths });
-  if (!dryRun) {
-    const ledger = JSON.parse(await fs.readFile(ledgerFile, 'utf8').catch(error => error.code === 'ENOENT' ? '{"version":0,"references":[]}' : Promise.reject(error)));
-    ledger.version ??= 0; ledger.references ??= [];
-    for (const media of book.template.media) {
-      const id = book.id;
-      if (!ledger.references.some(ref => ref.category === 'templates' && ref.id === id))
-        ledger.references.push({ category: 'templates', id, sourceKind: media.source, license: media.license });
-    }
-    ledger.references.sort((a, b) => `${a.category}/${a.id}`.localeCompare(`${b.category}/${b.id}`));
-    await writeAtomic(ledgerFile, ledger);
-    const manifestText = await fs.readFile(manifestFile, 'utf8').catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
-    if (manifestText) {
-      const manifest = JSON.parse(manifestText); manifest.nodes ??= []; manifest.edges ??= [];
-      const projectName = String(manifest.project?.id ?? path.basename(projectDir)).toLowerCase()
-        .replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'project';
-      const from = manifest.nodes.find(node => node.kind === 'project')?.id ?? `project:${projectName}`;
-      if (!manifest.nodes.some(node => node.id === from)) manifest.nodes.push({ id: from, kind: 'project', rev: 0, where: '.' });
-      for (const media of book.template.media) {
-        const where = `assets/templates/${book.id}`; const id = `asset:templates/${book.id}`;
-        if (!manifest.nodes.some(node => node.id === id)) manifest.nodes.push({ id, kind: 'asset', rev: 0, category: 'templates', where, source: media.source });
-        if (!manifest.edges.some(edge => edge.from === from && edge.uses === id)) manifest.edges.push({ from, uses: id });
-      }
-      await writeAtomic(manifestFile, manifest);
-    }
+  const dryPaths = list => Object.fromEntries(list.map(media => [media.path,
+    `assets/templates/${book.id}/${path.basename(media.path)}`]));
+  // template v0.1: tracks を持つテンプレは 1 つの group ではなく、複数トラックと slot の葉を写す。
+  if (Array.isArray(book.template.tracks) && book.template.tracks.length > 0) {
+    const draftRefs = collectTemplateDraftRefs(book.template.tracks);
+    const mediaPaths = dryRun ? dryPaths(book.template.media ?? [])
+      : await importTemplateMedia(projectDir, playbookDir, book, rollback.createdPaths);
+    const draftPaths = dryRun ? Object.fromEntries(draftRefs.map(ref => [ref, `assets/templates/${book.id}/${path.basename(ref)}`]))
+      : await importTemplateDrafts(projectDir, playbookDir, book, draftRefs, rollback.createdPaths);
+    const result = placeTemplateTracks(edit, book, { at, mediaPaths, draftPaths });
+    if (!dryRun) await recordTemplateRights(projectDir, book);
+    return { ...result, mediaPaths, draftPaths, rollback };
   }
+  const fragment = JSON.parse(await fs.readFile(path.join(playbookDir, book.template.item), 'utf8'));
+  const mediaPaths = dryRun ? dryPaths(book.template.media) : await importTemplateMedia(projectDir, playbookDir, book, rollback.createdPaths);
+  const result = placeTemplateInEdit(edit, book, fragment, { at, trackId, mediaPaths });
+  if (!dryRun) await recordTemplateRights(projectDir, book);
   return { ...result, mediaPaths, rollback };
 }
 
