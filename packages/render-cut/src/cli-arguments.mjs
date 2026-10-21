@@ -35,6 +35,8 @@ export function parseArguments(argv, env = process.env) {
     verifyBlank: true,
     noAudio: false,
     settle: true,
+    // 不適格部品のベイク結果を project 内キャッシュから引く（既定 on）。off は読み書きしない。
+    bakeCache: "on",
   };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -89,6 +91,10 @@ export function parseArguments(argv, env = process.env) {
       if (index + 1 >= argv.length) throw new Error("--scale-to requires a value");
       options.scaleTo = parseScaleToValue(argv[++index]);
     } else if (argument.startsWith("--scale-to=")) options.scaleTo = parseScaleToValue(argument.slice(11));
+    else if (argument === "--bake-cache") {
+      if (index + 1 >= argv.length) throw new Error("--bake-cache requires a value");
+      options.bakeCache = parseBakeCacheValue(argv[++index]);
+    } else if (argument.startsWith("--bake-cache=")) options.bakeCache = parseBakeCacheValue(argument.slice(13));
     else if (argument.startsWith("-")) throw new Error(`Unknown option: ${argument}`);
     else if (options.projectRoot === null) options.projectRoot = argument;
     else throw new Error("Only one project root may be provided");
@@ -203,6 +209,14 @@ function parseFpsValue(value) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) {
     throw new Error(`--fps must be a positive number, got: ${value}`);
+  }
+  return parsed;
+}
+
+function parseBakeCacheValue(value) {
+  const parsed = String(value).trim();
+  if (parsed !== "on" && parsed !== "off") {
+    throw new Error(`--bake-cache must be on|off, got: ${value}`);
   }
   return parsed;
 }

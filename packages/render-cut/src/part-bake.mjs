@@ -10,6 +10,12 @@ import { join, relative } from "node:path";
 import { evaluateGpuEligibility } from "../../gpu-export/src/eligibility.mjs";
 import { exportWithOsr } from "../../osr-export/src/index.mjs";
 import { messageOf } from "./errors.mjs";
+import {
+  bakeCacheKey,
+  readBakeCache,
+  shortBakeCacheKey,
+  writeBakeCache,
+} from "./part-bake-cache.mjs";
 import { sha256File } from "./render-support.mjs";
 
 // この 4 条件を持つ degraded 断片は焼かない（全体 OSR のまま）。
@@ -181,6 +187,18 @@ export function framesForWindow(seconds, fps) {
   return Math.max(1, Math.ceil(Number(seconds) * Number(fps) - 1e-6));
 }
 
+// 宣言済み overlay の断片パス（inline HTML は htmlPath、file 断片は html）。
+// キャッシュキーの参照解決にだけ使う。宣言が無い・パスが無いときは null（fail-safe でミス）。
+export function declaredFragmentPath(edit, overlayId) {
+  const declared = (edit?.overlays ?? []).find((overlay) => String(overlay?.id) === String(overlayId));
+  const html = declared?.html;
+  if (typeof html !== "string") return null;
+  if (html.trimStart().startsWith("<")) {
+    return typeof declared?.htmlPath === "string" && declared.htmlPath !== "" ? declared.htmlPath : null;
+  }
+  return html === "" ? null : html;
+}
+
 // 焼いた overlay を除いた edit で eligibility を引き直す。GPU 子プロセスが読む実行時 edit と
 // 同じ入力（残りの overlay + 字幕）で判定する。
 export function reevaluateAfterBake({ edit, captions, defaultTextStyle, emphasisWords, bakedIds, forceDegraded }) {
@@ -212,6 +230,7 @@ export async function preparePartBake({
   projectRoot,
   temporaryDirectory,
   fps,
+  bakeCache = "on",
   env = process.env,
   resolveLauncher,
   launcher = null,
@@ -246,6 +265,7 @@ export async function preparePartBake({
   await mkdir(bakeDirectory, { recursive: true });
   const width = Number(parsedEdit.output?.width ?? eligibilityEdit?.output?.width);
   const height = Number(parsedEdit.output?.height ?? eligibilityEdit?.output?.height);
+  const cacheMode = bakeCache === "off" ? "off" : "on";
   const bakes = [];
   const failures = [];
   for (const { entry, overlay } of selection.candidates) {
@@ -256,6 +276,63 @@ export async function preparePartBake({
     const stem = safeStem(overlay.id);
     const derivedPath = join(bakeDirectory, `bake-${stem}-edit.json`);
     const movPath = join(bakeDirectory, `${stem}.mov`);
+    // 焼く前に入力の hash でキーを作り、キャッシュを引く。参照を 1 つでも解決できなければ
+    // キー無し（= ミス扱い・保存しない）。--bake-cache off はキーだけ作って読み書きしない。
+    const cacheStarted = performance.now();
+    let cacheKey = null;
+    let cacheHit = null;
+    let electronVersion = "unknown";
+    try {
+      const cacheKeyResult = await bakeCacheKey({
+        projectRoot,
+        overlayId: overlay.id,
+        html: typeof overlay.html === "string" ? overlay.html : "",
+        htmlPath: declaredFragmentPath(normalizedEdit, overlay.id),
+        derived,
+        electronExecutable: resolvedLauncher?.executable,
+        totalFrames,
+        startFrames,
+        durationFrames,
+        fps,
+        width,
+        height,
+      });
+      if (cacheKeyResult !== null) {
+        cacheKey = cacheKeyResult.key;
+        electronVersion = cacheKeyResult.electronVersion;
+        if (cacheMode === "on") {
+          cacheHit = await readBakeCache({ projectRoot, key: cacheKey, totalFrames });
+        }
+      }
+    } catch {
+      cacheKey = null;
+      cacheHit = null;
+    }
+    if (cacheHit !== null) {
+      // ヒットの ms は「引いて検証した時間」。焼き時間ではない。
+      const ms = Math.max(0, Math.round(performance.now() - cacheStarted));
+      bakes.push({
+        overlay,
+        overlayId: String(overlay.id),
+        reason: entry.reason,
+        conditions: conditionNames(entry),
+        src: cacheHit.relativeMov,
+        sha256: cacheHit.sha256,
+        bytes: cacheHit.bytes,
+        // 契約の receipt は「断片の窓」のコマ数。mov は totalFrames（開始前の透明区間を含む）。
+        frames: durationFrames,
+        ms,
+        osrLauncherTier: Number(resolvedLauncher.tier ?? null),
+        fps,
+        startFrames,
+        durationFrames,
+        totalFrames,
+        cache: "hit",
+        cacheKey: shortBakeCacheKey(cacheKey),
+      });
+      onProgress?.({ phase: "cache-hit", overlayId: overlay.id, ms });
+      continue;
+    }
     await writeFile(derivedPath, `${JSON.stringify(derived)}\n`, "utf8");
     const started = performance.now();
     try {
@@ -279,14 +356,29 @@ export async function preparePartBake({
         launcher: resolvedLauncher,
       });
       const ms = Math.max(0, Math.round(performance.now() - started));
+      const sha256 = await sha256File(movPath);
+      const bytes = (await stat(movPath)).size;
+      if (cacheMode === "on" && cacheKey !== null) {
+        // 保存の失敗は焼き自体を失敗にしない（次回ミスになるだけ）。
+        try {
+          await writeBakeCache({
+            projectRoot,
+            key: cacheKey,
+            overlayId: overlay.id,
+            sourcePath: movPath,
+            frames: totalFrames,
+            electron: electronVersion,
+          });
+        } catch {}
+      }
       bakes.push({
         overlay,
         overlayId: String(overlay.id),
         reason: entry.reason,
         conditions: conditionNames(entry),
         src: relative(projectRoot, movPath).replaceAll("\\", "/"),
-        sha256: await sha256File(movPath),
-        bytes: (await stat(movPath)).size,
+        sha256,
+        bytes,
         // 契約の receipt は「断片の窓」のコマ数。実際に焼いたコマ数は totalFrames（開始前の透明区間を含む）。
         frames: durationFrames,
         ms,
@@ -295,6 +387,8 @@ export async function preparePartBake({
         startFrames,
         durationFrames,
         totalFrames,
+        cache: cacheMode === "off" ? "off" : "miss",
+        cacheKey: shortBakeCacheKey(cacheKey),
       });
       onProgress?.({ phase: "end", overlayId: overlay.id, ms });
     } catch (error) {

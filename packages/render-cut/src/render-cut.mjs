@@ -84,6 +84,7 @@ const USAGE = `Usage: render-cut <project-root> [--plan-only] [--out <path>] [--
   [--codec h264|hevc|prores422|png] [--fps <number>] [--scale-to <width>x<height>] [--engine auto|gpu|osr]
   [--gpu-preference auto|off|force] [--preview auto|off] [--progress]
   [--decoder-stall-ms <ms>] [--decoder-retries <n>]
+  [--bake-cache on|off]
   [--no-verify-blank] [--no-audio]
   [--no-settle]
 
@@ -96,6 +97,10 @@ audio-cut "PROGRESS out_time_ms=<n> total_ms=<n>" lines, then "PROGRESS done tot
 --codec prores422|png also works with --engine gpu|auto: the GPU path uses the readback sink
 (prores422 -> .mov yuv422p10le + PCM, png -> frame-00001.png sequence + audio.wav); --engine osr keeps
 the OSR output. h264|hevc stay on the zero-readback WebCodecs sink.
+--bake-cache defaults to on: a baked part is reused only when the derived edit, fragment HTML,
+referenced project files, Electron build and window/size all hash to the same key
+(<project>/.akari/cache/part-bake/). off neither reads nor writes the cache. The directory is
+safe to delete at any time (contract §14.6).
 --gpu-preference (Windows hybrid GPU only) controls the temporary per-app GPU setting written for the
 export child process: auto (gpu engine only, skipped when the user pinned a preference), off,
 or force (gpu and osr engines). Omitting it defers to AKARI_EXPORT_GPU_PREFERENCE, then saved consent, then off. Other
@@ -453,11 +458,13 @@ export async function renderProject(input, options = {}, io = console) {
         projectRoot,
         temporaryDirectory: tempDirectory,
         fps: edit.output.fps,
+        bakeCache: options.bakeCache ?? "on",
         env,
         resolveLauncher: candidate => resolveOsrLauncher(candidate),
         onProgress: (event) => {
           if (!progressEnabledForBake) return;
-          if (event.phase === "start") io.log(`PROGRESS stage=bake overlay=${event.overlayId} status=start`);
+          if (event.phase === "cache-hit") io.log(`PROGRESS stage=bake overlay=${event.overlayId} status=cache-hit ms=${event.ms}`);
+          else if (event.phase === "start") io.log(`PROGRESS stage=bake overlay=${event.overlayId} status=start`);
           else io.log(`PROGRESS stage=bake overlay=${event.overlayId} status=end ms=${event.ms}`);
         },
       });
@@ -1219,6 +1226,8 @@ function bakeReceiptRecords(bakes) {
     frames: bake.frames,
     ms: bake.ms,
     osrLauncherTier: bake.osrLauncherTier,
+    cache: bake.cache ?? null,
+    cacheKey: bake.cacheKey ?? null,
   }));
 }
 
