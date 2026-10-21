@@ -19,6 +19,12 @@ render-cut /path/to/project --engine osr
 `provenance.bake` に各焼きを、宣言済み入力 role `bake:<overlayId>` に断片 mov の hash を残します。
 契約 §14 を参照してください。
 
+焼き結果は `<project>/.akari/cache/part-bake/` に内容アドレスで保存します。断片 HTML・参照する
+project 内ファイル・派生 edit・Electron の版・窓と出力サイズが同じ 2 回目以降は、焼き直さずに
+既存の `.mov` を使います。`provenance.bake[].cache` は `hit` / `miss` / `off` で、`--bake-cache off`
+は読み書きの両方を止めます。**このディレクトリはいつ消しても構いません**（次回はミスとして
+焼き直すだけです）。参照を解決できない断片はキャッシュしません。契約 §14.6 を参照してください。
+
 パッケージのバイナリから実行することもできます。
 
 ```sh

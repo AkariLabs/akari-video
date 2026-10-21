@@ -20,6 +20,13 @@ The whole export falls back to OSR only when a part uses an external URL, the OS
 unavailable, or baking fails. The receipt records each bake under `provenance.bake` and each fragment
 movie under the declared input role `bake:<overlayId>`. See contract §14.
 
+Bake results are content-addressed in `<project>/.akari/cache/part-bake/`: a second export with the
+same fragment HTML, referenced project files, derived edit, Electron build and window/size reuses the
+existing `.mov` instead of baking again. `provenance.bake[].cache` is `hit`, `miss`, or `off`, and
+`--bake-cache off` disables both reads and writes. **The cache directory can be deleted at any
+time**; the next export simply bakes again. A fragment whose references cannot be resolved is never
+cached. See contract §14.6.
+
 You can also run it through the package binary:
 
 ```sh

@@ -857,27 +857,63 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 - 実行時 edit で eligibility を**再評価**し、`eligible === true` を確認してから engine を決める。
   GPU 子プロセスも同じ edit を読むので再判定が一致する。
 - 失敗したら焼けた分も捨てて全体 OSR に落とし、`provenance.bake_failures` と警告に理由を残す。
-- **キャッシュしない**（毎回焼く）。進捗 stage は `bake`（`prepare` の前）。
+- 同じ入力の焼き結果は project 内の内容アドレスキャッシュから引く（§14.6）。進捗 stage は
+  `bake`（`prepare` の前）。
 
 ### 14.4 receipt
 
-- `provenance.bake = [{ overlayId, reason, conditions, src, sha256, bytes, frames, ms, osrLauncherTier }]`
+- `provenance.bake = [{ overlayId, reason, conditions, src, sha256, bytes, frames, ms, osrLauncherTier, cache, cacheKey }]`
   （`frames` は**部品の窓**のコマ数。開始前の透明区間は含めない）。`provenance.engine = "gpu"`。
+  `cache` は `"hit" | "miss" | "off"`、`cacheKey` はキーの先頭 16 桁（off でキーを作れないときは null）。
+  ヒットの `ms` は「引いて検証した時間」で、焼き時間ではない。
 - `gpu.eligibility` は再評価後、`gpu.eligibilityBeforeBake` に元の entries。
 - `declaredInputs` / `inputSnapshot` に role `bake:<overlayId>` で mov の SHA-256 を足す
-  （`render-inputs.mjs` の role 語彙）。焼き直しはしないが、レンダが消費した実体として残す。
+  （`render-inputs.mjs` の role 語彙）。ヒットでもミスでも「レンダが消費した実体」として残す。
 - 焼きに失敗したときは `provenance.bake_failures`（`overlayId` / `reason`）。
 
 ### 14.5 限界
 
 - **全画面サイズ**で焼く（部品の矩形に切り詰める最適化は後続）。1080p の 8–11 秒で 15–27 MB /
-  1 部品、所要 17–23 秒（本機実測）。
-- **毎回焼く**（mtime キャッシュは `prepareAlphaLayers` の既存分だけ）。
+  1 部品、所要 17–23 秒（本機実測）を、2 走目以降はキャッシュヒットで数百 ms に短縮する（§14.6）。
+- **mtime キャッシュは無い**。`prepareAlphaLayers` の既存分だけ。
 - **外部 URL を含む部品は対象外**（ネットワークを引かない方針のまま。従来どおり全体 OSR）。
 - **断片内の音声は捨てる**（bake mov は音声なし）。
 - 焼いた部品の比較は、透明ページのテキスト AA と matte の色 mp4（yuv420p）の色差で、縁・文字の
   画素に床が残る。実機 11 部品では面の内部は一致し、カードの縁と文字だけで矩形 MAD 1.20
   （backface）/ 1.52（nested）、枠のない video-part は 0.93 だった。
+
+### 14.6 キャッシュ（2026-10-21 追加・Station 5-b）
+
+同じ断片・同じ窓・同じ Electron なら焼き直さない。キャッシュは project の中だけに置き、
+キーは入力の内容アドレス（sha256）にする。ヒットとミスの最終 mp4 はバイト一致する
+（Station 5 で bake mov が同じ入力なら byte 一致することを実測済み）。
+
+- 置き場: `<projectRoot>/.akari/cache/part-bake/<key>.mov` と `<key>.json`（sidecar
+  `{ version: 1, key, overlayId, sha256, bytes, frames, electron, createdAt }`）。
+  **このディレクトリはいつ消してよい**（上限・LRU は後続。消しても次回ミスとして焼き直すだけ）。
+- キー（`packages/render-cut/src/part-bake-cache.mjs` の `bakeCacheKey`）は次を正規化した JSON の sha256:
+  - `BAKE_CACHE_VERSION`（焼き器・派生 edit の作り方を変えたら上げる。現在 1）
+  - 派生 edit（`buildBakeDerivedEdit` の戻り値。overlay の html 参照・transform・vars・keyframes・
+    motion・at・duration・output の width / height / fps を含む）
+  - `embeddedOverlays` のその overlay の `html`（相対資源の取り込み + `<script src>` の取り込み後）
+  - 断片が参照する project 内ファイルの sha256。列挙は `extractFragmentAssetReferences` と
+    `scanFragmentCssUrls`、加えて取り込み後に残る `/media/…` と `<script src>` / `<link href>`。
+    `data:` / `blob:` / `http(s):` / `//` は対象外（内容は HTML 側の hash に入る）。
+  - Electron の実行ファイル絶対パス + `readElectronVersion(executable)`
+  - `totalFrames` / `startFrames` / `durationFrames` / `fps` / 出力の width / height
+- キーに**入れない**: overlay の `opacity` / `blend`（焼かずにレイヤー側で当てる）、project の
+  絶対パス、時刻。
+- fail-safe: 参照を 1 つでも解決できない・project root の外・読めない、または CSS `url(` が
+  閉じていないときはキーを作らない（= ミス扱いで焼き、**保存しない**）。壊れた入力で古い mov を
+  当てないため。
+- ヒット条件: mov と sidecar が両方あり、sidecar の `sha256` が mov の実 hash と一致し
+  （`sha256File`）、`frames` が今回の `totalFrames` と一致すること。どれか欠ければミス
+  （壊れた mov は使わない）。
+- 保存は焼けた mov を `copyFile` → `rename` の atomic 作法で入れる（sidecar も同じ）。
+- ヒットの `src` は `.akari/cache/part-bake/<key>.mov` を project 相対のまま実行時 edit の
+  `baked` に使う（temp へコピーしない）。`enumerateBakeRenderInputs` が project 内として束縛する。
+- 進捗: ヒットは `PROGRESS stage=bake overlay=<id> status=cache-hit`（ミスは従来の start / end）。
+- フラグ: `--bake-cache <on|off>`（既定 on）。`off` は読みも書きもしない。環境変数は足さない。
 
 ## 15. 能力プローブと版追従（2026-10-21 追加・Station 6）
 
