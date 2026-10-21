@@ -902,9 +902,16 @@ export function evaluationPlanFromResolvedTimeline(
     const card = timeline.placeholders
       .filter(candidate => outputSeconds >= candidate.at && outputSeconds < candidate.at + candidate.duration)
       .sort((a, b) => a.track - b.track || a.at - b.at)[0];
-    if (card && timeline.placeholderText) baseLayers.push({ kind: 'image', id: `placeholder:${card.id}`,
-      image: placeholderCardSource(card, output.width, output.height, timeline.placeholderText),
-      sourceTimeUs: 0, visual: DEFAULT_VISUAL });
+    if (card && timeline.placeholderText) {
+      // placeholder-v1: standin が still レジストリに居ればその画像を箱へ cover で描く。
+      // 動画 standin はこの経路では解決しない（contract の限界節を参照）。
+      const registered = card.standin ? sources.get(card.standin) : undefined;
+      const standin = registered && 'load' in registered
+        ? registered as { load(): Promise<import('../types.js').StillImageBitmap> } : undefined;
+      baseLayers.push({ kind: 'image', id: `placeholder:${card.id}`,
+        image: placeholderCardSource(card, output.width, output.height, timeline.placeholderText, standin),
+        sourceTimeUs: 0, visual: DEFAULT_VISUAL });
+    }
   }
   return { timeUs, frameIndex,
     base: baseLayers,
