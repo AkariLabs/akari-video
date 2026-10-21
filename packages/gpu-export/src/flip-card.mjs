@@ -527,12 +527,11 @@ function analyzeFaceSwitch(keyframes, { kind, role }) {
     }
     points.push({ offset: block.offset, value, block });
   }
-  // steps(1, end) なら最後の点が 50% でも、その値が 100% まで保持される。
+  // steps(1, end) は「そのブロックから次のブロックまで値を保持する」なので、切り替えの
+  // 直前のブロックに付いているときだけ離散化の根拠になる（後のブロックに付けても効かない）。
   const steps = (block) => block.declarations.some((entry) => entry.property === "animation-timing-function"
     && /^(?:steps\(\s*1\s*(?:,\s*(?:end|jump-end))?\s*\)|step-end)$/iu.test(entry.value.trim()));
-  const stepped = points.some((point) => steps(point.block));
   if (points[0].offset !== 0) return { error: "face-keyframes-span" };
-  if (points.at(-1).offset !== 100 && !(stepped && points.at(-1).offset >= 50)) return { error: "face-keyframes-span" };
   const transitions = [];
   for (let index = 1; index < points.length; index += 1) {
     if (points[index].value !== points[index - 1].value) transitions.push(index);
@@ -541,6 +540,8 @@ function analyzeFaceSwitch(keyframes, { kind, role }) {
   const at = transitions[0];
   const before = points[at - 1];
   const after = points[at];
+  const stepped = steps(before.block);
+  if (points.at(-1).offset !== 100 && !(stepped && points.at(-1).offset >= 50)) return { error: "face-keyframes-span" };
   const expectedBefore = role === "front" ? "visible" : "hidden";
   const expectedAfter = role === "front" ? "hidden" : "visible";
   if (before.value !== expectedBefore || after.value !== expectedAfter) return { error: "face-switch-direction" };

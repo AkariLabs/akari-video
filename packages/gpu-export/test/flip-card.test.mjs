@@ -151,6 +151,14 @@ test("条 4: the switch is discrete at the 90° crossing", async () => {
   }));
   assert.equal(steppedOpacity.ok, true);
 
+  // steps は「切り替え直前のキーフレーム」に付いているときだけ効く。50% 側に付けても
+  // 0 → 50% の補間は線形のままなので、opacity としては不可。
+  const stepsOnWrongBlock = detectFlipCard(card({
+    frontSwitch: "@keyframes front-vis { 0% { opacity: 1; } 50% { opacity: 0; animation-timing-function: steps(1, end); } 100% { opacity: 0; } }",
+    backSwitch: "@keyframes back-vis { 0% { opacity: 0; } 50% { opacity: 1; animation-timing-function: steps(1, end); } 100% { opacity: 1; } }",
+  }));
+  assert.equal(stepsOnWrongBlock.reason, "flip-card-face-opacity-linear");
+
   const bothAtStart = detectFlipCard(card({
     frontSwitch: "@keyframes front-vis { from { visibility: visible; } to { visibility: hidden; } }",
     backSwitch: "@keyframes back-vis { from { visibility: hidden; } to { visibility: visible; } }",
