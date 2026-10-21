@@ -118,7 +118,8 @@ interface RuntimeEntry {
   `--engine auto` が選ぶエンジン、ベイク対象の id、全体 OSR に落ちる理由を保存時 / 書き出し前に
   予告する。既存の外部参照の指摘（`external.mjs` / `overlays.mjs`）とは役割を分け、この規則は
   「その結果どう出るか」だけを言う。verdict は変えない（degraded / unsupported は warning、
-  予告の 1 行は info）。
+  予告の 1 行は info）。この予告は npm 配布版の `akari lint` でも同じに出る（vendor 閉包には
+  export-gate と選別（`part-bake-select.mjs`）だけを同梱し、焼き器と Electron 系は入れない）。
 
 ## 7. 焼く（ベイク）
 

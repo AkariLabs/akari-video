@@ -67,6 +67,9 @@ page-runtime の単体テストのうち、`orderedSpriteDraws` の引数を `re
 
 ## 差分・注意
 
+- 配布 import 閉包の `overlay-runtime/runtimes.mjs -> gpu-export/src/three-entrance.mjs (missing)` は
+  起点から既知ではなく **4-a が同梱を落としたもの**。4-c（2026-10-22-vendor-closure）が
+  `vendor-sources.mjs` に `three-entrance.mjs` を足して解消した。
 - fixture の `edit.json` SHA-256 は `8abaddc0…` で、Station 5-b の `fc798ea6…` と異なる
   （内部 lab の `build-project.mjs` が 5-b 以降に更新されたため）。**mp4 と適格性は完全一致**しており、
   Station 5-b の入力そのものではなく同じ 11 部品の再生成で検収した。

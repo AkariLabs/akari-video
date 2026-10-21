@@ -150,6 +150,9 @@ Electron を Node として呼んだプロセスから GUI の Electron を子�
 - npm tarball は追跡済み skills・雛形・schemas と capability source set を `vendor/` に同梱する。
   Claude plugin の status は単体コピーでも動くが、skill symlink と CLI capability は checkout / CLI
   の有無に依存し、利用不能なら明示的に unsupported とする。
+- 配布版の `akari lint` も書き出しの予告（`v2.export-*`）を出す。`vendor/` の render-cut 閉包には
+  export-gate と選別（`part-bake-select.mjs`）だけを同梱し、焼き器（osr-export）と Electron 系は
+  含めない。
 - Windows での動作は未検証（`claude.exe` / `claude.cmd` の探索ロジックはあるが
   実機確認していない）。
 

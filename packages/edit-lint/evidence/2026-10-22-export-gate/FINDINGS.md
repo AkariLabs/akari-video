@@ -124,8 +124,9 @@ OK: external URL predicts osr (外部 URL external-url)
 - `npm run check:cross-package-imports`: OK（28 packages / 675 files）。
 - `npm run check:docs-sync`: drift なし。`check:skills-index`: drift なし。
 - `npm run lint:i18n`: passed（ja/en の追加キーは同数・placeholder 一致）。
-- `check-distribution-import-closure`: 起点から既知の
-  `overlay-runtime/runtimes.mjs -> gpu-export/src/three-entrance.mjs (missing)` のみ。
+- `check-distribution-import-closure`: **4-a が導入した missing**
+  `overlay-runtime/runtimes.mjs -> gpu-export/src/three-entrance.mjs`（「起点から既知」は誤り）。
+  4-c（2026-10-22-vendor-closure）が `three-entrance.mjs` を vendor に足して解消し、配布版の予告も出す。
   新規 `edit-lint/src/lint/export-gate.mjs` は vendor 閉包に含まれ、追加の missing は出ない。
 
 ## 5. 文書
