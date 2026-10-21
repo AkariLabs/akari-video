@@ -88,16 +88,19 @@ function safeStem(value) {
   return text || "overlay";
 }
 
-export function buildBakeDerivedEdit({ edit, overlay, fps, frames }) {
+export function buildBakeDerivedEdit({ edit, overlay, fps, frames, startFrames = 0 }) {
   if (edit?.version !== 2) throw new Error("part bake requires a version 2 edit");
   const item = findEditItemById(edit, overlay?.id);
   if (!item) throw new Error(`part bake item ${overlay?.id ?? "unknown"} was not found in edit.json`);
   const durationFrames = Math.max(1, Math.trunc(frames));
   // 焼く絵には transform / vars / keyframes / motion を含める（overlay の見た目そのもの）。
   // opacity / blend はレイヤー合成側で当てるので、ここでは外して 1 / normal で焼く。
+  // 派生 edit はタイムラインの 0 から焼くが、部品は元の開始位置に置いたままにする。
+  // `<video>` や自走時計は composition 秒を絶対時刻として読むので、0 に詰めると
+  // 元の OSR と時間がずれる（実測: video-part が 1 秒ずれ、矩形 MAD 10）。
   const bakedItem = {
     ...structuredClone(item),
-    at: 0,
+    at: Math.max(0, Math.round(startFrames)),
     duration: durationFrames,
     hidden: false,
   };
@@ -143,12 +146,16 @@ export function buildBakedRuntimeEdit({ edit, bakes = [] }) {
   }
   for (const bake of sorted) {
     const itemId = `bake-${safeStem(bake.overlay.id)}`;
+    // 焼いた mov はタイムライン 0 から（元の開始まで透明）なので、レイヤーも 0 から敷く。
+    // 見える区間は mov の中の元の窓だけ（それ以外はアルファ 0）。
+    const totalFrames = Number.isFinite(bake.totalFrames)
+      ? bake.totalFrames : bake.startFrames + bake.durationFrames;
     const layer = {
       id: itemId,
       kind: "baked",
       src: bake.src,
-      t: bake.startFrames / bake.fps,
-      duration: bake.durationFrames / bake.fps,
+      t: 0,
+      duration: totalFrames / bake.fps,
       z: Number.isFinite(bake.overlay.z) ? bake.overlay.z : 0,
       opacity: Number.isFinite(bake.overlay.opacity) ? bake.overlay.opacity : 1,
       blend: typeof bake.overlay.blend === "string" && bake.overlay.blend !== "" ? bake.overlay.blend : "normal",
@@ -159,8 +166,8 @@ export function buildBakedRuntimeEdit({ edit, bakes = [] }) {
       lane: "visual",
       items: [{
         id: itemId,
-        at: Math.max(0, Math.round(bake.startFrames)),
-        duration: Math.max(1, Math.round(bake.durationFrames)),
+        at: 0,
+        duration: Math.max(1, Math.round(totalFrames)),
         source: { kind: "telop", preset: "part-bake", baked: bake.src },
         opacity: layer.opacity,
         blend: layer.blend,
@@ -243,7 +250,9 @@ export async function preparePartBake({
   const failures = [];
   for (const { entry, overlay } of selection.candidates) {
     const durationFrames = framesForWindow(overlay.duration, fps);
-    const derived = buildBakeDerivedEdit({ edit: normalizedEdit, overlay, fps, frames: durationFrames });
+    const startFrames = Math.max(0, Math.round(Number(overlay.start ?? 0) * fps));
+    const totalFrames = startFrames + durationFrames;
+    const derived = buildBakeDerivedEdit({ edit: normalizedEdit, overlay, fps, frames: durationFrames, startFrames });
     const stem = safeStem(overlay.id);
     const derivedPath = join(bakeDirectory, `bake-${stem}-edit.json`);
     const movPath = join(bakeDirectory, `${stem}.mov`);
@@ -260,11 +269,12 @@ export async function preparePartBake({
         height,
         outputWidth: width,
         outputHeight: height,
-        duration: durationFrames / fps,
-        frames: durationFrames,
+        duration: totalFrames / fps,
+        frames: totalFrames,
         codec: "prores4444",
         bake: { overlayId: overlay.id, alpha: true },
-        verify: "off",
+        // 焼きのコマの新鮮さは OSR の stamp 検証に任せる（透明ページの stamp 行は encode 前に落ちる）。
+        verify: "stamp",
         env,
         launcher: resolvedLauncher,
       });
@@ -277,12 +287,14 @@ export async function preparePartBake({
         src: relative(projectRoot, movPath).replaceAll("\\", "/"),
         sha256: await sha256File(movPath),
         bytes: (await stat(movPath)).size,
-        frames: Number(result?.run?.framesCompleted ?? durationFrames),
+        // 契約の receipt は「断片の窓」のコマ数。実際に焼いたコマ数は totalFrames（開始前の透明区間を含む）。
+        frames: durationFrames,
         ms,
         osrLauncherTier: Number(result?.receipt?.provenance?.launcher_tier ?? resolvedLauncher.tier ?? null),
         fps,
-        startFrames: Math.max(0, Math.round(Number(overlay.start) * fps)),
+        startFrames,
         durationFrames,
+        totalFrames,
       });
       onProgress?.({ phase: "end", overlayId: overlay.id, ms });
     } catch (error) {

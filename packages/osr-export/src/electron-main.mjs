@@ -64,9 +64,12 @@ export async function runOsrExport(options) {
     bakeOverlay = null,
   } = options;
   const bakeMode = typeof bakeOverlay === "string" && bakeOverlay !== "";
-  // ベイクは stamp 行を持たない。透明ページを ProRes 4444 で焼く（契約 §14）。
+  // ベイクは透明ページを ProRes 4444 で焼く（契約 §14）。出力のコマ数・pix_fmt は ffprobe で見る。
   const effectiveCodec = bakeMode ? "prores4444" : codec;
-  const effectiveVerify = bakeMode ? "off" : verify;
+  // ただしコマの新鮮さは通常の OSR と同じ stamp 行で確かめる（透明ページでも最後の 1 行は
+  // 出力に含めず stripStampRow で落とす）。verify を切ると、overlay の開始コマで前の paint を
+  // 掴んだまま焼くことがあり、2 回の bake が一致しない（実測: frame 60 が 255 差）。
+  const effectiveVerify = verify;
   const timing = {};
   const recordTiming = (name, started) => {
     const ms = Math.max(0, Math.round(performance.now() - started));
@@ -105,7 +108,7 @@ export async function runOsrExport(options) {
     width,
     height,
     duration,
-    stampRow: !bakeMode,
+    stampRow: true,
     bakeOverlay: bakeMode ? bakeOverlay : null,
     transparent: bakeMode,
   });

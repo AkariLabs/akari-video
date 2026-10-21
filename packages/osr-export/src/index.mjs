@@ -9,6 +9,8 @@ import { launchElectronExport, resolveElectronLauncher } from "./runner.mjs";
 
 export async function exportWithOsr({
   projectRoot,
+  // 焼き器の派生 edit（契約 §14）を子プロセスへ渡す。null は projectRoot/edit.json。
+  editPath = null,
   out,
   audioSourcePath = null,
   fps,
@@ -41,9 +43,9 @@ export async function exportWithOsr({
     throw new Error("OSR bake requires bake.overlayId");
   }
   const effectiveCodec = baked ? "prores4444" : codec;
-  const runtime = resolveOsrRuntimeOptions({ env, soft, verify: baked ? "off" : verify });
-  // ベイクは stamp 行を持たない（コマ数は ffprobe の nb_read_frames で検証する）。
-  const effectiveVerify = baked ? "off" : runtime.verify;
+  // ベイクも stamp 検証を使う（透明ページでも stamp 行は出力前に落とす）。
+  const runtime = resolveOsrRuntimeOptions({ env, soft, verify });
+  const effectiveVerify = runtime.verify;
   const launcher = suppliedLauncher ?? await launcherResolver({ env });
   if (launcher.tier === 3) {
     throw new Error(`OSR export unavailable: ${launcher.reason ?? "Electron unavailable"}`);
@@ -62,6 +64,7 @@ export async function exportWithOsr({
       // OSR 出口: auto では Windows の GPU 設定を書かない（force のときだけ・契約 §11.7 裁定 1 改訂）
       exit: "osr",
       extraArgs: [
+        ...(editPath ? ["--edit", editPath] : []),
         "--output-width", String(outputWidth), "--output-height", String(outputHeight),
         ...(effectiveCodec === "h264" ? [] : ["--codec", effectiveCodec]),
         ...(baked ? ["--bake-overlay", String(bake.overlayId)] : []),

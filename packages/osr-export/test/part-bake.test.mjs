@@ -68,7 +68,7 @@ test("bake encoder uses ProRes 4444 with alpha and no H.264 pixel format", () =>
   assert.equal(args.at(-1), "bake.mov");
 });
 
-test("bake page is transparent, has no stamp row, and keeps a single overlay", () => {
+test("bake page is transparent, keeps the stamp row for freshness, and keeps a single overlay", () => {
   const edit = {
     version: 1,
     output: { width: 320, height: 180, fps: 30 },
@@ -88,13 +88,14 @@ test("bake page is transparent, has no stamp row, and keeps a single overlay", (
 
   const baked = buildOsrPage({
     edit, overlays, projectRoot: "/unused", duration: 1,
-    frameEngineBundle: "", pageRuntime: "", bakeOverlay: "o1", transparent: true, stampRow: false,
+    frameEngineBundle: "", pageRuntime: "", bakeOverlay: "o1", transparent: true, stampRow: true,
   });
   assert.match(baked.html, /background: transparent/u);
-  assert.equal(baked.html.includes("id=\"akari-stamp\""), false);
+  // 透明ページでも stamp 行は残す（コマの取り違えを防ぐ）。出力前に stripStampRow で落とす。
+  assert.equal(baked.html.includes("id=\"akari-stamp\""), true);
   assert.ok(baked.overlaySheetHtml.includes('data-overlay-id="o1"'));
   assert.equal(baked.overlaySheetHtml.includes('data-overlay-id="o2"'), false);
-  assert.equal(baked.manifest.stampRow, false);
+  assert.equal(baked.manifest.stampRow, true);
   assert.equal(baked.manifest.transparent, true);
   assert.equal(baked.manifest.bakeOverlay, "o1");
 });
@@ -111,7 +112,9 @@ test("Electron arguments understand --bake-overlay and prores4444", () => {
 test("bake BrowserWindow options are added only in bake mode", async () => {
   const source = await readFile(join(SOURCE_DIRECTORY, "electron-main.mjs"), "utf8");
   assert.match(source, /\.\.\.\(bakeMode \? \{ transparent: true, backgroundColor: "#00000000" \} : \{\}\),/u);
-  assert.match(source, /stampRow: !bakeMode/u);
+  // 透明ページでも stamp 行は残す（開始コマの取り違えを防ぐ）。verify も切らない。
+  assert.match(source, /stampRow: true/u);
+  assert.match(source, /const effectiveVerify = verify;/u);
   assert.match(source, /bakeOverlay: bakeMode \? bakeOverlay : null/u);
 });
 

@@ -78,16 +78,16 @@ test("bake selection keeps whole OSR when an unsupported or non-overlay entry ex
   assert.match(missing.reason, /not in the render edit/u);
 });
 
-test("derived bake edit contains only the overlay, starts at 0, and spans the window", () => {
+test("derived bake edit contains only the overlay, keeps the absolute start, and spans the window", () => {
   const frames = framesForWindow(2, 30);
   assert.equal(frames, 60);
-  const derived = buildBakeDerivedEdit({ edit, overlay: overlays[0], fps: 30, frames });
+  const derived = buildBakeDerivedEdit({ edit, overlay: overlays[0], fps: 30, frames, startFrames: 30 });
   assert.equal(derived.version, 2);
   assert.equal(derived.tracks.length, 1);
   assert.equal(derived.tracks[0].items.length, 1);
   const item = derived.tracks[0].items[0];
   assert.equal(item.id, "o1");
-  assert.equal(item.at, 0);
+  assert.equal(item.at, 30);
   assert.equal(item.duration, 60);
   assert.equal(item.opacity, undefined);
   assert.equal(item.blend, undefined);
@@ -96,23 +96,24 @@ test("derived bake edit contains only the overlay, starts at 0, and spans the wi
   assert.equal(derived.output.background, undefined);
 });
 
-test("runtime edit replaces the overlay with a baked layer at the original t / duration / z / opacity / blend", () => {
+test("runtime edit replaces the overlay with a baked layer at the baked t / duration / z / opacity / blend", () => {
   const bakes = [{
     overlay: overlays[0], overlayId: "o1", src: ".akari/render-tmp/run/bake/o1.mov",
-    fps: 30, startFrames: 30, durationFrames: 60,
+    fps: 30, startFrames: 30, durationFrames: 60, totalFrames: 90,
   }];
   const runtime = buildBakedRuntimeEdit({ edit, bakes });
+  // 焼いた mov はタイムライン 0 から（開始 1 秒までは透明）なので、レイヤーも 0 から 3 秒。
   assert.deepEqual(runtime.layers, [{
     id: "bake-o1", kind: "baked", src: ".akari/render-tmp/run/bake/o1.mov",
-    t: 1, duration: 2, z: 3, opacity: 0.5, blend: "screen",
+    t: 0, duration: 3, z: 3, opacity: 0.5, blend: "screen",
   }]);
   const original = runtime.edit.tracks.find((track) => track.id === "v");
   assert.deepEqual(original.items.map((item) => item.id), ["o2"]);
   const baked = runtime.edit.tracks.at(-1);
   assert.equal(baked.lane, "visual");
   const item = baked.items[0];
-  assert.equal(item.at, 30);
-  assert.equal(item.duration, 60);
+  assert.equal(item.at, 0);
+  assert.equal(item.duration, 90);
   assert.equal(item.opacity, 0.5);
   assert.equal(item.blend, "screen");
   assert.deepEqual(item.source, { kind: "telop", preset: "part-bake", baked: ".akari/render-tmp/run/bake/o1.mov" });

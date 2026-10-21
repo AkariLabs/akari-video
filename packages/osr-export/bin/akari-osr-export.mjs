@@ -7,7 +7,7 @@ const result = await exportWithOsr(options);
 process.exitCode = result.fellBackToLegacy ? 3 : 0;
 
 function parse(argv) {
-  const result = { projectRoot: null, out: null, fps: 30, width: 1920, height: 1080, duration: null, frames: null, quality: "high", encoder: "auto", verify: "stamp", soft: false };
+  const result = { projectRoot: null, out: null, fps: 30, width: 1920, height: 1080, duration: null, frames: null, quality: "high", encoder: "auto", verify: "stamp", soft: false, codec: "h264", editPath: null, bake: null };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const value = () => {
@@ -23,6 +23,9 @@ function parse(argv) {
     else if (arg === "--quality") result.quality = value();
     else if (arg === "--encoder") result.encoder = parseEncoder(value());
     else if (arg === "--verify") result.verify = value();
+    else if (arg === "--codec") result.codec = parseCodec(value());
+    else if (arg === "--edit") result.editPath = value();
+    else if (arg === "--bake-overlay") result.bake = { overlayId: value(), alpha: true };
     else if (arg === "--soft") result.soft = true;
     else if (!arg.startsWith("-") && result.projectRoot === null) result.projectRoot = arg;
     else throw new Error(`unknown argument: ${arg}`);
@@ -35,6 +38,13 @@ function parse(argv) {
 function parseEncoder(value) {
   if (!ENCODER_CHOICES.includes(value)) {
     throw new Error(`--encoder must be one of ${ENCODER_CHOICES.join("|")}, got: ${value}`);
+  }
+  return value;
+}
+
+function parseCodec(value) {
+  if (!["h264", "hevc", "prores422", "prores4444", "png"].includes(value)) {
+    throw new Error(`--codec must be h264|hevc|prores422|prores4444|png, got: ${value}`);
   }
   return value;
 }
