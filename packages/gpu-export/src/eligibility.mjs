@@ -50,18 +50,67 @@ function firstArgument(args) {
   return args;
 }
 
+// 時間で変わる depth transform の宣言。DOM 層の静的な 3D 変形は条件 css-3d-transform で
+// そのまま描ける（実測: css3d-static / css3d-nested の矩形 MAD 0.13 / 0.22）ので、ここでは
+// 「値を動かす仕組み」があるときだけ true にする。backface は別の条件
+// （hasBackfaceHiddenWithDepthTransform）で従来どおり degraded のまま。
+const TRANSITION_TRANSFORM = /transition(?:-property)?\s*:[^;}]*?(?:\btransform\b|\ball\b)/iu;
+const ANIMATION_DECLARED = /\banimation(?:-name)?\s*:/iu;
+const SCRIPT_TRANSFORM_WRITE = /\bstyle\s*(?:\.\s*(?:webkit[Tt]ransform|transform)\s*=(?!=)|\.\s*cssText\s*=(?!=)|\[\s*(["'])(?:-webkit-)?transform\1\s*\]\s*=(?!=))|\bsetProperty\s*\(\s*(["'])(?:-webkit-)?transform\2/iu;
+
+// <style> の宣言ブロック（最も内側の { … }）に animation と depth transform が同居するか
+// （inline style は呼び出し側で同じ 2 つの述語を直に見る）。巨大な data URI を含む CSS でも走る
+// よう、正規表現の捕捉ではなく手で括る（V8 は数 MiB の捕捉でスタックを食い潰す）。
+// 引用符の中の括弧は数えない。
+function hasAnimatedDepthRule(css) {
+  let start = -1;
+  let quote = null;
+  for (let index = 0; index < css.length; index += 1) {
+    const char = css[index];
+    if (quote) {
+      if (char === "\\") index += 1;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === "{") start = index + 1;
+    else if (char === "}") {
+      if (start >= 0) {
+        const declarations = css.slice(start, index);
+        if (ANIMATION_DECLARED.test(declarations) && hasDepthTransform(declarations)) return true;
+      }
+      start = -1;
+    }
+  }
+  return false;
+}
+
+// 静的な depth transform（inline style / <style> の宣言だけ）は true にしない。degraded にするのは
+// keyframes / transition / animation / script で transform が変わるものだけ。
 export function hasAuthoredDepthAnimation(html) {
+  const inlineStyles = [];
+  for (const tag of htmlTags(html)) {
+    const style = attributeValue(tag.text, "style");
+    if (style !== null) inlineStyles.push(style);
+  }
+  let transitionTransform = false;
+  let depthDeclared = inlineStyles.some((style) => hasDepthTransform(style));
   for (const style of rawTextElements(html, "style")) {
     const css = stripCssComments(html.slice(style.bodyStart, style.bodyEnd));
     for (const keyframes of css.matchAll(/@(?:-[a-z]+-)?keyframes\s+[\w-]+\s*\{/giu)) {
       const body = balancedBody(css, "{", "}", keyframes.index + keyframes[0].length);
       if (body === null || hasDepthTransform(body)) return true;
     }
+    if (hasAnimatedDepthRule(css)) return true;
+    if (!transitionTransform && TRANSITION_TRANSFORM.test(css)) transitionTransform = true;
+    if (!depthDeclared && hasDepthTransform(css)) depthDeclared = true;
   }
-  for (const tag of htmlTags(html)) {
-    const style = attributeValue(tag.text, "style");
-    if (style !== null && hasDepthTransform(style)) return true;
+  for (const style of inlineStyles) {
+    if (ANIMATION_DECLARED.test(style) && hasDepthTransform(style)) return true;
+    if (!transitionTransform && TRANSITION_TRANSFORM.test(style)) transitionTransform = true;
   }
+  // transition は inline style と <style> のどちらでも効くので、宣言の出どころをまたいで見る。
+  if (transitionTransform && depthDeclared) return true;
   for (const script of rawTextElements(html, "script")) {
     if (quotedJsonType(html, script.start + 7, script.bodyStart - 1)) continue;
     const body = html.slice(script.bodyStart, script.bodyEnd);
@@ -69,6 +118,9 @@ export function hasAuthoredDepthAnimation(html) {
       const args = balancedBody(body, "(", ")", animate.index + animate[0].length);
       if (args === null || hasDepthTransform(firstArgument(args))) return true;
     }
+    // 書かれる値そのものに depth があるか、他で宣言された depth を書き換えるときだけ。
+    // flat な transform の書き換えは css-3d-transform を立てない（script-runtime が別に効く）。
+    if (SCRIPT_TRANSFORM_WRITE.test(body) && (depthDeclared || hasDepthTransform(body))) return true;
   }
   return false;
 }

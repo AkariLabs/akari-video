@@ -83,6 +83,45 @@ test("preserve-3d alone uses the DOM layer", () => {
   assert.equal(entry.reason, "dom-layer-draw-element");
 });
 
+// 2026-10-22-static-depth-relax: 静的な depth transform は DOM 層の条件 css-3d-transform のまま
+// 描ける（Station 0 実測で GO）。degraded にするのは時間で変わる depth transform と backface だけ。
+test("static depth transforms and nested preserve-3d use the DOM layer", () => {
+  const cases = {
+    "static translateZ": '<div style="transform:translateZ(40px)">x</div>',
+    "static rotateY": '<style>.card{perspective:900px}.face{transform:rotateY(38deg)}</style><div class="card"><div class="face">x</div></div>',
+    "nested preserve-3d": '<div style="perspective:900px"><div style="transform-style:preserve-3d;transform:rotateY(26deg)">'
+      + '<div style="transform:translateZ(-120px)">back</div><div style="transform:translateZ(120px)">front</div></div></div>',
+  };
+  for (const [label, html] of Object.entries(cases)) {
+    const entry = evaluate(html);
+    assert.equal(entry.classification, "dom", label);
+    assert.equal(entry.reason, "dom-layer-draw-element", label);
+    assert.ok(entry.conditions.includes("css-3d-transform"), label);
+  }
+});
+
+test("depth transforms that change over time stay degraded", () => {
+  const cases = {
+    "keyframes rotateY": '<style>@keyframes turn{to{transform:rotateY(180deg)}}.x{transform:rotateY(0deg);animation:turn 2s both}</style><div class="x">x</div>',
+    "transition transform": '<style>.x{transform:translateZ(60px);transition:transform 300ms ease}</style><div class="x">x</div>',
+    "animation declared on a depth element": '<div style="transform:rotateX(20deg);animation:spin 2s linear infinite">x</div>',
+    "script writes transform": '<div>x</div><script>document.querySelector("div").style.transform = "rotateY(30deg)"</script>',
+  };
+  for (const [label, html] of Object.entries(cases)) {
+    const entry = evaluate(html);
+    assert.equal(entry.classification, "degraded", label);
+    assert.equal(entry.reason, "css-3d-transform", label);
+    assert.ok(entry.conditions.includes("css-3d-transform"), label);
+  }
+});
+
+test("backface-visibility with depth stays degraded", () => {
+  const entry = evaluate('<div style="perspective:900px"><div style="backface-visibility:hidden;transform:translateZ(20px)">x</div></div>');
+  assert.equal(entry.classification, "degraded");
+  assert.ok(entry.conditions.includes("css-3d-backface-hidden"));
+  assert.match(entry.reason, /css-3d-backface-hidden/u);
+});
+
 test("preserve-3d conflict detector finds an intersecting reversed Z pair", async () => {
   const { value } = await internals();
   const conflicts = value.detectPreserve3dOrderConflicts([
