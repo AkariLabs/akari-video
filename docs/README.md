@@ -112,6 +112,7 @@ All contracts follow the
 | [contract-2026-10-12-caption-look-v1.md](./contract-2026-10-12-caption-look-v1.md) | Caption look v1 data shape, size conversion, run identity, anchors, migration, and validation (Japanese) |
 | [contract-2026-10-02-textstyle-v1-rich.md](./contract-2026-10-02-textstyle-v1-rich.md) | Rich textstyle v1 vocabulary, layered strokes, gradient and pattern fills, rendering paths, and overlay boundary (Japanese) |
 | [contract-2026-10-04-asset-tier-v1.md](./contract-2026-10-04-asset-tier-v1.md) | Asset tier contract v1: free / pro tier field, price deprecation, compatibility rule, pro-vs-CC0 validation, and library-side locking (Japanese) |
+| [contract-2026-10-21-part-runtime-v0.md](./contract-2026-10-21-part-runtime-v0.md) | Part runtime contract v0 — `packages/overlay-runtime/runtimes.mjs` is the single declaration for how a part is drawn: capabilities, accepts/classify, the `dom` default entry, table-driven mount/frame in page-runtime, and eligibility condition tables derived from the table (Japanese) |
 | [contract-2026-10-06-timeline-ripple-v0.md](./contract-2026-10-06-timeline-ripple-v0.md) | Timeline cut, shift, split, and gap closure kernel for edit.json v2 (Japanese) |
 | [contract-2026-10-07-material-ranges-v0.md](./contract-2026-10-07-material-ranges-v0.md) | Persistent non-destructive material in/out ranges, strip handles, and timeline placement |
 | [contract-2026-10-07-tasks-v0.md](./contract-2026-10-07-tasks-v0.md) | Task contract v0 (Japanese) |

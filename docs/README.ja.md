@@ -108,6 +108,7 @@
 | [contract-2026-10-12-caption-look-v1.md](./contract-2026-10-12-caption-look-v1.md) | 字幕の見た目 v1 の保存形・大きさの換算・範囲の寿命・時刻と検証 |
 | [contract-2026-10-02-textstyle-v1-rich.md](./contract-2026-10-02-textstyle-v1-rich.md) | textstyle v1 の多層縁取り・グラデ / 柄フィル・描画経路・overlay 残留条件 |
 | [contract-2026-10-04-asset-tier-v1.md](./contract-2026-10-04-asset-tier-v1.md) | 素材 tier 契約 v1 — free / pro の tier 必須・price 廃止予定・互換規則・pro × CC0 の禁止・鍵はライブラリ側 |
+| [contract-2026-10-21-part-runtime-v0.md](./contract-2026-10-21-part-runtime-v0.md) | 部品ランタイム契約 v0 — `packages/overlay-runtime/runtimes.mjs` を唯一の宣言にし、capabilities・accepts/classify・`dom` 既定エントリ・page-runtime の表走査・表から導出する eligibility 条件表を定める |
 | [contract-2026-10-06-timeline-ripple-v0.md](./contract-2026-10-06-timeline-ripple-v0.md) | edit.json v2 の切る・ずらす・分割・隙間詰めの共通カーネル |
 | [contract-2026-10-07-material-ranges-v0.md](./contract-2026-10-07-material-ranges-v0.md) | 素材の非破壊 in / out 範囲の保存・帯のつまみ・タイムライン配置（英語） |
 | [contract-2026-10-07-tasks-v0.md](./contract-2026-10-07-tasks-v0.md) | タスク契約 v0 |

@@ -26,6 +26,11 @@ CPU 色変換、映像の再エンコードは行わない。読み戻し出口�
 | `degraded` | いいえ | raster 自体は可能でも live DOM と同じ時間変化を保証できない |
 | `unsupported` | いいえ | v0 の表現範囲外であり、正しい完成画を生成できない |
 
+判定に使う条件表は `packages/overlay-runtime/runtimes.mjs` の各エントリの宣言から組み立てる
+（[部品ランタイム契約](./contract-2026-10-21-part-runtime-v0.md) §6）。ランタイム固有の正規表現と
+`three` / `vgpu` / `dom` の条件集合は表だけに書き、Eligibility に分岐を足さない。新しいランタイムは
+表に 1 エントリ足すと、条件・`accepts`・`classify` がそのまま門に載る。
+
 自由 HTML は、絶対 URL、外部 font/image/background、runtime script、`srcdoc` 以外の iframe / object / embed、
 canvas/video、CSS animation/transition/keyframes、filter/mask/clip-path 等を検出する。条件がない静的 HTML だけを
 `same` とする。例外として、検出条件が `three-or-canvas-runtime` だけで、
@@ -334,6 +339,11 @@ v1 は、CSS animation、transition、`@keyframes`、Web Animations、`@property
 エンジン時計で元の animation を pause・seek してから `drawElementImage` で透過 2D canvas へ転写する。
 その canvas は `SpriteCompositor.updateSprite` で直接 texture 化する。Three.js canvas は従来の別 texture の
 ままとし、DOM host へ入れない。
+
+DOM 層は `runtimes.mjs` の `id: "dom"` エントリ（`declaration: "default"`）として同じ表に載る。
+書き出しホストは `config.runtimeTable` を走査して mount / 毎コマ / draw を呼び、`DomLayerRuntime` は
+そのエントリの mount / frame 実装になる。DOM 層の条件（`DOM_LAYER_CONDITIONS` など）は
+エントリの `conditions` 宣言が正本で、Eligibility はそこから集合を組み立てる。
 
 DOM 層の属性は決め打ちしない。mount の前に同じ BrowserWindow で能力プローブを 1 回描き（§15）、
 `layoutsubtree`（Chrome 142–150）と `content="drawable"`（Chrome 155 以降の改名・Origin Trial 中）の
