@@ -1,0 +1,356 @@
+// `akari tools localize-external <project> [--apply]`
+//
+// 書き出し・lint・プレビューはネットへ出ない（方針は変えない）。作者が明示に実行したときだけ、
+// 外部 URL の参照を取得して `assets/external/` に置き、断片の参照を相対パスへ書き換える。
+import { createHash } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { toolsText } from '../i18n.mjs';
+import { FETCH_LIMITS, fetchExternal, resolveFetchUrl, sha256Hex } from './fetch.mjs';
+import {
+  EXTERNAL_ORIGIN, LEDGER_RELATIVE, LocalizeLedgerError, appendLedgerItem, assignExternalPath,
+  findLedgerItem, readLedger, writeLedger,
+} from './ledger.mjs';
+import { applyReferenceRewrites, relativeAssetReference } from './rewrite.mjs';
+import {
+  collectFragmentPaths, isExternalUrl, localStylesheetReferences, projectRelativePath,
+  scanCssExternalReferences, scanHtmlExternalReferences,
+} from './scan.mjs';
+
+export const LOCALIZE_EXTERNAL_VERSION = 1;
+
+export function localizeExternalUsage() {
+  return [
+    toolsText('tools.localizeExternal.cli.usage'),
+    '',
+    `  ${toolsText('tools.localizeExternal.cli.option.apply')}`,
+    `  ${toolsText('tools.localizeExternal.cli.option.dryRun')}`,
+    `  ${toolsText('tools.localizeExternal.cli.option.allowHttp')}`,
+    `  ${toolsText('tools.localizeExternal.cli.option.json')}`,
+  ].join('\n');
+}
+
+function parseArgs(argv) {
+  const parsed = { apply: false, dryRun: false, allowHttp: false, json: false, help: false, project: undefined };
+  for (const arg of argv) {
+    if (arg === '--apply') parsed.apply = true;
+    else if (arg === '--dry-run') parsed.dryRun = true;
+    else if (arg === '--allow-http') parsed.allowHttp = true;
+    else if (arg === '--json') parsed.json = true;
+    else if (arg === '--help' || arg === '-h') parsed.help = true;
+    else if (arg.startsWith('-')) return { error: toolsText('tools.localizeExternal.cli.unknownOption', { option: arg }) };
+    else if (parsed.project === undefined) parsed.project = arg;
+    else return { error: toolsText('tools.localizeExternal.cli.extraArgument', { value: arg }) };
+  }
+  if (parsed.apply && parsed.dryRun) return { error: toolsText('tools.localizeExternal.cli.bothModes') };
+  return { parsed };
+}
+
+// 取得側（fetch.mjs）の理由コード → メッセージの key。
+const REASON_KEYS = new Map([
+  ['invalid-url', 'invalidUrl'],
+  ['scheme', 'scheme'],
+  ['http-not-allowed', 'httpNotAllowed'],
+  ['credentials', 'credentials'],
+  ['network', 'network'],
+  ['http-status', 'httpStatus'],
+  ['redirect-host', 'redirectHost'],
+  ['redirect-invalid', 'redirectInvalid'],
+  ['redirect-limit', 'redirectLimit'],
+  ['html', 'html'],
+  ['too-large', 'tooLarge'],
+  ['total-too-large', 'totalTooLarge'],
+]);
+
+function reasonText(reason) {
+  const name = REASON_KEYS.get(String(reason ?? ''));
+  return toolsText(`tools.localizeExternal.cli.reason.${name ?? 'unknown'}`, { reason: String(reason ?? 'unknown') });
+}
+
+async function readTextIfPresent(file) {
+  try {
+    return await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+export async function runLocalizeExternalCli(argv, {
+  stdout = process.stdout, stderr = process.stderr, fetchImpl = fetch, cwd = process.cwd(),
+  now = () => new Date(), limits = FETCH_LIMITS,
+} = {}) {
+  // 人間向けの行は --json のとき出さない（stdout は JSON 1 行だけにする）。
+  let jsonMode = false;
+  const write = (stream, text) => { if (!jsonMode || stream !== stdout) stream.write(`${text}\n`); };
+  const parsedResult = parseArgs(argv);
+  if (parsedResult.error) {
+    write(stderr, parsedResult.error);
+    write(stderr, localizeExternalUsage());
+    return 2;
+  }
+  const options = parsedResult.parsed;
+  jsonMode = options.json;
+  if (options.help) {
+    write(stdout, localizeExternalUsage());
+    return 0;
+  }
+  const projectRoot = resolve(cwd, options.project ?? '.');
+  const editPath = join(projectRoot, 'edit.json');
+  const editText = await readTextIfPresent(editPath);
+  if (editText === null) {
+    write(stderr, toolsText('tools.localizeExternal.cli.noEdit', { path: editPath }));
+    return 2;
+  }
+  let edit;
+  try {
+    edit = JSON.parse(editText);
+  } catch {
+    write(stderr, toolsText('tools.localizeExternal.cli.invalidEdit', { path: editPath }));
+    return 2;
+  }
+
+  let ledgerState;
+  try {
+    ledgerState = await readLedger(projectRoot);
+  } catch (error) {
+    if (error instanceof LocalizeLedgerError) {
+      write(stderr, toolsText('tools.localizeExternal.cli.ledgerInvalid', { path: LEDGER_RELATIVE }));
+      return 2;
+    }
+    throw error;
+  }
+  const ledger = ledgerState.ledger;
+
+  const summary = {
+    version: LOCALIZE_EXTERNAL_VERSION,
+    project: projectRoot,
+    mode: options.apply ? 'apply' : 'dry-run',
+    fragments: [],
+    references: [],
+    items: [],
+    failures: [],
+    rewritten: [],
+    ledger: LEDGER_RELATIVE,
+    total_bytes: 0,
+  };
+
+  const units = [];
+  const queued = new Set();
+  const queueHtml = async (rel) => {
+    if (queued.has(rel)) return;
+    queued.add(rel);
+    const text = await readTextIfPresent(join(projectRoot, ...rel.split('/')));
+    if (text === null) {
+      summary.fragments.push({ path: rel, missing: true });
+      write(stderr, toolsText('tools.localizeExternal.cli.fragmentMissing', { path: rel }));
+      return;
+    }
+    summary.fragments.push({ path: rel, missing: false });
+    units.push({ rel, kind: 'html', text });
+  };
+
+  for (const declared of collectFragmentPaths(edit)) {
+    const rel = projectRelativePath(declared);
+    if (rel === null) {
+      summary.fragments.push({ path: String(declared), missing: true, outsideProject: true });
+      continue;
+    }
+    await queueHtml(rel);
+  }
+
+  // 保存先の衝突判定は台帳に載っていないファイルも見る（同期の述語で渡す）。
+  const existingAssets = await listExistingAssets(projectRoot);
+
+  const resolved = new Map();
+  let fetchedBytes = 0;
+  // 台帳は 1 件でも動いたときだけ書く（失敗だけの実行で空の INDEX.json を作らない）。
+  let ledgerChanged = false;
+
+  const fail = (unit, reference, reason, extra = {}) => {
+    summary.failures.push({ url: reference.raw, file: unit.rel, element: reference.element, reason, ...extra });
+    write(stderr, toolsText('tools.localizeExternal.cli.failure', {
+      url: reference.raw, file: unit.rel, reason: reasonText(reason),
+    }));
+    return null;
+  };
+
+  const localize = async (unit, reference) => {
+    const target = resolveFetchUrl(reference.raw, { allowHttp: options.allowHttp });
+    if (target.error) return fail(unit, reference, target.error);
+    const url = target.url;
+    if (resolved.has(url)) return resolved.get(url);
+    const existing = findLedgerItem(ledger, url);
+    if (existing && await fileMatchesEntry(projectRoot, existing)) {
+      resolved.set(url, existing);
+      summary.items.push({ ...existing, reused: true });
+      return existing;
+    }
+    const fetched = await fetchExternal(url, {
+      fetchImpl,
+      allowHttp: options.allowHttp,
+      limits,
+      remainingBytes: limits.totalBytes - fetchedBytes,
+    });
+    if (!fetched.ok) return fail(unit, reference, fetched.reason, fetched.status ? { status: fetched.status } : {});
+    const sha256 = sha256Hex(fetched.bytes);
+    const assignment = assignExternalPath({
+      url: new URL(url), sha256, ledger, contentType: fetched.contentType,
+      exists: (candidate) => existingAssets.has(candidate),
+    });
+    existingAssets.add(assignment.path);
+    const entry = {
+      url,
+      path: assignment.path,
+      sha256,
+      bytes: fetched.bytes.length,
+      content_type: fetched.contentType,
+      fetched_at: now().toISOString(),
+      license: 'unknown',
+      note: toolsText('tools.localizeExternal.cli.ledgerNote'),
+      origin: EXTERNAL_ORIGIN,
+    };
+    if (existing) {
+      Object.assign(existing, { sha256: entry.sha256, bytes: entry.bytes, content_type: entry.content_type,
+        fetched_at: entry.fetched_at, license: 'unknown', origin: EXTERNAL_ORIGIN });
+      summary.items.push({ ...existing });
+      resolved.set(url, existing);
+      await writeAsset(projectRoot, existing.path, fetched.bytes);
+      fetchedBytes += fetched.bytes.length;
+      ledgerChanged = true;
+      return existing;
+    }
+    await writeAsset(projectRoot, entry.path, fetched.bytes);
+    appendLedgerItem(ledger, entry);
+    ledgerChanged = true;
+    fetchedBytes += fetched.bytes.length;
+    summary.total_bytes = fetchedBytes;
+    summary.items.push({ ...entry });
+    resolved.set(url, entry);
+    write(stdout, toolsText('tools.localizeExternal.cli.item', { path: entry.path, url }));
+    return entry;
+  };
+
+  const processedCss = new Set();
+  for (let index = 0; index < units.length; index += 1) {
+    const unit = units[index];
+    const references = unit.kind === 'css'
+      ? scanCssExternalReferences(unit.text)
+      : scanHtmlExternalReferences(unit.text);
+    for (const reference of references) {
+      summary.references.push({ file: unit.rel, element: reference.element, attribute: reference.attribute, url: reference.raw });
+      if (!options.json) {
+        write(stdout, toolsText('tools.localizeExternal.cli.referenceLine', {
+          file: unit.rel, element: reference.element, attribute: reference.attribute, url: reference.raw,
+        }));
+      }
+    }
+    if (!options.apply) {
+      // CSS は 1 段だけ中を見る（dry-run でも一覧に出す）。
+      await enqueueLocalStylesheets(unit, projectRoot, processedCss, units);
+      continue;
+    }
+    const replacements = new Map();
+    for (const reference of references) {
+      const entry = await localize(unit, reference);
+      if (entry) replacements.set(reference.start, relativeAssetReference(unit.rel, entry.path));
+    }
+    if (replacements.size > 0) {
+      const result = applyReferenceRewrites(unit.text, references, (reference) => {
+        const replacement = replacements.get(reference.start);
+        if (replacement === undefined) return null;
+        return { replacement, url: reference.raw };
+      });
+      if (result.text !== unit.text) {
+        await fs.writeFile(join(projectRoot, ...unit.rel.split('/')), result.text, 'utf8');
+        summary.rewritten.push(unit.rel);
+        write(stdout, toolsText('tools.localizeExternal.cli.rewrote', { file: unit.rel }));
+      }
+    }
+    await enqueueLocalStylesheets(unit, projectRoot, processedCss, units);
+  }
+
+  if (options.apply && ledgerChanged) {
+    await writeLedger(projectRoot, ledger);
+    const unknown = ledger.items.filter((item) => item.license !== 'known' && item.license !== 'cleared').length;
+    if (unknown > 0) write(stdout, toolsText('tools.localizeExternal.cli.licenseUnknown', { count: unknown, ledger: LEDGER_RELATIVE }));
+  }
+
+  const payload = {
+    ...summary,
+    reference_count: summary.references.length,
+    applied_count: options.apply ? summary.items.filter((item) => !item.reused).length : 0,
+    reused_count: summary.items.filter((item) => item.reused).length,
+    failure_count: summary.failures.length,
+  };
+  if (options.json) {
+    stdout.write(`${JSON.stringify(payload)}\n`);
+  } else if (summary.references.length === 0) {
+    write(stdout, toolsText('tools.localizeExternal.cli.noReferences'));
+  } else if (options.apply) {
+    write(stdout, toolsText('tools.localizeExternal.cli.applySummary', {
+      count: payload.applied_count, failed: payload.failure_count,
+      bytes: summary.total_bytes, ledger: LEDGER_RELATIVE,
+    }));
+    write(stdout, toolsText('tools.localizeExternal.cli.nextStep'));
+  } else {
+    write(stdout, toolsText('tools.localizeExternal.cli.dryRunSummary', {
+      count: summary.references.length, ledger: LEDGER_RELATIVE,
+    }));
+  }
+  return summary.failures.length > 0 ? 1 : 0;
+}
+
+async function enqueueLocalStylesheets(unit, projectRoot, processedCss, units) {
+  if (unit.kind !== 'html') return;
+  for (const href of localStylesheetReferences(unit.text)) {
+    if (isExternalUrl(href)) continue;
+    // `<link href>` は断片からの相対パスなので、断片のディレクトリから解く。
+    const declared = unit.rel.includes('/') ? `${unit.rel.slice(0, unit.rel.lastIndexOf('/'))}/${href}` : href;
+    const rel = projectRelativePath(declared.replace(/[?#].*$/u, ''));
+    if (rel === null || processedCss.has(rel)) continue;
+    processedCss.add(rel);
+    const text = await readTextIfPresent(join(projectRoot, ...rel.split('/')));
+    if (text === null) continue;
+    units.push({ rel, kind: 'css', text });
+  }
+}
+
+/** `assets/external/` にある既存ファイル（台帳の有無と無関係に衝突を避ける）。 */
+async function listExistingAssets(projectRoot) {
+  const found = new Set();
+  const walk = async (directory) => {
+    let entries;
+    try {
+      entries = await fs.readdir(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const absolute = join(directory, entry.name);
+      if (entry.isDirectory()) await walk(absolute);
+      else if (entry.isFile()) {
+        found.add(relative(projectRoot, absolute).split(sep).join('/'));
+      }
+    }
+  };
+  await walk(join(projectRoot, 'assets', 'external'));
+  return found;
+}
+
+async function fileMatchesEntry(projectRoot, entry) {
+  const file = join(projectRoot, ...String(entry.path).split('/'));
+  try {
+    const bytes = await fs.readFile(file);
+    return createHash('sha256').update(bytes).digest('hex') === entry.sha256;
+  } catch {
+    return false;
+  }
+}
+
+async function writeAsset(projectRoot, relativePath, bytes) {
+  const destination = join(projectRoot, ...relativePath.split('/'));
+  await fs.mkdir(dirname(destination), { recursive: true });
+  await fs.writeFile(destination, bytes);
+}

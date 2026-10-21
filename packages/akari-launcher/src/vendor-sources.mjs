@@ -111,6 +111,10 @@ export const VENDOR_SOURCES = [
   'packages/akari-tools/src/media/whisper-model.mjs',
   'packages/akari-tools/src/media/whisper-model-candidates.mjs',
   'packages/akari-tools/src/i18n.mjs',
+  // 外部 URL の参照を作者の操作で取り込む（akari tools localize-external）。
+  // tools.mjs が src/localize-external/cli.mjs を引き、単体で実行する入口も同梱する。
+  'packages/akari-tools/bin/localize-external.mjs',
+  'packages/akari-tools/src/localize-external',
   'packages/akari-tools/package.json',
   // `akari geo terrain` は launcher-assets（npm 配布の vendor）から解決する。
   // 実行に必要な CLI と src/geo だけを追加し、test/ は配布しない。

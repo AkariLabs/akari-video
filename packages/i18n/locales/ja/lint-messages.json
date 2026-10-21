@@ -199,7 +199,7 @@
   "lint-messages.export.gate.outcome.osr": "全体 OSR に落ちる（{condition}）",
   "lint-messages.export.gate.outcome.osrAborted": "{blocker} のためベイクできない",
   "lint-messages.export.gate.part.unsupported": "{kind} {id}: unsupported（{reason}）— --engine gpu は拒否。auto は OSR。直し方: {guidance}",
-  "lint-messages.export.gate.guidance.external": "外部参照は project 内のファイルに置き換える",
+  "lint-messages.export.gate.guidance.external": "外部参照は project 内のファイルに置き換える（`akari tools localize-external --apply` で取り込める）",
   "lint-messages.export.gate.guidance.font": "外部フォントは project 内へ置く",
   "lint-messages.export.gate.guidance.video": "`<video>` は部品ごと焼いて GPU 続行（ベイク対象）",
   "lint-messages.export.gate.guidance.clock": "自走時計をやめて仮想時計（時刻 t で描く）にする",
@@ -218,5 +218,6 @@
   "lint-messages.export.gate.report.outcome.bake": "ベイクで GPU 続行",
   "lint-messages.export.gate.report.outcome.osr": "全体 OSR",
   "lint-messages.export.gate.report.outcome.gpuRefused": "--engine gpu は拒否（auto は OSR）",
-  "lint-messages.export.gate.report.empty": "予告なし（--engine osr）"
+  "lint-messages.export.gate.report.empty": "予告なし（--engine osr）",
+  "lint-messages.assets.external.licenseUnknown": "外部から取り込んだ素材 {count} 件のライセンスが不明です（{path}）。配布・出品の門では止まります。ライセンスが分かったら台帳の license を書き換えてください。"
 }

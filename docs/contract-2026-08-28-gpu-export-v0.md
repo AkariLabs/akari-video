@@ -882,6 +882,18 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   判定は `packages/gpu-export/src/flip-card.mjs` の `detectFlipCard` が行い、`edit-lint` の予告も
   B の形なら「gpu（ベイク 1 件: A）」のようにベイク対象から外れる（2026-10-22・Station 2-c）。
 - `--plan-only` は焼けないので対象外。`AKARI_FORCE_GPU=1` の強制経路でも焼かない。
+- **外部 URL は作者の操作で取り込んでから解消する**（2026-10-22 追加・Station 10）。書き出し・
+  lint・プレビューがネットへ出ない方針は変えない。代わりに、作者が明示に実行する
+  `akari tools localize-external <project> [--apply]` が、断片の `http(s):` / `//` の参照を
+  `assets/external/<host>/<path>` へ取り込み、参照を project 内の相対パスへ書き換える（元の URL は
+  コメントに `https:\/\/…` の形で残す。生の `https://` は残さない — `hasAbsoluteExternalUrl` は
+  コメントを外さないため、残すと取り込み後も `absolute-external-url` のままになる）。既定は
+  一覧だけの dry-run で、`--apply` のときだけ取得する（https のみ（`--allow-http` で http も）、
+  1 件 25 MB、合計 200 MB、同一ホストへのリダイレクトのみ、`text/html` は取り込まない、取得物は
+  実行しない）。`assets/external/INDEX.json` の台帳には `url` / `path` / `sha256` / `bytes` /
+  `content_type` / `fetched_at` / `license: "unknown"` / `origin: "external-url"` を残す。台帳の
+  `license` が不明な間は edit-lint が `assets.external-license-unknown`（warning。配布・出品の門では
+  error）を出し続ける。取り込み後は該当部品が再び適格になり、`engine: gpu` の予告に戻る。
 
 ### 14.2 焼き器（osr-export の bake モード）
 
@@ -939,6 +951,7 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   1 部品、所要 17–23 秒（本機実測）を、2 走目以降はキャッシュヒットで数百 ms に短縮する（§14.6）。
 - **mtime キャッシュは無い**。`prepareAlphaLayers` の既存分だけ。
 - **外部 URL を含む部品は対象外**（ネットワークを引かない方針のまま。従来どおり全体 OSR）。
+  作者が `akari tools localize-external --apply` で取り込めば対象外ではなくなる（§14.1）。
 - **断片内の音声は捨てる**（bake mov は音声なし）。
 - 焼いた部品の比較は、透明ページのテキスト AA と matte の色 mp4 の色差で、縁・文字の画素に床が
   残る。2026-10-22（Station 5-c）に 13 コマの内訳を測り、床の正体を **色 mp4 の yuv420p 色差
