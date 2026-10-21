@@ -508,7 +508,44 @@ function replaceMaterial(doc, options) {
     const error = result.diagnostics.find(entry => entry.severity === 'error');
     if (error)
         throw new Error(error.message);
-    return result.edit;
+    const next = result.edit;
+    if (options.kind === 'audio')
+        clampAudioToNextLeaf(next, options.itemId, options.actualDurationS, fps);
+    return next;
+}
+/**
+ * 既存の差し替え UI の音の扱いを保つ: 同じトラックの次の葉の手前で切る。
+ * bindSlot 自身は尺を変えない（contract §2.5）。in は尊重する。
+ */
+function clampAudioToNextLeaf(edit, itemId, actualDurationS, fps) {
+    const found = locateSwapItem(edit, itemId);
+    if (!found)
+        return;
+    const absoluteAt = (location) => location.ancestors.reduce((sum, parent) => sum + Number(parent.at ?? 0), 0) + Number(location.item.at ?? 0);
+    const foundAt = absoluteAt(found);
+    const starts = [];
+    const visit = (items, offset) => {
+        for (const item of items) {
+            const at = offset + Number(item.at ?? 0);
+            if (Array.isArray(item.items))
+                visit(item.items, at);
+            else if (item.id !== itemId && at >= foundAt)
+                starts.push(at);
+        }
+    };
+    visit(found.track.items, 0);
+    const nextStart = Math.min(Infinity, ...starts);
+    if (!Number.isFinite(nextStart))
+        return;
+    const maximum = nextStart - foundAt;
+    if (!(maximum > 0) || found.item.duration <= maximum)
+        return;
+    found.item.duration = maximum;
+    const source = found.item.source;
+    if (source?.kind === 'media') {
+        const inSeconds = typeof source.in === 'number' ? source.in : 0;
+        source.out = Math.min(actualDurationS, inSeconds + maximum / fps);
+    }
 }
 function materialSwapTarget(doc, itemId) {
     if (!doc || !itemId)

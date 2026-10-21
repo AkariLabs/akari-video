@@ -591,7 +591,40 @@ export function replaceMaterial(doc: EditV2, options: {
     });
     const error = result.diagnostics.find(entry => entry.severity === 'error');
     if (error) throw new Error(error.message);
-    return result.edit;
+    const next = result.edit;
+    if (options.kind === 'audio') clampAudioToNextLeaf(next, options.itemId, options.actualDurationS!, fps);
+    return next;
+}
+
+/**
+ * 既存の差し替え UI の音の扱いを保つ: 同じトラックの次の葉の手前で切る。
+ * bindSlot 自身は尺を変えない（contract §2.5）。in は尊重する。
+ */
+function clampAudioToNextLeaf(edit: EditV2, itemId: string, actualDurationS: number, fps: number): void {
+    const found = locateSwapItem(edit, itemId);
+    if (!found) return;
+    const absoluteAt = (location: ItemLocation): number =>
+        location.ancestors.reduce((sum, parent) => sum + Number(parent.at ?? 0), 0) + Number(location.item.at ?? 0);
+    const foundAt = absoluteAt(found);
+    const starts: number[] = [];
+    const visit = (items: Row[], offset: number): void => {
+        for (const item of items) {
+            const at = offset + Number(item.at ?? 0);
+            if (Array.isArray(item.items)) visit(item.items as Row[], at);
+            else if (item.id !== itemId && at >= foundAt) starts.push(at);
+        }
+    };
+    visit(found.track.items as unknown as Row[], 0);
+    const nextStart = Math.min(Infinity, ...starts);
+    if (!Number.isFinite(nextStart)) return;
+    const maximum = nextStart - foundAt;
+    if (!(maximum > 0) || found.item.duration <= maximum) return;
+    found.item.duration = maximum;
+    const source = found.item.source as { in?: number; out?: number; kind?: string } | undefined;
+    if (source?.kind === 'media') {
+        const inSeconds = typeof source.in === 'number' ? source.in : 0;
+        source.out = Math.min(actualDurationS, inSeconds + maximum / fps);
+    }
 }
 
 export function materialSwapTarget(doc: EditV2 | undefined, itemId: string): MaterialSwapTarget | undefined {
