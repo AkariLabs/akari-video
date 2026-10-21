@@ -155,6 +155,8 @@ export interface TimelineTreeItemSelection {
 
 export interface TimelineTreeItemSnapshot extends TimelineTreeItemSelection {
     source?: import('@akari-video/edit-store').ItemV2['source'];
+    /** 仮枠 v1 の `slot` 欄（contract-2026-10-21-placeholder-v1.md §1.1）。埋めた後も残る。 */
+    slot?: Record<string, unknown>;
     shape?: string;
     shapeParams?: Record<string, unknown>;
     outputWidth?: number;
@@ -366,6 +368,7 @@ type InspectorWriteOperation =
             | 'frame.stroke.width' | 'frame.stroke.color' | 'frame.cornerRadius'
             | 'motion' | 'motion-draw' | 'animator' | 'name' | 'duration'
             | 'source.canvas.intent' | 'source.canvas.background' | `source.vars.${string}` | 'source.params' | `source.params.${string}`
+            | `slot.${string}`
             | 'source.chroma_key.similarity' | 'source.chroma_key.blend';
         value: InspectorAdjustValue | Record<string, unknown> | readonly unknown[] | { corners: [number, number][] } | string | boolean | null;
     }

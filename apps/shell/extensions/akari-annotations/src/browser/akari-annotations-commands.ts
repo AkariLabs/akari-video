@@ -1,6 +1,7 @@
 import { t } from '@akari-video/i18n';
 import { PLACE_TEXT_COMMAND_ID } from '../common/place-text';
 import { Command } from '@theia/core/lib/common';
+import { newSlotCommandId, SLOT_MENU_ENTRIES, type SlotRoute } from '../common/slot-creation';
 
 /** ウィジェット同士の循環 import を避けるため、コマンド定義はここに置く。 */
 export const OPEN_AKARI_ANNOTATIONS: Command = {
@@ -107,6 +108,20 @@ export const ADD_MATERIAL_AT_PLAYHEAD: Command = {
 export const ADD_SHAPE_AT: Command = {
     id: 'akari.timeline.addShapeAt'
 };
+
+/**
+ * 「＋ 仮枠」（contract-2026-10-21-placeholder-v1.md §10）。作り方の 5 列ごとに 1 コマンド。
+ * サブメニューの見出しは akari-annotations-contribution.ts の registerSubmenu が持つ。
+ * 引数 `{ route, t?, durationSeconds?, trackId?, intent?, expectsKind?, editUri? }`（route はコマンドから決まる）。
+ * 置く実体は akari-annotations-widget.ts の `insertSlotAt`、メニューの並びは common/slot-creation.ts。
+ */
+export const NEW_SLOT_COMMANDS: readonly { route: SlotRoute; command: Command }[] = SLOT_MENU_ENTRIES.map(entry => ({
+    route: entry.route,
+    command: {
+        id: newSlotCommandId(entry.route),
+        get label() { return t(entry.labelKey); }
+    }
+}));
 
 /** 地図タブが開いた瞬間に現在の出力秒を取得する内部コマンド。 */
 export const GET_TIMELINE_PLAYHEAD: Command = {

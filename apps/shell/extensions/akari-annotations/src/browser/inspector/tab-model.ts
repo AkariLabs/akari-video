@@ -61,6 +61,8 @@ export function assignSectionToTab(kind: InspectorTabKind, sectionId: string): s
     if (rootId === 'generation') return 'edit';
     if (rootId === 'edit-photo') return 'edit';
     if (rootId === 'motion-summary') return 'video';
+    // 仮枠の 4 段（目的とメモ / 作り方 / 入ったら効く設定 / 依存）はホーム（edit）タブの先頭に出す。
+    if (rootId.startsWith('slot-')) return 'edit';
     return 'video';
 }
 

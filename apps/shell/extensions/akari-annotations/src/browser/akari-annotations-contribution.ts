@@ -14,6 +14,7 @@ import {
     CommandRegistry,
     MenuContribution,
     MenuModelRegistry,
+    MenuPath,
     MessageService
 } from '@theia/core/lib/common';
 import { DisposableCollection } from '@theia/core/lib/common/disposable';
@@ -45,7 +46,9 @@ import { inject, injectable, optional } from '@theia/core/shared/inversify';
 import { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
 import { TimelineSelectionModel } from './timeline-selection-model';
 import { ContextBarController } from './context-bar-controller';
+import type { SlotRoute } from '../common/slot-creation';
 import {
+    NEW_SLOT_COMMANDS,
     PLACE_TEXT,
     READ_ALOUD,
     VOICE_CREATE,
@@ -110,6 +113,9 @@ const PREVIEW_CUT_SELECTED_EVENT = 'akari.preview.cutSelected';
 const PREVIEW_CAPTION_SELECTED_EVENT = 'akari.preview.captionSelected';
 /** 台本 → タイムラインの字幕選択同期（label なし内部コマンド）。 */
 const SELECT_TIMELINE_CAPTIONS: Command = { id: 'akari.timeline.selectCaptions' };
+
+/** 「＋ 仮枠」のサブメニューの位置（ファイルメニューの末尾）。 */
+const NEW_SLOT_MENU: MenuPath = ['file', 'z24-new-slot'];
 
 // akari-annotations-widget.ts の同名定数とミラー（拡張内で完結させ、他拡張への npm 依存を作らない）。
 const PARTNER_WIDGET_ID = 'akari-partner-onboarding';
@@ -607,6 +613,12 @@ export class AkariAnnotationsContribution implements CommandContribution, Fronte
                 return widget.addShapeAt(request);
             }
         });
+        // 「＋ 仮枠」（contract-2026-10-21-placeholder-v1.md §10）。作り方の 5 列ごとに 1 コマンド。
+        for (const entry of NEW_SLOT_COMMANDS) {
+            commands.registerCommand(entry.command, {
+                execute: (request: unknown) => this.insertSlot(entry.route, request)
+            });
+        }
         commands.registerCommand({ id: 'akari.timeline.beginMaterialSwap' }, {
             execute: async (request: MaterialSwapTarget) => {
                 await this.materialSwapOwner?.finishMaterialSwap(false);
@@ -809,6 +821,38 @@ export class AkariAnnotationsContribution implements CommandContribution, Fronte
             label: OPEN_AKARI_CANVAS.label,
             order: 'z23'
         });
+        // 「＋ 仮枠」の下に作り方の 5 列を並べる（撮る・手持ち / コードで書く / AI で作る / 外のソフト / 未定）。
+        menus.registerSubmenu(NEW_SLOT_MENU, t('annotations.slotPanel.label.menu'));
+        NEW_SLOT_COMMANDS.forEach((entry, index) => {
+            menus.registerMenuAction(NEW_SLOT_MENU, {
+                commandId: entry.command.id,
+                label: entry.command.label,
+                order: String(index).padStart(2, '0')
+            });
+        });
+    }
+
+    /**
+     * 「＋ 仮枠」のコマンド受け側。タイムラインを開き（editUri 指定ならそのプロジェクト）、
+     * ウィジェットの `insertSlotAt` へ渡す。作り方はコマンド id から決まる。
+     */
+    protected async insertSlot(route: SlotRoute, request: unknown): Promise<string | undefined> {
+        const detail = request && typeof request === 'object' && !Array.isArray(request)
+            ? request as Record<string, unknown> : {};
+        const editUri = typeof detail.editUri === 'string' ? detail.editUri : undefined;
+        const location = editUri
+            ? this.findProjectLocation ? await this.findProjectLocation(editUri)
+                : (await this.locateAll()).find(item => item.editUri?.toString() === editUri) : undefined;
+        const widget = editUri
+            ? (location ? await this.configureQuietTimeline(location) : undefined)
+            : this.getShortcutKeybindings().shortcutTimelineWidget() ?? await this.attach();
+        if (!widget) {
+            this.messages.warn(editUri
+                ? t('annotations.annotationsContribution.text.unableToIdentifyProject')
+                : t('annotations.annotationsContribution.text.pleaseOpenTheTimelineAndPlaceTheAlternate'));
+            return undefined;
+        }
+        return widget.insertSlotAt({ ...detail, route });
     }
 
     /**

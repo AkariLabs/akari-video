@@ -28,7 +28,8 @@ export class InspectorSectionState {
     }
 }
 
-const ORDER = ['time', 'transform', 'scene3d', 'crop', 'perspective', 'motion-summary', 'motion', 'motion-empty', 'animator', 'framing', 'freeze', 'generation', 'appearance', 'easing', 'content', 'style', 'timing', 'audio', 'knobs', 'telop', 'info'];
+// 仮枠の 4 段はホームタブの先頭（モックの並び: 目的とメモ → 作り方 → 入ったら効く設定 → 依存）。
+const ORDER = ['slot-purpose', 'slot-route', 'slot-settings', 'slot-depends', 'time', 'transform', 'scene3d', 'crop', 'perspective', 'motion-summary', 'motion', 'motion-empty', 'animator', 'framing', 'freeze', 'generation', 'appearance', 'easing', 'content', 'style', 'timing', 'audio', 'knobs', 'telop', 'info'];
 
 export function composeInspectorSections<T extends { id: string }>(sections: readonly T[]): T[] {
     return [...sections].sort((left, right) => {
