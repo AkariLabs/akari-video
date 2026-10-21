@@ -2,6 +2,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findAttribute, isHtmlSpace, rawTextElements, startsWithFold } from "../render-cut/src/html-scan.mjs";
+import { parseThreeEntrance, scanThreeComposite, scanThreeSampled } from "../gpu-export/src/three-entrance.mjs";
 const SOURCE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 export const runtimeRoot = SOURCE_DIRECTORY;
 export const registryPath = resolve(runtimeRoot, "src/runtime-registry.js");
@@ -53,6 +55,8 @@ function hasJsonType(source, from, to) {
   return false;
 }
 function* declarationMatches(html, entry, protectComments = false) {
+  // 宣言を持たないエントリ（dom）は断片から何も読まない。
+  if (entry?.declaration === "default" || !entry?.declaration?.attr) return;
   const name = entry.declaration.attr;
   let cursor = 0;
   const lastAngle = html.lastIndexOf(">");
@@ -113,6 +117,9 @@ const isRelativeReference = value => typeof value === "string" && value !== "" &
 const escapeScriptJson = json => json.replaceAll("<", "\\u003c");
 
 export function declarationPattern(entry) {
+  if (entry?.declaration === "default" || !entry?.declaration?.attr) {
+    throw new TypeError(`runtime ${entry?.id ?? "(unknown)"} has no declaration attribute`);
+  }
   const attr = entry.declaration.attr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(<script\\b(?=[^>]*\\btype\\s*=\\s*(?:"application/json"|'application/json'))(?=[^>]*\\s${attr}(?=\\s|=|/?>))[^>]*>)([\\s\\S]*?)(</script\\s*>)`, "giu");
 }
@@ -132,9 +139,51 @@ function exportDrawingSource(source) {
   if (boundary < 0) throw new Error("runtime registration boundary is missing");
   return source.slice(0, boundary);
 }
+// ランタイム表の共通既定。capabilities は「アダプターが名乗る出力の性質」で、ホストは
+// ここを読んで合成・検収の扱いを決める（docs/contract-2026-10-21-part-runtime-v0.md §2）。
+const BASE_CAPABILITIES = Object.freeze({
+  alpha: "premultiplied",
+  readback: "none",
+  audio: "none",
+});
+function capabilities(overrides = {}) {
+  return { ...BASE_CAPABILITIES, ...overrides };
+}
+
+// DOM 層（宣言なしの HTML）が同じ表に載るための条件宣言。値は 2026-10-21 Station 3 / 6 の
+// 実測で決まった集合で、eligibility.mjs はここから条件表を組み立てる（同 §3）。
+const DOM_LAYER_CONDITIONS = Object.freeze([
+  "embedded-context-same-origin",
+  "css-3d-transform",
+  "animation-timing",
+  "advanced-css",
+]);
+const DOM_ISOLATED_SIGNALS = Object.freeze([
+  "self-driving-clock",
+  "script-runtime",
+  "three-or-canvas-runtime",
+]);
+const DOM_ISOLATED_CONDITIONS = Object.freeze([
+  ...DOM_LAYER_CONDITIONS,
+  ...DOM_ISOLATED_SIGNALS,
+]);
+const DOM_SAMPLED_CONDITIONS = Object.freeze(["three-or-canvas-runtime", "animation-timing"]);
+const DOM_COMPOSITE_CONDITIONS = Object.freeze([
+  "three-or-canvas-runtime",
+  "animation-timing",
+  "css-3d-transform",
+  "advanced-css",
+]);
+
 export const runtimes = [
   {
     id: "three", declaration: { attr: "data-akari-3d-scene" }, browserGlobal: "threeRuntime",
+    capabilities: capabilities({ determinism: "tolerance", size: "declared-box", time: "continuous" }),
+    ready: "sync",
+    host: { mount: "mountThree", frame: "frameThree", draw: "drawThree", afterMount: "afterMountThree", afterDomMount: "afterDomMountThree" },
+    conditions: {
+      eligibility: [{ name: "three-or-canvas-runtime", test: /data-akari-3d-scene|<canvas\b/iu, kind: "dynamic", rank: 11 }],
+    },
     scripts: [{path:"src/vendor/three-bundle.js"}, {path:"src/vendor/vendor-3d-text-bundle.js", when:{nonEmptyArray:"texts"}}, {path:"src/three-runtime.js", exportSource:exportDrawingSource}],
     usesVideoTextures: true, exportRenderOptions: false, exportSceneLabel: "3D",
     browserOptions: { defaultFontUrl: "/__akari/fonts/zen-kaku-gothic-new-black.ttf" },
@@ -152,6 +201,11 @@ export const runtimes = [
   },
   {
     id: "glass", declaration: {attr:"data-akari-glass-scene"}, browserGlobal:"glassRuntime",
+    capabilities: capabilities({ determinism: "tolerance", size: "declared-box", time: "continuous", needs: { backdrop: true } }),
+    ready: "sync",
+    conditions: {
+      eligibility: [{ name: "glass-runtime", test: /data-akari-glass-scene/iu, kind: "dynamic" }],
+    },
     scripts:[{path:"src/glass-runtime.js", exportSource:exportDrawingSource}], usesVideoTextures:false,
     fragmentBaseAttribute: "data-akari-glass-base",
     skipDynamicNewUrl: true,
@@ -169,6 +223,12 @@ export const runtimes = [
   },
   {
     id: "vgpu", declaration: { attr: "data-akari-vgpu-scene" }, browserGlobal: "vgpuRuntime",
+    capabilities: capabilities({ determinism: "bitwise", size: "declared-box", time: "continuous" }),
+    ready: "sync",
+    host: { mount: "mountVgpu", frame: "frameVgpu", draw: "drawVgpu" },
+    conditions: {
+      eligibility: [{ name: "vgpu-runtime", test: /data-akari-vgpu-scene/iu, kind: "dynamic", rank: 10 }],
+    },
     scripts: [
       { path: "src/vendor/vgpu-bundle.js" },
       { path: "src/vgpu-runtime.js", exportSource: exportDrawingSource },
@@ -184,6 +244,11 @@ export const runtimes = [
   },
   {
     id: "world", declaration: { attr: "data-akari-world-scene" }, browserGlobal: "worldRuntime",
+    capabilities: capabilities({ determinism: "tolerance", size: "stage", time: "continuous" }),
+    ready: "sync",
+    conditions: {
+      eligibility: [{ name: "world-runtime", test: /data-akari-world-scene/iu, kind: "dynamic" }],
+    },
     scripts: [{ path: "src/vendor/world-camera.js" }, { path: "src/world-runtime.js", exportSource: exportDrawingSource }],
     usesVideoTextures: false, exportRenderOptions: false, exportSceneLabel: "world",
     assetReferences: () => [],
@@ -208,7 +273,98 @@ export const runtimes = [
       if (descriptor.render !== undefined && (!object(descriptor.render) || ["dotStep", "margin", "hazeAlpha"].some(name => descriptor.render[name] !== undefined && !finite(descriptor.render[name])))) ctx.fail("data-akari-world-scene.render の形が不正です");
     },
   },
+  {
+    // 宣言を持たない HTML の描き方。ブラウザへ配るスクリプトは無く、ホスト（gpu-export の
+    // DomLayerRuntime / preview-server）が同じ表の 1 エントリとして扱う。
+    id: "dom", declaration: "default", scripts: [],
+    capabilities: capabilities({ determinism: "tolerance", size: "stage", time: "continuous" }),
+    ready: "sync",
+    host: { mount: "mountDom", frame: "frameDom" },
+    conditions: {
+      layer: DOM_LAYER_CONDITIONS,
+      isolated: DOM_ISOLATED_CONDITIONS,
+      isolatedSignals: DOM_ISOLATED_SIGNALS,
+      sampled: DOM_SAMPLED_CONDITIONS,
+      composite: DOM_COMPOSITE_CONDITIONS,
+    },
+    accepts(html, descriptor, ctx = {}) {
+      const names = Array.isArray(ctx.conditions) ? ctx.conditions : [];
+      const backface = ctx.backfaceCapability === true && names.includes("css-3d-backface-hidden");
+      const accepted = names.every((name) => DOM_LAYER_CONDITIONS.includes(name)
+        || (backface && name === "css-3d-backface-hidden"));
+      return accepted ? { ok: true } : { ok: false, reason: names.join(", ") };
+    },
+    classify(html, names, ctx = {}) {
+      if (names.length === 0) return { classification: "same", reason: "static-html-sprite" };
+      const backface = ctx.backfaceCapability === true && names.includes("css-3d-backface-hidden");
+      if (!names.every((name) => DOM_LAYER_CONDITIONS.includes(name)
+        || (backface && name === "css-3d-backface-hidden"))) {
+        return { classification: "degraded", reason: names.join(", ") };
+      }
+      const result = { classification: "dom", reason: "dom-layer-draw-element" };
+      if (backface) result.capabilityUsed = ["backfaceHidden"];
+      return result;
+    },
+    // 同一オリジン iframe + 仮想時計で描く断片（Station 3）。適用外は null を返す。
+    classifyIsolated(html, names, ctx = {}) {
+      if (ctx.threeScene || ctx.hasAnchor) return null;
+      if (!names.some((name) => DOM_ISOLATED_SIGNALS.includes(name))) return null;
+      if (!names.every((name) => DOM_ISOLATED_CONDITIONS.includes(name))) return null;
+      const scripts = scriptInventory(html);
+      if (scripts.hasSource) return null;
+      if (!scripts.hasInline && !names.includes("three-or-canvas-runtime")) return null;
+      return { classification: "dom-isolated", reason: isolatedReason(names) };
+    },
+  },
 ];
+// 宣言だけを持つエントリの既定フック。`accepts` は `validate` を包み、fail を ok:false にする
+// （fail-closed）。`classify` の既定は「まだ GPU 経路を持たない」= degraded（従来どおり）。
+function attachRuntimeDefaults(entries) {
+  for (const entry of entries) {
+    if (!entry || entry.declaration === "default") continue;
+    entry.accepts ??= function accepts(html, descriptor, ctx = {}) {
+      if (typeof entry.validate !== "function") return { ok: true };
+      const errors = [];
+      const fail = (message) => errors.push(message);
+      let result;
+      try {
+        result = entry.validate(descriptor, { ...ctx, html, fail, first: ctx.first !== false });
+      } catch (error) {
+        errors.push(messageOf(error));
+      }
+      if (Array.isArray(result)) errors.push(...result);
+      return errors.length > 0 ? { ok: false, reason: errors[0] } : { ok: true };
+    };
+    entry.classify ??= (html, names) => ({ classification: "degraded", reason: names.join(", ") });
+  }
+}
+attachRuntimeDefaults(runtimes);
+
+/**
+ * Test-only / embedding injection point. Replaces the live table in place so every consumer
+ * that already imported `runtimes` sees the same entries (eligibility reads it per call).
+ */
+export function withRuntimes(entries) {
+  if (!Array.isArray(entries)) throw new TypeError("withRuntimes requires an array of runtime entries");
+  runtimes.splice(0, runtimes.length, ...entries);
+  attachRuntimeDefaults(runtimes);
+  return runtimes;
+}
+
+/**
+ * Serializable view of the table for hosts that run outside Node (page-runtime). Functions are
+ * named hooks so the page payload stays JSON.
+ */
+export function runtimeTable() {
+  return runtimes.map((entry) => ({
+    id: entry.id,
+    declarationAttr: entry.declaration === "default" ? null : entry.declaration.attr,
+    capabilities: entry.capabilities,
+    ready: entry.ready ?? "sync",
+    hooks: entry.host ?? null,
+  }));
+}
+
 // Shared by the asset CLI and in-process callers (including test-only entries).
 export function validateRuntimeDeclarations(html, ctx) {
   const errors = [];
@@ -238,10 +394,11 @@ export function validateRuntimeDeclarations(html, ctx) {
 export function browserManifest() {
   const scriptOwners = new Map();
   return { registry: "/__akari/runtimes/registry.js", runtimes: runtimes.map(entry => ({
-    id:entry.id, selector:`script[type="application/json"][${entry.declaration.attr}]`,
-    browserGlobal:entry.browserGlobal, options:entry.browserOptions,
+    id: entry.id,
+    selector: entry.declaration === "default" ? null : `script[type="application/json"][${entry.declaration.attr}]`,
+    browserGlobal: entry.browserGlobal ?? null, options:entry.browserOptions,
     fragmentBaseAttribute:entry.fragmentBaseAttribute,
-    scripts:entry.scripts.map(script => {
+    scripts:(entry.scripts ?? []).map(script => {
       const url = `/${basename(script.path)}`;
       const owner = `${entry.id}:${script.path}`;
       if (scriptOwners.has(url)) {
@@ -596,3 +753,507 @@ function textureMimeType(path) {
   if (!mimeType) throw new TypeError(`Unsupported material override texture type: ${extension || "none"}`);
   return mimeType;
 }
+
+// --- 宣言の読み取り（DOM 層の script 目録と 3D 直描き判定で共有） ---
+
+function quotedJsonType(source, from, to) {
+  for (let at = findAttribute(source, "type", from, to); at >= 0;
+    at = findAttribute(source, "type", at + 1, to)) {
+    let cursor = at + 4;
+    while (isHtmlSpace(source[cursor])) cursor += 1;
+    if (source[cursor++] !== "=") continue;
+    while (isHtmlSpace(source[cursor])) cursor += 1;
+    const quote = source[cursor++];
+    if ((quote === '"' || quote === "'") && cursor + 16 < to
+      && startsWithFold(source, "application/json", cursor)
+      && (source[cursor + 16] === '"' || source[cursor + 16] === "'")) return true;
+  }
+  return false;
+}
+export { quotedJsonType };
+
+// 同一オリジンの隔離文書は断片 HTML から組む。`<script src>` は時計が順序を決められない
+// 2 回目の取得になるので、inline の本体だけを通す。
+function scriptInventory(html) {
+  let hasInline = false;
+  let hasSource = false;
+  for (const script of rawTextElements(html, "script")) {
+    if (quotedJsonType(html, script.start + 7, script.bodyStart - 1)) continue;
+    const openingTag = html.slice(script.start, script.bodyStart);
+    if (findAttribute(openingTag, "src", 7, openingTag.length) >= 0) hasSource = true;
+    else hasInline = true;
+  }
+  return { hasInline, hasSource };
+}
+
+function isolatedReason(names) {
+  if (names.includes("self-driving-clock")) return "dom-isolated-virtual-clock";
+  if (names.includes("script-runtime")) return "dom-isolated-inline-script";
+  return "dom-isolated-plain-canvas";
+}
+
+// --- 3D 直描き（canvas テクスチャ 1 枚）の判定。eligibility から移設（計算は同じ） ---
+
+function threeHtmlSpace(char) {
+  return char === " " || char === "\t" || char === "\n" || char === "\r" || char === "\f";
+}
+
+function threeAsciiLetter(char) {
+  return char !== undefined && ((char >= "a" && char <= "z") || (char >= "A" && char <= "Z"));
+}
+
+function threeNameChar(char) {
+  return threeAsciiLetter(char) || (char >= "0" && char <= "9")
+    || char === "-" || char === "_" || char === ":";
+}
+
+function threeCssNameChar(char) {
+  return threeAsciiLetter(char) || (char >= "0" && char <= "9")
+    || char === "-" || char === "_";
+}
+
+function threeTagAttributes(tag, nameEnd) {
+  const attributes = { style: null, type: null, fallback: false, scene: false };
+  const seen = new Set();
+  for (let at = nameEnd; at < tag.length;) {
+    const beforeSpace = at;
+    while (threeHtmlSpace(tag[at])) at += 1;
+    if (tag[at] === ">" || (tag[at] === "/" && tag[at + 1] === ">")) return attributes;
+    if (at === beforeSpace) return null;
+    const start = at;
+    while (at < tag.length && !threeHtmlSpace(tag[at]) && !["=", "/", ">"].includes(tag[at])) at += 1;
+    if (at === start) return null;
+    const name = tag.slice(start, at).toLowerCase();
+    if (/["'<=]/u.test(name) || seen.has(name)) return null;
+    seen.add(name);
+    let equalsAt = at;
+    while (threeHtmlSpace(tag[equalsAt])) equalsAt += 1;
+    let value = null;
+    if (tag[equalsAt] === "=") {
+      at = equalsAt + 1;
+      while (threeHtmlSpace(tag[at])) at += 1;
+      const quote = tag[at] === '"' || tag[at] === "'" ? tag[at++] : null;
+      const valueStart = at;
+      if (quote) {
+        at = tag.indexOf(quote, at);
+        if (at < 0) return null;
+        if (name === "style" || name === "type") value = tag.slice(valueStart, at);
+        at += 1;
+      } else {
+        while (at < tag.length && !threeHtmlSpace(tag[at]) && tag[at] !== ">") at += 1;
+        if (at === valueStart || /["'<=`]/u.test(tag.slice(valueStart, at))) return null;
+        if (name === "style" || name === "type") value = tag.slice(valueStart, at);
+      }
+      if (!threeHtmlSpace(tag[at]) && tag[at] !== ">" && !(tag[at] === "/" && tag[at + 1] === ">")) return null;
+    }
+    if (name === "style") attributes.style = value;
+    else if (name === "type") attributes.type = value;
+    else if (name === "data-akari-3d-fallback") attributes.fallback = true;
+    else if (name === "data-akari-3d-scene") attributes.scene = true;
+  }
+  return null;
+}
+
+function threeTagAt(html, start) {
+  let at = start + 1;
+  const closing = html[at] === "/";
+  if (closing) at += 1;
+  if (!threeAsciiLetter(html[at])) return null;
+  const nameStart = at;
+  while (threeNameChar(html[at])) at += 1;
+  if (!threeHtmlSpace(html[at]) && html[at] !== ">" && html[at] !== "/") return null;
+  const name = html.slice(nameStart, at).toLowerCase();
+  if (closing) {
+    while (threeHtmlSpace(html[at])) at += 1;
+    return html[at] === ">" ? { name, closing, end: at + 1 } : null;
+  }
+  let quote = null;
+  for (let cursor = at; cursor < html.length; cursor += 1) {
+    const char = html[cursor];
+    if (quote) {
+      if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === "<") return null;
+    else if (char === ">") {
+      const tag = html.slice(start, cursor + 1);
+      const attributes = threeTagAttributes(tag, at - start);
+      return attributes ? { name, closing, end: cursor + 1, attributes,
+        selfClosing: tag.endsWith("/>") } : null;
+    }
+  }
+  return null;
+}
+
+const THREE_LAYOUT_TAGS = new Set(["div", "span", "section", "article", "main"]);
+const THREE_VOID_TAGS = new Set(["img", "br"]);
+// 未知の CSS が絵を変える可能性を残さないため、拒否リストではなく許可リストにする。
+const THREE_LAYOUT_PROPERTIES = new Set((
+  "position inset inset-block inset-inline inset-block-start inset-block-end inset-inline-start inset-inline-end "
+  + "top right bottom left width height min-width min-height max-width max-height margin margin-top margin-right margin-bottom margin-left "
+  + "display box-sizing z-index pointer-events aspect-ratio flex flex-direction flex-wrap flex-flow flex-grow flex-shrink flex-basis order "
+  + "grid grid-template grid-template-columns grid-template-rows grid-template-areas grid-area grid-row grid-column grid-auto-flow grid-auto-rows grid-auto-columns "
+  + "align-items align-self align-content justify-items justify-self justify-content place-items place-self place-content gap row-gap column-gap "
+  + "color font font-family font-size font-weight font-style line-height letter-spacing text-align white-space"
+).split(" "));
+
+function threeLayoutDeclaration(source) {
+  const declaration = source.trim();
+  if (!declaration) return true;
+  const colon = declaration.indexOf(":");
+  if (colon <= 0) return false;
+  const property = declaration.slice(0, colon).trim().toLowerCase();
+  const value = declaration.slice(colon + 1).trim();
+  return Boolean(value)
+    && /^(?:--[a-z0-9_-]+|[a-z][a-z-]*)$/u.test(property)
+    && (property.startsWith("--") || THREE_LAYOUT_PROPERTIES.has(property))
+    && (property !== "display"
+      || /^(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|contents|flow-root)(?:\s*!important)?$/iu.test(value));
+}
+
+function threeSelectorList(source) {
+  for (const part of source.split(",")) {
+    const selector = part.trim();
+    if (!selector) return false;
+    let anchored = false;
+    let complete = false;
+    for (let at = 0; at < selector.length;) {
+      const char = selector[at];
+      if (threeHtmlSpace(char)) {
+        while (threeHtmlSpace(selector[at])) at += 1;
+        if (at < selector.length && !">+~".includes(selector[at])) complete = false;
+      } else if (">+~".includes(char)) {
+        if (!complete) return false;
+        complete = false;
+        at += 1;
+      } else if (char === ".") {
+        at += 1;
+        const start = at;
+        while (threeCssNameChar(selector[at])) at += 1;
+        if (at === start) return false;
+        anchored = complete = true;
+      } else if (char === "[") {
+        const fallback = "[data-akari-3d-fallback]";
+        const canvas = "[data-akari-3d-canvas]";
+        if (startsWithFold(selector, fallback, at)) at += fallback.length;
+        else if (startsWithFold(selector, canvas, at)) at += canvas.length;
+        else return false;
+        anchored = complete = true;
+      } else if (threeAsciiLetter(char)) {
+        while (threeCssNameChar(selector[at])) at += 1;
+        complete = true;
+      } else return false;
+    }
+    if (!complete || (!anchored && selector.toLowerCase() !== "canvas")) return false;
+  }
+  return true;
+}
+
+// 引用符・コメント・区切りを同時に読み、CSS の見かけ上の宣言を信用しない。
+function threeLayoutCss(css, stylesheet) {
+  let inRule = !stylesheet;
+  let quote = null;
+  let copyStart = 0;
+  const pieces = [];
+  const take = (end, next) => {
+    pieces.push(css.slice(copyStart, end));
+    const segment = pieces.join("");
+    pieces.length = 0;
+    copyStart = next;
+    return segment;
+  };
+  for (let at = 0; at < css.length; at += 1) {
+    const char = css[at];
+    if (char === "&" || char === "\\" || startsWithFold(css, "url(", at)) return false;
+    if (quote) {
+      if (char === quote) quote = null;
+      else if (char === "{" || char === "}" || char === ";" || char === "\n"
+        || char === "\r" || char === "\f" || char === "\u2028" || char === "\u2029"
+        || css.startsWith("/*", at) || css.startsWith("*/", at)) return false;
+      continue;
+    }
+    if (css.startsWith("/*", at)) {
+      const close = css.indexOf("*/", at + 2);
+      if (close < 0 || css.slice(at, close + 2).includes("&")) return false;
+      pieces.push(css.slice(copyStart, at));
+      at = close + 1;
+      copyStart = at + 1;
+      continue;
+    }
+    if (css.startsWith("*/", at)) return false;
+    if (char === '"' || char === "'") { quote = char; continue; }
+    if (char === ";") {
+      if (!inRule || !threeLayoutDeclaration(take(at, at + 1))) return false;
+    } else if (char === "{") {
+      if (!stylesheet || inRule || !threeSelectorList(take(at, at + 1))) return false;
+      inRule = true;
+    } else if (char === "}") {
+      if (!stylesheet || !inRule || !threeLayoutDeclaration(take(at, at + 1))) return false;
+      inRule = false;
+    }
+  }
+  if (quote || (stylesheet && inRule)) return false;
+  const tail = take(css.length, css.length);
+  return stylesheet ? !tail.trim() : threeLayoutDeclaration(tail);
+}
+
+function threeRawClose(html, name, start) {
+  for (let at = html.indexOf("<", start); at >= 0; at = html.indexOf("<", at + 1)) {
+    if (html[at + 1] !== "/" || !startsWithFold(html, name, at + 2)) continue;
+    let end = at + 2 + name.length;
+    if (!threeHtmlSpace(html[end]) && html[end] !== "/" && html[end] !== ">") continue;
+    while (threeHtmlSpace(html[end])) end += 1;
+    if (html[end] === ">") return { start: at, end: end + 1 };
+    return null;
+  }
+  return null;
+}
+
+function threeOnlyHtmlSpace(html, start, end) {
+  for (let at = start; at < end; at += 1) if (!threeHtmlSpace(html[at])) return false;
+  return true;
+}
+
+// #128: 直描きが出すのは 3D canvas のテクスチャ 1 枚だけ。見出し・画像・箱の背景や枠、
+// 断片内 CSS の変形や不透明度は出ない。canvas とレイアウトだけを残し、他は composite へ回す。
+function isThreeOnlyOverlay(html, conditions, overlay) {
+  // アンカー付き HTML は canvas の外に描かれる。直描きでは転写できないため composite へ。
+  if (/data-akari-3d-anchor(?=[\s=/>])/iu.test(html)) return false;
+  const visualConditions = conditions.filter((condition) => condition !== "item-keyframes");
+  if (visualConditions.length !== 1 || visualConditions[0] !== "three-or-canvas-runtime") return false;
+  const hasValidKeys = (points) => Array.isArray(points) && points.length >= 2
+    && points.every((point) => Number.isFinite(point?.t));
+  const keyed = hasValidKeys(overlay.keyframes)
+    || hasValidKeys(overlay.motionSource?.keyframes)
+    || overlay.motionParents?.some((parent) => hasValidKeys(parent?.keyframes));
+  if (Object.hasOwn(overlay, "keyframes") && !hasValidKeys(overlay.keyframes)) return false;
+  if (!keyed && (Object.hasOwn(overlay, "motion") || Object.hasOwn(overlay, "motionSource")
+    || (Array.isArray(overlay.motionParents) && overlay.motionParents.length > 0))) return false;
+  if (overlay.motion?.in?.preset === "wipe" || overlay.motion?.out?.preset === "wipe"
+    || overlay.motionSource?.motion?.in?.preset === "wipe"
+    || overlay.motionSource?.motion?.out?.preset === "wipe"
+    || overlay.motionParents?.some((parent) => parent?.motion?.in?.preset === "wipe"
+      || parent?.motion?.out?.preset === "wipe")) return false;
+  let cursor = 0;
+  let fallbacks = 0;
+  let fallbackDepth = 0;
+  const stack = [];
+  let scripts = 0;
+  while (cursor < html.length) {
+    const at = html.indexOf("<", cursor);
+    if (at < 0) break;
+    if (fallbackDepth === 0 && !threeOnlyHtmlSpace(html, cursor, at)) return false;
+    if (html.startsWith("<!--", at)) {
+      const body = at + 4;
+      if (html[body] === ">" || html.startsWith("->", body)) return false;
+      const close = html.indexOf("-->", body);
+      if (close < 0 || html.slice(body, close).includes("--!>")) return false;
+      cursor = close + 3;
+      continue;
+    }
+    if (html[at + 1] === "!") return false;
+    const tag = threeTagAt(html, at);
+    if (!tag) return false;
+    cursor = tag.end;
+    const { name, closing } = tag;
+    if (closing) {
+      const opened = stack.pop();
+      if (opened?.name !== name) return false;
+      if (opened.fallback) fallbackDepth -= 1;
+      continue;
+    }
+    const { attributes, selfClosing } = tag;
+    const inFallback = fallbackDepth > 0;
+    const fallback = attributes.fallback;
+    if (fallback && !THREE_LAYOUT_TAGS.has(name)) return false;
+    // ランタイムが隠すのは最初のフォールバックだけなので、外側に 2 個目があれば直描きできない。
+    if (fallback && !inFallback && ++fallbacks > 1) return false;
+    if (inFallback) {
+      if (!THREE_LAYOUT_TAGS.has(name) && !THREE_VOID_TAGS.has(name) && name !== "style") return false;
+    } else if (!THREE_LAYOUT_TAGS.has(name) && name !== "canvas" && name !== "style" && name !== "script") return false;
+    if (selfClosing && !THREE_VOID_TAGS.has(name)) return false;
+    if (!inFallback && !fallback && attributes.style !== null
+      && !threeLayoutCss(attributes.style, false)) return false;
+    if (name === "style" || name === "script") {
+      const close = threeRawClose(html, name, cursor);
+      if (!close) return false;
+      // <style> は置き場所によらず文書全体に効くため、フォールバック内も検査する。
+      if (name === "style" && !threeLayoutCss(html.slice(cursor, close.start), true)) return false;
+      if (name === "script") {
+        scripts += 1;
+        if (scripts > 1 || attributes.type?.toLowerCase() !== "application/json" || !attributes.scene) return false;
+      }
+      cursor = close.end;
+      continue;
+    }
+    if (!THREE_VOID_TAGS.has(name)) {
+      stack.push({ name, fallback: inFallback || fallback });
+      if (inFallback || fallback) fallbackDepth += 1;
+    }
+  }
+  return stack.length === 0 && threeOnlyHtmlSpace(html, cursor, html.length) && scripts === 1;
+}
+
+// --- vgpu 宣言の検証（vgpu 契約 v0。eligibility から移設） ---
+
+function object(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+}
+function keys(value, allowed, label) {
+  if (!object(value)) throw new TypeError(`${label} must be an object`);
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) throw new TypeError(`${label}: unsupported key ${key}`);
+  }
+}
+function validateVgpuDescriptor(value) {
+  if (object(value) && value.mode === 'stateful') return validateVgpuStatefulDescriptor(value);
+  keys(value, ['version', 'mode', 'alphaMode', 'seed', 'uniforms', 'passes'], 'vgpu');
+  if (value.version !== 0) throw new TypeError('vgpu version must be 0');
+  if (value.mode !== 'pure') throw new TypeError('vgpu mode must be pure');
+  if (value.alphaMode !== undefined && value.alphaMode !== 'premultiplied') throw new TypeError('vgpu alphaMode must be premultiplied');
+  if (value.seed !== undefined && !Number.isFinite(value.seed)) throw new TypeError('vgpu seed must be finite');
+  const uniforms = value.uniforms === undefined ? {} : value.uniforms;
+  if (!object(uniforms)) throw new TypeError('vgpu uniforms must be an object');
+  for (const [key, uniform] of Object.entries(uniforms)) {
+    if (!Number.isFinite(uniform) && !(Array.isArray(uniform) && uniform.length >= 2
+      && uniform.length <= 4 && uniform.every(Number.isFinite))) throw new TypeError(`vgpu uniform ${key} must be f32 or vec2f/3f/4f`);
+  }
+  if (!Array.isArray(value.passes) || !value.passes.length) throw new TypeError('vgpu passes must be nonempty');
+  const seen = new Set();
+  const passes = value.passes.map((pass) => {
+    keys(pass, ['id', 'wgsl', 'inputs', 'scale', 'format'], 'vgpu pass');
+    if (typeof pass.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(pass.id) || seen.has(pass.id)) throw new TypeError('vgpu pass id must be valid and unique');
+    if (typeof pass.wgsl !== 'string' || !pass.wgsl.trim()) throw new TypeError('vgpu pass wgsl must be nonempty');
+    const inputs = pass.inputs === undefined ? [] : pass.inputs;
+    if (!Array.isArray(inputs) || inputs.length > 8 || inputs.some(id => typeof id !== 'string' || !seen.has(id))) throw new TypeError('vgpu inputs must reference up to 8 earlier passes');
+    if (pass.scale !== undefined && (!Number.isFinite(pass.scale) || pass.scale <= 0)) throw new TypeError('vgpu pass scale must be positive');
+    if (pass.format !== undefined && !['rgba8unorm', 'rgba16float'].includes(pass.format)) throw new TypeError('vgpu pass format must be rgba8unorm or rgba16float');
+    seen.add(pass.id);
+    return { ...pass, inputs, scale: pass.scale === undefined ? 1 : pass.scale };
+  });
+  return { ...value, alphaMode: 'premultiplied', seed: value.seed === undefined ? 0 : value.seed, uniforms, passes };
+}
+
+function validateVgpuStatefulDescriptor(value) {
+  keys(value, ['version', 'mode', 'alphaMode', 'seed', 'maxReplaySteps', 'uniforms', 'state', 'passes'], 'vgpu');
+  if (value.version !== 0) throw new TypeError('vgpu version must be 0');
+  if (value.alphaMode !== undefined && value.alphaMode !== 'premultiplied') throw new TypeError('vgpu alphaMode must be premultiplied');
+  if (value.seed !== undefined && !Number.isFinite(value.seed)) throw new TypeError('vgpu seed must be finite');
+  if (!Number.isInteger(value.maxReplaySteps) || value.maxReplaySteps < 1) throw new TypeError('vgpu maxReplaySteps must be a positive integer');
+  const uniforms = value.uniforms === undefined ? {} : value.uniforms;
+  if (!object(uniforms)) throw new TypeError('vgpu uniforms must be an object');
+  for (const [key, uniform] of Object.entries(uniforms)) {
+    if (!Number.isFinite(uniform) && !(Array.isArray(uniform) && uniform.length >= 2
+      && uniform.length <= 4 && uniform.every(Number.isFinite))) throw new TypeError(`vgpu uniform ${key} must be f32 or vec2f/3f/4f`);
+  }
+  if (!Array.isArray(value.state) || value.state.length < 1 || value.state.length > 8) throw new TypeError('vgpu state must contain 1 to 8 resources');
+  const stateIds = new Set();
+  const state = value.state.map(resource => {
+    keys(resource, resource?.kind === 'buffer' ? ['id', 'kind', 'bytes'] : ['id', 'kind', 'format', 'size'], 'vgpu state');
+    if (typeof resource.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(resource.id) || stateIds.has(resource.id)) throw new TypeError('vgpu state id must be valid and unique');
+    if (resource.kind === 'buffer') {
+      if (!Number.isInteger(resource.bytes) || resource.bytes <= 0 || resource.bytes > 67108864 || resource.bytes % 4 !== 0) throw new TypeError('vgpu buffer bytes must be a positive multiple of 4 up to 67108864');
+    } else if (resource.kind === 'texture') {
+      if (!['rgba16float', 'rgba8unorm', 'r32float', 'rg32float', 'rgba32float'].includes(resource.format)) throw new TypeError('vgpu state texture format is unsupported');
+      if (!Array.isArray(resource.size) || resource.size.length !== 2 || !resource.size.every(n => Number.isInteger(n) && n > 0 && n <= 4096)) throw new TypeError('vgpu state texture size must contain two positive integers up to 4096');
+    } else throw new TypeError('vgpu state kind must be buffer or texture');
+    stateIds.add(resource.id);
+    return { ...resource };
+  });
+  if (!Array.isArray(value.passes) || !value.passes.length) throw new TypeError('vgpu passes must be nonempty');
+  const seen = new Set();
+  let computing = false;
+  const passes = value.passes.map((pass, index) => {
+    keys(pass, pass?.kind === 'fragment' ? ['id', 'kind', 'wgsl', 'reads', 'writes'] : ['id', 'kind', 'wgsl', 'reads', 'writes', 'dispatch'], 'vgpu pass');
+    if (typeof pass.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(pass.id) || seen.has(pass.id)) throw new TypeError('vgpu pass id must be valid and unique');
+    if (typeof pass.wgsl !== 'string' || !pass.wgsl.trim()) throw new TypeError('vgpu pass wgsl must be nonempty');
+    if (!['init', 'compute', 'fragment'].includes(pass.kind)) throw new TypeError('vgpu pass kind must be init, compute or fragment');
+    const reads = pass.reads === undefined ? [] : pass.reads;
+    const writes = pass.writes === undefined ? [] : pass.writes;
+    for (const list of [reads, writes]) {
+      if (!Array.isArray(list) || list.some(id => typeof id !== 'string' || !stateIds.has(id)) || new Set(list).size !== list.length) throw new TypeError('vgpu reads/writes must reference unique state ids');
+    }
+    if (pass.kind === 'fragment') {
+      if (index !== value.passes.length - 1 || writes.length) throw new TypeError('vgpu fragment must be last and cannot write state');
+    } else {
+      if (index === value.passes.length - 1) throw new TypeError('vgpu requires one final fragment');
+      if (!Array.isArray(pass.dispatch) || pass.dispatch.length !== 3 || !pass.dispatch.every(n => Number.isInteger(n) && n >= 1)) throw new TypeError('vgpu dispatch must contain three positive integers');
+      if (pass.kind === 'init' && (computing || reads.length || !writes.length)) throw new TypeError('vgpu init must precede compute, write state and have no reads');
+      if (pass.kind === 'compute') computing = true;
+    }
+    seen.add(pass.id);
+    return { ...pass, reads, writes };
+  });
+  return { ...value, alphaMode: 'premultiplied', seed: value.seed === undefined ? 0 : value.seed, uniforms, state, passes };
+}
+
+function classifyVgpuOverlay(source, names) {
+  const degraded = reason => ({ classification: "degraded", reason });
+  if (/data-akari-3d-scene/iu.test(source)) return degraded("vgpu-condition:three-or-canvas-runtime(data-akari-3d-scene)");
+  const remaining = names.filter(name => !["vgpu-runtime", "three-or-canvas-runtime"].includes(name));
+  if (remaining.length) return degraded(`vgpu-condition:${remaining.join(",")}`);
+  const scripts = [...source.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/giu)]
+    .filter(([, tag]) => /\btype\s*=\s*["']application\/json["']/iu.test(tag) && /\bdata-akari-vgpu-scene(?:\s|=|$)/iu.test(tag));
+  if (scripts.length !== 1) return degraded("vgpu-invalid-declaration");
+  try {
+    const descriptor = validateVgpuDescriptor(JSON.parse(scripts[0][2]));
+    return { classification: "vgpu", reason: descriptor.mode === "stateful" ? "vgpu-scene-stateful-direct" : "vgpu-scene-canvas-direct" };
+  } catch {
+    return degraded("vgpu-invalid-declaration");
+  }
+}
+
+// --- エントリ固有の classify（eligibility はここを呼ぶだけ） ---
+
+function threeClassify(html, names, ctx = {}) {
+  const overlay = ctx.overlay ?? {};
+  if (isThreeOnlyOverlay(html, names, overlay)) {
+    return { classification: "three", reason: "three-scene-canvas-direct" };
+  }
+  const isolated = ctx.classifyIsolated?.(html, names, ctx);
+  if (isolated) return isolated;
+  const entrance = ctx.animated
+    ? parseThreeEntrance(html, { vars: overlay.vars, transform: overlay.transform, role: overlay.role })
+    : null;
+  const visualNames = names.filter((name) => name !== "item-keyframes");
+  const withinSampledConditions = visualNames.every((name) => DOM_SAMPLED_CONDITIONS.includes(name));
+  if (names.includes("css-3d-backface-hidden")) {
+    return { classification: "degraded", reason: "css-3d-backface-hidden" };
+  }
+  if (ctx.hasAnchor && visualNames.every((name) => DOM_COMPOSITE_CONDITIONS.includes(name))) {
+    const composite = scanThreeComposite(html);
+    return composite.ok
+      ? { classification: "three", reason: "three-scene-sampled-composite" }
+      : { classification: "degraded", reason: composite.reason };
+  }
+  if (ctx.animated && entrance?.ok && withinSampledConditions) {
+    return { classification: "three", reason: "three-scene-entrance-curve" };
+  }
+  if (ctx.animated && withinSampledConditions) {
+    const sampled = scanThreeSampled(html);
+    if (sampled.ok) {
+      return {
+        classification: ctx.depthTransform ? "degraded" : "three",
+        reason: ctx.depthTransform ? "css-3d-transform" : "three-scene-entrance-sampled",
+      };
+    }
+    const composite = scanThreeComposite(html);
+    return composite.ok
+      ? { classification: "three", reason: "three-scene-sampled-composite" }
+      : { classification: "degraded", reason: composite.reason };
+  }
+  if (visualNames.every((name) => DOM_COMPOSITE_CONDITIONS.includes(name))) {
+    const composite = scanThreeComposite(html);
+    return composite.ok
+      ? { classification: "three", reason: "three-scene-sampled-composite" }
+      : { classification: "degraded", reason: composite.reason };
+  }
+  const unsupported = visualNames.filter((name) => !DOM_COMPOSITE_CONDITIONS.includes(name));
+  return { classification: "degraded", reason: `three-sampled-condition:${unsupported.join(",")}` };
+}
+
+const THREE_TABLE_ENTRY = runtimes.find((entry) => entry.id === "three");
+if (THREE_TABLE_ENTRY) THREE_TABLE_ENTRY.classify = threeClassify;
+const VGPU_TABLE_ENTRY = runtimes.find((entry) => entry.id === "vgpu");
+if (VGPU_TABLE_ENTRY) VGPU_TABLE_ENTRY.classify = classifyVgpuOverlay;
+

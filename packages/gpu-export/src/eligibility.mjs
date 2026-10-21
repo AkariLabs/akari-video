@@ -1,7 +1,7 @@
 import { CAPTION_ANIMATION_RECIPES, splitCaptionLines } from "../../render-cut/src/captions.mjs";
 import { stripHtmlComments, stripCssComments, rawTextElements, htmlTags, findAttribute, isHtmlSpace, startsWithFold } from "../../render-cut/src/html-scan.mjs";
-import { hasDepthTransform, parseThreeEntrance, scanThreeComposite, scanThreeSampled } from "./three-entrance.mjs";
-import { runtimes as overlayRuntimes, readDeclarations } from "../../overlay-runtime/runtimes.mjs";
+import { hasDepthTransform } from "./three-entrance.mjs";
+import { runtimes as overlayRuntimes, readDeclarations, quotedJsonType } from "../../overlay-runtime/runtimes.mjs";
 import { captionFontFaces, captionFontFamilies } from '../../render-cut/src/caption-font-faces.mjs';
 import { captionLanguageDefaults, normalizeLanguage } from '../../content-language/src/index.mjs';
 import { accessSync, constants, statSync } from 'node:fs';
@@ -91,21 +91,6 @@ function attributeValue(tag, name) {
     if (cursor > start) return tag.slice(start, cursor);
   }
   return null;
-}
-
-function quotedJsonType(source, from, to) {
-  for (let at = findAttribute(source, "type", from, to); at >= 0;
-    at = findAttribute(source, "type", at + 1, to)) {
-    let cursor = at + 4;
-    while (isHtmlSpace(source[cursor])) cursor += 1;
-    if (source[cursor++] !== "=") continue;
-    while (isHtmlSpace(source[cursor])) cursor += 1;
-    const quote = source[cursor++];
-    if ((quote === '"' || quote === "'") && cursor + 16 < to
-      && startsWithFold(source, "application/json", cursor)
-      && (source[cursor + 16] === '"' || source[cursor + 16] === "'")) return true;
-  }
-  return false;
 }
 
 // XML 名前空間宣言（xmlns="http://www.w3.org/2000/svg" / xmlns:xlink="…"）の値は名前を区別する識別子で、
@@ -317,38 +302,9 @@ function embeddedContexts(html) {
 const hasSameOriginEmbeddedContext = (html) => embeddedContexts(html).sameOrigin;
 const hasOtherEmbeddedContext = (html) => embeddedContexts(html).other;
 
-// The isolated document is built from the fragment HTML itself, so a `src` script would be a
-// second fetch the clock cannot order or inline. Inline bodies are the only scripts that pass.
-function scriptInventory(html) {
-  let hasInline = false;
-  let hasSource = false;
-  for (const script of rawTextElements(html, "script")) {
-    if (quotedJsonType(html, script.start + 7, script.bodyStart - 1)) continue;
-    const openingTag = html.slice(script.start, script.bodyStart);
-    if (findAttribute(openingTag, "src", 7, openingTag.length) >= 0) hasSource = true;
-    else hasInline = true;
-  }
-  return { hasInline, hasSource };
-}
-
-function isDomIsolatedOverlay(html, names, { threeScene, hasAnchor }) {
-  if (threeScene || hasAnchor) return false;
-  if (!names.some((name) => ISOLATED_SIGNALS.has(name))) return false;
-  if (!names.every((name) => ISOLATED_CONDITIONS.has(name))) return false;
-  const scripts = scriptInventory(html);
-  if (scripts.hasSource) return false;
-  // A bare `<canvas>` has no inline script and is still safe: the canvas is static. Every
-  // script-driven fragment must have an inline body (JSON declarations are not executable).
-  return scripts.hasInline || names.includes("three-or-canvas-runtime");
-}
-
-function isolatedReason(names) {
-  if (names.includes("self-driving-clock")) return "dom-isolated-virtual-clock";
-  if (names.includes("script-runtime")) return "dom-isolated-inline-script";
-  return "dom-isolated-plain-canvas";
-}
-
-const OVERLAY_CONDITIONS = [
+// 条件表のうちランタイム宣言に依存しない部分（外部参照・埋め込み・CSS・時計・メディア）。
+// ランタイム固有の条件は runtimes.mjs の各エントリの conditions.eligibility から来る。
+const BASE_OVERLAY_CONDITIONS = [
   ["absolute-external-url", hasAbsoluteExternalUrl, "external"],
   ["font-face-external-resource", /@font-face[\s\S]{0,2000}?src\s*:\s*url\((?!["']?data:)/iu, "external"],
   ["image-external-resource", hasExternalImageSource, "external"],
@@ -362,32 +318,72 @@ const OVERLAY_CONDITIONS = [
   ["css-3d-backface-hidden", hasBackfaceHiddenWithDepthTransform, "dynamic"],
   ["self-driving-clock", /requestAnimationFrame\s*\(|setTimeout\s*\(|setInterval\s*\(|Date\.now\s*\(|performance\.now\s*\(/iu, "dynamic"],
   ["media-element", /<(?:video|audio)\b/iu, "dynamic"],
-  ["vgpu-runtime", /data-akari-vgpu-scene/iu, "dynamic"],
-  ["three-or-canvas-runtime", /data-akari-3d-scene|<canvas\b/iu, "dynamic"],
+];
+// ランタイム宣言より後ろに置く条件（従来の並びを変えないため）。
+const TAIL_OVERLAY_CONDITIONS = [
   ["script-runtime", /<script\b(?![^>]*type=["']application\/json)/iu, "dynamic"],
   ["animation-timing", /@keyframes|@property|\banimation(?:-[a-z-]+)?\s*:|\btransition(?:-[a-z-]+)?\s*:/iu, "dynamic"],
   ["advanced-css", /backdrop-filter|mix-blend-mode|filter\s*:|mask(?:-image)?\s*:|clip-path\s*:/iu, "dynamic"],
 ];
-// ランタイム宣言（data-akari-*-scene）は overlay-runtime の runtimes.mjs（マニフェスト）から導出する。
-// three / vgpu は上の表で個別に扱う。それ以外（world / glass / 今後の追加）は「動的・DOM 適格でない」として
-// fail-closed に落とす（--engine auto は OSR へ）。条件表に手で足し忘れて GPU が黙って別の絵を焼く事故の再発防止。
-const RUNTIME_DECLARATION_CONDITIONS = overlayRuntimes
-  .filter((entry) => !["three", "vgpu"].includes(entry.id))
-  .map((entry) => [`${entry.id}-runtime`, new RegExp(entry.declaration.attr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu"), "dynamic"]);
-OVERLAY_CONDITIONS.push(...RUNTIME_DECLARATION_CONDITIONS);
+const DEFAULT_RUNTIME_RANK = 100;
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const conditionSet = (names) => new Set(Array.isArray(names) ? names : []);
 
-
-// 2026-09-03 の実測では CSS 3D 幾何は e 0.5222 / f 0.2364 / h 0.1757 / d 0.5336 と
-// 予算 1.0 内だった。一方 backface-hidden は a 13.4318、GPU にだけ最大 207,679 px が現れたため、
-// 幾何は DOM 層へ通し、裏面除去だけを別条件で fail-closed に保つ。
-const DOM_LAYER_CONDITIONS = new Set(["embedded-context-same-origin", "css-3d-transform", "animation-timing", "advanced-css"]);
-// 2026-10-21 Station 3: inline script を持つ断片だけを同一オリジン iframe へ隔離し、仮想時計を
-// 差し込んで描く。`<script src>` は開かない（相対 / file: / http のどれも fail-closed のまま）。
-const ISOLATED_CONDITIONS = new Set([...DOM_LAYER_CONDITIONS, "self-driving-clock", "script-runtime", "three-or-canvas-runtime"]);
-const ISOLATED_SIGNALS = new Set(["self-driving-clock", "script-runtime", "three-or-canvas-runtime"]);
-const SAMPLED_CONDITIONS = new Set(["three-or-canvas-runtime", "animation-timing"]);
-const COMPOSITE_CONDITIONS = new Set(["three-or-canvas-runtime", "animation-timing", "css-3d-transform", "advanced-css"]);
-const THREE_RUNTIME = overlayRuntimes.find((runtime) => runtime.id === "three");
+/**
+ * Build the eligibility condition tables from the runtime declarations. The runtime-specific
+ * regexes and the DOM layer's condition sets live in `runtimes.mjs`, so adding a runtime does not
+ * edit this file. Runtime conditions with a rank below DEFAULT_RUNTIME_RANK are inserted before
+ * the tail conditions (the historical positions of vgpu / three); the rest keep the historical
+ * appended order (glass / world / future entries).
+ */
+export function buildConditionTables(list = overlayRuntimes) {
+  const entries = Array.isArray(list) ? list : [];
+  const runtimeConditions = [];
+  const runtimeEntryByCondition = new Map();
+  for (const entry of entries) {
+    if (!entry || entry.declaration === "default") continue;
+    const declared = Array.isArray(entry.conditions?.eligibility) ? entry.conditions.eligibility : [];
+    const rows = declared.length > 0
+      ? declared
+      : (entry.declaration?.attr
+        ? [{ name: `${entry.id}-runtime`, test: new RegExp(escapeRegExp(entry.declaration.attr), "iu"), kind: "dynamic" }]
+        : []);
+    for (const row of rows) {
+      runtimeConditions.push({
+        name: row.name,
+        test: row.test,
+        kind: row.kind ?? "dynamic",
+        rank: Number.isFinite(row.rank) ? row.rank : DEFAULT_RUNTIME_RANK,
+        entry,
+      });
+      runtimeEntryByCondition.set(row.name, entry);
+    }
+  }
+  runtimeConditions.sort((left, right) => left.rank - right.rank);
+  const asRows = ({ name, test, kind }) => [name, test, kind];
+  const early = runtimeConditions.filter((row) => row.rank < DEFAULT_RUNTIME_RANK);
+  const late = runtimeConditions.filter((row) => row.rank >= DEFAULT_RUNTIME_RANK);
+  const overlayConditions = [
+    ...BASE_OVERLAY_CONDITIONS,
+    ...early.map(asRows),
+    ...TAIL_OVERLAY_CONDITIONS,
+    ...late.map(asRows),
+  ];
+  const dom = entries.find((entry) => entry.id === "dom") ?? null;
+  const domConditions = dom?.conditions ?? {};
+  return {
+    overlayConditions,
+    runtimeConditions,
+    runtimeEntryByCondition,
+    entriesById: new Map(entries.map((entry) => [entry.id, entry])),
+    domEntry: dom,
+    domLayerConditions: conditionSet(domConditions.layer),
+    isolatedConditions: conditionSet(domConditions.isolated),
+    isolatedSignals: conditionSet(domConditions.isolatedSignals),
+    sampledConditions: conditionSet(domConditions.sampled),
+    compositeConditions: conditionSet(domConditions.composite),
+  };
+}
 
 const UNSUPPORTED_MOTIONS = new Set();
 
@@ -413,6 +409,9 @@ export function evaluateGpuEligibility({
   capabilities = undefined,
 } = {}) {
   const resolvedCapabilities = capabilities === undefined ? processCapabilities : capabilities;
+  const tables = buildConditionTables();
+  const threeEntry = tables.entriesById.get("three") ?? null;
+  const vgpuEntry = tables.entriesById.get("vgpu") ?? null;
   const entries = [];
   for (const [index, overlay] of (edit.overlays ?? []).entries()) {
     if (overlay?.enabled === false) continue;
@@ -420,7 +419,7 @@ export function evaluateGpuEligibility({
     const source = stripHtmlComments(html);
     const depthTransform = hasAuthoredDepthAnimation(source)
       || (Array.isArray(overlay?.keyframes) && hasDepthTransform(JSON.stringify(overlay.keyframes)));
-    const conditions = OVERLAY_CONDITIONS
+    const conditions = tables.overlayConditions
       .filter(([, pattern]) => (typeof pattern === "function" ? pattern(source) : pattern.test(source)))
       .map(([condition, , kind]) => ({ condition, kind }));
     if (Array.isArray(overlay?.keyframes)) {
@@ -431,79 +430,77 @@ export function evaluateGpuEligibility({
     // 条件として扱う。測れていない版（未知）は従来どおり degraded のまま。
     const backfaceCapability = resolvedCapabilities?.backfaceHidden === true && names.includes("css-3d-backface-hidden");
     const animated = names.includes("animation-timing");
-    const entrance = names.includes("three-or-canvas-runtime") && animated
-      ? parseThreeEntrance(html, { vars: overlay.vars, transform: overlay.transform, role: overlay.role })
-      : null;
-    const threeScene = readDeclarations(source, THREE_RUNTIME).length > 0;
+    const threeScene = threeEntry ? readDeclarations(source, threeEntry).length > 0 : false;
     // data-akari-3d-anchor の HTML は Three.js の canvas とは別に DOM へ置かれる。直描き
     // （canvas テクスチャ 1 枚）では消えるため composite（断片全体の転写）へ回す。
     const hasAnchor = /data-akari-3d-anchor(?=[\s=/>])/iu.test(source);
-    if (!threeScene && names.includes("item-keyframes")) {
-      entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "dom", "item-keyframes", names));
-    } else if (names.includes("vgpu-runtime")) {
-      const result = classifyVgpuOverlay(source, names);
-      entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, result.classification, result.reason, names));
-    } else if (isThreeOnlyOverlay(html, names, overlay)) {
-      entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "three", "three-scene-canvas-direct", names));
-    } else if (isDomIsolatedOverlay(source, names, { threeScene, hasAnchor })) {
-      entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "dom-isolated", isolatedReason(names), names));
-    } else if (names.includes("three-or-canvas-runtime")) {
-      // entranceCandidate が animation を要求していたため、静止 3D + CSS が分岐から漏れていた。
-      // 方式 B は断片全体を転写するため animation の有無に依存せず、U3 実測済みの
-      // composite 経路へ静止 3D も通せる（条件外の断片は引き続き fail-closed）。
-      const visualNames = names.filter((name) => name !== "item-keyframes");
-      const withinSampledConditions = visualNames.every((name) => SAMPLED_CONDITIONS.has(name));
-      if (names.includes("css-3d-backface-hidden")) {
-        entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "degraded", "css-3d-backface-hidden", names));
-      } else if (hasAnchor && visualNames.every((name) => COMPOSITE_CONDITIONS.has(name))) {
-        // アンカー付きの HTML は composite でしか転写できない（sampled / curve は canvas だけ）。
-        const composite = scanThreeComposite(html);
-        entries.push(composite.ok
-          ? entry("overlay", overlay.id ?? `overlay-${index}`, "three", "three-scene-sampled-composite", names)
-          : entry("overlay", overlay.id ?? `overlay-${index}`, "degraded", composite.reason, names));
-      } else if (animated && entrance.ok && withinSampledConditions) {
-        entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "three", "three-scene-entrance-curve", names));
-      } else if (animated && withinSampledConditions) {
-        const sampled = scanThreeSampled(html);
-        if (sampled.ok) {
-          entries.push(entry("overlay", overlay.id ?? `overlay-${index}`,
-            depthTransform ? "degraded" : "three",
-            depthTransform ? "css-3d-transform" : "three-scene-entrance-sampled", names));
-          continue;
-        }
-        const composite = scanThreeComposite(html);
-        entries.push(composite.ok
-          ? entry("overlay", overlay.id ?? `overlay-${index}`, "three", "three-scene-sampled-composite", names)
-          : entry("overlay", overlay.id ?? `overlay-${index}`, "degraded", composite.reason, names));
-      } else if (visualNames.every((name) => COMPOSITE_CONDITIONS.has(name))) {
-        const composite = scanThreeComposite(html);
-        entries.push(composite.ok
-          ? entry("overlay", overlay.id ?? `overlay-${index}`, "three", "three-scene-sampled-composite", names)
-          : entry("overlay", overlay.id ?? `overlay-${index}`, "degraded", composite.reason, names));
-      } else {
-        const unsupported = visualNames.filter((name) => !COMPOSITE_CONDITIONS.has(name));
-        entries.push(entry(
-          "overlay",
-          overlay.id ?? `overlay-${index}`,
-          "degraded",
-          `three-sampled-condition:${unsupported.join(",")}`,
-          names,
-        ));
-      }
-    } else if (names.length === 0) {
-      entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "same", "static-html-sprite", []));
-    } else if (names.every((name) => DOM_LAYER_CONDITIONS.has(name)
-      || (backfaceCapability && name === "css-3d-backface-hidden"))) {
-      const result = entry("overlay", overlay.id ?? `overlay-${index}`, "dom", "dom-layer-draw-element", names);
-      if (backfaceCapability) result.capabilityUsed = ["backfaceHidden"];
-      entries.push(result);
-    } else {
-      entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "degraded", names.join(", "), names));
+    const id = overlay.id ?? `overlay-${index}`;
+    const context = {
+      overlay, conditions: names, depthTransform, animated, threeScene, hasAnchor,
+      backfaceCapability, capability: resolvedCapabilities,
+      classifyIsolated: tables.domEntry?.classifyIsolated?.bind(tables.domEntry),
+    };
+
+    // 宣言ランタイムの分類は各エントリの classify が持つ（three の entrance / composite、
+    // vgpu の宣言検証など）。ここは優先順だけを持つ。
+    const matched = [];
+    for (const row of tables.runtimeConditions) {
+      if (names.includes(row.name) && !matched.includes(row.entry)) matched.push(row.entry);
     }
-    const result = entries[entries.length - 1];
+    // 従来の優先順: vgpu → three（直描き → 隔離 DOM → composite 群）→ その他。
+    matched.sort((left, right) => {
+      const rank = (entry) => entry === vgpuEntry ? 0 : entry === threeEntry ? 1 : 2;
+      return rank(left) - rank(right);
+    });
+
+    let classification = null;
+    let reason = null;
+    let capabilityUsed = null;
+    if (!threeScene && names.includes("item-keyframes")) {
+      // DOM 層はアイテムの keyframes をホスト側で適用する。
+      classification = "dom";
+      reason = "item-keyframes";
+    } else {
+      for (const runtime of matched) {
+        if (classification) break;
+        let descriptor = null;
+        try {
+          const declarations = readDeclarations(source, runtime);
+          if (declarations.length > 0) descriptor = declarations[0].parse();
+        } catch {
+          descriptor = null;
+        }
+        const verdict = runtime.accepts?.(html, descriptor, { ...context, first: true });
+        if (verdict && verdict.ok === false) continue;
+        const result = runtime.classify?.(html, names, context);
+        if (!result) continue;
+        classification = result.classification;
+        reason = result.reason;
+        if (result.capabilityUsed) capabilityUsed = result.capabilityUsed;
+      }
+      if (!classification && tables.domEntry) {
+        const isolated = tables.domEntry.classifyIsolated?.(source, names, context);
+        if (isolated) {
+          classification = isolated.classification;
+          reason = isolated.reason;
+        } else {
+          const result = tables.domEntry.classify(source, names, context);
+          classification = result.classification;
+          reason = result.reason;
+          if (result.capabilityUsed) capabilityUsed = result.capabilityUsed;
+        }
+      }
+      if (!classification) {
+        classification = "degraded";
+        reason = names.join(", ");
+      }
+    }
+    const result = entry("overlay", id, classification, reason, classification === "same" ? [] : names);
+    if (capabilityUsed) result.capabilityUsed = capabilityUsed;
+    entries.push(result);
     if (depthTransform && result.classification !== "degraded" && result.classification !== "unsupported") {
       const depthConditions = names.includes("css-3d-transform") ? names : [...names, "css-3d-transform"];
-      entries[entries.length - 1] = entry("overlay", overlay.id ?? `overlay-${index}`, "degraded", "css-3d-transform", depthConditions);
+      entries[entries.length - 1] = entry("overlay", id, "degraded", "css-3d-transform", depthConditions);
     }
   }
 
@@ -684,311 +681,6 @@ function resolveEmphasisStyle(emphasis) {
   return "color-accent";
 }
 
-// data-style や属性値中の style= を本物の style と誤読すると、後続の危険な指定を見逃す。
-// 属性名を順に読み、重複や読めない並びは null にして直描きから外す。
-function threeHtmlSpace(char) {
-  return char === " " || char === "\t" || char === "\n" || char === "\r" || char === "\f";
-}
-
-function threeAsciiLetter(char) {
-  return char !== undefined && ((char >= "a" && char <= "z") || (char >= "A" && char <= "Z"));
-}
-
-function threeNameChar(char) {
-  return threeAsciiLetter(char) || (char >= "0" && char <= "9")
-    || char === "-" || char === "_" || char === ":";
-}
-
-function threeCssNameChar(char) {
-  return threeAsciiLetter(char) || (char >= "0" && char <= "9")
-    || char === "-" || char === "_";
-}
-
-function threeTagAttributes(tag, nameEnd) {
-  const attributes = { style: null, type: null, fallback: false, scene: false };
-  const seen = new Set();
-  for (let at = nameEnd; at < tag.length;) {
-    const beforeSpace = at;
-    while (threeHtmlSpace(tag[at])) at += 1;
-    if (tag[at] === ">" || (tag[at] === "/" && tag[at + 1] === ">")) return attributes;
-    if (at === beforeSpace) return null;
-    const start = at;
-    while (at < tag.length && !threeHtmlSpace(tag[at]) && !["=", "/", ">"].includes(tag[at])) at += 1;
-    if (at === start) return null;
-    const name = tag.slice(start, at).toLowerCase();
-    if (/["'<=]/u.test(name) || seen.has(name)) return null;
-    seen.add(name);
-    let equalsAt = at;
-    while (threeHtmlSpace(tag[equalsAt])) equalsAt += 1;
-    let value = null;
-    if (tag[equalsAt] === "=") {
-      at = equalsAt + 1;
-      while (threeHtmlSpace(tag[at])) at += 1;
-      const quote = tag[at] === '"' || tag[at] === "'" ? tag[at++] : null;
-      const valueStart = at;
-      if (quote) {
-        at = tag.indexOf(quote, at);
-        if (at < 0) return null;
-        if (name === "style" || name === "type") value = tag.slice(valueStart, at);
-        at += 1;
-      } else {
-        while (at < tag.length && !threeHtmlSpace(tag[at]) && tag[at] !== ">") at += 1;
-        if (at === valueStart || /["'<=`]/u.test(tag.slice(valueStart, at))) return null;
-        if (name === "style" || name === "type") value = tag.slice(valueStart, at);
-      }
-      if (!threeHtmlSpace(tag[at]) && tag[at] !== ">" && !(tag[at] === "/" && tag[at + 1] === ">")) return null;
-    }
-    if (name === "style") attributes.style = value;
-    else if (name === "type") attributes.type = value;
-    else if (name === "data-akari-3d-fallback") attributes.fallback = true;
-    else if (name === "data-akari-3d-scene") attributes.scene = true;
-  }
-  return null;
-}
-
-function threeTagAt(html, start) {
-  let at = start + 1;
-  const closing = html[at] === "/";
-  if (closing) at += 1;
-  if (!threeAsciiLetter(html[at])) return null;
-  const nameStart = at;
-  while (threeNameChar(html[at])) at += 1;
-  if (!threeHtmlSpace(html[at]) && html[at] !== ">" && html[at] !== "/") return null;
-  const name = html.slice(nameStart, at).toLowerCase();
-  if (closing) {
-    while (threeHtmlSpace(html[at])) at += 1;
-    return html[at] === ">" ? { name, closing, end: at + 1 } : null;
-  }
-  let quote = null;
-  for (let cursor = at; cursor < html.length; cursor += 1) {
-    const char = html[cursor];
-    if (quote) {
-      if (char === quote) quote = null;
-    } else if (char === '"' || char === "'") quote = char;
-    else if (char === "<") return null;
-    else if (char === ">") {
-      const tag = html.slice(start, cursor + 1);
-      const attributes = threeTagAttributes(tag, at - start);
-      return attributes ? { name, closing, end: cursor + 1, attributes,
-        selfClosing: tag.endsWith("/>") } : null;
-    }
-  }
-  return null;
-}
-
-const THREE_LAYOUT_TAGS = new Set(["div", "span", "section", "article", "main"]);
-const THREE_VOID_TAGS = new Set(["img", "br"]);
-// 未知の CSS が絵を変える可能性を残さないため、拒否リストではなく許可リストにする。
-// 文字用の指定は、テキストを置けるフォールバックが準備完了時に隠れるため許す。
-// display:none は canvas 自体を消すので、許可プロパティでも値を別途拒否する。
-const THREE_LAYOUT_PROPERTIES = new Set((
-  "position inset inset-block inset-inline inset-block-start inset-block-end inset-inline-start inset-inline-end "
-  + "top right bottom left width height min-width min-height max-width max-height margin margin-top margin-right margin-bottom margin-left "
-  + "display box-sizing z-index pointer-events aspect-ratio flex flex-direction flex-wrap flex-flow flex-grow flex-shrink flex-basis order "
-  + "grid grid-template grid-template-columns grid-template-rows grid-template-areas grid-area grid-row grid-column grid-auto-flow grid-auto-rows grid-auto-columns "
-  + "align-items align-self align-content justify-items justify-self justify-content place-items place-self place-content gap row-gap column-gap "
-  + "color font font-family font-size font-weight font-style line-height letter-spacing text-align white-space"
-).split(" "));
-
-function threeLayoutDeclaration(source) {
-  const declaration = source.trim();
-  if (!declaration) return true;
-  const colon = declaration.indexOf(":");
-  if (colon <= 0) return false;
-  const property = declaration.slice(0, colon).trim().toLowerCase();
-  const value = declaration.slice(colon + 1).trim();
-  return Boolean(value)
-    && /^(?:--[a-z0-9_-]+|[a-z][a-z-]*)$/u.test(property)
-    && (property.startsWith("--") || THREE_LAYOUT_PROPERTIES.has(property))
-    && (property !== "display"
-      || /^(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|contents|flow-root)(?:\s*!important)?$/iu.test(value));
-}
-
-function threeSelectorList(source) {
-  for (const part of source.split(",")) {
-    const selector = part.trim();
-    if (!selector) return false;
-    let anchored = false;
-    let complete = false;
-    for (let at = 0; at < selector.length;) {
-      const char = selector[at];
-      if (threeHtmlSpace(char)) {
-        while (threeHtmlSpace(selector[at])) at += 1;
-        if (at < selector.length && !">+~".includes(selector[at])) complete = false;
-      } else if (">+~".includes(char)) {
-        if (!complete) return false;
-        complete = false;
-        at += 1;
-      } else if (char === ".") {
-        at += 1;
-        const start = at;
-        while (threeCssNameChar(selector[at])) at += 1;
-        if (at === start) return false;
-        anchored = complete = true;
-      } else if (char === "[") {
-        const fallback = "[data-akari-3d-fallback]";
-        const canvas = "[data-akari-3d-canvas]";
-        if (startsWithFold(selector, fallback, at)) at += fallback.length;
-        else if (startsWithFold(selector, canvas, at)) at += canvas.length;
-        else return false;
-        anchored = complete = true;
-      } else if (threeAsciiLetter(char)) {
-        while (threeCssNameChar(selector[at])) at += 1;
-        complete = true;
-      } else return false;
-    }
-    if (!complete || (!anchored && selector.toLowerCase() !== "canvas")) return false;
-  }
-  return true;
-}
-
-// 引用符・コメント・区切りを同時に読み、CSS の見かけ上の宣言を信用しない。
-function threeLayoutCss(css, stylesheet) {
-  // HTML 属性や SVG の文字参照が CSS の区切りを後から変えうる。
-  let inRule = !stylesheet;
-  let quote = null;
-  let copyStart = 0;
-  const pieces = [];
-  const take = (end, next) => {
-    pieces.push(css.slice(copyStart, end));
-    const segment = pieces.join("");
-    pieces.length = 0;
-    copyStart = next;
-    return segment;
-  };
-  for (let at = 0; at < css.length; at += 1) {
-    const char = css[at];
-    if (char === "&" || char === "\\" || startsWithFold(css, "url(", at)) return false;
-    if (quote) {
-      if (char === quote) quote = null;
-      else if (char === "{" || char === "}" || char === ";" || char === "\n"
-        || char === "\r" || char === "\f" || char === "\u2028" || char === "\u2029"
-        || css.startsWith("/*", at) || css.startsWith("*/", at)) return false;
-      continue;
-    }
-    if (css.startsWith("/*", at)) {
-      const close = css.indexOf("*/", at + 2);
-      if (close < 0 || css.slice(at, close + 2).includes("&")) return false;
-      pieces.push(css.slice(copyStart, at));
-      at = close + 1;
-      copyStart = at + 1;
-      continue;
-    }
-    if (css.startsWith("*/", at)) return false;
-    if (char === '"' || char === "'") { quote = char; continue; }
-    if (char === ";") {
-      if (!inRule || !threeLayoutDeclaration(take(at, at + 1))) return false;
-    } else if (char === "{") {
-      if (!stylesheet || inRule || !threeSelectorList(take(at, at + 1))) return false;
-      inRule = true;
-    } else if (char === "}") {
-      if (!stylesheet || !inRule || !threeLayoutDeclaration(take(at, at + 1))) return false;
-      inRule = false;
-    }
-  }
-  if (quote || (stylesheet && inRule)) return false;
-  const tail = take(css.length, css.length);
-  return stylesheet ? !tail.trim() : threeLayoutDeclaration(tail);
-}
-
-function threeRawClose(html, name, start) {
-  for (let at = html.indexOf("<", start); at >= 0; at = html.indexOf("<", at + 1)) {
-    if (html[at + 1] !== "/" || !startsWithFold(html, name, at + 2)) continue;
-    let end = at + 2 + name.length;
-    if (!threeHtmlSpace(html[end]) && html[end] !== "/" && html[end] !== ">") continue;
-    while (threeHtmlSpace(html[end])) end += 1;
-    if (html[end] === ">") return { start: at, end: end + 1 };
-    return null;
-  }
-  return null;
-}
-
-function threeOnlyHtmlSpace(html, start, end) {
-  for (let at = start; at < end; at += 1) if (!threeHtmlSpace(html[at])) return false;
-  return true;
-}
-
-// #128: 直描きが出すのは 3D canvas のテクスチャ 1 枚だけ。見出し・画像・箱の背景や枠、
-// 断片内 CSS の変形や不透明度は出ない。canvas とレイアウトだけを残し、他は既存の composite へ回す。
-// 生 HTML を静的に読み、ブラウザと対応を確定できない断片は偽にする（fail-closed）。
-function isThreeOnlyOverlay(html, conditions, overlay) {
-  // アンカー付き HTML は canvas の外に描かれる。直描きでは転写できないため composite へ。
-  if (/data-akari-3d-anchor(?=[\s=/>])/iu.test(html)) return false;
-  const visualConditions = conditions.filter((condition) => condition !== "item-keyframes");
-  if (visualConditions.length !== 1 || visualConditions[0] !== "three-or-canvas-runtime") return false;
-  const hasValidKeys = (points) => Array.isArray(points) && points.length >= 2
-    && points.every((point) => Number.isFinite(point?.t));
-  const keyed = hasValidKeys(overlay.keyframes)
-    || hasValidKeys(overlay.motionSource?.keyframes)
-    || overlay.motionParents?.some((parent) => hasValidKeys(parent?.keyframes));
-  if (Object.hasOwn(overlay, "keyframes") && !hasValidKeys(overlay.keyframes)) return false;
-  if (!keyed && (Object.hasOwn(overlay, "motion") || Object.hasOwn(overlay, "motionSource")
-    || (Array.isArray(overlay.motionParents) && overlay.motionParents.length > 0))) return false;
-  if (overlay.motion?.in?.preset === "wipe" || overlay.motion?.out?.preset === "wipe"
-    || overlay.motionSource?.motion?.in?.preset === "wipe"
-    || overlay.motionSource?.motion?.out?.preset === "wipe"
-    || overlay.motionParents?.some((parent) => parent?.motion?.in?.preset === "wipe"
-      || parent?.motion?.out?.preset === "wipe")) return false;
-  let cursor = 0;
-  let fallbacks = 0;
-  let fallbackDepth = 0;
-  const stack = [];
-  let scripts = 0;
-  while (cursor < html.length) {
-    const at = html.indexOf("<", cursor);
-    if (at < 0) break;
-    if (fallbackDepth === 0 && !threeOnlyHtmlSpace(html, cursor, at)) return false;
-    if (html.startsWith("<!--", at)) {
-      const body = at + 4;
-      if (html[body] === ">" || html.startsWith("->", body)) return false;
-      const close = html.indexOf("-->", body);
-      if (close < 0 || html.slice(body, close).includes("--!>")) return false;
-      cursor = close + 3;
-      continue;
-    }
-    if (html[at + 1] === "!") return false;
-    const tag = threeTagAt(html, at);
-    if (!tag) return false;
-    cursor = tag.end;
-    const { name, closing } = tag;
-    if (closing) {
-      const opened = stack.pop();
-      if (opened?.name !== name) return false;
-      if (opened.fallback) fallbackDepth -= 1;
-      continue;
-    }
-    const { attributes, selfClosing } = tag;
-    const inFallback = fallbackDepth > 0;
-    const fallback = attributes.fallback;
-    if (fallback && !THREE_LAYOUT_TAGS.has(name)) return false;
-    // ランタイムが隠すのは最初のフォールバックだけなので、外側に 2 個目があれば直描きできない。
-    if (fallback && !inFallback && ++fallbacks > 1) return false;
-    if (inFallback) {
-      if (!THREE_LAYOUT_TAGS.has(name) && !THREE_VOID_TAGS.has(name) && name !== "style") return false;
-    } else if (!THREE_LAYOUT_TAGS.has(name) && name !== "canvas" && name !== "style" && name !== "script") return false;
-    if (selfClosing && !THREE_VOID_TAGS.has(name)) return false;
-    if (!inFallback && !fallback && attributes.style !== null
-      && !threeLayoutCss(attributes.style, false)) return false;
-    if (name === "style" || name === "script") {
-      const close = threeRawClose(html, name, cursor);
-      if (!close) return false;
-      // <style> は置き場所によらず文書全体に効くため、フォールバック内も検査する。
-      if (name === "style" && !threeLayoutCss(html.slice(cursor, close.start), true)) return false;
-      if (name === "script") {
-        scripts += 1;
-        if (scripts > 1 || attributes.type?.toLowerCase() !== "application/json" || !attributes.scene) return false;
-      }
-      cursor = close.end;
-      continue;
-    }
-    if (!THREE_VOID_TAGS.has(name)) {
-      stack.push({ name, fallback: inFallback || fallback });
-      if (inFallback || fallback) fallbackDepth += 1;
-    }
-  }
-  return stack.length === 0 && threeOnlyHtmlSpace(html, cursor, html.length) && scripts === 1;
-}
-
 export function isCaptionMotionSupported(animation) {
   if (!animation || typeof animation !== "object") return { supported: true, unsupported: [] };
   const ids = [animation.in?.id, animation.loop?.id, animation.out?.id].filter(Boolean);
@@ -1006,113 +698,4 @@ function mergeTextStyle(base, override) {
 
 function entry(kind, id, classification, reason, conditions) {
   return { kind, id: String(id), classification, reason, conditions };
-}
-
-// Mirrors the browser descriptor validator; agreement is exercised by vgpu-direct tests.
-function object(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
-}
-function keys(value, allowed, label) {
-  if (!object(value)) throw new TypeError(`${label} must be an object`);
-  for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) throw new TypeError(`${label}: unsupported key ${key}`);
-  }
-}
-function validateVgpuDescriptor(value) {
-  if (object(value) && value.mode === 'stateful') return validateVgpuStatefulDescriptor(value);
-  keys(value, ['version', 'mode', 'alphaMode', 'seed', 'uniforms', 'passes'], 'vgpu');
-  if (value.version !== 0) throw new TypeError('vgpu version must be 0');
-  if (value.mode !== 'pure') throw new TypeError('vgpu mode must be pure');
-  if (value.alphaMode !== undefined && value.alphaMode !== 'premultiplied') throw new TypeError('vgpu alphaMode must be premultiplied');
-  if (value.seed !== undefined && !Number.isFinite(value.seed)) throw new TypeError('vgpu seed must be finite');
-  const uniforms = value.uniforms === undefined ? {} : value.uniforms;
-  if (!object(uniforms)) throw new TypeError('vgpu uniforms must be an object');
-  for (const [key, uniform] of Object.entries(uniforms)) {
-    if (!Number.isFinite(uniform) && !(Array.isArray(uniform) && uniform.length >= 2
-      && uniform.length <= 4 && uniform.every(Number.isFinite))) throw new TypeError(`vgpu uniform ${key} must be f32 or vec2f/3f/4f`);
-  }
-  if (!Array.isArray(value.passes) || !value.passes.length) throw new TypeError('vgpu passes must be nonempty');
-  const seen = new Set();
-  const passes = value.passes.map((pass) => {
-    keys(pass, ['id', 'wgsl', 'inputs', 'scale', 'format'], 'vgpu pass');
-    if (typeof pass.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(pass.id) || seen.has(pass.id)) throw new TypeError('vgpu pass id must be valid and unique');
-    if (typeof pass.wgsl !== 'string' || !pass.wgsl.trim()) throw new TypeError('vgpu pass wgsl must be nonempty');
-    const inputs = pass.inputs === undefined ? [] : pass.inputs;
-    if (!Array.isArray(inputs) || inputs.length > 8 || inputs.some(id => typeof id !== 'string' || !seen.has(id))) throw new TypeError('vgpu inputs must reference up to 8 earlier passes');
-    if (pass.scale !== undefined && (!Number.isFinite(pass.scale) || pass.scale <= 0)) throw new TypeError('vgpu pass scale must be positive');
-    if (pass.format !== undefined && !['rgba8unorm', 'rgba16float'].includes(pass.format)) throw new TypeError('vgpu pass format must be rgba8unorm or rgba16float');
-    seen.add(pass.id);
-    return { ...pass, inputs, scale: pass.scale === undefined ? 1 : pass.scale };
-  });
-  return { ...value, alphaMode: 'premultiplied', seed: value.seed === undefined ? 0 : value.seed, uniforms, passes };
-}
-
-function validateVgpuStatefulDescriptor(value) {
-  keys(value, ['version', 'mode', 'alphaMode', 'seed', 'maxReplaySteps', 'uniforms', 'state', 'passes'], 'vgpu');
-  if (value.version !== 0) throw new TypeError('vgpu version must be 0');
-  if (value.alphaMode !== undefined && value.alphaMode !== 'premultiplied') throw new TypeError('vgpu alphaMode must be premultiplied');
-  if (value.seed !== undefined && !Number.isFinite(value.seed)) throw new TypeError('vgpu seed must be finite');
-  if (!Number.isInteger(value.maxReplaySteps) || value.maxReplaySteps < 1) throw new TypeError('vgpu maxReplaySteps must be a positive integer');
-  const uniforms = value.uniforms === undefined ? {} : value.uniforms;
-  if (!object(uniforms)) throw new TypeError('vgpu uniforms must be an object');
-  for (const [key, uniform] of Object.entries(uniforms)) {
-    if (!Number.isFinite(uniform) && !(Array.isArray(uniform) && uniform.length >= 2
-      && uniform.length <= 4 && uniform.every(Number.isFinite))) throw new TypeError(`vgpu uniform ${key} must be f32 or vec2f/3f/4f`);
-  }
-  if (!Array.isArray(value.state) || value.state.length < 1 || value.state.length > 8) throw new TypeError('vgpu state must contain 1 to 8 resources');
-  const stateIds = new Set();
-  const state = value.state.map(resource => {
-    keys(resource, resource?.kind === 'buffer' ? ['id', 'kind', 'bytes'] : ['id', 'kind', 'format', 'size'], 'vgpu state');
-    if (typeof resource.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(resource.id) || stateIds.has(resource.id)) throw new TypeError('vgpu state id must be valid and unique');
-    if (resource.kind === 'buffer') {
-      if (!Number.isInteger(resource.bytes) || resource.bytes <= 0 || resource.bytes > 67108864 || resource.bytes % 4 !== 0) throw new TypeError('vgpu buffer bytes must be a positive multiple of 4 up to 67108864');
-    } else if (resource.kind === 'texture') {
-      if (!['rgba16float', 'rgba8unorm', 'r32float', 'rg32float', 'rgba32float'].includes(resource.format)) throw new TypeError('vgpu state texture format is unsupported');
-      if (!Array.isArray(resource.size) || resource.size.length !== 2 || !resource.size.every(n => Number.isInteger(n) && n > 0 && n <= 4096)) throw new TypeError('vgpu state texture size must contain two positive integers up to 4096');
-    } else throw new TypeError('vgpu state kind must be buffer or texture');
-    stateIds.add(resource.id);
-    return { ...resource };
-  });
-  if (!Array.isArray(value.passes) || !value.passes.length) throw new TypeError('vgpu passes must be nonempty');
-  const seen = new Set();
-  let computing = false;
-  const passes = value.passes.map((pass, index) => {
-    keys(pass, pass?.kind === 'fragment' ? ['id', 'kind', 'wgsl', 'reads', 'writes'] : ['id', 'kind', 'wgsl', 'reads', 'writes', 'dispatch'], 'vgpu pass');
-    if (typeof pass.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(pass.id) || seen.has(pass.id)) throw new TypeError('vgpu pass id must be valid and unique');
-    if (typeof pass.wgsl !== 'string' || !pass.wgsl.trim()) throw new TypeError('vgpu pass wgsl must be nonempty');
-    if (!['init', 'compute', 'fragment'].includes(pass.kind)) throw new TypeError('vgpu pass kind must be init, compute or fragment');
-    const reads = pass.reads === undefined ? [] : pass.reads;
-    const writes = pass.writes === undefined ? [] : pass.writes;
-    for (const list of [reads, writes]) {
-      if (!Array.isArray(list) || list.some(id => typeof id !== 'string' || !stateIds.has(id)) || new Set(list).size !== list.length) throw new TypeError('vgpu reads/writes must reference unique state ids');
-    }
-    if (pass.kind === 'fragment') {
-      if (index !== value.passes.length - 1 || writes.length) throw new TypeError('vgpu fragment must be last and cannot write state');
-    } else {
-      if (index === value.passes.length - 1) throw new TypeError('vgpu requires one final fragment');
-      if (!Array.isArray(pass.dispatch) || pass.dispatch.length !== 3 || !pass.dispatch.every(n => Number.isInteger(n) && n >= 1)) throw new TypeError('vgpu dispatch must contain three positive integers');
-      if (pass.kind === 'init' && (computing || reads.length || !writes.length)) throw new TypeError('vgpu init must precede compute, write state and have no reads');
-      if (pass.kind === 'compute') computing = true;
-    }
-    seen.add(pass.id);
-    return { ...pass, reads, writes };
-  });
-  return { ...value, alphaMode: 'premultiplied', seed: value.seed === undefined ? 0 : value.seed, uniforms, state, passes };
-}
-
-function classifyVgpuOverlay(source, names) {
-  const degraded = reason => ({ classification: "degraded", reason });
-  if (/data-akari-3d-scene/iu.test(source)) return degraded("vgpu-condition:three-or-canvas-runtime(data-akari-3d-scene)");
-  const remaining = names.filter(name => !["vgpu-runtime", "three-or-canvas-runtime"].includes(name));
-  if (remaining.length) return degraded(`vgpu-condition:${remaining.join(",")}`);
-  const scripts = [...source.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/giu)]
-    .filter(([, tag]) => /\btype\s*=\s*["']application\/json["']/iu.test(tag) && /\bdata-akari-vgpu-scene(?:\s|=|$)/iu.test(tag));
-  if (scripts.length !== 1) return degraded("vgpu-invalid-declaration");
-  try {
-    const descriptor = validateVgpuDescriptor(JSON.parse(scripts[0][2]));
-    return { classification: "vgpu", reason: descriptor.mode === "stateful" ? "vgpu-scene-stateful-direct" : "vgpu-scene-canvas-direct" };
-  } catch {
-    return degraded("vgpu-invalid-declaration");
-  }
 }

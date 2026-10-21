@@ -598,7 +598,10 @@ test("glass overlay（data-akari-glass-scene）も同じく degraded", () => {
 });
 
 test("runtimes.mjs の全ランタイム宣言が条件表に乗っている（マニフェスト drift ガード）", () => {
+  // DOM は宣言を持たない（declaration: "default"）ので、この guard の対象外。
+  assert.ok(overlayRuntimes.some((entry) => entry.id === "dom" && entry.declaration === "default"));
   for (const entry of overlayRuntimes) {
+    if (entry.declaration === "default") continue;
     const html = `<div><script type="application/json" ${entry.declaration.attr}>{}</script></div>`;
     const result = evaluate([{ id: entry.id, html }]);
     const { classification } = result.entries[0];
