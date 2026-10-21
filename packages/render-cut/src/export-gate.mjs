@@ -13,7 +13,6 @@ import { join, resolve } from "node:path";
 import { evaluateGpuEligibility } from "../../gpu-export/src/eligibility.mjs";
 import { readCapabilityCache } from "../../gpu-export/src/capability-cache.mjs";
 import { inlineFragmentScripts } from "../../gpu-export/src/inline-fragment-scripts.mjs";
-import { resolveGpuLauncher } from "../../gpu-export/src/runner.mjs";
 
 import { resolveCaptionPlan } from "./caption-resolve.mjs";
 import { ExecutionError, messageOf, parseJson } from "./errors.mjs";
@@ -21,12 +20,25 @@ import { embedFragmentAssets } from "./fragment-assets.mjs";
 import { renderText } from "./i18n.mjs";
 import {
   BAKE_BLOCKING_CONDITIONS,
+  conditionNames,
   reevaluateAfterBake,
   selectBakeCandidates,
-} from "./part-bake.mjs";
+} from "./part-bake-select.mjs";
 import { resolveDeclaredProjectInput } from "./render-inputs.mjs";
 
 const BAKE_BLOCKING_SET = new Set(BAKE_BLOCKING_CONDITIONS);
+
+// launcher の解決は runner.mjs（osr-export / Electron 系）を丸ごと引くため、ここでは静的に
+// import しない。既定は動的 import で、配布版の vendor に runner が無い・読み込みに失敗した
+// ときは null（= 能力キャッシュ無しの従来判定）に落とす。閉包チェックは動的 import を辿らない。
+async function defaultResolveLauncher({ env } = {}) {
+  try {
+    const { resolveGpuLauncher } = await import("../../gpu-export/src/runner.mjs");
+    return await resolveGpuLauncher({ env });
+  } catch {
+    return null;
+  }
+}
 
 export function isInlineHtml(value) {
   return typeof value === "string" && value.trimStart().startsWith("<");
@@ -133,12 +145,6 @@ export async function prepareExportInputs({ projectRoot, edit, env = process.env
   return { plannedCaptions, loadedOverlays, embeddedOverlays, inlinedScripts };
 }
 
-function conditionNames(entry) {
-  return (entry?.conditions ?? [])
-    .map((condition) => typeof condition === "string" ? condition : condition?.condition)
-    .filter((name) => typeof name === "string" && name !== "");
-}
-
 function blockingConditions(entry) {
   return conditionNames(entry).filter((name) => BAKE_BLOCKING_SET.has(name));
 }
@@ -156,6 +162,7 @@ export async function evaluateExportGate({
   force = false,
   planOnly = false,
   env = process.env,
+  resolveLauncher = defaultResolveLauncher,
 }) {
   const shouldEvaluateGpu = engine === "gpu" || engine === "auto";
   // eligibility の前に launcher を解決し、前回の書き出しが残した能力キャッシュを読む
@@ -164,7 +171,11 @@ export async function evaluateExportGate({
   let launcher = null;
   let capabilities = null;
   if (shouldEvaluateGpu) {
-    launcher = await resolveGpuLauncher();
+    try {
+      launcher = await resolveLauncher({ env });
+    } catch {
+      launcher = null;
+    }
     capabilities = await readCapabilityCache({ projectRoot, launcher });
   }
   const eligibility = shouldEvaluateGpu
@@ -256,6 +267,7 @@ export async function predictExportEngine({
   engine = "auto",
   force = false,
   planOnly = false,
+  resolveLauncher = defaultResolveLauncher,
 }) {
   // editText は呼び出し側（render-cut / edit-lint CLI）が読んだ edit.json の本文。
   // ここでは再パースしないが、入力の同一性を保つため引数として受け取る。
@@ -271,5 +283,6 @@ export async function predictExportEngine({
     force,
     planOnly,
     env,
+    resolveLauncher,
   });
 }

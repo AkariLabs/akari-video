@@ -7,7 +7,6 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 
-import { evaluateGpuEligibility } from "../../gpu-export/src/eligibility.mjs";
 import { exportWithOsr } from "../../osr-export/src/index.mjs";
 import { messageOf } from "./errors.mjs";
 import {
@@ -16,50 +15,17 @@ import {
   shortBakeCacheKey,
   writeBakeCache,
 } from "./part-bake-cache.mjs";
+import {
+  BAKE_BLOCKING_CONDITIONS,
+  conditionNames,
+  reevaluateAfterBake,
+  selectBakeCandidates,
+} from "./part-bake-select.mjs";
 import { sha256File } from "./render-support.mjs";
 
-// この 4 条件を持つ degraded 断片は焼かない（全体 OSR のまま）。
-export const BAKE_BLOCKING_CONDITIONS = Object.freeze([
-  "absolute-external-url",
-  "font-face-external-resource",
-  "image-external-resource",
-  "background-image-external-resource",
-]);
-
-const BAKE_BLOCKING_SET = new Set(BAKE_BLOCKING_CONDITIONS);
-
-function conditionNames(entry) {
-  return (entry?.conditions ?? [])
-    .map((condition) => typeof condition === "string" ? condition : condition?.condition)
-    .filter((name) => typeof name === "string" && name !== "");
-}
-
-// eligibility の entries から「この断片だけ OSR で焼けば GPU が続行できるか」を判定する。
-// 1 つでも焼けない degraded / unsupported があれば候補は空（従来どおり全体 OSR）。
-export function selectBakeCandidates({ eligibility, overlays = [] } = {}) {
-  if (!eligibility || eligibility.eligible === true) return { candidates: [], reason: null };
-  const failures = eligibility.entries.filter((entry) =>
-    entry.classification === "unsupported"
-    || (entry.classification === "degraded" && entry.kind !== "overlay"));
-  if (failures.length > 0) {
-    return { candidates: [], reason: `non-bakeable entries: ${failures.map((entry) => `${entry.kind}:${entry.id}:${entry.reason}`).join("; ")}` };
-  }
-  const degraded = eligibility.entries.filter((entry) =>
-    entry.classification === "degraded" && entry.kind === "overlay");
-  if (degraded.length === 0) return { candidates: [], reason: "no degraded overlays" };
-  const candidates = [];
-  for (const entry of degraded) {
-    const overlay = overlays.find((candidate) => String(candidate?.id) === String(entry.id));
-    if (!overlay) return { candidates: [], reason: `degraded overlay ${entry.id} is not in the render edit` };
-    const names = conditionNames(entry);
-    const blocking = names.filter((name) => BAKE_BLOCKING_SET.has(name));
-    if (blocking.length > 0) {
-      return { candidates: [], reason: `overlay ${entry.id} uses ${blocking.join(", ")}` };
-    }
-    candidates.push({ entry, overlay });
-  }
-  return { candidates, reason: null };
-}
+// 選別の正本は part-bake-select.mjs（osr-export を引かない）。既存の import 元のために
+// 同じ名前で re-export する。
+export { BAKE_BLOCKING_CONDITIONS, conditionNames, reevaluateAfterBake, selectBakeCandidates };
 
 function visualItems(tracks) {
   const items = [];
@@ -197,20 +163,6 @@ export function declaredFragmentPath(edit, overlayId) {
     return typeof declared?.htmlPath === "string" && declared.htmlPath !== "" ? declared.htmlPath : null;
   }
   return html === "" ? null : html;
-}
-
-// 焼いた overlay を除いた edit で eligibility を引き直す。GPU 子プロセスが読む実行時 edit と
-// 同じ入力（残りの overlay + 字幕）で判定する。
-export function reevaluateAfterBake({ edit, captions, defaultTextStyle, emphasisWords, bakedIds, forceDegraded }) {
-  const removed = new Set([...bakedIds].map(String));
-  const overlays = (edit?.overlays ?? []).filter((overlay) => !removed.has(String(overlay?.id)));
-  return evaluateGpuEligibility({
-    edit: { ...edit, overlays },
-    captions,
-    defaultTextStyle: defaultTextStyle ?? null,
-    emphasisWords: emphasisWords ?? [],
-    forceDegraded: forceDegraded === true,
-  });
 }
 
 // 焼き器を順に 1 本ずつ起こし、成功したら実行時 edit を書く。失敗は例外にせず返す
