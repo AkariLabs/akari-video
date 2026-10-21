@@ -792,6 +792,10 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   `prores` を照合）。png はディレクトリを `out` に rename し、`exportPcmAudio` で `audio.wav` を
   書いて `verifyPngSequence`。以後の render-cut の audio-mix stage は engine に依らず従来どおり。
 
+- **overlay-only も同じ出口**（2026-10-22 追加）: cuts を持たない（`sources: []`）プロジェクトでも、
+  render-cut の `buildOverlayOnlyGpuArguments` は通常経路と同じ `buildGpuOutputArguments` を共有して
+  `--codec` / `--sink` を子へ渡す（h264 / hevc の引数列は不変）。
+
 ### 13.2 排他と既定経路
 
 - `--trap-readback` と `sink: readback` は相互排他（`exportWithGpu` / Electron 引数 / 子 runtime の

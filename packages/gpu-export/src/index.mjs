@@ -15,7 +15,7 @@ import { CAPTION_MEASURE_UNSTABLE_REASON } from "./eligibility.mjs";
 import { describeHardwareEncoderFailure, firstLine, HARDWARE_ENCODER_UNSUPPORTED_MARKER } from "./gpu-diagnostics.mjs";
 import { isReadbackSinkCodec } from "./readback-sink.mjs";
 import { buildGpuReceipt } from "./receipt.mjs";
-import { buildGpuElectronArguments, launchGpuExport, resolveGpuLauncher } from "./runner.mjs";
+import { buildGpuElectronArguments, buildGpuOutputArguments, launchGpuExport, resolveGpuLauncher } from "./runner.mjs";
 import { writeCapabilityCache } from "./capability-cache.mjs";
 import { DOM_LAYER_UNAVAILABLE_REASON } from "./dom-capability-probe.js";
 
@@ -409,17 +409,7 @@ function launchGpuExportWithOutputSize(launcher, options) {
   return launchGpuExport(launcher, options, {
     argumentBuilder: (resolvedLauncher, resolvedOptions) => [
       ...buildGpuElectronArguments(resolvedLauncher, resolvedOptions),
-      "--output-width", String(resolvedOptions.outputWidth ?? resolvedOptions.width),
-      "--output-height", String(resolvedOptions.outputHeight ?? resolvedOptions.height),
-      ...((["hevc", "prores422", "png"].includes(resolvedOptions.codec ?? "h264"))
-        ? ["--codec", resolvedOptions.codec] : []),
-      ...(resolvedOptions.ffmpegCommand ? ["--ffmpeg", resolvedOptions.ffmpegCommand] : []),
-      ...(resolvedOptions.preview === "off" ? ["--preview", "off"] : []),
-      ...(resolvedOptions.previewOutputDirectory
-        ? ["--preview-dir", resolvedOptions.previewOutputDirectory] : []),
-      ...(resolvedOptions.collectLuma === false ? ["--no-luma"] : []),
-      ...(resolvedOptions.progress ? ["--progress-timing"] : []),
-      "--spawn-start-ms", String(Date.now()),
+      ...buildGpuOutputArguments(resolvedOptions),
     ],
   });
 }
