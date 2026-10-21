@@ -1,0 +1,223 @@
+{
+  "generatedAt": "2026-10-21T20:10:10.201Z",
+  "worktrees": {
+    "electron39": "<public>（node_modules/electron = 39.8.7）",
+    "electron45": "<evidence>/fixture-work/wt-45（同 SHA・node_modules/electron だけ 45.0.0）"
+  },
+  "suites": [
+    {
+      "name": "gpu-export",
+      "electron39": {
+        "exitCode": 0,
+        "summary": {
+          "tests": 700,
+          "suites": 0,
+          "pass": 698,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 2,
+          "todo": 0,
+          "duration_ms": 28609.64125
+        },
+        "failures": [],
+        "seconds": 29,
+        "log": "logs/39-gpu-export.log"
+      },
+      "electron45": {
+        "exitCode": 1,
+        "summary": {
+          "tests": 700,
+          "suites": 0,
+          "pass": 696,
+          "fail": 2,
+          "cancelled": 0,
+          "skipped": 2,
+          "todo": 0,
+          "duration_ms": 31868.927583
+        },
+        "failures": [
+          "Electron 39 probe receipt reports the DOM layer capabilities and keeps the default path clean",
+          "tier 1 GPU arguments carry --akari-main before --render"
+        ],
+        "seconds": 32.2,
+        "log": "logs/45-gpu-export.log"
+      }
+    },
+    {
+      "name": "gpu-export-zero-readback",
+      "electron39": {
+        "exitCode": 0,
+        "summary": null,
+        "failures": [],
+        "seconds": 0.5,
+        "log": "logs/39-gpu-export-zero-readback.log"
+      },
+      "electron45": {
+        "exitCode": 0,
+        "summary": null,
+        "failures": [],
+        "seconds": 0.4,
+        "log": "logs/45-gpu-export-zero-readback.log"
+      }
+    },
+    {
+      "name": "osr-export",
+      "electron39": {
+        "exitCode": 0,
+        "summary": {
+          "tests": 280,
+          "suites": 0,
+          "pass": 280,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0,
+          "duration_ms": 9607.916958
+        },
+        "failures": [],
+        "seconds": 9.9,
+        "log": "logs/39-osr-export.log"
+      },
+      "electron45": {
+        "exitCode": 0,
+        "summary": {
+          "tests": 280,
+          "suites": 0,
+          "pass": 280,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0,
+          "duration_ms": 7222.954333
+        },
+        "failures": [],
+        "seconds": 7.5,
+        "log": "logs/45-osr-export.log"
+      }
+    },
+    {
+      "name": "render-cut-part-bake",
+      "electron39": {
+        "exitCode": 1,
+        "summary": {
+          "tests": 21,
+          "suites": 0,
+          "pass": 20,
+          "fail": 1,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0,
+          "duration_ms": 9178.840333
+        },
+        "failures": [
+          "--engine auto bakes the degraded overlay, then hits the cache on the second run"
+        ],
+        "seconds": 9.3,
+        "log": "logs/39-render-cut-part-bake.log"
+      },
+      "electron45": {
+        "exitCode": 0,
+        "summary": {
+          "tests": 21,
+          "suites": 0,
+          "pass": 21,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0,
+          "duration_ms": 18006.621917
+        },
+        "failures": [],
+        "seconds": 18.1,
+        "log": "logs/45-render-cut-part-bake.log"
+      }
+    },
+    {
+      "name": "frame-engine",
+      "electron39": {
+        "exitCode": 1,
+        "summary": {
+          "tests": 709,
+          "suites": 0,
+          "pass": 705,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 4,
+          "todo": 0,
+          "duration_ms": 15058.181791
+        },
+        "failures": [],
+        "seconds": 48.5,
+        "log": "logs/39-frame-engine.log"
+      },
+      "electron45": {
+        "exitCode": 1,
+        "summary": {
+          "tests": 709,
+          "suites": 0,
+          "pass": 705,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 4,
+          "todo": 0,
+          "duration_ms": 17466.086917
+        },
+        "failures": [],
+        "seconds": 93.4,
+        "log": "logs/45-frame-engine.log"
+      }
+    },
+    {
+      "name": "preview-server",
+      "electron39": {
+        "exitCode": 1,
+        "summary": {
+          "tests": 434,
+          "suites": 0,
+          "pass": 429,
+          "fail": 3,
+          "cancelled": 0,
+          "skipped": 2,
+          "todo": 0,
+          "duration_ms": 92203.139375
+        },
+        "failures": [
+          "Web UI and render-cut agree for placed and spoken captions in both routes",
+          "watch targets contain the fragment and declared 3D assets only",
+          "実 Web UI は transition_out だけを保存し、汚染キーを浄化して 5 種を往復する"
+        ],
+        "seconds": 100.4,
+        "log": "logs/39-preview-server.log"
+      },
+      "electron45": {
+        "exitCode": 1,
+        "summary": {
+          "tests": 434,
+          "suites": 0,
+          "pass": 430,
+          "fail": 3,
+          "cancelled": 0,
+          "skipped": 1,
+          "todo": 0,
+          "duration_ms": 112218.144959
+        },
+        "failures": [
+          "Web UI and render-cut agree for placed and spoken captions in both routes",
+          "watch targets contain the fragment and declared 3D assets only",
+          "3D fragment and referenced assets notify changed paths; preview retries and shows errors only when enabled"
+        ],
+        "seconds": 126.5,
+        "log": "logs/45-preview-server.log"
+      }
+    }
+  ],
+  "diagnosis": {
+    "gpu-export:Electron 39 probe receipt reports the DOM layer capabilities and keeps the default path clean": "API/能力差（期待値が 39 固定・45 では video:true / requestPaint:true / settlePolicy:raf2-paint-event を返すため assert.equal(capabilities.video,false) で落ちる）。control-wt45-with-electron39.log（wt-45 のパス + electron 39）では PASS → 版差が原因。",
+    "gpu-export:tier 1 GPU arguments carry --akari-main before --render": "環境（実行パス）。packageRelativeMain の正規表現が最初の packages/ を拾うため、evidence/…/fixture-work/wt-45 を含むパスでは packages/gpu-export/evidence/…/wt-45/packages/gpu-export/src/electron-main.mjs になる。electron 39 に差し替えた同じ wt-45 でも FAIL（control-wt45-with-electron39.log）→ 45 と無関係。",
+    "preview-server:3D fragment and referenced assets notify changed paths; preview retries and shows errors only when enabled": "タイムアウト（負荷）。45 の全体走（並列）では 404 と 20 秒待ちで失敗。同じ版で単独実行（45-rerun-preview-3d-refresh.log）は PASS。39 の単独実行も PASS（39-rerun-preview-3d-refresh.log）。",
+    "preview-server:実 Web UI は transition_out だけを保存し、汚染キーを浄化して 5 種を往復する": "39 の全体走だけ落ちる（5 分前の 39 単独再走などでは再現しない）。既知の並列負荷の揺れ。",
+    "render-cut-part-bake:--engine auto bakes the degraded overlay, then hits the cache on the second run": "39 で落ち、45 で通る（decoder error: Unsupported configuration が 39 で出る。yuv444p の色 mp4 を 39 の WebCodecs が復号できない）。45 では同じ道が通る。",
+    "frame-engine:(test:seek gop-tail-seek)": "39 で落ち（VideoDecoder close の InvalidStateError）、45 では通る。",
+    "frame-engine:(test:golden)": "39 と 45 の両方で落ちる（DecoderExecutionError: Decoding error）。39 単独実行でも同じ（39-frame-engine-golden-alone.log）→ 45 で新たに落ちたものではない。39 の全体走では test:seek が先に落ちて golden まで届かなかった。"
+  }
+}
