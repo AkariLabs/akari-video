@@ -1000,6 +1000,34 @@ Electron 実行ファイル）。
 
 - キャッシュは **project ごと**。project を跨ぐと 1 回目は従来判定に戻る。
 - プローブは **Electron 実行ファイル単位**。同じ版でも再インストールでパスが変われば別キー。
-- CI の版マトリクス化は別票（本票は開発者用 runner と evidence まで）。
+- CI の版マトリクスは §16 の `gpu-export-electron-matrix`（参考）で回す。
 - `capturePage` は display の色空間を通る。較正パッチで吸収するが、display が無い環境（ヘッドレス）は
   対象外。
+
+## 16. CI（`gpu-export-soft` / Electron 版マトリクス）（2026-10-22 追加・Station 7-b）
+
+`.github/workflows/engine-v2.yml` の `gpu-export-soft`（required）は、Linux ランナーで
+Electron 39.8.7 を隔離ディレクトリに展開し、`xvfb-run -a` + `AKARI_GPU_SOFT=1` で GPU 経路の
+Electron テストを回す。テストは `AKARI_GPU_SOFT=1` を見て `soft: true` を子へ渡し、製品の
+`SOFT_CHROMIUM_SWITCHES`（`--disable-gpu --enable-unsafe-swiftshader --use-angle=swiftshader`）で
+SwiftShader 起動にする（CLI は `--soft` / `AKARI_GPU_SOFT=1` が同じ switches を渡す）。
+対象は gpu-export の全テスト（`packages/gpu-export` の `ci:required`。Electron を起こす 3 本を含む）、
+render-cut の `part-bake` / `part-bake-cache` / `export-gate`、osr-export の `part-bake`、
+`assert-zero-readback`。Electron は 1 本ずつ（`--test-concurrency=1`）動かす。
+render-cut の GPU 統合 1 本は、SwiftShader にハードウェア H.264 が無く `renderProject` が soft 起動を
+子へ渡さないため、`AKARI_GPU_SOFT=1` のときだけ理由つきで skip する（残り 7 本は実行する）。
+GPU 経路とベイクは gpu-export の Electron 3 本と osr-export の `part-bake` が soft で担う。
+
+ハード符号化に依存する検査（WebCodecs のハードウェア設定や readback の画素一致など）が SwiftShader で
+通らない場合は、環境ではなく **`AKARI_GPU_SOFT=1` のときだけ** 閾値を緩める / skip する最小の分岐を
+テスト側に置き、理由をテストのコメントと
+`packages/gpu-export/evidence/2026-10-22-gpu-ci-soft/FINDINGS.md` に残す。製品コード
+（`packages/*/src/**`）には環境分岐を足さない。
+
+`gpu-export-electron-matrix`（参考・`continue-on-error`）は macOS（Apple silicon）ランナーで
+39.8.7 と 45.0.0 の 2 版を 1 版ずつ回し、Station 6 と同じ環境（VideoToolbox の H.264・Metal）で
+`packages/gpu-export/scripts/dom-capability-matrix.mjs --electron <dist>` を実行する。
+`drawElementImage` / `layoutAttribute` / `backfaceHidden` / `video` / `requestPaint` を Summary の表に出す。
+Station 6 の実測（39.8.7: `layoutsubtree` / backface false / video false、45.0.0: drawable も可 / video true）
+と違う項目は警告にする（required にしない）。43.1.1 は製品スイッチ `--disable-frame-rate-limit` で
+GPU プロセスが落ちるため入れない（§15.4・`evidence/2026-10-21-dom-capability-probe/FINDINGS.md`）。

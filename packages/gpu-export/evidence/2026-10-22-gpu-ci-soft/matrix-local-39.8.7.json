@@ -1,0 +1,110 @@
+{
+  "generatedAt": "2026-10-21T16:51:43.378Z",
+  "versions": [
+    {
+      "version": "39.8.7",
+      "executable": "<worktree>/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
+      "chromium": "142.0.7444.265",
+      "failures": {},
+      "capabilities": {
+        "drawElementImage": true,
+        "layoutAttribute": "layoutsubtree",
+        "backfaceHidden": false,
+        "video": false,
+        "requestPaint": false,
+        "settlePolicy": "sync-layout",
+        "chromium": "142.0.7444.265",
+        "electron": "39.8.7",
+        "probeMs": 661,
+        "videoState": "4:224x224"
+      },
+      "probeSource": "product",
+      "probe": {
+        "layoutSubtreeCoverage": 1,
+        "drawableCoverage": 0,
+        "videoCoverage": 0,
+        "face": {
+          "face": "back",
+          "frontPixels": 0,
+          "backPixels": 50176,
+          "totalPixels": 50176
+        },
+        "palette": {
+          "solid": [
+            220,
+            38,
+            38
+          ],
+          "front": [
+            220,
+            38,
+            38
+          ],
+          "back": [
+            22,
+            163,
+            74
+          ],
+          "video": [
+            255,
+            255,
+            255
+          ],
+          "spare": [
+            37,
+            99,
+            235
+          ]
+        },
+        "capture": {
+          "width": 512,
+          "height": 512,
+          "scale": 1
+        }
+      },
+      "probeHarness": null,
+      "backface0deg": {
+        "face": {
+          "face": "back",
+          "frontPixels": 0,
+          "backPixels": 229227,
+          "totalPixels": 230400
+        },
+        "differingPixels": 230400,
+        "diffPngBytes": 2363,
+        "readback": {
+          "width": 640,
+          "height": 360,
+          "strideBytes": 1920,
+          "matched": true
+        },
+        "rawFrameBytes": 921600
+      },
+      "timings": {
+        "staticDom": null,
+        "cssAnimSweep": null,
+        "backface0deg": null
+      },
+      "sentinel": {
+        "static-dom": {
+          "checked": true,
+          "mode": "css-mod",
+          "tolerance": 8,
+          "requested": 30,
+          "matched": 30,
+          "mismatchCount": 0,
+          "mismatches": []
+        },
+        "css-anim-sweep": {
+          "checked": true,
+          "mode": "css-mod",
+          "tolerance": 8,
+          "requested": 30,
+          "matched": 30,
+          "mismatchCount": 0,
+          "mismatches": []
+        }
+      }
+    }
+  ]
+}
