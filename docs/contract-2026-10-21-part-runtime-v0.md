@@ -112,6 +112,13 @@ interface RuntimeEntry {
   未登録ランタイム / 不正宣言。条件表は `runtimes.mjs` の宣言から `buildConditionTables()` が組み立てる。
 - **動的**: 代表 3 コマを 2 回描いて同じ絵（`capabilities.determinism` の許容内）になるか。
 - 通らない部品は「どこが・なぜ・どう直すか」を作者へ返す。直せない部品は前もって動画に焼く（§7）。
+- **静的の門は `edit-lint` の `v2.export-*` 規則**（2026-10-22 追加）。判定は render-cut の
+  `predictExportEngine`（`packages/render-cut/src/export-gate.mjs`）と同じ関数・同じ入力
+  （字幕の計画・`embedFragmentAssets` 済みの overlay HTML・Station 6 の能力キャッシュ）を共有し、
+  `--engine auto` が選ぶエンジン、ベイク対象の id、全体 OSR に落ちる理由を保存時 / 書き出し前に
+  予告する。既存の外部参照の指摘（`external.mjs` / `overlays.mjs`）とは役割を分け、この規則は
+  「その結果どう出るか」だけを言う。verdict は変えない（degraded / unsupported は warning、
+  予告の 1 行は info）。
 
 ## 7. 焼く（ベイク）
 

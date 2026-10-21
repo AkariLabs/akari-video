@@ -35,7 +35,9 @@ import { validateCaptions } from "../src/lint/captions.mjs";
 // 必ず 1 件付く。各検査の「所見ゼロ」判定はこの移行案内を除いて数える
 // （案内そのものは test/geometry-fit-compat.test.mjs が固定する）。
 function withoutGeometryNotice(findings) {
-  return findings.filter((finding) => finding.check !== "geometry.fit-compat");
+  return findings.filter((finding) => finding.check !== "geometry.fit-compat"
+    // 書き出し前の門（v2.export-*）は verdict を変えない予告。既存規則の所見だけを見る。
+    && !finding.check.startsWith("v2.export-"));
 }
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -342,7 +344,8 @@ test("v1 accepts multiple sources, array-order cuts, and captions src", async ()
     assert.equal(executed.status, 0, executed.stderr);
     const result = parseResult(executed);
     assert.equal(result.verdict, "pass");
-    assert.ok(result.findings.every((finding) => finding.severity === "warning"));
+    assert.ok(result.findings.filter((finding) => !finding.check.startsWith("v2.export-"))
+      .every((finding) => finding.severity === "warning"));
     assert.ok(!result.findings.some((finding) => finding.check === "cuts.order"));
   });
 });
@@ -476,7 +479,8 @@ test("valid v2 fixture passes the Phase 0 track checks", async () => {
     assert.equal(executed.status, 0, executed.stderr);
     const result = parseResult(executed);
     assert.equal(result.verdict, "pass");
-    assert.deepEqual(result.findings.filter((finding) => finding.check.startsWith("v2.")), [{
+    assert.deepEqual(result.findings.filter((finding) => finding.check.startsWith("v2.")
+      && !finding.check.startsWith("v2.export-")), [{
       id: "F002",
       severity: "warning",
       check: "v2.captions-content-deprecated",

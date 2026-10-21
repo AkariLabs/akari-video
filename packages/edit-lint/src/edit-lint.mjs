@@ -24,6 +24,7 @@ import { runReferencedMediaChecks, runSourceVfrChecks, validateProxyGops } from 
 import { lintDecisionLogPredict, validateIntake } from "./lint/intake.mjs";
 import { validateReview } from "./lint/review.mjs";
 import { validateEngineCapabilities } from "./lint/engine-capabilities.mjs";
+import { summarizeExportGate, validateExportGate } from "./lint/export-gate.mjs";
 import { validateCaptions } from "./lint/captions.mjs";
 import { validateAudioDuckKeys, validateBgmSfx, validateLegacyNarrationTrim, validateMusicGrid, validateNarration, validateReferences } from "./lint/audio.mjs";
 import { collectInternalAudioTrackRefs, computeCutTrackSegments, validateCutDeclaredPlacement, validateCutTrackFields, validateCutTransformFields, validateCuts, validateDurationMaximum, validateLayerTracks, validateOutputAxisDurationMax, validateSfxTracks, validateStillImageCuts, validateTimelineTracks, validateTrackTransitionOutCompatibility } from "./lint/cuts-tracks.mjs";
@@ -104,10 +105,13 @@ function readEditWithProviderGuidance(edit, options) {
   }
 }
 
-export async function runCli(argv, io = console) {
+export async function runCli(argv, io = console, hooks = {}) {
   let options;
   try {
     options = parseArguments(argv);
+    // CLI だけがパッケージ外（render-cut の predictExportEngine）を知る。ライブラリ本体
+    // （lintProject）は渡された結果を読むだけで、書き出し側の判定を複製しない。
+    if (typeof hooks.exportGateLoader === "function") options.loadExportGate = hooks.exportGateLoader;
   } catch (error) {
     io.error(error.message);
     io.error(USAGE);
@@ -144,6 +148,7 @@ function printResult(result, options, io) {
       `- [${finding.severity}] ${finding.check}: ${finding.message}${finding.path ? ` (${finding.path})` : ""}`,
     );
   }
+  if (result.exportGate?.line) io.log(result.exportGate.line);
 }
 
 /** 既定（--fix なし）でも「--fix で直せるもの」を件数と要点で知らせる。書き込みはしない。 */
@@ -312,6 +317,23 @@ export async function lintProject(input, options = {}) {
       ...projectedAudio,
     },
   };
+
+  // 書き出しの予告（契約 §6）。判定は render-cut の predictExportEngine が返した 1 オブジェクトを
+  // 読み、ここでは再判定しない。CLI が loader を渡したときだけ動く（ライブラリ単体では静か）。
+  let exportGate = null;
+  if (isRecord(rawEdit) && rawEdit.version === 2) {
+    try {
+      exportGate = await loadExportGate(options, {
+        projectRoot: paths.projectRoot,
+        edit,
+        editText,
+      });
+    } catch (error) {
+      addSkipped(skipped, "export-gate", `export gate is unavailable: ${messageOf(error)}`);
+    }
+    if (isRecord(exportGate)) validateExportGate(exportGate, findings);
+    else exportGate = null;
+  }
 
   const analysisState = await readOptionalJson(
     paths.analysisPath,
@@ -498,10 +520,22 @@ export async function lintProject(input, options = {}) {
     addSkipped(skipped, "media", "media checks require --media");
   }
 
-  return writeResult(findings, skipped, inputs, paths, options);
+  return writeResult(findings, skipped, inputs, paths, options, exportGate);
 }
 
-async function writeResult(findings, skipped, inputs, paths, options) {
+async function loadExportGate(options, context) {
+  if (isRecord(options.exportGate)) return options.exportGate;
+  if (typeof options.loadExportGate !== "function") return null;
+  return options.loadExportGate({
+    projectRoot: context.projectRoot,
+    edit: context.edit,
+    editText: context.editText,
+    env: options.env ?? process.env,
+    engine: options.engine ?? "auto",
+  });
+}
+
+async function writeResult(findings, skipped, inputs, paths, options, exportGate = null) {
   const normalizedFindings = finalizeFindings(findings);
   const normalizedSkipped = finalizeSkipped(skipped);
   const result = {
@@ -513,6 +547,7 @@ async function writeResult(findings, skipped, inputs, paths, options) {
       : "pass",
     findings: normalizedFindings,
     skipped: normalizedSkipped,
+    ...(exportGate ? { exportGate: summarizeExportGate(exportGate) } : {}),
   };
 
   if (options.writeReports === false) {
