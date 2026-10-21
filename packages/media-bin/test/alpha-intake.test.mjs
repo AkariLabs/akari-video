@@ -39,6 +39,16 @@ function generateAlphaMov(output) {
   assert.equal(result.status, 0, result.stderr || result.error?.message);
 }
 
+function maskColorRange(file) {
+  const result = spawnSync(ffprobe, [
+    "-v", "error", "-select_streams", "v:0",
+    "-show_entries", "stream=color_range,color_space,color_transfer,color_primaries,pix_fmt",
+    "-of", "json", file,
+  ], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  return JSON.parse(result.stdout).streams?.[0] ?? {};
+}
+
 test("alpha intake creates a synchronized color/mask pair, coalesces calls, and skips fresh outputs", { timeout: 120_000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), "akari-alpha-intake-"));
   try {
@@ -122,12 +132,16 @@ test("alpha intake keeps 4:4:4 color for ProRes 4444 input and leaves 4:2:0 webm
     assert.equal(movResult.ok, true, movResult.reason);
     assert.equal(movResult.probe.color.pix_fmt, "yuv444p");
     assert.equal(movResult.probe.mask.codec_name, "h264");
+    // mask は alpha を luma に持つ full-range H.264。limited に落ちると alpha が
+    // 16..235 に縮み、合成が 1 弱暗くなる（実測 MAD 0.9988）。値域を固定する。
+    assert.equal(maskColorRange(movResult.maskPath).color_range, "pc");
 
     const webm = join(directory, "person.webm");
     generateAlphaWebm(webm);
     const webmResult = await ensureAlphaIntake(webm, { ffmpeg, ffprobe });
     assert.equal(webmResult.ok, true, webmResult.reason);
     assert.equal(webmResult.probe.color.pix_fmt, "yuv420p");
+    assert.equal(maskColorRange(webmResult.maskPath).color_range, "pc");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
