@@ -7,7 +7,7 @@ import { existsSync, realpathSync } from "node:fs";
 import electron from "electron";
 
 import { startRawVideoEncoder } from "./encode.mjs";
-import { verifyEncodedVideo } from "./ffprobe.mjs";
+import { verifyBakedAlphaVideo, verifyEncodedVideo } from "./ffprobe.mjs";
 import { collectGpuDevices, summarizeGpuAdapters } from "./gpu-adapters.mjs";
 import { createMemorySampler, resolveMemoryBudget, memoryHardStopError } from "./memory.mjs";
 import {
@@ -61,7 +61,12 @@ export async function runOsrExport(options) {
     ffprobeCommand = process.env.FFPROBE ?? process.env.AKARI_FFPROBE_BIN ?? "ffprobe",
     queueDepth = 3,
     dumpFrames = [],
+    bakeOverlay = null,
   } = options;
+  const bakeMode = typeof bakeOverlay === "string" && bakeOverlay !== "";
+  // ベイクは stamp 行を持たない。透明ページを ProRes 4444 で焼く（契約 §14）。
+  const effectiveCodec = bakeMode ? "prores4444" : codec;
+  const effectiveVerify = bakeMode ? "off" : verify;
   const timing = {};
   const recordTiming = (name, started) => {
     const ms = Math.max(0, Math.round(performance.now() - started));
@@ -100,7 +105,9 @@ export async function runOsrExport(options) {
     width,
     height,
     duration,
-    stampRow: true,
+    stampRow: !bakeMode,
+    bakeOverlay: bakeMode ? bakeOverlay : null,
+    transparent: bakeMode,
   });
   await readyPromise;
   recordTiming("electron_ready", readyStarted);
@@ -164,6 +171,7 @@ export async function runOsrExport(options) {
       width,
       height: height + 1,
       useContentSize: true,
+      ...(bakeMode ? { transparent: true, backgroundColor: "#00000000" } : {}),
       webPreferences: {
         offscreen: true,
         backgroundThrottling: false,
@@ -206,7 +214,7 @@ export async function runOsrExport(options) {
       mode: soft ? "soft" : "gpu",
       framesRequested: frames,
       framesCompleted: 0,
-      width, height, fps, duration, codec,
+      width, height, fps, duration, codec: effectiveCodec,
       output_scale: outputScale,
       gpu,
       viewport,
@@ -214,9 +222,9 @@ export async function runOsrExport(options) {
       warnings: [...rendererWarnings],
     }, null, 2)}\n`).catch(() => {});
     await windowRef.webContents.executeJavaScript("window.__akariReady");
-    if (codec === "png") await mkdir(out, { recursive: true });
+    if (effectiveCodec === "png") await mkdir(out, { recursive: true });
     encoderSession = startRawVideoEncoder({
-      ffmpegCommand, outputPath: out, width, height, outputWidth, outputHeight, fps, quality, encoder, codec, edit: built.edit, queueDepth,
+      ffmpegCommand, outputPath: out, width, height, outputWidth, outputHeight, fps, quality, encoder, codec: effectiveCodec, edit: built.edit, queueDepth,
     });
 
     const firstFrameStarted = performance.now();
@@ -229,7 +237,7 @@ export async function runOsrExport(options) {
         fps,
         width,
         height,
-        verify,
+        verify: effectiveVerify,
         paintTimeoutMs,
         paintTimeouts,
         emptyPaints,
@@ -247,7 +255,7 @@ export async function runOsrExport(options) {
       preVerifyDeltaHistogram[String(delta)] = (preVerifyDeltaHistogram[String(delta)] ?? 0) + 1;
       let retries = capturedFrame.retries;
       const hashVerifyStarted = performance.now();
-      if (verify === "hash") {
+      if (effectiveVerify === "hash") {
         let hash = sha256(stripStampRow(bitmap, width, height));
         const hashRetry = await retryUntilVerified({
           check: () => lastAcceptedHash === null || hash !== lastAcceptedHash,
@@ -268,7 +276,7 @@ export async function runOsrExport(options) {
         if (lastAcceptedHash !== null && hash === lastAcceptedHash) hashPolicyAmbiguous += 1;
         lastAcceptedHash = hash;
       }
-      stages.verify.push(capturedFrame.verifyMs + (verify === "hash" ? performance.now() - hashVerifyStarted : 0));
+      stages.verify.push(capturedFrame.verifyMs + (effectiveVerify === "hash" ? performance.now() - hashVerifyStarted : 0));
       retriesTotal += retries;
       if (capturedFrame.retries > 0) recordRetryElapsed(retryElapsed, frame, capturedFrame.retryElapsedMs);
       retryHistogram[String(retries)] = (retryHistogram[String(retries)] ?? 0) + 1;
@@ -292,9 +300,13 @@ export async function runOsrExport(options) {
     recordTiming("encoder_flush", flushStarted);
     encoderSession = null;
     const ffprobeStarted = performance.now();
-    const ffprobe = await verifyEncodedVideo({
-      command: ffprobeCommand, path: out, frames, fps, width: outputWidth, height: outputHeight, codec,
-    });
+    const ffprobe = bakeMode
+      ? await verifyBakedAlphaVideo({
+          command: ffprobeCommand, path: out, frames, fps, width: outputWidth, height: outputHeight,
+        })
+      : await verifyEncodedVideo({
+          command: ffprobeCommand, path: out, frames, fps, width: outputWidth, height: outputHeight, codec: effectiveCodec,
+        });
     recordTiming("osr_ffprobe", ffprobeStarted);
     if (!ffprobe.matched) throw new Error(`ffprobe verification failed: ${JSON.stringify(ffprobe.checks)}`);
     const destroyStarted = performance.now();
@@ -310,10 +322,10 @@ export async function runOsrExport(options) {
       mode: soft ? "soft" : "gpu",
       framesRequested: frames,
       framesCompleted: frames,
-      width, height, fps, duration, codec,
+      width, height, fps, duration, codec: effectiveCodec,
       output_scale: outputScale,
       gpu,
-      verify: { mode: verify, retriesTotal, retryHistogram, hashPolicyAmbiguous, preVerifyDeltaHistogram,
+      verify: { mode: effectiveVerify, retriesTotal, retryHistogram, hashPolicyAmbiguous, preVerifyDeltaHistogram,
         budget: stampRetryBudget(), retryElapsedMs: roundedRetryElapsed(retryElapsed) },
       frameHashes,
       stages: Object.fromEntries(Object.entries(stages).map(([name, values]) => [name, summarize(values)])),
@@ -348,11 +360,11 @@ export async function runOsrExport(options) {
       version: 1,
       status: "failed",
       error: String(error?.stack ?? error),
-      codec,
+      codec: effectiveCodec,
       framesRequested: frames,
       output_scale: outputScale,
       gpu,
-      verify: { mode: verify, retriesTotal, retryHistogram, hashPolicyAmbiguous, preVerifyDeltaHistogram,
+      verify: { mode: effectiveVerify, retriesTotal, retryHistogram, hashPolicyAmbiguous, preVerifyDeltaHistogram,
         budget: stampRetryBudget(), retryElapsedMs: roundedRetryElapsed(retryElapsed),
         ...(error?.stampFailure ? { failure: error.stampFailure } : {}) },
       frameHashes,
@@ -573,6 +585,7 @@ export function parseElectronArguments(argv) {
     projectRoot: null, editPath: null, out: null, fps: 30, width: 1920, height: 1080,
     duration: null, frames: null, quality: "high", encoder: "auto", codec: "h264", verify: "stamp", soft: false,
     queueDepth: 3, dumpFrames: [], captureFrames: null, captureOutputDirectory: null,
+    bakeOverlay: null,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -594,6 +607,7 @@ export function parseElectronArguments(argv) {
     else if (argument === "--dump-frames") options.dumpFrames = parseFrameList(required(argv, ++index, "--dump-frames"));
     else if (argument === "--capture-frames") options.captureFrames = parseFrameList(required(argv, ++index, "--capture-frames"));
     else if (argument === "--capture-output-dir") options.captureOutputDirectory = required(argv, ++index, "--capture-output-dir");
+    else if (argument === "--bake-overlay") options.bakeOverlay = required(argv, ++index, "--bake-overlay");
     else if (argument === "--soft") options.soft = true;
   }
   if (!options.projectRoot || !options.out) throw new Error("--render and --out are required");
@@ -865,7 +879,7 @@ async function destroyWindow(windowRef) {
 function required(argv, index, option) { if (index >= argv.length) throw new Error(`${option} requires a value`); return argv[index]; }
 function positiveNumber(value, label) { const number = Number(value); if (!Number.isFinite(number) || number <= 0) throw new Error(`${label} requires a positive number`); return number; }
 function positiveInteger(value, label) { const number = positiveNumber(value, label); if (!Number.isInteger(number)) throw new Error(`${label} requires an integer`); return number; }
-function codecValue(value) { if (!["h264", "hevc", "prores422", "png"].includes(value)) throw new Error(`--codec must be h264|hevc|prores422|png, got: ${value}`); return value; }
+function codecValue(value) { if (!["h264", "hevc", "prores422", "prores4444", "png"].includes(value)) throw new Error(`--codec must be h264|hevc|prores422|prores4444|png, got: ${value}`); return value; }
 function parseFrameList(value) {
   if (value === "") return [];
   return [...new Set(value.split(",").map((entry) => {

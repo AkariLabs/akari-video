@@ -88,6 +88,13 @@
   class OsrFrameEngineRuntime {
     constructor() {
       this.canvas = document.getElementById("akari-engine");
+      // ベイク（契約 §14）の透明ページは engine を持たない。無いときは合成器を作らず、
+      // renderAt も何もしない（ページは overlay 1 つだけを描く）。
+      if (!this.canvas) {
+        this.compositor = { dispose() {} };
+        this.output = { width: config.width, height: config.height, colorSpace: "bt709-limited", look: null };
+        return;
+      }
       const baseCompositor = new FE.WebGL2Compositor(this.canvas, { synchronization: "flush", uploadPath: "direct" });
       if (config.mediaPlaneSummary) {
         const planes = new Map([...document.querySelectorAll(".akari-media-plane")].map(canvas => [Number(canvas.dataset.akariMediaPlane), {
@@ -195,6 +202,7 @@
     }
 
     async renderAt(seconds) {
+      if (!this.canvas) return;
       const clamped = Math.max(0, Math.min(Number(seconds) || 0, this.timeline.totalDuration));
       const plan = FE.evaluationPlanFromResolvedTimeline(this.timeline, Math.round(clamped * 1e6), this.sources, this.output);
       const reaped = this.reaper.reap(plan, Math.round(clamped * this.fps));
@@ -299,7 +307,9 @@
     await engineRuntime.renderAt(seconds);
     const results = await Promise.all(activeOverlayFrames.map(frame => frame.contentWindow.__akariSeek(seconds)));
     applyCaptionAnimators(seconds);
-    stampRow.style.backgroundColor = window.__akariEncodeStamp(frameNumber).css;
+    // ベイク（契約 §14）は stamp 行を持たない。既定の OSR ページは必ず stamp 行を持つので
+    // このガードは通常経路の挙動を変えない（null のときだけ書き込みを飛ばす）。
+    if (stampRow) stampRow.style.backgroundColor = window.__akariEncodeStamp(frameNumber).css;
     await animationFrames(2);
     return {
       warnings: warnings.concat(results.flatMap(result => result && Array.isArray(result.warnings) ? result.warnings : [])),

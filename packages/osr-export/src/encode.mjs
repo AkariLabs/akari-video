@@ -80,7 +80,11 @@ export function startRawVideoEncoder({
   codec = "h264",
   queueDepth = 3, spawnImpl = spawn,
 }) {
-  const { policy, args: videoArgs } = resolveOsrVideoEncodeArgs({ quality, encoder, codec, edit, ffmpegCommand });
+  // ベイク専用の ProRes 4444（アルファ付き）。encode-preset.mjs の既存分岐には触れず、
+  // ここでだけ prores_ks の 4444 を組み立てる（契約 §14）。
+  const { policy, args: videoArgs } = codec === "prores4444"
+    ? { policy: null, args: ["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le", "-vendor", "apl0"] }
+    : resolveOsrVideoEncodeArgs({ quality, encoder, codec, edit, ffmpegCommand });
   const targetWidth = outputWidth ?? width;
   const targetHeight = outputHeight ?? height;
   const scaleArgs = targetWidth === width && targetHeight === height
@@ -94,7 +98,7 @@ export function startRawVideoEncoder({
   const colorArgs = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"];
   const args = codec === "png"
     ? [...inputArgs, ...scaleArgs, ...videoArgs, "-f", "image2", join(outputPath, "frame-%05d.png")]
-    : codec === "prores422"
+    : codec === "prores422" || codec === "prores4444"
       ? [...inputArgs, ...scaleArgs, ...videoArgs, ...colorArgs, "-movflags", "+faststart", outputPath]
       : [
           ...inputArgs,

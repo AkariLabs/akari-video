@@ -27,6 +27,36 @@ export async function verifyEncodedVideo({ command, path, frames, fps, width, he
   return { matched: Object.values(checks).every(Boolean), checks, expected: { frames, fps, width, height, duration: expectedDuration }, measured: parsed };
 }
 
+// ベイク（契約 §14）の出口検証。ProRes 4444 は codec_name が prores、profile が 4（4444）、
+// アルファ付き pix_fmt であることまで見る。既存の verifyEncodedVideo の分岐は変えない。
+//
+// pix_fmt は ffmpeg の版で変わる: ProRes 4444 は仕様上 12-bit（16-bit アルファ）で、
+// ffmpeg 8 のデコーダは yuva444p12le を返す（ffmpeg 7 以前は yuva444p10le）。
+// 焼き器が渡す符号化引数は契約どおり `-pix_fmt yuva444p10le` のまま。ここは
+// 「アルファ付き 4:4:4 10/12-bit」を受け、prepareAlphaLayers の yuva 判定と同じ側で見る。
+const BAKED_ALPHA_PIXEL_FORMAT = /^yuva444p(?:10|12)le$/u;
+export async function verifyBakedAlphaVideo({ command, path, frames, fps, width, height }) {
+  const parsed = await probeEncodedMedia({ command, path, frames });
+  const stream = parsed.streams?.find((entry) => entry.codec_type === "video") ?? {};
+  const duration = Number(parsed.format?.duration ?? stream.duration);
+  const expectedDuration = frames / fps;
+  const profile = String(stream.profile ?? "");
+  const checks = {
+    frames: Number(stream.nb_read_frames) === frames,
+    duration: Number.isFinite(duration) && Math.abs(duration - expectedDuration) <= Math.max(0.01, 1 / fps),
+    dimensions: stream.width === width && stream.height === height,
+    codec: stream.codec_name === "prores",
+    profile: profile === "4" || /4444/u.test(profile),
+    pixelFormat: BAKED_ALPHA_PIXEL_FORMAT.test(String(stream.pix_fmt ?? "")),
+  };
+  return {
+    matched: Object.values(checks).every(Boolean),
+    checks,
+    expected: { frames, fps, width, height, duration: expectedDuration, codec: "prores", profile: "4", pixelFormat: "yuva444p10le|yuva444p12le" },
+    measured: parsed,
+  };
+}
+
 export async function verifyPngSequence({ command, directory, frames, width, height }) {
   const names = (await readdir(directory).catch(() => []))
     .filter((name) => /^frame-\d{5}\.png$/u.test(name))

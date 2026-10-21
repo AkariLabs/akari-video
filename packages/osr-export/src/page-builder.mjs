@@ -46,6 +46,10 @@ export function buildOsrPage({
   duration = plan?.predicted_duration_seconds ?? 0,
   captionTrackZ = null,
   stampRow = true,
+  // 不適格部品のベイク（契約 §14）。指定 id の overlay だけを透明ページに載せる。
+  // 既定（null / false）では 1 バイトも変わらない。
+  bakeOverlay = null,
+  transparent = false,
   frameEngineBundle = readFileSync(FRAME_ENGINE_BUNDLE, "utf8"),
   pageRuntime = readFileSync(PAGE_RUNTIME, "utf8"),
   lutCubeText = null,
@@ -56,9 +60,12 @@ export function buildOsrPage({
   const captionZ = Number.isInteger(captionTrackZ) && captionTrackZ >= 0
     ? captionTrackZ
     : Number.MAX_SAFE_INTEGER;
+  const bakeMode = bakeOverlay !== null && bakeOverlay !== undefined;
   const animated = projectCaptionAnimators(captions, sourceCaptions, internal);
-  const enabledOverlays = overlays.filter((overlay) => overlay?.enabled !== false
-    && !animated.overlayIds.has(String(overlay.id)));
+  const enabledOverlays = bakeMode
+    ? overlays.filter((overlay) => String(overlay?.id) === String(bakeOverlay))
+    : overlays.filter((overlay) => overlay?.enabled !== false
+      && !animated.overlayIds.has(String(overlay.id)));
   const captionRoot = Array.isArray(animated.captions) ? animated.captions : animated.captions?.captions ?? [];
   const cuesById = new Map(captionRoot.map(cue => [cue.id, cue]));
   const captionAnimators = {};
@@ -68,7 +75,7 @@ export function buildOsrPage({
   // 順序は「animator 射影 → display 解決」。宣言はタイムライン item が元 cue の id で選ぶものなので、
   // 射影を先に済ませれば解決後も generatedFrom（= 元 cue の id）で宣言を引き直せる。
   // output は引数で上書きされた実効解像度を渡す（edit.output に任せると scale 指定で食い違う）。
-  const captionPlan = resolveCaptionPlan({
+  const captionPlan = bakeMode ? { overlays: [], warnings: [] } : resolveCaptionPlan({
     captionsRoot: animated.captions,
     edit,
     projectRoot,
@@ -140,14 +147,15 @@ export function buildOsrPage({
   if (Object.keys(captionAnimators).length) config.captionAnimators = captionAnimators;
   if (multipleBands) config.mediaPlaneSummary = mediaPlaneSummary;
   const pageHeight = height + (stampRow ? 1 : 0);
+  const pageBackground = transparent ? "transparent" : "#000";
   const html = `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=${width},height=${pageHeight}">
   <style>
-    html, body { margin: 0; width: ${width}px; height: ${pageHeight}px; overflow: hidden; background: #000; }
-    #akari-stage { position: relative; width: ${width}px; height: ${height}px; overflow: hidden; background: #000; }
+    html, body { margin: 0; width: ${width}px; height: ${pageHeight}px; overflow: hidden; background: ${pageBackground}; }
+    #akari-stage { position: relative; width: ${width}px; height: ${height}px; overflow: hidden; background: ${pageBackground}; }
     #akari-engine, #akari-overlays { position: absolute; inset: 0; width: ${width}px; height: ${height}px; border: 0; display: block; }
     #akari-engine { z-index: 0; }
     #akari-overlays { z-index: 1; background: transparent; }${hasOverlayBlend || multipleBands ? `\n    .akari-overlay-frame { position: absolute; inset: 0; width: ${width}px; height: ${height}px; border: 0; display: block; background: transparent; }` : ""}${multipleBands ? `\n    .akari-media-plane { position: absolute; inset: 0; width: ${width}px; height: ${height}px; display: block; background: transparent; }` : ""}
@@ -156,7 +164,8 @@ export function buildOsrPage({
 </head>
 <body>
   <div id="akari-stage">
-    ${multipleBands ? multiBandHtml : `<canvas id="akari-engine" width="${width}" height="${height}"></canvas>
+    ${bakeMode ? `<iframe id="akari-overlays" src="/overlay-sheet.html" scrolling="no" title="AKARI overlays"></iframe>`
+      : multipleBands ? multiBandHtml : `<canvas id="akari-engine" width="${width}" height="${height}"></canvas>
     <iframe id="akari-overlays" src="/overlay-sheet.html" scrolling="no" title="AKARI overlays"${hasOverlayBlend ? ' style="display:none"' : ""}></iframe>${hasOverlayBlend ? `\n    ${blendFramesHtml}` : ""}`}
   </div>
   ${stampRow ? '<div id="akari-stamp" aria-hidden="true"></div>' : ""}
@@ -182,6 +191,8 @@ export function buildOsrPage({
       lutApplication: lookDeclaration ? "engine-canvas" : "none",
       adjustApplication: hasEffectiveItemAdjust(projectedEdit) ? "engine-item-source" : "none",
       stampRow,
+      transparent: transparent === true,
+      ...(bakeMode ? { bakeOverlay: String(bakeOverlay) } : {}),
     },
     // 字幕解決の警告（未知の style_preset・単語帳の保護語を外した行）は render-cut と同じ文面で届ける。
     warnings: [...captionPlan.warnings, ...blendWarnings],
@@ -197,6 +208,8 @@ export async function loadAndBuildOsrPage({
   height,
   duration,
   stampRow = true,
+  bakeOverlay = null,
+  transparent = false,
 }) {
   const resolvedEditPath = editPath ?? join(projectRoot, "edit.json");
   const editText = await readFile(resolvedEditPath, "utf8");
@@ -210,11 +223,12 @@ export async function loadAndBuildOsrPage({
   const trackZByItemId = collectTrackZByItemId(renderEdit.internal.tracks);
   // プリセット適用と除外フィルタは animator 射影の入力に要るのでここでも通す。
   // buildOsrPage 側の resolveCaptionPlan が同じ前段をもう一度かけるが、どちらも冪等。
-  const styledCaptions = applyCaptionStylePresets(captionsRoot ?? [], loadTextstyleCatalogSync({ env: process.env }).catalog).root;
-  const captions = filterCaptionRootByExcludedIds(
-    styledCaptions,
-    collectExcludedCaptionIds(edit),
-  );
+  const styledCaptions = bakeOverlay === null
+    ? applyCaptionStylePresets(captionsRoot ?? [], loadTextstyleCatalogSync({ env: process.env }).catalog).root
+    : [];
+  const captions = bakeOverlay === null
+    ? filterCaptionRootByExcludedIds(styledCaptions, collectExcludedCaptionIds(edit))
+    : [];
   const overlays = await Promise.all((edit.overlays ?? []).filter((overlay) => overlay?.enabled !== false).map(async (overlay) => {
     const expanded = { ...overlay, z: resolveRecordTrackZ(trackZByItemId, overlay) };
     if (typeof overlay.html === "string" && overlay.html.trimStart().startsWith("<")) return expanded;
@@ -251,6 +265,8 @@ export async function loadAndBuildOsrPage({
     duration: duration ?? plan?.predicted_duration_seconds ?? inferDuration(edit),
     captionTrackZ: resolveCaptionTrackZ(renderEdit.internal.tracks),
     stampRow,
+    bakeOverlay,
+    transparent,
     lutCubeText,
     layerLutCubeTexts,
     adjustLutCubeTexts,

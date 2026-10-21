@@ -3,7 +3,7 @@ import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promis
 import { dirname, join, relative } from "node:path";
 
 import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
-import { verifyFinalVideo, verifyPngSequence } from "./ffprobe.mjs";
+import { verifyBakedAlphaVideo, verifyFinalVideo, verifyPngSequence } from "./ffprobe.mjs";
 import { buildOsrReceipt, normalizeOsrWarmUp } from "./receipt.mjs";
 import { launchElectronExport, resolveElectronLauncher } from "./runner.mjs";
 
@@ -21,6 +21,9 @@ export async function exportWithOsr({
   quality,
   encoder,
   codec = "h264",
+  // 不適格部品のベイク（契約 §14）。{ overlayId, alpha: true } のとき透明ページを
+  // ProRes 4444（yuva444p10le）で焼く。既定 null は既存の OSR 出力と 1 バイトも変えない。
+  bake = null,
   soft = false,
   verify = "stamp",
   // Windows のアプリ別 GPU 設定の一時上書き方針（auto | off | force）。undefined なら env AKARI_EXPORT_GPU_PREFERENCE → 保存済み許可 → off。
@@ -33,19 +36,26 @@ export async function exportWithOsr({
   launcherRunner = launchElectronExport,
   launcher: suppliedLauncher = null,
 } = {}) {
-  const runtime = resolveOsrRuntimeOptions({ env, soft, verify });
+  const baked = bake !== null && bake !== undefined;
+  if (baked && (!bake.overlayId || String(bake.overlayId) === "")) {
+    throw new Error("OSR bake requires bake.overlayId");
+  }
+  const effectiveCodec = baked ? "prores4444" : codec;
+  const runtime = resolveOsrRuntimeOptions({ env, soft, verify: baked ? "off" : verify });
+  // ベイクは stamp 行を持たない（コマ数は ffprobe の nb_read_frames で検証する）。
+  const effectiveVerify = baked ? "off" : runtime.verify;
   const launcher = suppliedLauncher ?? await launcherResolver({ env });
   if (launcher.tier === 3) {
     throw new Error(`OSR export unavailable: ${launcher.reason ?? "Electron unavailable"}`);
   }
-  const videoOnlyPath = codec === "png"
+  const videoOnlyPath = effectiveCodec === "png"
     ? `${out}.osr-frames`
-    : `${out}.osr-video.${codec === "prores422" ? "mov" : "mp4"}`;
+    : `${out}.osr-video.${effectiveCodec === "prores422" || effectiveCodec === "prores4444" ? "mov" : "mp4"}`;
   try {
     const launched = await launcherRunner(launcher, {
-      projectRoot, out: videoOnlyPath, fps, width, height, outputWidth, outputHeight, duration, frames, quality, encoder, codec,
+      projectRoot, out: videoOnlyPath, fps, width, height, outputWidth, outputHeight, duration, frames, quality, encoder, codec: effectiveCodec,
       soft: runtime.soft,
-      verify: runtime.verify,
+      verify: effectiveVerify,
       queueDepth: runtime.queueDepth,
       dumpFrames: runtime.dumpFrames,
       gpuPreference,
@@ -53,14 +63,18 @@ export async function exportWithOsr({
       exit: "osr",
       extraArgs: [
         "--output-width", String(outputWidth), "--output-height", String(outputHeight),
-        ...(codec === "h264" ? [] : ["--codec", codec]),
+        ...(effectiveCodec === "h264" ? [] : ["--codec", effectiveCodec]),
+        ...(baked ? ["--bake-overlay", String(bake.overlayId)] : []),
       ],
       onStdout: (text) => io.log?.(text.trimEnd()),
       onStderr: (text) => io.error?.(text.trimEnd()),
     });
     const ffprobeCommandResolved = ffprobeCommand ?? resolveFfprobe({ env });
     let sourceHasAudio = false;
-    if (codec === "png") {
+    if (baked) {
+      // ベイク mov は音声を持たない（断片内の音声は捨てる・契約 §14）。
+      await copyFile(videoOnlyPath, out);
+    } else if (codec === "png") {
       await rm(out, { recursive: true, force: true });
       await rename(videoOnlyPath, out);
       sourceHasAudio = await exportPcmAudio({
@@ -85,20 +99,29 @@ export async function exportWithOsr({
     } else {
       await copyFile(videoOnlyPath, out);
     }
-    const finalVerify = codec === "png"
-      ? await verifyPngSequence({ command: ffprobeCommandResolved, directory: out, frames, width: outputWidth, height: outputHeight })
-      : normalizeCodecVerification(await verifyFinalVideo({
+    const finalVerify = baked
+      ? await verifyBakedAlphaVideo({
           command: ffprobeCommandResolved,
           path: out,
           frames,
           fps,
           width: outputWidth,
           height: outputHeight,
-          codec: codec === "prores422" ? "prores" : codec,
-          requireAudio: sourceHasAudio,
-        }), codec);
+        })
+      : codec === "png"
+        ? await verifyPngSequence({ command: ffprobeCommandResolved, directory: out, frames, width: outputWidth, height: outputHeight })
+        : normalizeCodecVerification(await verifyFinalVideo({
+            command: ffprobeCommandResolved,
+            path: out,
+            frames,
+            fps,
+            width: outputWidth,
+            height: outputHeight,
+            codec: codec === "prores422" ? "prores" : codec,
+            requireAudio: sourceHasAudio,
+          }), codec);
     const runPath = join(dirname(videoOnlyPath), "run.json");
-    const run = { ...JSON.parse(await readFile(runPath, "utf8")), codec, finalVerify };
+    const run = { ...JSON.parse(await readFile(runPath, "utf8")), codec: effectiveCodec, finalVerify };
     await writeFile(runPath, `${JSON.stringify(run, null, 2)}\n`);
     const persistentRunPath = join(projectRoot, ".akari", "osr-run.json");
     await mkdir(dirname(persistentRunPath), { recursive: true });
@@ -111,17 +134,17 @@ export async function exportWithOsr({
       launcher,
       run,
       receipt: buildOsrReceipt({
-        tier: launcher.tier, verify: runtime.verify, memory: run?.memory, viewport: run?.viewport ?? null, run: receiptRunPath, finalVerify,
+        tier: launcher.tier, verify: effectiveVerify, memory: run?.memory, viewport: run?.viewport ?? null, run: receiptRunPath, finalVerify,
         // 起動直後の空 paint の warm-up 記録（run.json warm_up → receipt warm_up・契約 §11.8 裁定 3）
         warmUp: run?.warm_up ?? null,
         profile: runtime.soft ? "soft" : "gpu",
         gpuPreference: launched?.gpuPreference ?? null,
         outputScale: outputScaleRecord(width, height, outputWidth, outputHeight),
-        codec,
+        codec: effectiveCodec,
       }),
     };
   } finally {
-    await rm(videoOnlyPath, { recursive: codec === "png", force: true }).catch(() => {});
+    await rm(videoOnlyPath, { recursive: effectiveCodec === "png", force: true }).catch(() => {});
   }
 }
 
