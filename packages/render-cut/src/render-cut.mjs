@@ -56,14 +56,14 @@ import {
 } from "./internal-render.mjs";
 
 import { ExecutionError, RefusalError, messageOf, parseJson } from "./errors.mjs";
-import { RETIRED_ENGINE, applyOutputScaleToPlan, assertCodecEngine, assertGpuEligibility, assertHevcPresetSupported, assertOsrLauncherAvailable, formatGpuEligibilityFailures, parseArguments, readForceGpu, resolveEngineChoice } from "./cli-arguments.mjs";
+import { RETIRED_ENGINE, applyOutputScaleToPlan, assertCodecEngine, assertGpuEligibility, assertHevcPresetSupported, assertOsrLauncherAvailable, formatGpuEligibilityFailures, parseArguments, readForceGpu, resolveEngineChoice, sinkForCodec } from "./cli-arguments.mjs";
 import { cleanupFailedRunTemporaryDirectory, createRunTemporaryDirectory } from "./run-directory.mjs";
 import { parseRate, probeMedia, verifyArtifact } from "./verify-artifact.mjs";
 import { AUDIO_LEVEL_THRESHOLD_DB } from "./verify-declared.mjs";
 import { addWarning, additionalBgmInputs, isNonEmptyString, relativeOrAbsolute, sha256, sha256File } from "./render-support.mjs";
 import { buildInitialRenderState, runCutAudioStage, runVerifyStage, runContactSheetStage, runReceiptStage } from "./render-stages.mjs";
 export { ExecutionError, RefusalError } from "./errors.mjs";
-export { applyOutputScaleToPlan, assertCodecEngine, assertGpuEligibility, assertHevcPresetSupported, assertOsrLauncherAvailable, buildEngineProvenance, parseArguments, parseScaleToValue, readForceGpu, resolveEngineChoice } from "./cli-arguments.mjs";
+export { applyOutputScaleToPlan, assertCodecEngine, assertGpuEligibility, assertHevcPresetSupported, assertOsrLauncherAvailable, buildEngineProvenance, parseArguments, parseScaleToValue, readForceGpu, resolveEngineChoice, sinkForCodec } from "./cli-arguments.mjs";
 export { cleanupFailedRunTemporaryDirectory, cleanupStaleRunDirectories, createRunTemporaryDirectory, isProcessAlive, parseRunDirectoryOwner } from "./run-directory.mjs";
 export { VIDEO_STREAM_IDENTITY_FIELDS, fpsWithinOneFrameTolerance, hashVideoBitstream, oneFrameFpsTolerance, proveVideoStreamIdentity, resolveVideoEvidenceReuse, reusableGpuVerificationResult, verifyArtifact } from "./verify-artifact.mjs";
 export { sha256PngDirectory } from "./render-support.mjs";
@@ -89,6 +89,9 @@ when explicitly passed as (or defaulted to) "standard"/"x264"; --fps defaults to
 output.fps; --progress emits stage lines, engine-originated "PROGRESS frame=<n> total=<n>" lines,
 audio-cut "PROGRESS out_time_ms=<n> total_ms=<n>" lines, then "PROGRESS done total_ms=<n>".
 --engine defaults to auto; eligible projects use gpu and ineligible projects use osr on every platform.
+--codec prores422|png also works with --engine gpu|auto: the GPU path uses the readback sink
+(prores422 -> .mov yuv422p10le + PCM, png -> frame-00000.png sequence + audio.wav); --engine osr keeps
+the OSR output. h264|hevc stay on the zero-readback WebCodecs sink.
 --gpu-preference (Windows hybrid GPU only) controls the temporary per-app GPU setting written for the
 export child process: auto (gpu engine only, skipped when the user pinned a preference), off,
 or force (gpu and osr engines). Omitting it defers to AKARI_EXPORT_GPU_PREFERENCE, then saved consent, then off. Other
@@ -352,9 +355,9 @@ export async function renderProject(input, options = {}, io = console) {
   const forceGpu = engineRequested === "gpu" && readForceGpu(env);
   assertCodecEngine(codec, engineRequested);
   const container = containerForCodec(codec);
-  let resolvedEngine = container.kind === "directory" || container.ext === "mov"
-    ? "osr"
-    : engineRequested === RETIRED_ENGINE ? RETIRED_ENGINE : resolveEngineChoice(engineRequested, process.platform);
+  let resolvedEngine = engineRequested === RETIRED_ENGINE
+    ? RETIRED_ENGINE
+    : resolveEngineChoice(engineRequested, process.platform);
   const projectRoot = resolve(input);
   const editPath = options.editPath ? resolve(projectRoot, options.editPath) : join(projectRoot, "edit.json");
   const editText = await readRequired(editPath, options.editPath ?? "edit.json");
@@ -379,7 +382,9 @@ export async function renderProject(input, options = {}, io = console) {
   }
 
   const { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit });
-  const shouldEvaluateGpu = container.ext === "mp4" && (engineRequested === "gpu" || engineRequested === "auto");
+  // 出口（mp4 / mov / directory）に依らず、gpu / auto なら eligibility を評価する。
+  // prores422（mov）と png（directory）は GPU では sink: readback で出す（契約 §13）。
+  const shouldEvaluateGpu = engineRequested === "gpu" || engineRequested === "auto";
   const gpuEligibility = shouldEvaluateGpu
     ? evaluateGpuEligibility({
         edit: { ...edit, overlays: embeddedOverlays },
@@ -396,9 +401,7 @@ export async function renderProject(input, options = {}, io = console) {
   if (gpuForceBypassed) {
     io.error(renderText('render.gpu.warning.forced', { failures: formatGpuEligibilityFailures(gpuEligibility) }));
   }
-  resolvedEngine = container.ext === "mp4"
-    ? resolveEngineChoice(engineRequested, process.platform, gpuEligibility)
-    : "osr";
+  resolvedEngine = resolveEngineChoice(engineRequested, process.platform, gpuEligibility);
   const explicitOutput = options.out ? resolveOutput(projectRoot, options.out) : null;
   const outputPath = explicitOutput ?? selectDefaultOutput(projectRoot, edit, existsSync, codec);
   ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath);
@@ -500,6 +503,7 @@ export async function renderProject(input, options = {}, io = console) {
       osrLauncher = await resolveOsrLauncher();
       gpuLauncher = null;
       state.provenance.engine = "osr";
+      state.provenance.sink = null;
       state.provenance.engine_fallback = { from: "gpu", reason: "GPU Electron launcher unavailable" };
       engineFallbackReason = "GPU Electron launcher unavailable";
     }
@@ -533,6 +537,10 @@ export async function renderProject(input, options = {}, io = console) {
       frames: Math.round(plan.predicted_duration_seconds * plan.preset.fps),
       quality: options.quality ?? encodingPolicy?.effective.quality.value ?? "standard",
       codec,
+      // GPU の出口は codec から導出する（prores422 / png → readback、h264 / hevc → webcodecs）。
+      sink: sinkForCodec(codec),
+      // OSR と同じ encoder 解決を readback sink の ffmpeg 引数にも使う。
+      encoder: options.encoder ?? encodingPolicy?.effective.encoder.value ?? "x264",
       // --gpu-preference auto|off|force（省略時 undefined → env AKARI_EXPORT_GPU_PREFERENCE → saved consent → off）。Windows 以外は no-op。
       gpuPreference: options.gpuPreference,
       ffmpegCommand: capabilities.ffmpegCommand,
@@ -583,6 +591,7 @@ export async function renderProject(input, options = {}, io = console) {
         } else {
           resolvedEngine = "osr";
           state.provenance.engine = "osr";
+          state.provenance.sink = null;
           state.provenance.engine_fallback = execution.fallback;
           if (execution.gpuFailureRunPath) state.provenance.gpu_failure_run = execution.gpuFailureRunPath;
           state.provenance.osr = execution.result.receipt;

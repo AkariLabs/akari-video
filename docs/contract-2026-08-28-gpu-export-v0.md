@@ -4,8 +4,9 @@
 
 この契約は `render-cut --engine gpu` と `packages/gpu-export` が提供する第 2 の映像出口を定める。
 共有 frame-engine の完成 canvas を `VideoFrame(canvas)`、WebCodecs `VideoEncoder`、mp4box direct mux
-の順に渡す。raw RGBA/BGRA の読み戻し、renderer-to-main の raw frame pipe、CPU 色変換、映像の
-再エンコードは行わない。
+の順に渡す。**既定の出口（webcodecs）では** raw RGBA/BGRA の読み戻し、renderer-to-main の raw frame pipe、
+CPU 色変換、映像の再エンコードは行わない。読み戻し出口（`sink: "readback"`）は prores422 / png 専用の
+第 2 の出口で、`src/verify-readback.js` の既存関数だけを使う（§13）。
 
 評価は先頭から末尾まで 1 process、1 timeline、連番で行う。区間並列と複数 process 並列は v0 の
 決定論契約に含めない。エンコーダ投入は `encodeQueueSize` と有界 `queueDepth` で制御する。
@@ -147,7 +148,24 @@ raw frame 読み戻しではない。
 まま完走することを要求する。検証専用の生フレーム SHA 経路は別 module に隔離し、trap と同時には
 有効化できない。
 
+2026-10-21 追記（§13）: **既定の出口の監査は変わらない。** `sink: "readback"` は prores422 / png 専用の
+第 2 の出口で、読み戻しは `src/verify-readback.js` の既存関数（`readbackCanvasFrame`）だけを使う。
+`scripts/assert-zero-readback.mjs` の除外リストは増やさず、`--trap-readback` と readback sink は相互排他。
+既定経路（h264 / hevc mp4）は読み戻しゼロ・`readback` counter 0 のままである。
+
 ## 5. エンコード、mux、音声
+
+### 5.0 出口 2 種（2026-10-21 追記・§13）
+
+| codec | container | sink | 音声 | 備考 |
+|---|---|---|---|---|
+| `h264` / `hevc` | `.mp4` | `webcodecs`（既定） | AAC（copy / 無音 carrier） | 読み戻しゼロ。WebCodecs の chunk を incremental muxer が書く |
+| `prores422` | `.mov` | `readback` | `pcm_s16le` 48 kHz | ffmpeg `rawvideo` パイプ → `prores_ks` / `prores_videotoolbox`（Windows は `prores_ks`） |
+| `png` | 連番ディレクトリ | `readback` | `audio.wav`（`pcm_s16le` 48 kHz） | `frame-00000.png` 連番。capture 経路と同じ `encodeRgbaPng` |
+
+sink は codec から render-cut が導出する（prores422 / png → `readback`、h264 / hevc → `webcodecs`）。
+`--engine osr` は従来どおり OSR の `.mov` / 連番を出し、`provenance.sink` は `null`。
+gpu-export は「`sink: "readback"` + h264 / hevc」を拒否する（既定経路に読み戻しを混ぜない）。
 
 映像は H.264 High profile とし、level は解像度・fps・ビットレートを満たす最小値を H.264 Table A-1
 （MaxFS / MaxMBPS / MaxBR × 1.25）から導出する。下限は Level 4.0 で、1080p30 = `avc1.640028`（従来と
@@ -226,6 +244,7 @@ GPU と OSR の decode 比較は、engine-only 区間の per-frame MAD 1.0 以�
     "engine": "gpu",
     "launcher_tier": 2,
     "mux": "incremental-mp4",
+    "sink": "webcodecs",
     "video_reencode": false
   },
   "audio": {
@@ -246,10 +265,16 @@ GPU と OSR の decode 比較は、engine-only 区間の per-frame MAD 1.0 以�
     "queueDepth": 4,
     "rss_peak": 0,
     "readback": {},
+    "sink": null,
     "eligibility": []
   }
 }
 ```
+
+`provenance.sink` は `webcodecs`（既定・h264 / hevc）、`readback`（prores422 / png）、`null`（osr）の
+いずれか。`gpu.sink` は `readback` のときだけ
+`{ frames, readbackMs: { p50, p95, max }, pipeMs: { p50, p95, max }, backpressureWaits, bytes }`
+を持ち、既定経路は `null`。`gpu.readback`（trap counter）は既定経路でゼロのまま。
 
 `audio.mode` は `copy`（明示ソースの音声を copy）、`silent-carrier`（明示ソースに音声が無く §5 の
 carrier を付与）、`none`（音声ソース未指定・映像のみ）のいずれかである。`source` は basename だけを
@@ -694,3 +719,58 @@ cut 段は `cut-audio.mp4`、尺延長が必要な場合は続けて `cut-audio-
   降格経路を実機で撃つための注入モード（例: 値の接尾辞で降格を選ぶ）も同票で
 - 採寸 settle の実装は #120h の **`.akari-measure-root` にスコープした `measureSettleCss`** に一本化（§12.6 の原則を満たし、ページ全体の
   アニメは止めない）。`contentKey` で再利用される安定結果は `cssVariants` を鍵に含むため必ず settled 状態で測ったもの（実機確認済み）
+
+## 13. 読み戻し出口（2026-10-21 追加）
+
+prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも出すための第 2 の出口。既定の出口
+（`sink: "webcodecs"` = h264 / hevc mp4）の挙動・性能・バイト列は変えない。
+
+### 13.1 方式
+
+- **sink は 2 値**: `webcodecs`（既定）と `readback`。gpu-export の `exportWithGpu` オプション、
+  bin の `--sink readback`、Electron 子プロセスの `--sink readback` で渡す。`readback` のときだけ
+  `src/verify-readback.js` を子ページへ読み込む（既存の capture / verify / dump と同じ条件分岐）。
+- **codec と sink の対応は render-cut が決める**: prores422 / png で engine が gpu なら
+  `sink: "readback"`、h264 / hevc は `webcodecs`。`--engine auto` は eligibility で gpu が選ばれた
+  ときだけ readback になる。`--engine osr` は OSR のまま。
+- **コマごと**: `sink === "readback"` では WebCodecs encoder を作らない。各コマの `finalCanvas` を
+  `verify-readback.js` の既存 `readbackCanvasFrame` で RGBA8（top-down）にし、
+  `bridge.writeSinkFrame({ frameNumber, rgba })` で main へ渡す。main の応答を待つことが
+  backpressure になる（capture の `writeCaptureFrame` と同じ待ち方）。
+- **main 側**（新規 `packages/gpu-export/src/readback-sink.mjs`）:
+  - prores422: `-f rawvideo -pixel_format rgba -video_size WxH -framerate fps -i pipe:0` で ffmpeg を
+    起こし、`osr-export/src/encode.mjs` の `resolveOsrVideoEncodeArgs` が返す映像引数 + bt709 の
+    `COLOR_ARGS` + `-movflags +faststart` で `${out}.gpu-video.mov` を書く。bounded queue と
+    stdin drain は `encode.mjs` の `BoundedAsyncQueue` / `writeWithDrain` を再利用する。
+  - png: capture 経路と **同じ `encodeRgbaPng`** で `${out}.gpu-frames/frame-%05d.png`（0 始まり）を
+    書く。ffmpeg の PNG は pHYs チャンクと zlib 実装差で capture の PNG とバイト一致しないため、
+    受け入れ条件「sink の png が capture の PNG と bit 一致」を満たすには同じエンコーダを使う必要が
+    ある。出力サイズが描画サイズと違うときだけ ffmpeg で `scale` した RGBA を stdout から受け、
+    同じ `encodeRgbaPng` で書く。
+- **後処理**（`osr-export` と同じ作法）: prores422 は `muxSourceAudio(..., "prores422")` で
+  `pcm_s16le` 48 kHz を mux し、`verifyFinalVideoWithDecode`（`normalizeCodecVerification` が
+  `prores` を照合）。png はディレクトリを `out` に rename し、`exportPcmAudio` で `audio.wav` を
+  書いて `verifyPngSequence`。以後の render-cut の audio-mix stage は engine に依らず従来どおり。
+
+### 13.2 排他と既定経路
+
+- `--trap-readback` と `sink: readback` は相互排他（`exportWithGpu` / Electron 引数 / 子 runtime の
+  3 か所で拒否）。readback sink は capture とも併用しない。
+- `scripts/assert-zero-readback.mjs` の除外は `verify-readback.js` の 1 ファイルのまま。readback
+  sink 自身は画素を読まない（main は受け取った RGBA を ffmpeg / PNG へ書くだけ）。
+- Electron main の codec 制限は `sink: readback` のときだけ prores422 / png を受ける。
+
+### 13.3 receipt
+
+`provenance.sink`（`webcodecs` | `readback` | `null`）と、readback のときだけ `gpu.sink`
+（`frames` / `readbackMs` / `pipeMs` / `backpressureWaits` / `bytes`）を記録する（§7）。
+
+### 13.4 限界
+
+- **HDR / 10 bit ソースの保持は対象外**。ffmpeg 側で `yuv422p10le` へ格上げするが、入力は 8 bit
+  RGBA（`readbackCanvasFrame`）なので 10 bit の情報は増えない。BT.709 limited を明示する。
+- **Windows** は `prores_videotoolbox` が無いため `encode-preset.mjs` の既存フォールバック
+  （`prores_ks`）に任せる。
+- png の連番は **0 始まり**（`frame-00000.png`）。OSR の ffmpeg image2 は 1 始まり
+  （`frame-00001.png`）で、名前は 1 コマずれる。ffprobe のフレーム数・解像度は一致する。
+- readback は各コマを GPU → CPU へ読むため、既定経路より遅い。性能値は evidence に残す。

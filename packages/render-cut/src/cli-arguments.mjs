@@ -111,18 +111,28 @@ export function resolveEngineChoice(requested, platform, eligibility = null) {
   return eligibility?.eligible === true ? "gpu" : "osr";
 }
 
+// 出口（sink）は codec から決める。prores422 / png は GPU でも出せるようになったので、
+// 読み戻し出口（readback）へ回す。h264 / hevc は既定の WebCodecs 出口のまま。
+export function sinkForCodec(codec) {
+  return codec === "prores422" || codec === "png" ? "readback" : "webcodecs";
+}
+
+// 契約 §13: codec による engine 固定は無い。engine は resolveEngineChoice だけで決める。
+// 関数は既存の呼び出し・テストとの互換のため残す（拒否しない）。
 export function assertCodecEngine(codec, requested) {
-  if ((codec === "prores422" || codec === "png") && requested === "gpu") {
-    throw new RefusalError(renderText('render.gpu.error.formatUnsupported'));
+  if (!CODEC_CHOICES.includes(codec)) throw new Error(`unknown codec: ${codec}`);
+  if (requested !== undefined && requested !== null && ![...ENGINE_CHOICES, RETIRED_ENGINE].includes(requested)) {
+    throw new Error(`unknown engine: ${requested}`);
   }
 }
 
 export function buildEngineProvenance(requested, platform, launcher = undefined, eligibility = null, codec = "h264") {
+  const engine = resolveEngineChoice(requested, platform, eligibility);
   return {
     engine_requested: requested,
-    engine: codec === "prores422" || codec === "png"
-      ? "osr"
-      : resolveEngineChoice(requested, platform, eligibility),
+    engine,
+    // osr には読み戻し出口が無い（null）。gpu のときだけ codec から導出する。
+    sink: engine === "gpu" ? sinkForCodec(codec) : null,
   };
 }
 

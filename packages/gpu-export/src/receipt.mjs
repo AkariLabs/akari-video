@@ -2,9 +2,10 @@ import { normalizeGpuPreferenceRecord } from "../../osr-export/src/gpu-preferenc
 import { resolveMemoryBudget } from "../../osr-export/src/memory.mjs";
 import { normalizeGpuCaptionReceiptEntries } from "../../render-cut/src/render-receipt.mjs";
 
-export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility = { entries: [] }, forced = null, finalVerify = null, audio = null, profile = "gpu", gpuPreference = null, codec = run?.codec ?? "h264" } = {}) {
+export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility = { entries: [] }, forced = null, finalVerify = null, audio = null, profile = "gpu", gpuPreference = null, codec = run?.codec ?? "h264", sink = "webcodecs" } = {}) {
   const fallbackBudget = resolveMemoryBudget({ soft: profile === "soft", env: {} });
   const memory = run?.memory ?? {};
+  const resolvedSink = sink === "readback" ? "readback" : "webcodecs";
   return {
     provenance: {
       engine: "gpu",
@@ -12,7 +13,9 @@ export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility =
       // The mux result rides on the renderer's checkpoint payload as run.mux (page-runtime.js), so
       // the receipt reports the method actually used rather than a literal that silently goes stale
       // the next time this path changes. Runs recorded before the ffmpeg remux carry no mux block.
-      mux: run?.mux?.method ?? "mp4box-direct",
+      mux: resolvedSink === "readback" ? "ffmpeg-rawvideo" : run?.mux?.method ?? "mp4box-direct",
+      // 出口（契約 §13）。既定の webcodecs は読み戻しゼロのまま。
+      sink: resolvedSink,
       video_reencode: false,
       codec,
       // Windows のアプリ別 GPU 設定の一時上書き（launchElectronExport の gpuPreference 記録・osr 契約 §11.7）。他 OS は理由だけ。
@@ -32,6 +35,8 @@ export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility =
       queueWaits: run?.gpu?.queueWaits ?? null,
       rss_peak: memory.peakBytes ?? null,
       readback: run?.gpu?.readbackCounters ?? {},
+      // 読み戻し出口の統計（契約 §7）。既定経路は null のまま。
+      sink: resolvedSink === "readback" ? normalizeReadbackSinkStats(run?.sink ?? run?.gpu?.sink) : null,
       captions: normalizeGpuCaptionReceiptEntries(run?.gpu?.captions),
       captionLayoutMaxDeltaPx: finiteNonNegative(run?.gpu?.captionLayoutMaxDeltaPx),
       captionMeasureAttempts: normalizeAttemptSummary(run?.gpu?.captionMeasureAttempts),
@@ -65,6 +70,28 @@ export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility =
     finalVerify,
     audio: normalizeGpuAudioRecord(audio),
   };
+}
+
+function normalizeReadbackSinkStats(value) {
+  if (!value || typeof value !== "object") return null;
+  const frames = nonNegativeInteger(value.frames);
+  const bytes = nonNegativeInteger(value.bytes);
+  const backpressureWaits = nonNegativeInteger(value.backpressureWaits);
+  const readbackMs = normalizePercentileTriplet(value.readbackMs);
+  const pipeMs = normalizePercentileTriplet(value.pipeMs);
+  if ([frames, bytes, backpressureWaits, readbackMs, pipeMs].some((entry) => entry === null)) return null;
+  return { frames, readbackMs, pipeMs, backpressureWaits, bytes };
+}
+
+function normalizePercentileTriplet(value) {
+  if (!value || typeof value !== "object") return null;
+  if (value.p50 === null && value.p95 === null && value.max === null) {
+    return { p50: null, p95: null, max: null };
+  }
+  const p50 = finiteNonNegative(value.p50);
+  const p95 = finiteNonNegative(value.p95);
+  const max = finiteNonNegative(value.max);
+  return [p50, p95, max].some((entry) => entry === null) ? null : { p50, p95, max };
 }
 
 function normalizeForcedEligibility(value) {

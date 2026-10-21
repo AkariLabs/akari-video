@@ -8,5 +8,7 @@ contextBridge.exposeInMainWorld("akariGpu", {
   writeChunk: (value) => ipcRenderer.invoke("gpu:chunk", value),
   finishChunks: (value) => ipcRenderer.invoke("gpu:chunks-finish", value),
   writeCaptureFrame: (value) => ipcRenderer.invoke("gpu:capture-frame", value),
+  writeSinkFrame: (value) => ipcRenderer.invoke("gpu:sink-frame", value),
+  finishSink: (value) => ipcRenderer.invoke("gpu:sink-finish", value),
   writeDumpFrame: (value) => ipcRenderer.invoke("gpu:dump-frame", value),
 });

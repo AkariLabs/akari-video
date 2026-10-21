@@ -1,17 +1,19 @@
 import { spawn } from "node:child_process";
 import { t } from "../../i18n/index.mjs";
-import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 
 import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
 import { summarizeGpuAdapters } from "../../osr-export/src/gpu-adapters.mjs";
 import { normalizeGpuPreferenceRecord } from "../../osr-export/src/gpu-preference.mjs";
 import { MEMORY_HARD_STOP_REASON } from "../../osr-export/src/memory.mjs";
-import { muxSourceAudio } from "../../osr-export/src/index.mjs";
+import { exportPcmAudio, muxSourceAudio } from "../../osr-export/src/index.mjs";
+import { verifyPngSequence } from "../../osr-export/src/ffprobe.mjs";
 import { COLOR_ARGS, H264_COLOR_TAG_BSF, HEVC_COLOR_TAG_BSF } from "../../render-cut/src/encode-preset.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
 import { CAPTION_MEASURE_UNSTABLE_REASON } from "./eligibility.mjs";
 import { describeHardwareEncoderFailure, firstLine, HARDWARE_ENCODER_UNSUPPORTED_MARKER } from "./gpu-diagnostics.mjs";
+import { isReadbackSinkCodec } from "./readback-sink.mjs";
 import { buildGpuReceipt } from "./receipt.mjs";
 import { buildGpuElectronArguments, launchGpuExport, resolveGpuLauncher } from "./runner.mjs";
 
@@ -57,6 +59,10 @@ export async function exportWithGpu({
   bitrate = undefined,
   quantizer = undefined,
   codec = "h264",
+  // 出口。webcodecs（既定・mp4 の WebCodecs 経路）| readback（prores422 / png 専用）
+  sink = "webcodecs",
+  // readback sink の ffmpeg 引数（prores422）に使う。OSR と同じ解決規則。
+  encoder = "auto",
   trapReadback = false,
   verifyFrames = false,
   dumpFrames = [],
@@ -82,17 +88,33 @@ export async function exportWithGpu({
   if (eligibility?.eligible !== true && !(force && eligibility?.summary?.unsupported === 0)) {
     throw new Error(`GPU eligibility failed: ${formatEligibilityFailures(eligibility)}`);
   }
-  const encoding = resolveGpuEncoding({
-    quality,
-    bitrate: bitrate ?? env.AKARI_GPU_BITRATE,
-    width: outputWidth,
-    height: outputHeight,
-    codec,
-    quantizer,
-  });
+  if (sink !== "webcodecs" && sink !== "readback") {
+    throw new Error(`GPU sink must be webcodecs|readback, got: ${sink}`);
+  }
+  const sinkMode = sink === "readback";
+  // 既定経路（webcodecs）に読み戻しを混ぜない。readback sink は prores422 / png だけを受ける。
+  if (sinkMode && !isReadbackSinkCodec(codec)) {
+    throw new Error(`readback sink supports prores422|png only, got: ${codec}`);
+  }
+  if (!sinkMode && !["h264", "hevc"].includes(codec)) {
+    throw new Error(`GPU codec must be h264|hevc for the webcodecs sink, got: ${codec}`);
+  }
+  if (sinkMode && trapReadback) throw new Error("--trap-readback cannot be combined with the readback sink");
+  const encoding = sinkMode
+    ? { quality, bitrate: null, quantizer: null }
+    : resolveGpuEncoding({
+        quality,
+        bitrate: bitrate ?? env.AKARI_GPU_BITRATE,
+        width: outputWidth,
+        height: outputHeight,
+        codec,
+        quantizer,
+      });
   const launcher = suppliedLauncher ?? await launcherResolver({ env });
   if (launcher?.tier === 3) throw new Error(`GPU export unavailable: ${launcher.reason ?? "Electron unavailable"}`);
-  const videoOnlyPath = `${out}.gpu-video.mp4`;
+  const videoOnlyPath = sinkMode
+    ? codec === "png" ? `${out}.gpu-frames` : `${out}.gpu-video.mov`
+    : `${out}.gpu-video.mp4`;
   const runPath = join(dirname(videoOnlyPath), "run.json");
   try {
     const launched = await launcherRunner(launcher, {
@@ -108,9 +130,9 @@ export async function exportWithGpu({
       soft,
       queueDepth,
       quality: encoding.quality,
-      bitrate: encoding.bitrate,
-      // 親が quality プリセットから解決した QP を子へ同伴させる（--bitrate 明示時は null）。
-      quantizer: encoding.quantizer,
+      // readback sink はビットレート制御を持たない（ffmpeg の qscale / PNG が品質を担う）。
+      ...(sinkMode ? { sink: "readback", encoder } : { bitrate: encoding.bitrate, quantizer: encoding.quantizer }),
+      ...(ffmpegCommand ? { ffmpegCommand } : {}),
       codec,
       trapReadback,
       verifyFrames,
@@ -149,62 +171,85 @@ export async function exportWithGpu({
     };
     const audioMuxStarted = performance.now();
     let audio;
-    // ハードウェア経路は BT.709 limited で符号化するが、VUI とコンテナに色タグを記録しない。
-    // 読み手の推測で OSR と違う色にならないよう、映像は -c:v copy のまま、bitstream filter で VUI、COLOR_ARGS でコンテナに BT.709 limited を明示する。
-    // soft は BT.601 limited で符号化し VUI も自分で書くため、BT.709 で上書きしない。
-    const videoTagArgs = soft ? [] : [
-      ...(codec === "hevc" ? HEVC_COLOR_TAG_BSF : H264_COLOR_TAG_BSF),
-      ...COLOR_ARGS,
-    ];
-    if (audioSourcePath === null || audioSourcePath === undefined) {
-      if (soft) {
-        await copyFile(videoOnlyPath, out);
-      } else {
-        await videoTagger({
-          ffmpegCommand: ffmpegCommand ?? resolveFfmpeg({ env }),
-          videoPath: videoOnlyPath,
-          outputPath: out,
-          videoTagArgs,
-        });
-      }
-      audio = { mode: "none", source: null, source_has_audio: null };
-    } else {
-      const sourceHasAudio = await audioMuxer({
+    let finalVerify;
+    if (sinkMode) {
+      // 読み戻し出口: 子が作った video-only（.mov / 連番ディレクトリ）に OSR と同じ後処理をする。
+      const finalizeStarted = performance.now();
+      ({ audio, finalVerify } = await finalizeReadbackSink({
+        codec,
+        out,
+        videoOnlyPath,
+        audioSourcePath,
         ffmpegCommand: ffmpegCommand ?? resolveFfmpeg({ env }),
         ffprobeCommand: resolvedFfprobe,
-        videoPath: videoOnlyPath,
-        audioPath: audioSourcePath,
-        outputPath: out,
         frames,
         fps,
-        ...(!soft ? { videoTagArgs } : {}),
-      });
-      audio = {
-        mode: sourceHasAudio ? "copy" : "silent-carrier",
-        source: basename(audioSourcePath),
-        source_has_audio: Boolean(sourceHasAudio),
-      };
-      if (!sourceHasAudio) {
-        io.error?.(t("render.gpu.warning.silentCarrier", { source: audio.source }));
+        outputWidth,
+        outputHeight,
+        audioMuxer,
+        finalVerifier,
+        io,
+      }));
+      recordTiming("readback_finalize", finalizeStarted);
+      finalVerify.avTermination = { matched: true, skipped: "readback-sink" };
+    } else {
+      // ハードウェア経路は BT.709 limited で符号化するが、VUI とコンテナに色タグを記録しない。
+      // 読み手の推測で OSR と違う色にならないよう、映像は -c:v copy のまま、bitstream filter で VUI、COLOR_ARGS でコンテナに BT.709 limited を明示する。
+      // soft は BT.601 limited で符号化し VUI も自分で書くため、BT.709 で上書きしない。
+      const videoTagArgs = soft ? [] : [
+        ...(codec === "hevc" ? HEVC_COLOR_TAG_BSF : H264_COLOR_TAG_BSF),
+        ...COLOR_ARGS,
+      ];
+      if (audioSourcePath === null || audioSourcePath === undefined) {
+        if (soft) {
+          await copyFile(videoOnlyPath, out);
+        } else {
+          await videoTagger({
+            ffmpegCommand: ffmpegCommand ?? resolveFfmpeg({ env }),
+            videoPath: videoOnlyPath,
+            outputPath: out,
+            videoTagArgs,
+          });
+        }
+        audio = { mode: "none", source: null, source_has_audio: null };
+      } else {
+        const sourceHasAudio = await audioMuxer({
+          ffmpegCommand: ffmpegCommand ?? resolveFfmpeg({ env }),
+          ffprobeCommand: resolvedFfprobe,
+          videoPath: videoOnlyPath,
+          audioPath: audioSourcePath,
+          outputPath: out,
+          frames,
+          fps,
+          ...(!soft ? { videoTagArgs } : {}),
+        });
+        audio = {
+          mode: sourceHasAudio ? "copy" : "silent-carrier",
+          source: basename(audioSourcePath),
+          source_has_audio: Boolean(sourceHasAudio),
+        };
+        if (!sourceHasAudio) {
+          io.error?.(t("render.gpu.warning.silentCarrier", { source: audio.source }));
+        }
       }
+      recordTiming("audio_mux", audioMuxStarted);
+      const ffprobeStarted = performance.now();
+      finalVerify = normalizeCodecVerification(await finalVerifier({
+        command: resolvedFfprobe,
+        path: out,
+        frames,
+        fps,
+        width: outputWidth,
+        height: outputHeight,
+        requireAudio: audio.mode !== "none",
+        codec,
+      }), codec);
+      recordTiming("final_ffprobe", ffprobeStarted);
+      finalVerify.avTermination = measureAvTermination(finalVerify, fps);
+      finalVerify.checks = { ...finalVerify.checks, avTermination: finalVerify.avTermination.matched };
     }
-    recordTiming("audio_mux", audioMuxStarted);
-    const ffprobeStarted = performance.now();
-    const finalVerify = normalizeCodecVerification(await finalVerifier({
-      command: resolvedFfprobe,
-      path: out,
-      frames,
-      fps,
-      width: outputWidth,
-      height: outputHeight,
-      requireAudio: audio.mode !== "none",
-      codec,
-    }), codec);
-    recordTiming("final_ffprobe", ffprobeStarted);
-    finalVerify.avTermination = measureAvTermination(finalVerify, fps);
-    finalVerify.checks = { ...finalVerify.checks, avTermination: finalVerify.avTermination.matched };
     if (!finalVerify.matched) throw new Error(`final ffprobe verification failed: ${JSON.stringify(finalVerify.checks)}`);
-    if (!finalVerify.avTermination.matched) {
+    if (finalVerify.avTermination?.matched === false) {
       throw new Error(`final A/V termination differs by ${finalVerify.avTermination.deltaSeconds}s (limit ${finalVerify.avTermination.toleranceSeconds}s)`);
     }
     const persistentRunPath = join(projectRoot, ".akari", "gpu-run.json");
@@ -227,6 +272,7 @@ export async function exportWithGpu({
       profile: soft ? "soft" : "gpu",
       gpuPreference: gpuPreferenceRecord,
       codec,
+      sink: sinkMode ? "readback" : "webcodecs",
     });
     recordTiming("parent_receipt", receiptStarted);
     return {
@@ -238,8 +284,88 @@ export async function exportWithGpu({
     await attachGpuFailureContext(error, runPath, projectRoot);
     throw error;
   } finally {
-    await rm(videoOnlyPath, { force: true }).catch(() => {});
+    await rm(videoOnlyPath, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+// 読み戻し出口の後処理。OSR の exportWithOsr と同じ順序・同じ ffmpeg 作法:
+// png はディレクトリを out に rename して audio.wav を書き verifyPngSequence、
+// prores422 は PCM 音声を mux して復号付き ffprobe。
+async function finalizeReadbackSink({
+  codec,
+  out,
+  videoOnlyPath,
+  audioSourcePath,
+  ffmpegCommand,
+  ffprobeCommand,
+  frames,
+  fps,
+  outputWidth,
+  outputHeight,
+  audioMuxer,
+  finalVerifier,
+  io,
+}) {
+  if (codec === "png") {
+    await rm(out, { recursive: true, force: true });
+    await rename(videoOnlyPath, out);
+    const sourceHasAudio = await exportPcmAudio({
+      ffmpegCommand,
+      ffprobeCommand,
+      audioPath: audioSourcePath,
+      outputPath: join(out, "audio.wav"),
+      frames,
+      fps,
+    });
+    const finalVerify = await verifyPngSequence({
+      command: ffprobeCommand,
+      directory: out,
+      frames,
+      width: outputWidth,
+      height: outputHeight,
+    });
+    return {
+      audio: {
+        mode: "none",
+        source: audioSourcePath ? basename(audioSourcePath) : null,
+        source_has_audio: Boolean(sourceHasAudio),
+      },
+      finalVerify,
+    };
+  }
+  let audio;
+  if (audioSourcePath) {
+    const sourceHasAudio = await audioMuxer({
+      ffmpegCommand,
+      ffprobeCommand,
+      videoPath: videoOnlyPath,
+      audioPath: audioSourcePath,
+      outputPath: out,
+      frames,
+      fps,
+      codec,
+    });
+    audio = {
+      mode: sourceHasAudio ? "copy" : "silent-carrier",
+      source: basename(audioSourcePath),
+      source_has_audio: Boolean(sourceHasAudio),
+    };
+    if (!sourceHasAudio) io.error?.(t("render.gpu.warning.silentCarrier", { source: audio.source }));
+  } else {
+    await copyFile(videoOnlyPath, out);
+    audio = { mode: "none", source: null, source_has_audio: null };
+  }
+  const finalVerify = normalizeCodecVerification(await finalVerifier({
+    command: ffprobeCommand,
+    path: out,
+    frames,
+    fps,
+    width: outputWidth,
+    height: outputHeight,
+    requireAudio: audio.mode !== "none",
+    codec,
+  }), codec);
+  return { audio, finalVerify };
 }
 
 function tagVideoOnly({ ffmpegCommand, videoPath, outputPath, videoTagArgs }) {
@@ -264,7 +390,9 @@ function launchGpuExportWithOutputSize(launcher, options) {
       ...buildGpuElectronArguments(resolvedLauncher, resolvedOptions),
       "--output-width", String(resolvedOptions.outputWidth ?? resolvedOptions.width),
       "--output-height", String(resolvedOptions.outputHeight ?? resolvedOptions.height),
-      ...((resolvedOptions.codec ?? "h264") === "hevc" ? ["--codec", "hevc"] : []),
+      ...((["hevc", "prores422", "png"].includes(resolvedOptions.codec ?? "h264"))
+        ? ["--codec", resolvedOptions.codec] : []),
+      ...(resolvedOptions.ffmpegCommand ? ["--ffmpeg", resolvedOptions.ffmpegCommand] : []),
       ...(resolvedOptions.preview === "off" ? ["--preview", "off"] : []),
       ...(resolvedOptions.previewOutputDirectory
         ? ["--preview-dir", resolvedOptions.previewOutputDirectory] : []),
@@ -375,10 +503,13 @@ export function resolveGpuRuntimeOptions({ env = process.env, soft = false, queu
 }
 
 export function normalizeCodecVerification(verification, codec = "h264") {
-  if (codec === "h264") return verification;
-  if (codec !== "hevc") throw new Error(`GPU codec must be h264|hevc, got: ${codec}`);
+  if (codec === "h264" || codec === "png") return verification;
+  if (codec !== "hevc" && codec !== "prores422") {
+    throw new Error(`GPU codec must be h264|hevc|prores422|png, got: ${codec}`);
+  }
   const video = verification?.measured?.streams?.find((stream) => stream.codec_type === "video");
-  const checks = { ...(verification?.checks ?? {}), codec: video?.codec_name === "hevc" };
+  const expectedCodec = codec === "prores422" ? "prores" : "hevc";
+  const checks = { ...(verification?.checks ?? {}), codec: video?.codec_name === expectedCodec };
   return { ...verification, checks, matched: Object.values(checks).every(Boolean) };
 }
 

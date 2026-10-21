@@ -1,0 +1,538 @@
+{
+  "version": 1,
+  "phase": "verified",
+  "inputs": {
+    "edit.json": {
+      "sha256": "875df2cf0df5bbb22dda08d0fc12d47dec3a09991bff937ef75b3706922c3ee3",
+      "bytes": 2573
+    },
+    "overlays/canvas-2d.fragment": {
+      "sha256": "bdaff02ed0585e3311dfffba4edf0f3cb43c3560813d1715b1dc2e585102de8b",
+      "bytes": 827
+    },
+    "overlays/canvas-webgl.fragment": {
+      "sha256": "56d31d920519db5a0063b8af468c9155a94d647c66887341865c14b4d254820d",
+      "bytes": 1600
+    },
+    "overlays/clock-css-mix.fragment": {
+      "sha256": "1fe1a1f8e29f1341d841e07852cb835e9f9109a7b72cea3bae82d40636534611",
+      "bytes": 12581
+    },
+    "overlays/clock-datenow.fragment": {
+      "sha256": "22d360b367d1d7aa49f41fe9fd104097f0a86b15d534a939d4a95fb7e0503985",
+      "bytes": 12680
+    },
+    "overlays/clock-raf.fragment": {
+      "sha256": "232bfdff08d465166e2c0cc3c7aea0238b2f7d0c5c8d438e34eb8b3b330ee405",
+      "bytes": 12414
+    },
+    "overlays/clock-timeout.fragment": {
+      "sha256": "4e18e890841b77c2b55a1cfdabbe253a4f9f7455a30c7dff26d19f6110247592",
+      "bytes": 12583
+    },
+    "overlays/script-dom-rewrite.fragment": {
+      "sha256": "bd57c4ecccb67e0d6806b0ec2f6bc7da655d579b861dbb6e38a0074502fcab2d",
+      "bytes": 12856
+    },
+    "overlays/three-scene.fragment": {
+      "sha256": "48919f0186f014080543937d7871c70df5e527731fd8f24d94d067ba5b4fe67f",
+      "bytes": 746
+    },
+    "assets/visible-cube.glb": {
+      "sha256": "4b457a48aa92c93b9a7e9d8f2a6faf56a5fcea1f4c5493cb7a9e314438573f13",
+      "bytes": 1008
+    }
+  },
+  "warnings": [],
+  "validation": {
+    "lint": {
+      "verdict": "pass",
+      "sha256": "888476bda97d5e790c6220fd6d30ff0aeae2ca66f80efb9124ead00079a9722e",
+      "override": null
+    },
+    "environment": {
+      "node": "v26.3.0",
+      "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers",
+      "ffprobe": "ffprobe version 8.1.1 Copyright (c) 2007-2026 the FFmpeg developers"
+    }
+  },
+  "plan": {
+    "predicted_duration_seconds": 9,
+    "duration_tolerance_seconds": 0.1,
+    "output": "exports/osr-prores.mov",
+    "preset": {
+      "video_codec": "prores",
+      "profile": 3,
+      "pixel_format": "yuv422p10le",
+      "color_range": "tv",
+      "container": "mov",
+      "audio_codec": "pcm_s16le",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30
+    },
+    "encoding": {
+      "codec": "prores422",
+      "requested": {
+        "quality": {
+          "value": "standard",
+          "origin": "compatibility-default"
+        },
+        "encoder": {
+          "value": "x264",
+          "origin": "compatibility-default"
+        }
+      },
+      "effective": {
+        "quality": {
+          "value": "standard",
+          "origin": "compatibility-default"
+        },
+        "encoder": {
+          "value": "x264",
+          "origin": "compatibility-default"
+        }
+      },
+      "video_encode_args": [
+        "-c:v",
+        "prores_ks",
+        "-profile:v",
+        "3",
+        "-pix_fmt",
+        "yuv422p10le",
+        "-vendor",
+        "apl0",
+        "-qscale:v",
+        "11"
+      ],
+      "rate_control": {
+        "engine": "x264",
+        "mode": "quality",
+        "quality_value": null,
+        "bitrate": null,
+        "fallback_reason": null
+      },
+      "non_encoding_stages": [
+        {
+          "stage": "overlay_alpha_intermediate",
+          "reason": "qtrle/ProRes 4444 carries transparency into composite and is not a H.264 delivery-video reencode"
+        },
+        {
+          "stage": "audio_mix",
+          "reason": "audio-only mix/mux preserves the already encoded video with -c:v copy"
+        }
+      ]
+    },
+    "rasterizer": {
+      "selected": "osr",
+      "order": [
+        "osr"
+      ]
+    },
+    "intermediates": [
+      ".akari/render-tmp/2026-10-21T10-05-20-430Z-22589-7xsLea/cut-audio.mp4",
+      ".akari/render-tmp/2026-10-21T10-05-20-430Z-22589-7xsLea/cut-audio-tail-padded.mp4",
+      ".akari/render-tmp/2026-10-21T10-05-20-430Z-22589-7xsLea/composite.mov",
+      ".akari/render-tmp/2026-10-21T10-05-20-430Z-22589-7xsLea/final.mov"
+    ],
+    "commands": {
+      "cut_audio": {
+        "command": "ffmpeg",
+        "warnings": [],
+        "args": [
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-nostdin",
+          "-y",
+          "-f",
+          "lavfi",
+          "-i",
+          "anullsrc=channel_layout=stereo:sample_rate=48000",
+          "-map",
+          "0:a",
+          "-vn",
+          "-c:a",
+          "aac",
+          "-ar",
+          "48000",
+          "-t",
+          "9",
+          "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-05-20-430Z-22589-7xsLea/cut-audio.mp4"
+        ]
+      },
+      "tail_pad_audio": {
+        "command": "ffmpeg",
+        "args": [
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-nostdin",
+          "-y",
+          "-i",
+          "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-05-20-430Z-22589-7xsLea/cut-audio.mp4",
+          "-filter_complex",
+          "[0:a]apad=whole_dur=9[pada]",
+          "-map",
+          "[pada]",
+          "-vn",
+          "-c:a",
+          "aac",
+          "-ar",
+          "48000",
+          "-t",
+          "9",
+          "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-05-20-430Z-22589-7xsLea/cut-audio-tail-padded.mp4"
+        ]
+      },
+      "audio_mix": {
+        "operation": "ffmpeg",
+        "command": "ffmpeg",
+        "args": [
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-nostdin",
+          "-y",
+          "-i",
+          "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-05-20-430Z-22589-7xsLea/composite.mov",
+          "-map",
+          "0:v:0",
+          "-map",
+          "0:a:0",
+          "-t",
+          "9",
+          "-c:v",
+          "copy",
+          "-c:a",
+          "pcm_s16le",
+          "-ar",
+          "48000",
+          "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-05-20-430Z-22589-7xsLea/final.mov"
+        ],
+        "warnings": [],
+        "hasNarration": false,
+        "hasAudibleAudio": false,
+        "envelopes": [],
+        "envelope": {
+          "duck_keys": [
+            "narration",
+            "speech"
+          ],
+          "speech_intervals": 0,
+          "ducked_items": [],
+          "keyframed_items": []
+        },
+        "clip_fx": {
+          "processed_items": [],
+          "filters": {
+            "highpass": 0,
+            "afftdn": 0,
+            "anlmdn": 0,
+            "rubberband": 0
+          }
+        }
+      },
+      "verify": {
+        "command": "ffprobe",
+        "args": [
+          "-v",
+          "error",
+          "-show_streams",
+          "-show_format",
+          "-of",
+          "json",
+          "exports/osr-prores.mov"
+        ]
+      }
+    }
+  },
+  "provenance": {
+    "audio": {
+      "envelope": {
+        "duck_keys": [
+          "narration",
+          "speech"
+        ],
+        "speech_intervals": 0,
+        "ducked_items": [],
+        "keyframed_items": []
+      },
+      "clip_fx": {
+        "processed_items": [],
+        "filters": {
+          "highpass": 0,
+          "afftdn": 0,
+          "anlmdn": 0,
+          "rubberband": 0
+        }
+      }
+    },
+    "sources": [],
+    "proxy_used": false,
+    "render_tmp_dir": ".akari/render-tmp/2026-10-21T10-05-20-430Z-22589-7xsLea",
+    "rasterizer": {
+      "planned": "osr",
+      "adopted": "osr",
+      "attempts": [
+        {
+          "method": "osr",
+          "status": "adopted",
+          "reason": null
+        }
+      ]
+    },
+    "environment": {
+      "node": "v26.3.0",
+      "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers",
+      "ffprobe": "ffprobe version 8.1.1 Copyright (c) 2007-2026 the FFmpeg developers"
+    },
+    "engine_requested": "osr",
+    "engine": "osr",
+    "sink": null,
+    "codec": "prores422",
+    "osr": {
+      "provenance": {
+        "engine": "osr",
+        "launcher_tier": 2,
+        "verify": "stamp",
+        "codec": "prores422",
+        "gpu_preference": {
+          "policy": "off",
+          "exit": "osr",
+          "applied": false,
+          "previous": null,
+          "restored": null,
+          "reason": "platform",
+          "recovered_stale": false
+        }
+      },
+      "memory": {
+        "profile": "gpu",
+        "warning_bytes": 3221225472,
+        "hard_stop_bytes": 4294967296,
+        "worker_budget_bytes": 4294967296,
+        "budget_scale": 1,
+        "machine_capped": false,
+        "machine_floor": true,
+        "total_memory_bytes": 17179869184,
+        "peak_bytes": 513507328,
+        "warning_exceeded": false,
+        "hard_stop_exceeded": false
+      },
+      "viewport": {
+        "requested": {
+          "width": 1920,
+          "height": 1081
+        },
+        "measured": {
+          "width": 1920,
+          "height": 1081
+        },
+        "emulated": false,
+        "display": {
+          "width": 1680,
+          "height": 1050
+        },
+        "work_area": {
+          "width": 1680,
+          "height": 971
+        }
+      },
+      "warm_up": {
+        "attempts": 3,
+        "empty_attempts": 2,
+        "elapsed_ms": 52,
+        "satisfied": true
+      },
+      "output_scale": {
+        "from": [
+          1920,
+          1080
+        ],
+        "to": [
+          1920,
+          1080
+        ],
+        "mode": "none"
+      },
+      "run": ".akari/osr-run.json",
+      "finalVerify": {
+        "matched": true,
+        "checks": {
+          "frames": true,
+          "duration": true,
+          "dimensions": true,
+          "codec": true,
+          "audioPresence": true,
+          "audioDuration": true
+        },
+        "expected": {
+          "frames": 270,
+          "fps": 30,
+          "width": 1920,
+          "height": 1080,
+          "duration": 9,
+          "requireAudio": true,
+          "audioPacketSeconds": 0.021333333333333333,
+          "audioMaxDuration": 9.035333333333334
+        },
+        "measured": {
+          "programs": [],
+          "stream_groups": [],
+          "streams": [
+            {
+              "codec_name": "prores",
+              "profile": "HQ",
+              "codec_type": "video",
+              "width": 1920,
+              "height": 1080,
+              "pix_fmt": "yuv422p10le",
+              "r_frame_rate": "30/1",
+              "duration": "9.000000",
+              "nb_read_frames": "270"
+            },
+            {
+              "codec_name": "pcm_s16le",
+              "codec_type": "audio",
+              "sample_rate": "48000",
+              "r_frame_rate": "0/0",
+              "duration": "9.000000",
+              "nb_read_frames": "422"
+            }
+          ],
+          "format": {
+            "duration": "9.000000"
+          }
+        }
+      }
+    }
+  },
+  "artifacts": [
+    {
+      "path": "exports/osr-prores.mov",
+      "sha256": "6e3ca9e4909246a206dfca09921365ab1bdaf09101fb6867e71d231fa93ae864",
+      "ffprobe": {
+        "duration_seconds": 9,
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "video_codec": "prores",
+        "video_profile": "HQ",
+        "pixel_format": "yuv422p10le",
+        "color_range": "tv",
+        "audio_codec": "pcm_s16le",
+        "frame_count": 270
+      }
+    }
+  ],
+  "verify": {
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "info",
+        "check": "verify.duration",
+        "message": "duration 9s; expected 9s ±0.1s"
+      },
+      {
+        "severity": "info",
+        "check": "verify.frame-count",
+        "message": "frame count 270; expected 270 ±3"
+      },
+      {
+        "severity": "info",
+        "check": "verify.resolution",
+        "message": "resolution 1920x1080; expected 1920x1080"
+      },
+      {
+        "severity": "info",
+        "check": "verify.fps",
+        "message": "fps 30; expected 30 ±0.1111111111111111 (1 frame of 270)"
+      },
+      {
+        "severity": "info",
+        "check": "verify.video-codec",
+        "message": "video codec prores; expected prores"
+      },
+      {
+        "severity": "info",
+        "check": "verify.video-profile",
+        "message": "video profile HQ; expected 3"
+      },
+      {
+        "severity": "info",
+        "check": "verify.pixel-format",
+        "message": "pixel format yuv422p10le; expected yuv422p10le"
+      },
+      {
+        "severity": "info",
+        "check": "verify.color-range",
+        "message": "color range tv; expected tv"
+      },
+      {
+        "severity": "info",
+        "check": "verify.audio",
+        "message": "audio codec pcm_s16le; expected pcm_s16le"
+      },
+      {
+        "severity": "info",
+        "check": "verify.decode",
+        "message": "all frames decoded without error"
+      },
+      {
+        "severity": "warning",
+        "check": "verify.audio-level",
+        "message": "音声の宣言が無い無音トラック（-91 dB）"
+      }
+    ],
+    "measured": {
+      "duration_seconds": 9,
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "video_codec": "prores",
+      "video_profile": "HQ",
+      "pixel_format": "yuv422p10le",
+      "color_range": "tv",
+      "audio_codec": "pcm_s16le",
+      "frame_count": 270
+    },
+    "declared": {
+      "audio_level": {
+        "declared": false,
+        "reasons": [],
+        "threshold_db": -80,
+        "intervals": [
+          {
+            "start": 0,
+            "duration": 9,
+            "mean_db": -91,
+            "max_db": -91
+          }
+        ],
+        "max_db": -91,
+        "verdict": "warning"
+      },
+      "motion": [],
+      "blank_frames": []
+    }
+  },
+  "contact_sheet": {
+    "path": ".akari/reports/contact-sheet.png",
+    "timestamps_seconds": [
+      0,
+      0.5,
+      1.5,
+      2.5,
+      3.5,
+      4.5,
+      6.5,
+      8.5,
+      8.966666666666667
+    ]
+  },
+  "render_receipt": {
+    "path": ".akari/reports/render-receipts/df23012647ddd0c07f9261ac6f708a4afb065f11842dd7305e80067d15d91732.json",
+    "sha256": "df23012647ddd0c07f9261ac6f708a4afb065f11842dd7305e80067d15d91732"
+  }
+}

@@ -18,7 +18,7 @@ import {
   containerForCodec,
 } from "../src/encode-preset.mjs";
 import { buildVideoPreset } from "../src/plan.mjs";
-import { assertCodecEngine, RefusalError, sha256PngDirectory, verifyArtifact } from "../src/render-cut.mjs";
+import { assertCodecEngine, buildEngineProvenance, sha256PngDirectory, sinkForCodec, verifyArtifact } from "../src/render-cut.mjs";
 
 test("containerForCodec stays identical to the shell container table", () => {
   const shellSettingsPath = fileURLToPath(new URL(
@@ -80,12 +80,36 @@ test("PNG video and PCM audio args are fixed", () => {
 });
 
 for (const codec of ["prores422", "png"]) {
-  test(`${codec} refuses explicit GPU direct export`, () => {
-    assert.throws(() => assertCodecEngine(codec, "gpu"), error => error instanceof RefusalError
-      && error.message === "この形式は GPU 直結では出せません");
+  test(`${codec} no longer refuses explicit GPU export (sink: readback)`, () => {
+    assert.doesNotThrow(() => assertCodecEngine(codec, "gpu"));
     assert.doesNotThrow(() => assertCodecEngine(codec, "auto"));
+    assert.doesNotThrow(() => assertCodecEngine(codec, "osr"));
+    assert.equal(sinkForCodec(codec), "readback");
   });
 }
+
+test("engine provenance is not pinned by codec and carries the sink", () => {
+  for (const codec of ["prores422", "png"]) {
+    assert.deepEqual(
+      buildEngineProvenance("gpu", process.platform, undefined, null, codec),
+      { engine_requested: "gpu", engine: "gpu", sink: "readback" },
+    );
+    assert.deepEqual(
+      buildEngineProvenance("osr", process.platform, undefined, null, codec),
+      { engine_requested: "osr", engine: "osr", sink: null },
+    );
+    assert.deepEqual(
+      buildEngineProvenance("auto", process.platform, undefined, { eligible: true }, codec),
+      { engine_requested: "auto", engine: "gpu", sink: "readback" },
+    );
+    assert.deepEqual(
+      buildEngineProvenance("auto", process.platform, undefined, { eligible: false }, codec),
+      { engine_requested: "auto", engine: "osr", sink: null },
+    );
+  }
+  assert.equal(sinkForCodec("h264"), "webcodecs");
+  assert.equal(sinkForCodec("hevc"), "webcodecs");
+});
 
 test("ProRes and PNG plan presets carry their format-specific container and audio codec", () => {
   assert.deepEqual(buildVideoPreset({ codec: "prores422", width: 1920, height: 1080, fps: 30 }), {

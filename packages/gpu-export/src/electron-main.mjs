@@ -14,6 +14,7 @@ import { startStaticServer } from "../../osr-export/src/static-server.mjs";
 import { loadAndBuildGpuPage } from "./page-builder.mjs";
 import { createIncrementalMp4Writer } from "./mp4-mux.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
+import { isReadbackSinkCodec, startReadbackSink } from "./readback-sink.mjs";
 import { CAPTION_MEASURE_UNSTABLE_REASON } from "./eligibility.mjs";
 import { describeError, extractGpuDiagnostics, stripGpuDiagnosticsMarker } from "./gpu-diagnostics.mjs";
 import { resolveDecoderOptions } from "./decoder-options.mjs";
@@ -60,7 +61,12 @@ export async function runGpuExport(options) {
     quality = "high",
     bitrate = undefined,
     quantizer = undefined,
+    encoder = "auto",
     codec = "h264",
+    // 出口。webcodecs（既定・mp4 の WebCodecs 経路）| readback（prores422 / png 専用）
+    sink = "webcodecs",
+    // 読み戻し出口（sink: readback）だけが ffmpeg を使う。既定の mp4 経路はここを通らない。
+    readbackFfmpegCommand = undefined,
     soft = false,
     forceEligibility = false,
     trapReadback = false,
@@ -88,12 +94,20 @@ export async function runGpuExport(options) {
     }
   };
   const captureMode = captureFrames !== null;
+  if (!["webcodecs", "readback"].includes(sink)) throw new Error(`GPU sink must be webcodecs|readback, got: ${sink}`);
+  const sinkMode = sink === "readback";
+  if (sinkMode && !isReadbackSinkCodec(codec)) {
+    throw new Error(`readback sink supports prores422|png only, got: ${codec}`);
+  }
+  if (sinkMode && trapReadback) throw new Error("--trap-readback cannot be combined with the readback sink");
+  if (sinkMode && captureMode) throw new Error("readback sink and frame capture are mutually exclusive");
   const previewMode = preview === "off" ? "off" : "auto";
   const resolvedPreviewDirectory = previewOutputDirectory ?? join(dirname(out), "previews");
   let previewDisabledReason = null;
   if (previewMode === "off") previewDisabledReason = "requested-off";
   else if (trapReadback) previewDisabledReason = "trap-readback";
   else if (captureMode) previewDisabledReason = "capture";
+  else if (sinkMode) previewDisabledReason = "readback-sink";
   const previewEvery = previewDisabledReason === null
     ? resolvePreviewEvery({ fps, width: outputWidth, height: outputHeight })
     : 0;
@@ -108,8 +122,13 @@ export async function runGpuExport(options) {
   if (trapReadback && (verifyFrames || requestedDumpFrames.length > 0)) {
     throw new Error("--trap-readback cannot be combined with --verify-frames or --dump-frames");
   }
-  if (!["h264", "hevc"].includes(codec)) throw new Error(`GPU codec must be h264|hevc, got: ${codec}`);
-  const encoding = resolveGpuEncoding({ quality, bitrate, width: outputWidth, height: outputHeight, codec, quantizer });
+  // readback sink の prores422 / png はビットレート制御を持たない（品質は ffmpeg の qscale が担う）。
+  const encoding = sinkMode
+    ? { quality, bitrate: null, quantizer: null, rateControl: null, bitrateSource: null }
+    : resolveGpuEncoding({ quality, bitrate, width: outputWidth, height: outputHeight, codec, quantizer });
+  if (!sinkMode && !["h264", "hevc"].includes(codec)) {
+    throw new Error(`GPU codec must be h264|hevc for the webcodecs sink, got: ${codec}`);
+  }
   const outputScale = {
     from: [width, height],
     to: [outputWidth, outputHeight],
@@ -201,6 +220,7 @@ export async function runGpuExport(options) {
     // 検証用フック（前票の AKARI_EXPORT_FORCE_FIXED_BITRATE と同じ流儀）。quantizer を強制的に使えなくする。
     ...(process.env.AKARI_GPU_FORCE_FIXED_BITRATE === "1" ? { forceFixedBitrate: true } : {}),
     codec,
+    sink,
     outputWidth,
     outputHeight,
     soft,
@@ -215,12 +235,14 @@ export async function runGpuExport(options) {
     ...(process.env.AKARI_GPU_CAPTION_MEASURE_FAULT
       ? { captionMeasureFault: process.env.AKARI_GPU_CAPTION_MEASURE_FAULT }
       : {}),
-    ...(verifyFrames || captureMode || requestedDumpFrames.length > 0
+    ...(verifyFrames || captureMode || sinkMode || requestedDumpFrames.length > 0
       ? { verifyReadbackModule: await readFile(VERIFY_READBACK_PATH, "utf8") }
       : {}),
   };
   let windowRef = null;
   let chunkState = null;
+  let readbackSink = null;
+  let sinkFinished = null;
   let rendererFailure = null;
   let viewport = null;
   let previewFramesWritten = 0;
@@ -229,6 +251,8 @@ export async function runGpuExport(options) {
     "gpu:capture-frame",
     "gpu:dump-frame",
     "gpu:preview-frame",
+    "gpu:sink-frame",
+    "gpu:sink-finish",
   ];
 
   const register = (channel, handler) => ipcMain.handle(channel, handler);
@@ -330,6 +354,27 @@ export async function runGpuExport(options) {
     await writeFile(outputPath, rgba);
     return { frameNumber, path: outputPath, bytes: rgba.length };
   });
+  // 読み戻し出口: page-runtime が verify-readback.js の readbackCanvasFrame で取った
+  // RGBA8（top-down）を 1 コマずつ受ける。戻るまでが backpressure。
+  register("gpu:sink-frame", async (_event, value) => {
+    if (!sinkMode) throw new Error("readback sink is not configured for this export");
+    if (!readbackSink) throw new Error("readback sink is not running");
+    const frameNumber = Number(value?.frameNumber);
+    if (!Number.isInteger(frameNumber) || frameNumber < 0 || frameNumber >= frames) {
+      throw new Error(`unexpected readback sink frame: ${value?.frameNumber}`);
+    }
+    return readbackSink.write(Buffer.from(value.rgba), frameNumber);
+  });
+  register("gpu:sink-finish", async (_event, value) => {
+    if (!sinkMode) throw new Error("readback sink is not configured for this export");
+    if (!readbackSink) throw new Error("readback sink is not running");
+    recordRendererTimings(value?.timing);
+    const finishStarted = performance.now();
+    sinkFinished = await readbackSink.finish({ readbackMs: Array.isArray(value?.readbackMs) ? value.readbackMs : [] });
+    readbackSink = null;
+    recordTiming("sink_finish", finishStarted);
+    return sinkFinished;
+  });
 
   try {
     const windowStarted = performance.now();
@@ -363,6 +408,23 @@ export async function runGpuExport(options) {
     viewport = await settleWindowViewport(windowRef.webContents, { width, height });
     recordTiming("viewport_settle", viewportStarted);
     if (rendererFailure) throw rendererFailure;
+    if (sinkMode) {
+      const sinkStarted = performance.now();
+      readbackSink = await startReadbackSink({
+        codec,
+        command: readbackFfmpegCommand ?? process.env.FFMPEG ?? process.env.AKARI_FFMPEG_BIN ?? "ffmpeg",
+        outputPath: out,
+        width,
+        height,
+        outputWidth,
+        outputHeight,
+        fps,
+        quality: encoding.quality,
+        encoder,
+        queueDepth,
+      });
+      recordTiming("sink_start", sinkStarted);
+    }
     const result = await executeWithTimeout(
       windowRef.webContents.executeJavaScript("window.__akariGpuRun()"),
       processTimeoutMs,
@@ -370,6 +432,11 @@ export async function runGpuExport(options) {
     );
     recordRendererTimings(result?.timing);
     if (rendererFailure) throw rendererFailure;
+    // 通常は page が gpu:sink-finish を呼んでいる。呼ばれていなければここで閉じる。
+    if (sinkMode && readbackSink) {
+      sinkFinished = await readbackSink.finish({ readbackMs: Array.isArray(result?.sink?.readbackMs) ? result.sink.readbackMs : [] });
+      readbackSink = null;
+    }
     const destroyStarted = performance.now();
     await destroyWindow(windowRef);
     recordTiming("window_destroy", destroyStarted);
@@ -385,6 +452,7 @@ export async function runGpuExport(options) {
       height,
       output_scale: outputScale,
       codec,
+      ...(sinkMode ? { sink: sinkFinished ?? result?.sink ?? null } : {}),
       fps,
       duration,
       gpu: {
@@ -468,6 +536,10 @@ export async function runGpuExport(options) {
       await chunkState.writer.abort().catch(() => {});
       chunkState = null;
     }
+    if (readbackSink) {
+      await readbackSink.abort(new Error("GPU export finished before the readback sink closed")).catch(() => {});
+      readbackSink = null;
+    }
     if (windowRef && !windowRef.isDestroyed()) await destroyWindow(windowRef);
     await server?.close().catch(() => {});
   }
@@ -494,9 +566,13 @@ function mergeRecentWarnings(previous, recent) {
 }
 
 export function normalizeCodecVerification(verification, codec = "h264") {
-  if (codec === "h264") return verification;
+  if (codec === "h264" || codec === "png") return verification;
+  if (codec !== "hevc" && codec !== "prores422") {
+    throw new Error(`GPU codec must be h264|hevc|prores422|png, got: ${codec}`);
+  }
   const video = verification?.measured?.streams?.find((stream) => stream.codec_type === "video");
-  const checks = { ...(verification?.checks ?? {}), codec: video?.codec_name === "hevc" };
+  const expectedCodec = codec === "prores422" ? "prores" : "hevc";
+  const checks = { ...(verification?.checks ?? {}), codec: video?.codec_name === expectedCodec };
   return { ...verification, checks, matched: Object.values(checks).every(Boolean) };
 }
 
@@ -609,7 +685,10 @@ export function parseElectronArguments(argv) {
     quality: "high",
     bitrate: undefined,
     quantizer: undefined,
+    encoder: "auto",
     codec: "h264",
+    sink: "webcodecs",
+    readbackFfmpegCommand: null,
     soft: false,
     forceEligibility: false,
     trapReadback: false,
@@ -639,7 +718,14 @@ export function parseElectronArguments(argv) {
     else if (argument === "--quality") options.quality = required(argv, ++index, "--quality");
     else if (argument === "--bitrate") options.bitrate = positiveInteger(required(argv, ++index, "--bitrate"), "--bitrate");
     else if (argument === "--quantizer") options.quantizer = quantizerInteger(required(argv, ++index, "--quantizer"), "--quantizer");
+    else if (argument === "--encoder") options.encoder = required(argv, ++index, "--encoder");
     else if (argument === "--codec") options.codec = codecValue(required(argv, ++index, "--codec"));
+    else if (argument === "--sink") {
+      const value = required(argv, ++index, "--sink");
+      if (value !== "webcodecs" && value !== "readback") throw new Error('--sink must be webcodecs|readback');
+      options.sink = value;
+    }
+    else if (argument === "--ffmpeg") options.readbackFfmpegCommand = required(argv, ++index, "--ffmpeg");
     else if (argument === "--soft") options.soft = true;
     else if (argument === "--force-eligibility") options.forceEligibility = true;
     else if (argument === "--trap-readback") options.trapReadback = true;
@@ -667,6 +753,15 @@ export function parseElectronArguments(argv) {
   }
   if (options.captureFrames !== null && (options.captureFrames.length === 0 || !options.captureOutputDirectory)) {
     throw new Error("--capture-frames requires at least one frame and --capture-output-dir");
+  }
+  if (options.sink === "readback") {
+    if (!isReadbackSinkCodec(options.codec)) {
+      throw new Error(`--sink readback supports --codec prores422|png, got: ${options.codec}`);
+    }
+    if (options.trapReadback) throw new Error("--trap-readback cannot be combined with --sink readback");
+    if (options.captureFrames !== null) throw new Error("--sink readback cannot be combined with --capture-frames");
+  } else if (!["h264", "hevc"].includes(options.codec)) {
+    throw new Error(`--codec ${options.codec} requires --sink readback`);
   }
   return options;
 }
@@ -720,7 +815,9 @@ function quantizerInteger(value, label) {
   return number;
 }
 function codecValue(value) {
-  if (!["h264", "hevc"].includes(value)) throw new Error(`--codec must be h264|hevc, got: ${value}`);
+  if (!["h264", "hevc", "prores422", "png"].includes(value)) {
+    throw new Error(`--codec must be h264|hevc|prores422|png, got: ${value}`);
+  }
   return value;
 }
 

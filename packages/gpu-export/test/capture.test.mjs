@@ -100,5 +100,5 @@ test("GPU dump readback is verification-only and immediately precedes encoder in
   assert.match(dumpBranch, /captureFrame\(FE, frame, finalCanvas\)/u);
   assert.match(dumpBranch, /bridge\.writeDumpFrame/u);
   assert.ok(dumpBranch.indexOf("writeDumpFrame") < dumpBranch.indexOf("encoder.encode"));
-  assert.match(runtime, /if \(config\.verifyFrames \|\| captureMode \|\| dumpFrameNumbers\.size > 0\)/u);
+  assert.match(runtime, /if \(config\.verifyFrames \|\| captureMode \|\| sinkMode \|\| dumpFrameNumbers\.size > 0\)/u);
 });

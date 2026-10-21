@@ -3328,6 +3328,15 @@
     const dumpFrameNumbers = new Set(config.dumpFrames ?? []);
     const frameSequence = captureMode ? [...config.captureFrames] : null;
     const sequenceLength = captureMode ? frameSequence.length : config.frames;
+    // 第 2 の出口（sink: readback）。WebCodecs エンコーダは作らず、各コマの finalCanvas を
+    // verify-readback.js の既存関数だけで RGBA8 にし、main の ffmpeg / PNG へ渡す。
+    const sinkMode = config.sink === "readback";
+    if (sinkMode) {
+      if (config.codec !== "prores422" && config.codec !== "png") {
+        throw new Error(`readback sink supports prores422|png only, got: ${config.codec}`);
+      }
+      if (config.trapReadback) throw new Error("readback sink and --trap-readback are mutually exclusive");
+    }
     if (config.trapReadback && (config.verifyFrames || dumpFrameNumbers.size > 0)) {
       throw new Error("trapReadback and verification readback are mutually exclusive");
     }
@@ -3372,8 +3381,10 @@
     for (const [key, plane] of engine.mediaPlanes) {
       spriteCompositor.registerSprite(`__akari_media_plane_${key}`, plane.canvas);
     }
-    const stages = { evaluate: [], three: [], dom: [], captionRaster: [], captionRasterBatch: [], captions: [], composite: [], preview: [], luma: [], encode: [], backpressure: [] };
+    const stages = { evaluate: [], three: [], dom: [], captionRaster: [], captionRasterBatch: [], captions: [], composite: [], preview: [], luma: [], encode: [], backpressure: [], readback: [], pipe: [] };
     const frameHashes = [];
+    const sinkReadbackMs = [];
+    const sinkOutputs = [];
     const threeRecords = new Map();
     const threeItemsById = new Map((config.edit.overlays ?? [])
       .map((item) => [String(item.id), item]));
@@ -3569,7 +3580,7 @@
       threeSampling = new ThreeSamplingRuntime(config, spriteCompositor);
       threeSampling.mount(overlayFrame, threeRecords, config.spriteManifest);
       let verifyModule = null;
-      if (config.verifyFrames || captureMode || dumpFrameNumbers.size > 0) {
+      if (config.verifyFrames || captureMode || sinkMode || dumpFrameNumbers.size > 0) {
         const moduleUrl = `data:text/javascript;charset=utf-8,${encodeURIComponent(config.verifyReadbackModule)}`;
         verifyModule = await import(moduleUrl);
         captureFrame = verifyModule.readbackCanvasFrame;
@@ -3589,9 +3600,9 @@
       threeComposite = new ThreeCompositeRuntime(domRuntime);
       threeComposite.mount(config.spriteManifest, threeRecords);
       const hardwareAcceleration = config.soft ? "prefer-software" : "prefer-hardware";
-      encoderSupport = captureMode ? null : await collectEncoderSupport(config);
-      supported = captureMode || encoderSupport[hardwareAcceleration];
-      if (!captureMode && supported) {
+      encoderSupport = captureMode || sinkMode ? null : await collectEncoderSupport(config);
+      supported = captureMode || sinkMode || encoderSupport[hardwareAcceleration];
+      if (!captureMode && !sinkMode && supported) {
         const encodeWidth = config.outputWidth ?? config.width;
         const encodeHeight = config.outputHeight ?? config.height;
         await bridge.startChunks({ width: encodeWidth, height: encodeHeight, fps: config.fps, frames: config.frames, codec: config.codec ?? "h264" });
@@ -3623,7 +3634,7 @@
         encoder = new FE.WebCodecsH264Encoder({
           write: (bytes, chunk) => bridge.writeChunk({ bytes, ...chunk }),
         }, rateControlResolution.options, rateControlResolution);
-      } else if (!captureMode && !config.verifyFrames) {
+      } else if (!captureMode && !sinkMode && !config.verifyFrames) {
         // 失敗時の run.json が renderer を捨てないよう、診断（renderer / encoder_support）を error に添える。
         // executeJavaScript の reject で main へ渡るとき Error の付随プロパティは落ちるため、captionMeasureDiffs と同じく
         // メッセージ末尾に marker + encodeURIComponent(JSON) も付ける（main 側 extractGpuDiagnostics が両方を見る）。
@@ -3837,6 +3848,18 @@
             const rgba = await captureFrame(FE, frame, finalCanvas);
             captureOutputs.push(await bridge.writeCaptureFrame({ frameNumber, rgba }));
           }
+          if (sinkMode) {
+            if (typeof captureFrame !== "function") throw new Error("GPU readback sink module is unavailable");
+            const readbackStarted = performance.now();
+            const rgba = await captureFrame(FE, frame, finalCanvas);
+            const readbackElapsed = performance.now() - readbackStarted;
+            sinkReadbackMs.push(readbackElapsed);
+            stages.readback.push(readbackElapsed);
+            // main の応答（ffmpeg stdin の drain / PNG の書き込み）を待つ = backpressure。
+            const pipeStarted = performance.now();
+            sinkOutputs.push(await bridge.writeSinkFrame({ frameNumber, rgba }));
+            stages.pipe.push(performance.now() - pipeStarted);
+          }
           if (encoder) {
             if (dumpFrameNumbers.has(frameNumber)) {
               if (typeof captureFrame !== "function") throw new Error("GPU dump readback module is unavailable");
@@ -3961,9 +3984,13 @@
         if (state.status !== "ready") throw new Error("VGPU-RENDER: overlay failed during export");
       }
       const mux = encoder ? await bridge.finishChunks({ encoderFinish, timing: { ...runtimeTiming } }) : null;
+      const sink = sinkMode
+        ? await bridge.finishSink({ timing: { ...runtimeTiming }, readbackMs: sinkReadbackMs })
+        : null;
       return {
         status: supported ? "completed" : "unsupported",
         ...(captureMode ? { operation: "capture" } : {}),
+        ...(sinkMode ? { operation: "sink" } : {}),
         framesRequested: captureMode ? frameSequence : config.frames,
         framesCompleted: sequenceLength,
         ...(captureMode ? {
@@ -3974,6 +4001,7 @@
             frameNumbers: frameSequence,
           },
         } : {}),
+        ...(sinkMode ? { sinkFrames: sinkOutputs.length } : {}),
         frameHashes,
         elapsedMs: performance.now() - started,
         stages: Object.fromEntries(Object.entries(stages).map(([name, values]) => [name, summarize(values)])),
@@ -3985,7 +4013,7 @@
         frameEngineMetrics: { ...engine.metrics.toJSON(), prefetch: engine.prefetchSummary() },
         decoder: decoderRecord(config, engine),
         gpu: {
-          encoder: supported ? "WebCodecsH264Encoder" : "unsupported",
+          encoder: sinkMode ? "readback-sink" : supported ? "WebCodecsH264Encoder" : "unsupported",
           hardware: hardwareAcceleration,
           renderer,
           encoder_support: encoderSupport,
@@ -4012,11 +4040,21 @@
           previewEvery,
           previewFrames,
           previewDisabledReason,
+          sink: sink
+            ? {
+                frames: sink.frames,
+                bytes: sink.bytes,
+                readbackMs: sink.readbackMs,
+                pipeMs: sink.pipeMs,
+                backpressureWaits: sink.backpressureWaits,
+              }
+            : null,
         },
         domLayer: domRuntime.summary(),
         three: { ...threeSampling.summary(), composite: threeComposite.summary() },
         ...vgpuSummary(),
         mux,
+        ...(sinkMode ? { sink } : {}),
         luma: lumaFailed ? null : luma,
         eligibility: config.eligibility,
         warnings,

@@ -9,6 +9,10 @@
 render-cut /path/to/project --engine osr
 ```
 
+`--codec prores422` / `--codec png` は `--engine gpu|auto` でも出せます。GPU 経路は読み戻し出口
+（ProRes 422 HQ `.mov` + PCM 音声、または `frame-00000.png` 連番 + `audio.wav`）を使います。
+`--engine osr` は従来どおり OSR の出力です。h264 / hevc は読み戻しゼロの WebCodecs 出口のままです。
+
 パッケージのバイナリから実行することもできます。
 
 ```sh
