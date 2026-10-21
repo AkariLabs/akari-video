@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { BoundedAsyncQueue, resolveOsrVideoEncodeArgs, writeWithDrain } from "../../osr-export/src/encode.mjs";
 import { encodeRgbaPng } from "../../osr-export/src/png.mjs";
 import { COLOR_ARGS } from "../../render-cut/src/encode-preset.mjs";
+import { createPngEncodePool, resolvePngEncodeWorkerCount } from "./png-encode-pool.mjs";
 
 export const READBACK_SINK_CODECS = Object.freeze(["prores422", "png"]);
 
@@ -110,11 +111,18 @@ export async function startReadbackSink({
   spawnImpl = spawn,
   mkdirImpl = mkdir,
   writeFileImpl = writeFile,
+  env = process.env,
+  pngEncodeWorkers = undefined,
 } = {}) {
   assertReadbackSinkCodec(codec);
   const targetWidth = outputWidth ?? width;
   const targetHeight = outputHeight ?? height;
   const pipeMs = [];
+  const encodeMs = [];
+  // png の符号化は worker プールへ（契約 §13）。0 なら main 同期符号化（退避）。
+  // prores422 はプールを使わないので workers 0 のまま。
+  const requestedWorkers = pngEncodeWorkers ?? resolvePngEncodeWorkerCount({ env });
+  let encodeWorkers = 0;
   const backpressure = { awaitCount: 0, totalWaitMs: 0, maxWaitMs: 0 };
   let frames = 0;
   let submitted = 0;
@@ -136,39 +144,100 @@ export async function startReadbackSink({
       bytes,
       readbackMs: summarizeTiming(readbackMs),
       pipeMs: summarizeTiming(pipeMs),
+      encodeMs: summarizeTiming(encodeMs),
+      workers: encodeWorkers,
       backpressureWaits: backpressure.awaitCount,
     };
     return finished;
   };
 
   if (codec === "png" && targetWidth === width && targetHeight === height) {
-    // capture 経路と同じ PNG エンコーダ。1 コマずつ書き切ってから次の IPC に返す。
+    // capture 経路と同じ PNG エンコーダ。既定では encodeRgbaPng を worker プールで走らせ、
+    // 書き込みは frameNumber 順。AKARI_PNG_ENCODE_WORKERS=0 のときだけ従来どおり main で
+    // 1 コマずつ符号化して書き切ってから次の IPC に返す。
     await mkdirImpl(outputPath, { recursive: true });
+    // OSR の ffmpeg image2（frame-%05d.png）に揃えて 1 始まり。capture 経路の
+    // `frame-<n>.png`（0 始まり・検証専用）とは別の名前空間。
+    const pngPath = (frameNumber) => join(outputPath, `frame-${String(frameNumber + 1).padStart(5, "0")}.png`);
+    const frameBytes = width * height * 4;
+
+    if (requestedWorkers === 0) {
+      encodeWorkers = 0;
+      return {
+        codec,
+        args: null,
+        outputPath,
+        async write(rgba, frameNumber) {
+          if (!(rgba instanceof Uint8Array)) throw new Error("readback sink requires RGBA bytes");
+          if (rgba.length !== frameBytes) {
+            throw new Error(`readback sink frame is ${rgba.length} bytes; expected ${frameBytes}`);
+          }
+          if (frameNumber !== submitted) {
+            throw new Error(`readback sink frame order mismatch: got ${frameNumber}, expected ${submitted}`);
+          }
+          submitted += 1;
+          const started = performance.now();
+          const encodeStarted = performance.now();
+          const png = encodeRgbaPng(Buffer.from(rgba), targetWidth, targetHeight);
+          encodeMs.push(performance.now() - encodeStarted);
+          await writeFileImpl(pngPath(frameNumber), png);
+          recordPipe(started);
+          frames += 1;
+          bytes += frameBytes;
+          return { frameNumber, bytes: frameBytes };
+        },
+        async finish({ readbackMs = [] } = {}) { return finalize(readbackMs); },
+        async abort(error) { failure ??= error ?? new Error("readback sink aborted"); throw failure; },
+      };
+    }
+
+    encodeWorkers = requestedWorkers;
+    const pool = createPngEncodePool({ workers: encodeWorkers, queueDepth });
+    const writer = (async () => {
+      for await (const frame of pool) {
+        const started = performance.now();
+        await writeFileImpl(pngPath(frame.frameNumber), frame.png);
+        recordPipe(started);
+        encodeMs.push(frame.encodeMs);
+        frames += 1;
+        bytes += frameBytes;
+      }
+    })();
     return {
       codec,
       args: null,
       outputPath,
       async write(rgba, frameNumber) {
         if (!(rgba instanceof Uint8Array)) throw new Error("readback sink requires RGBA bytes");
-        if (rgba.length !== width * height * 4) {
-          throw new Error(`readback sink frame is ${rgba.length} bytes; expected ${width * height * 4}`);
+        if (rgba.length !== frameBytes) {
+          throw new Error(`readback sink frame is ${rgba.length} bytes; expected ${frameBytes}`);
         }
         if (frameNumber !== submitted) {
           throw new Error(`readback sink frame order mismatch: got ${frameNumber}, expected ${submitted}`);
         }
         submitted += 1;
-        const started = performance.now();
-        // OSR の ffmpeg image2（frame-%05d.png）に揃えて 1 始まり。capture 経路の
-        // `frame-<n>.png`（0 始まり・検証専用）とは別の名前空間。
-        await writeFileImpl(join(outputPath, `frame-${String(frameNumber + 1).padStart(5, "0")}.png`),
-          encodeRgbaPng(Buffer.from(rgba), targetWidth, targetHeight));
-        recordPipe(started);
-        frames += 1;
-        bytes += rgba.length;
-        return { frameNumber, bytes: rgba.length };
+        // pool は単独バッファの RGBA を transfer で渡す（コピーしない）。戻り値の寸法は
+        // transfer 後に読めないので先に取る。
+        const transferredBytes = rgba.length;
+        await pool.submit(frameNumber, rgba, targetWidth, targetHeight);
+        return { frameNumber, bytes: transferredBytes };
       },
-      async finish({ readbackMs = [] } = {}) { return finalize(readbackMs); },
-      async abort(error) { failure ??= error ?? new Error("readback sink aborted"); throw failure; },
+      async finish({ readbackMs = [] } = {}) {
+        if (finished) return finished;
+        try {
+          await pool.close();
+          await writer;
+        } catch (error) {
+          await pool.abort(error).catch(() => {});
+          throw error;
+        }
+        return finalize(readbackMs);
+      },
+      async abort(error) {
+        failure ??= error ?? new Error("readback sink aborted");
+        await pool.abort(failure).catch(() => {});
+        throw failure;
+      },
     };
   }
 
@@ -212,13 +281,26 @@ export async function startReadbackSink({
     };
     const closed = new Promise((resolvePromise) => child.once("close", (code, signal) => resolvePromise([code, signal])));
     const frameBytes = targetWidth * targetHeight * 4;
-    const writer = (async () => {
+    encodeWorkers = requestedWorkers;
+    const pool = createPngEncodePool({ workers: encodeWorkers, queueDepth });
+    const pngPath = (frameNumber) => join(outputPath, `frame-${String(frameNumber + 1).padStart(5, "0")}.png`);
+    const pipeWriter = (async () => {
       for await (const frame of queue) {
         const started = performance.now();
         await writeWithDrain(child.stdin, frame, backpressure, { getError: () => childError, waitForDrain });
         recordPipe(started);
       }
       child.stdin.end();
+    })();
+    const frameWriter = (async () => {
+      for await (const frame of pool) {
+        const started = performance.now();
+        await writeFileImpl(pngPath(frame.frameNumber), frame.png);
+        recordPipe(started);
+        encodeMs.push(frame.encodeMs);
+        frames += 1;
+        bytes += frameBytes;
+      }
     })();
     const reader = (async () => {
       let buffer = Buffer.alloc(0);
@@ -228,12 +310,7 @@ export async function startReadbackSink({
         while (buffer.length >= frameBytes) {
           const frame = buffer.subarray(0, frameBytes);
           buffer = buffer.subarray(frameBytes);
-          const started = performance.now();
-          await writeFileImpl(join(outputPath, `frame-${String(frameNumber + 1).padStart(5, "0")}.png`),
-            encodeRgbaPng(frame, targetWidth, targetHeight));
-          recordPipe(started);
-          frames += 1;
-          bytes += frameBytes;
+          await pool.submit(frameNumber, frame, targetWidth, targetHeight);
           frameNumber += 1;
         }
       }
@@ -253,14 +330,24 @@ export async function startReadbackSink({
           throw new Error(`readback sink frame is ${rgba.length} bytes; expected ${width * height * 4}`);
         }
         submitted += 1;
+        const transferredBytes = rgba.length;
         await queue.push(Buffer.from(rgba));
-        return { frameNumber, bytes: rgba.length };
+        return { frameNumber, bytes: transferredBytes };
       },
       async finish({ readbackMs = [] } = {}) {
         if (finished) return finished;
         queue.close();
-        await writer;
-        await reader;
+        try {
+          await pipeWriter;
+          await reader;
+          await pool.close();
+          await frameWriter;
+        } catch (error) {
+          child.stdin.destroy();
+          child.kill("SIGTERM");
+          await pool.abort(error).catch(() => {});
+          throw error;
+        }
         const [code, signal] = await closed;
         if (childError) throw childError;
         if (code !== 0) throw new Error(`ffmpeg readback sink exited ${code} (${signal ?? "no signal"}): ${stderr.trim()}`);
@@ -271,6 +358,7 @@ export async function startReadbackSink({
         queue.close(failure);
         child.stdin.destroy();
         child.kill("SIGTERM");
+        await pool.abort(failure).catch(() => {});
         throw failure;
       },
     };

@@ -1,0 +1,106 @@
+{
+  "task": "2026-10-22-png-encode-workers",
+  "generatedAt": "2026-10-21T18:39:34.466Z",
+  "fixture": {
+    "frames": 270,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration_seconds": 9
+  },
+  "performance": {
+    "osrPngMsPerFrame": 43.552,
+    "gpuPngMsPerFrame": 39.052,
+    "gpuPng2MsPerFrame": 41.2,
+    "gpuPngMainMsPerFrame": 80.563,
+    "gpuFasterThanOsr": true,
+    "speedupVsOsr": 1.115,
+    "osrSeconds": 11.759,
+    "gpuSeconds": 10.544,
+    "gpu2Seconds": 11.124,
+    "gpuMainSeconds": 21.752
+  },
+  "receipt": {
+    "gpuPng": {
+      "engine": "gpu",
+      "sink": "readback",
+      "workers": 4,
+      "encodeMs": {
+        "p50": 28.187395500000093,
+        "p95": 50.45246510000056,
+        "max": 110.6387080000004
+      },
+      "readbackMs": {
+        "p50": 9.599999994039536,
+        "p95": 13.974999988079063,
+        "max": 51
+      },
+      "pipeMs": {
+        "p50": 0.8287709999999606,
+        "p95": 6.577483550000213,
+        "max": 14.567917000000307
+      },
+      "backpressureWaits": 0
+    },
+    "gpuPng2": {
+      "workers": 4,
+      "encodeMs": {
+        "p50": 27.476000499999827,
+        "p95": 53.23084604999992,
+        "max": 91.17491699999982
+      },
+      "readbackMs": {
+        "p50": 10.400000005960464,
+        "p95": 16,
+        "max": 36.599999994039536
+      },
+      "pipeMs": {
+        "p50": 0.8622290000002977,
+        "p95": 6.784542000000169,
+        "max": 20.599917000000005
+      }
+    },
+    "gpuPngMain": {
+      "sink": "readback",
+      "workers": 0,
+      "encodeMs": {
+        "p50": 25.552083500000208,
+        "p95": 49.833881099999275,
+        "max": 264.39916599999924
+      }
+    },
+    "osrPng": {
+      "engine": "osr",
+      "sink": null
+    }
+  },
+  "png": {
+    "bitMatchWithCapture": {
+      "frames": 270,
+      "matched": 270,
+      "mismatchedFrames": [],
+      "pass": true,
+      "sampleSha256Frame0": "dc796d7ddd09b59e92088572bc7e87e10ce5693ae35e0767dae79d6dd6976b53"
+    },
+    "deterministicTwoRuns": {
+      "frames": 270,
+      "matched": 270,
+      "mismatchedFrames": [],
+      "pass": true
+    },
+    "mainThreadFallbackAlsoMatchesCapture": {
+      "matched": 270,
+      "mismatchedFrames": [],
+      "pass": true
+    }
+  },
+  "acceptance": {
+    "gpuPngFasterThanOsr": true,
+    "png270ByteIdenticalToCapture": true,
+    "twoRunShaMatch": true,
+    "gpuReceiptWorkersPositive": true,
+    "gpuReceiptHasEncodeMs": true,
+    "mainFallbackReceiptWorkersZero": true
+  },
+  "pass": true
+}

@@ -117,8 +117,11 @@ function normalizeReadbackSinkStats(value) {
   const backpressureWaits = nonNegativeInteger(value.backpressureWaits);
   const readbackMs = normalizePercentileTriplet(value.readbackMs);
   const pipeMs = normalizePercentileTriplet(value.pipeMs);
-  if ([frames, bytes, backpressureWaits, readbackMs, pipeMs].some((entry) => entry === null)) return null;
-  return { frames, readbackMs, pipeMs, backpressureWaits, bytes };
+  // png の符号化統計（契約 §13）。main 同期符号化や prores422 は encodeMs が null の 3 つ組。
+  const encodeMs = normalizePercentileTriplet(value.encodeMs ?? { p50: null, p95: null, max: null });
+  const workers = nonNegativeInteger(value.workers ?? 0);
+  if ([frames, bytes, backpressureWaits, readbackMs, pipeMs, encodeMs, workers].some((entry) => entry === null)) return null;
+  return { frames, readbackMs, pipeMs, encodeMs, workers, backpressureWaits, bytes };
 }
 
 function normalizePercentileTriplet(value) {
