@@ -116,9 +116,9 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
 ## 6. 限界（後続の票）
 
 - 右パネル（仮枠の編集 UI）と「＋ 仮枠」メニュー
-- template-v0 の拡張（複数トラック・依存・ID 再配線）と harvest-playbook の骨組み抽出
 - 動画 standin の仮枠経路での解決
 - `frame` の contain は「箱へ収める」まで。焦点（どこを切るか）の指定は持たない
+- 骨組み（template）への引き取りは §9 に移した（2026-10-22 実装済み）
 
 ## 7. 書き出しの門と `--storyboard`
 
@@ -146,3 +146,12 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
   `memo[<slot>]:<text>`。位置は `at`（出力軸の秒）。どのカットにも含まれない時刻は `dropped[]` に同じ形（`script:<id>`）で残す
 - `planning/script.json` が無いプロジェクトの xmeml / fcpxml は byte 不変
 - shell の台本 reader（`script-lines.ts` / `daihon-script-lines.ts`）はこの票では触らない。UI は別票
+
+## 9. template-v0 との接続（2026-10-22）
+
+- 複数トラック・設定・再利用メモ・slot の葉を持つ template（v0.1）と、終わったプロジェクトからの抜き出し
+  （`harvest-playbook --template`）、`akari new --from` による slot の葉の生成は
+  [contract-2026-10-16-template-v0.md](contract-2026-10-16-template-v0.md) §8 が正本。本契約の欄（`slot` の形・`slotState`・
+  `bindSlot` / `unbindSlot`・lint）は変えない
+- 仮枠の葉は `source` に `transition_out` を持てない（§1.1 の `itemSourceSlotV2` は `kind` / `standin` だけ）。
+  のりしろを骨組みに残すには本契約側の拡張が別途要る（template-v0 §8.5）

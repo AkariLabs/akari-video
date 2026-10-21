@@ -1,7 +1,7 @@
 ---
 lifecycle: accepted
 created: 2026-10-16
-updated: 2026-10-16
+updated: 2026-10-22
 ---
 
 # template-v0（テンプレート = 作り方の深さ 3）契約
@@ -127,3 +127,73 @@ updated: 2026-10-16
 - タイムラインの右クリック「テンプレートとして書き出す」の画面（CLI だけ先に）
 - テンプレートの中の文字（テロップ）をまとめて差し替える入力欄
 - プロジェクト全体の配布（edit.json 全部 + 全素材）
+
+## 8. v0.1 追記（2026-10-22）— 複数トラック・設定・再利用メモ・slot の葉・ID 再配線
+
+起点のタスク: `2026-10-22-placeholder-template`（Station 8-c）。**追加のみ**で、`template.tracks` を持たない
+v0 の形（`template.item` = `canvas.origin: user` の group 1 つ）はそのまま有効。depth 1・2 の作り方も変わらない。
+
+### 8.1 形
+
+- `template.tracks[]`: edit.json v2 の `tracks[]` と同じ形（`id` / `lane` / `items`、任意で `name` / `muted` / `target` / `sync`）。
+  中の item は edit.json v2 の item（`slot` の葉を含む）。`items[].at` はトラック上（0 起点）、子の `at` は親からの相対。
+  `tracks` を持つテンプレは `template.item` を省略できる（`item` を書くときは `template/item.json` だけ）
+- `template.slots[]`: `item` は **slot の葉**（`source.kind: "slot"` の item）の `id` を指せる。従来の group + `canvas.origin: plan` も可。
+  `placeholders[].kind` は `slot.expects.kind` から（`part` は `video` として数える）、`role` は `slot.role ?? slot.intent` から導く
+- `template.settings`: 全体設定。`output.background` / `output.look`（edit.json の `output` と同じ形）、
+  `audio`（BGM の `ducking` / `duck_db` / `duck_attack` / `duck_release` などの計画）、`lut`（既定の LUT のプリセット参照）。
+  `akari new --from` は `output.background` / `output.look`（無ければ `lut` を `{ "lut": … }` として）を新しいプロジェクトの
+  `output` に写す。空きの仮枠には `slot.audio_defaults` として音の既定が付く（placeholder-v1 §1.1 の欄）
+- `template.reuse_notes[]`: `{ id, text, by?, slot? }`。`slot.notes[]` のうち `by: "plan"` と、明示で残したものを載せる。
+  `slot` はテンプレ内の item id。案件限定メモ（`by: "user"` / `by: "agent"`）は既定で持ち越さない
+- slot どうしの依存（生成の入力・参照元）は **item の `slot.depends`** に入っているので別欄は作らない。
+  **ID の再配線表（`id_map`）は template に持たない**。template の中では元 id のまま
+
+### 8.2 置く（`akari new --from` / `akari playbook apply`）
+
+- `template.tracks` があるときは、1 つの group を置く代わりに **tracks を写して slot の葉を作る**（グループを作らない）。
+  無いときは v0 §5 のまま（group 1 つを置く）。新プロジェクトの edit-lint は pass し、warning は `v2.slot-unfilled` だけになる形を保つ
+  （overlay の部品は cuts と同じトラックに混ぜず、別トラックに置く形が前提。混ぜると `timeline.tracks.declaration-missing` が出る）
+- ID は **衝突したときだけ**振り直す（`<id>-2`, `<id>-3`…）。振り直したときは `slot.from` に元の id を残し、
+  同じ対応表で `slot.depends[].slot`・音声 item の `link`・作り方の写しの `template.slots[].item` と `template.reuse_notes[].slot` を更新する
+- 素材は v0 §4 と同じ（`template/media/<file>` → `assets/templates/<playbook-id>/`・sha256 の確認・同ハードリンクとコピー・衝突は `-2`）。
+  生成のレシピ（`slot.drafts[].ref` = `template/drafts/<file>`）も同じ場所へ写し、参照を `assets/templates/<playbook-id>/<file>` に書き換える
+- 参照台帳・manifest の `uses` の線は v0 §4 と同じ
+
+### 8.3 書き出す（`harvest-playbook --template`）
+
+`record-playbook.mjs <project> --template --id <playbook-id> --name <name> --category <category> [--out <playbooks-dir>] [--license <license>] [--license-own <license>] [--keep-user-notes]`
+
+要素ごとに **保持 / 差し替え / パラメータ化** を決める（内部の Astra §5 の 6 か条）。
+
+1. **差し替え対象**: `source.kind: "media"` の item は `unbindSlot` で束縛を外し、`slot` の葉にする。`slot` 欄が無い item には
+   `slot: { intent: <name>, expects: { kind } }` を生成する（`expects.kind` は名前末尾の `[video]` / `[image]` / `[audio]`、
+   無ければ素材の拡張子、audio レーンなら `audio`）。目的・`frame` / `fit` / `on_*` / `look`・`slot.audio_defaults`（音量・フェード・ダッキング）・`depends` は残す
+2. **生成**: `slot.drafts.<route>.ref` のファイルを `template/drafts/` に同梱し、`ref` を `template/drafts/<file>` に書き換える。
+   レシピの中の `inputs` / `first_frame` のうち、edit の item に解決できるものは `slot.depends[{ slot, as }]` として残す。
+   生成された出力（mp4 / png）は抜く
+3. **継承しない**: 生成ジョブ ID・失敗状態・採用済み判定（レシピの JSON からは `job` / `status` / `adopted` / `history` 等を落とす）・
+   `locked`・`review.json` の注釈・生成の `.meta.json` サイドカー
+4. **コード部品**（html / three / vgpu）: 既定で中身ごと残す。依存ファイルを `template/media/` に同梱する。`site` の素材は同梱できないので、
+   その item を仮枠（`expects.kind: "part"`）にして FINDINGS に残す。題材固有の文字は `source.text` / html の直書きを FINDINGS に
+   「パラメータ化候補」として列挙するだけ（自動では書き換えない）
+5. **ID**: template の中では元 id のまま。振り直しは置く側（8.2）
+6. **メモ**: `slot.notes[]` のうち `by: "plan"` だけ残し、`template.reuse_notes[]` にも同じものを載せる。`by: "user"` は `--keep-user-notes` のときだけ
+
+尺の集計（役割の集約・設定の `targetDurationSec`）は直下の item だけでなく group の子も走査する（既存の不足の修正。既存の出力は不変）。
+
+### 8.4 検査（`validate-playbook` に足したもの）
+
+- `tracks` があるとき: lane は `visual` / `audio` の 2 値、item は edit.schema の itemV2（audio レーンは `itemV2AudioMedia`）、
+  id（トラックと item）の一意、`slots[].item` の存在と仮枠であること、`depends` の参照先の存在と自己依存の禁止、
+  レーンと `expects.kind` の整合（`audio` は audio レーンだけ）
+- 素材の同梱・sha256・権利（`site` は fail）・`template.drafts/` の参照存在は v0 と同じ規則を `tracks` にも当てる
+- `placeholders[].kind` と `slot.expects.kind` の食い違いは警告
+
+### 8.5 分かっている限界（後続の票）
+
+- **トランジション**: `source.transition_out` は edit.schema では media の source にしか置けない。仮枠の葉は `source` に
+  それを持てないため、`harvest-playbook --template` は差し替え対象ののりしろを外し、FINDINGS に残す（黙って消さない）。
+  骨組みにのりしろを残すには edit.schema の拡張（`slot` 側の欄 + `bindSlot` の再適用）が要る
+- 生成の入力は、レシピか edit の item に解決できるものだけを依存にする（解決できない入力は残さない）
+- 部品の文字・画像の自動パラメータ化、Lab での販売・テンプレートのドラッグ書き出しの画面は v0 §7 の非スコープのまま
