@@ -31,6 +31,8 @@ export function parseArguments(argv, env = process.env) {
     fps: undefined,
     scaleTo: undefined,
     progress: false,
+    // 空の仮枠（source.kind: "slot"）が残っていても、仮枠カードのまま書き出す明示モード。
+    storyboard: false,
     preview: undefined,
     verifyBlank: true,
     noAudio: false,
@@ -44,6 +46,7 @@ export function parseArguments(argv, env = process.env) {
     else if (argument === "--plan-only") options.planOnly = true;
     else if (argument === "--force") options.force = true;
     else if (argument === "--progress") options.progress = true;
+    else if (argument === "--storyboard") options.storyboard = true;
     else if (argument === "--no-settle") options.settle = false;
     else if (argument === "--no-verify-blank") options.verifyBlank = false;
     else if (argument === "--no-audio") options.noAudio = true;

@@ -37,6 +37,8 @@
   "render.fragment.asset.tooLarge": "{context}: {size} MiB exceeds 16 MiB. 縮小するか video として扱う",
   "render.gpu.error.hevcUnsupported": "この GPU の WebCodecs は HEVC 圧縮に対応していません。--engine osr を使用してください",
   "render.warning.group.more": "render-cut warning: 他 {count} 件（同種）",
+  "render.slot.error.unfilled": "空の仮枠が {count} 件: {ids}。仮枠のまま書き出すなら --storyboard",
+  "render.slot.warning.planOnly": "空の仮枠が {count} 件あります（--plan-only のため続行）。仮枠のまま書き出すなら --storyboard",
   "render.gpu.warning.forced": "[force-gpu] 適格性を迂回しました（検証用・納品不可）: {failures}",
   "render.captions.warning.wordBookFallback": "単語帳: {count} 行で行分割保護を外しました",
   "render.engine.error.legacyRetired": "--engine legacy は廃止されました（書き出しは gpu / osr の 2 出口。ffmpeg フィルタグラフ合成は v0.1.3x で終了）",

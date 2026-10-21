@@ -13,6 +13,11 @@ render-cut /path/to/project --engine osr
 （ProRes 422 HQ `.mov` + PCM 音声、または `frame-00001.png` 連番 + `audio.wav`）を使います。
 `--engine osr` は従来どおり OSR の出力です。h264 / hevc は読み戻しゼロの WebCodecs 出口のままです。
 
+空の仮枠（`source.kind: "slot"`）が 1 つでも残っていると、書き出しは既定で止まり（exit 2）、仮枠の id を
+名指しします。`--storyboard` を付けると仮枠カードのまま書き出し、何を仮枠のまま出したかを receipt の
+`provenance.storyboard.slots` に残します。`--plan-only` は止まらずに warning だけを出します。仮枠が無い
+プロジェクトの出力は変わりません（契約 `docs/contract-2026-10-21-placeholder-v1.md` §7）。
+
 `--engine auto|gpu` では、焼ける degraded の部品だけを OSR で透明な ProRes 4444 の断片に焼き、
 実行時 edit で `kind: "baked"` レイヤーへ差し替えて GPU の書き出しを続行します。全体 OSR に落ちるのは
 外部 URL を含む部品があるとき・OSR launcher が無いとき・焼きに失敗したときだけです。receipt は

@@ -37,6 +37,8 @@
   "render.fragment.asset.tooLarge": "{context}: {size} MiB exceeds 16 MiB. Reduce the file size or treat it as video",
   "render.gpu.error.hevcUnsupported": "This GPU WebCodecs implementation does not support HEVC encoding. Use --engine osr.",
   "render.warning.group.more": "render-cut warning: {count} more of the same kind",
+  "render.slot.error.unfilled": "{count} unfilled placeholder slot(s): {ids}. Use --storyboard to export the placeholder cards as they are",
+  "render.slot.warning.planOnly": "{count} unfilled placeholder slot(s) remain (continuing because of --plan-only). Use --storyboard to export the placeholder cards as they are",
   "render.gpu.warning.forced": "[force-gpu] Eligibility was bypassed (verification only; not for delivery): {failures}",
   "render.captions.warning.wordBookFallback": "Word book: line-break protection was removed for {count} lines",
   "render.engine.error.legacyRetired": "--engine legacy has been retired (use gpu or osr; ffmpeg filter graph compositing ended in v0.1.3x)",
