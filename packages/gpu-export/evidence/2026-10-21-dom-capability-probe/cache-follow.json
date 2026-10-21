@@ -1,0 +1,81 @@
+{
+  "generatedAt": "2026-10-21T14:11:28.603Z",
+  "electron": "39.8.7",
+  "chromium": "142.0.7444.265",
+  "cache": {
+    "path": ".akari/cache/gpu-capabilities/<sha256>.json",
+    "capabilities": {
+      "drawElementImage": true,
+      "layoutAttribute": "layoutsubtree",
+      "backfaceHidden": false,
+      "video": false,
+      "requestPaint": false,
+      "settlePolicy": "sync-layout",
+      "chromium": "142.0.7444.265",
+      "electron": "39.8.7",
+      "probeMs": 585
+    }
+  },
+  "run1": {
+    "purpose": "1 回目: DOM 層を使う書き出し（static-dom）で能力が分かり、project 内にキャッシュが残る",
+    "engine_requested": "auto",
+    "engine": "gpu",
+    "capabilitiesInReceipt": {
+      "drawElementImage": true,
+      "layoutAttribute": "layoutsubtree",
+      "backfaceHidden": false,
+      "video": false,
+      "requestPaint": false,
+      "settlePolicy": "sync-layout",
+      "chromium": "142.0.7444.265",
+      "electron": "39.8.7",
+      "probeMs": 585,
+      "videoState": "4:224x224"
+    }
+  },
+  "run2": {
+    "purpose": "2 回目: 同じ project に backface 断片を足して auto。キャッシュを読むが backfaceHidden=false なので eligibility は変わらない",
+    "engine_requested": "auto",
+    "engine": "gpu",
+    "eligibilityBeforeBake": [
+      {
+        "kind": "overlay",
+        "id": "backface-0deg",
+        "classification": "degraded",
+        "reason": "css-3d-transform, css-3d-backface-hidden",
+        "conditions": [
+          "css-3d-transform",
+          "css-3d-backface-hidden"
+        ]
+      }
+    ],
+    "bake": [
+      {
+        "overlayId": "backface-0deg",
+        "reason": "css-3d-transform, css-3d-backface-hidden",
+        "frames": 30,
+        "ms": 2545
+      }
+    ]
+  },
+  "eligibility": {
+    "withoutCache": {
+      "classification": "degraded",
+      "reason": "css-3d-transform, css-3d-backface-hidden",
+      "capabilityUsed": null
+    },
+    "withCachedCapabilities": {
+      "classification": "degraded",
+      "reason": "css-3d-transform, css-3d-backface-hidden",
+      "capabilityUsed": null
+    },
+    "positiveControl": {
+      "classification": "dom",
+      "reason": "dom-layer-draw-element",
+      "capabilityUsed": [
+        "backfaceHidden"
+      ]
+    }
+  },
+  "note": "実測した全版（39.8.7 / 43.1.1 / 45.0.0）で backfaceHidden=false だったため、cache → 2 走目は 39.8.7 で『eligibility が変わらない』ことを確認した。true 側の分岐は eligibility.test.mjs と dom-capability-electron.test.mjs で固定する。"
+}

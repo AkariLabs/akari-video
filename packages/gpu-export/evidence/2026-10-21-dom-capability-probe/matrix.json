@@ -1,0 +1,357 @@
+{
+  "generatedAt": "2026-10-21T14:11:13.053Z",
+  "versions": [
+    {
+      "version": "39.8.7",
+      "executable": "<home>/_edit/30_products/akari-video-wt/2026-10-21-gpu-dom-capability-probe/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
+      "chromium": "142.0.7444.265",
+      "failures": {},
+      "capabilities": {
+        "drawElementImage": true,
+        "layoutAttribute": "layoutsubtree",
+        "backfaceHidden": false,
+        "video": false,
+        "requestPaint": false,
+        "settlePolicy": "sync-layout",
+        "chromium": "142.0.7444.265",
+        "electron": "39.8.7",
+        "probeMs": 514,
+        "videoState": "4:224x224"
+      },
+      "probeSource": "product",
+      "probe": {
+        "layoutSubtreeCoverage": 1,
+        "drawableCoverage": 0,
+        "videoCoverage": 0,
+        "face": {
+          "face": "back",
+          "frontPixels": 0,
+          "backPixels": 50176,
+          "totalPixels": 50176
+        },
+        "palette": {
+          "solid": [
+            220,
+            38,
+            38
+          ],
+          "front": [
+            220,
+            38,
+            38
+          ],
+          "back": [
+            22,
+            163,
+            74
+          ],
+          "video": [
+            255,
+            255,
+            255
+          ],
+          "spare": [
+            37,
+            99,
+            235
+          ]
+        },
+        "capture": {
+          "width": 512,
+          "height": 512,
+          "scale": 1
+        }
+      },
+      "probeHarness": null,
+      "backface0deg": {
+        "face": {
+          "face": "back",
+          "frontPixels": 0,
+          "backPixels": 229227,
+          "totalPixels": 230400
+        },
+        "differingPixels": 230400,
+        "diffPngBytes": 2363,
+        "readback": {
+          "width": 640,
+          "height": 360,
+          "strideBytes": 1920,
+          "matched": true
+        },
+        "rawFrameBytes": 921600
+      },
+      "timings": {
+        "staticDom": null,
+        "cssAnimSweep": null,
+        "backface0deg": null
+      },
+      "sentinel": {
+        "static-dom": {
+          "checked": true,
+          "mode": "css-mod",
+          "tolerance": 8,
+          "requested": 30,
+          "matched": 30,
+          "mismatchCount": 0,
+          "mismatches": []
+        },
+        "css-anim-sweep": {
+          "checked": true,
+          "mode": "css-mod",
+          "tolerance": 8,
+          "requested": 30,
+          "matched": 30,
+          "mismatchCount": 0,
+          "mismatches": []
+        }
+      }
+    },
+    {
+      "version": "43.1.1",
+      "executable": "<public>/packages/gpu-export/evidence/2026-10-21-dom-capability-probe/fixture-work/electron-43.1.1/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
+      "chromium": "150.0.7871.114",
+      "failures": {
+        "static-dom": "Error: GPU DOM layer requires layoutsubtree or content=\"drawable\" (dom-layer-unavailable); overlays: static-dom",
+        "css-anim-sweep": "Error: GPU DOM layer requires layoutsubtree or content=\"drawable\" (dom-layer-unavailable); overlays: css-anim-sweep",
+        "backface-0deg": "Error: GPU DOM layer requires layoutsubtree or content=\"drawable\" (dom-layer-unavailable); overlays: backface-0deg"
+      },
+      "capabilities": {
+        "drawElementImage": true,
+        "layoutAttribute": "layoutsubtree",
+        "backfaceHidden": false,
+        "video": true,
+        "requestPaint": true,
+        "settlePolicy": "raf2-paint-event",
+        "chromium": "150.0.7871.114",
+        "electron": "43.1.1",
+        "probeMs": 497,
+        "videoState": "4:224x224"
+      },
+      "probeSource": "probe-harness",
+      "probe": {
+        "layoutSubtreeCoverage": 1,
+        "drawableCoverage": 0,
+        "videoCoverage": 1,
+        "face": {
+          "face": "back",
+          "frontPixels": 0,
+          "backPixels": 200704,
+          "totalPixels": 200704
+        },
+        "palette": {
+          "solid": [
+            220,
+            38,
+            39
+          ],
+          "front": [
+            220,
+            38,
+            39
+          ],
+          "back": [
+            22,
+            163,
+            73
+          ],
+          "video": [
+            255,
+            255,
+            255
+          ],
+          "spare": [
+            38,
+            99,
+            235
+          ]
+        },
+        "capture": {
+          "width": 1024,
+          "height": 1024,
+          "scale": 2
+        }
+      },
+      "probeHarness": {
+        "capabilities": {
+          "drawElementImage": true,
+          "layoutAttribute": "layoutsubtree",
+          "backfaceHidden": false,
+          "video": true,
+          "requestPaint": true,
+          "settlePolicy": "raf2-paint-event",
+          "chromium": "150.0.7871.114",
+          "electron": "43.1.1",
+          "probeMs": 497,
+          "videoState": "4:224x224"
+        },
+        "measurements": {
+          "layoutSubtreeCoverage": 1,
+          "drawableCoverage": 0,
+          "videoCoverage": 1,
+          "face": {
+            "face": "back",
+            "frontPixels": 0,
+            "backPixels": 200704,
+            "totalPixels": 200704
+          },
+          "palette": {
+            "solid": [
+              220,
+              38,
+              39
+            ],
+            "front": [
+              220,
+              38,
+              39
+            ],
+            "back": [
+              22,
+              163,
+              73
+            ],
+            "video": [
+              255,
+              255,
+              255
+            ],
+            "spare": [
+              38,
+              99,
+              235
+            ]
+          },
+          "capture": {
+            "width": 1024,
+            "height": 1024,
+            "scale": 2
+          }
+        },
+        "launch": {
+          "switchesRemoved": [
+            "disable-frame-rate-limit"
+          ],
+          "reason": "--disable-frame-rate-limit を外した測定専用起動（GPU プロセスが exit_code=11 で落ち、capturePage が返らないため）"
+        }
+      },
+      "backface0deg": {
+        "status": "unavailable",
+        "reason": "Error: GPU DOM layer requires layoutsubtree or content=\"drawable\" (dom-layer-unavailable); overlays: backface-0deg"
+      },
+      "timings": {
+        "staticDom": null,
+        "cssAnimSweep": null,
+        "backface0deg": null
+      },
+      "sentinel": {
+        "static-dom": null,
+        "css-anim-sweep": null
+      }
+    },
+    {
+      "version": "45.0.0",
+      "executable": "<public>/packages/gpu-export/evidence/2026-10-21-dom-capability-probe/fixture-work/electron-45.0.0/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
+      "chromium": "156.0.8078.48",
+      "failures": {},
+      "capabilities": {
+        "drawElementImage": true,
+        "layoutAttribute": "layoutsubtree",
+        "backfaceHidden": false,
+        "video": true,
+        "requestPaint": true,
+        "settlePolicy": "raf2-paint-event",
+        "chromium": "156.0.8078.48",
+        "electron": "45.0.0",
+        "probeMs": 499,
+        "videoState": "4:224x224"
+      },
+      "probeSource": "product",
+      "probe": {
+        "layoutSubtreeCoverage": 1,
+        "drawableCoverage": 1,
+        "videoCoverage": 1,
+        "face": {
+          "face": "back",
+          "frontPixels": 0,
+          "backPixels": 50176,
+          "totalPixels": 50176
+        },
+        "palette": {
+          "solid": [
+            220,
+            38,
+            38
+          ],
+          "front": [
+            220,
+            38,
+            38
+          ],
+          "back": [
+            22,
+            163,
+            74
+          ],
+          "video": [
+            255,
+            255,
+            255
+          ],
+          "spare": [
+            37,
+            99,
+            235
+          ]
+        },
+        "capture": {
+          "width": 512,
+          "height": 512,
+          "scale": 1
+        }
+      },
+      "probeHarness": null,
+      "backface0deg": {
+        "face": {
+          "face": "back",
+          "frontPixels": 0,
+          "backPixels": 229227,
+          "totalPixels": 230400
+        },
+        "differingPixels": 230400,
+        "diffPngBytes": 2363,
+        "readback": {
+          "width": 640,
+          "height": 360,
+          "strideBytes": 1920,
+          "matched": true
+        },
+        "rawFrameBytes": 921600
+      },
+      "timings": {
+        "staticDom": null,
+        "cssAnimSweep": null,
+        "backface0deg": null
+      },
+      "sentinel": {
+        "static-dom": {
+          "checked": true,
+          "mode": "css-mod",
+          "tolerance": 8,
+          "requested": 30,
+          "matched": 30,
+          "mismatchCount": 0,
+          "mismatches": []
+        },
+        "css-anim-sweep": {
+          "checked": true,
+          "mode": "css-mod",
+          "tolerance": 8,
+          "requested": 30,
+          "matched": 30,
+          "mismatchCount": 0,
+          "mismatches": []
+        }
+      }
+    }
+  ]
+}
