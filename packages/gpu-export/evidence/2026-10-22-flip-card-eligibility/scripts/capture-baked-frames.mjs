@@ -68,6 +68,8 @@ const bake = await preparePartBake({
   projectRoot: project,
   temporaryDirectory,
   fps: parsedEdit.output.fps,
+  // ② / ③ と同じく焼きキャッシュを使わない（R4 も毎回 A を焼く）。
+  bakeCache: "off",
   env: process.env,
   resolveLauncher: (candidate) => resolveOsrLauncher(candidate),
   onProgress: (event) => process.stdout.write(`PROGRESS bake overlay=${event.overlayId} phase=${event.phase}${event.ms === undefined ? "" : ` ms=${event.ms}`}\n`),

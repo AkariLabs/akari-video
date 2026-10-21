@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-10-21T20:32:41.637Z",
+  "generatedAt": "2026-10-21T20:39:45.103Z",
   "environment": {
     "platform": "darwin arm64",
     "node": "v26.3.0",
@@ -7,9 +7,9 @@
     "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers",
     "cpus": 3,
     "loadAtStart": [
-      16.66,
-      16.69,
-      18.02
+      14.52,
+      15.17,
+      16.54
     ],
     "width": 1920,
     "height": 1080,
@@ -335,14 +335,20 @@
     {
       "id": "R4",
       "label": "④ ② と同じ構成の capture 13 コマ（可逆）",
-      "startedAt": "2026-10-21T20:32:35.817Z",
+      "startedAt": "2026-10-21T20:39:26.514Z",
       "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/scripts/capture-baked-frames.mjs --project <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work --out <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/gpu-raw/frames --frames 0,10,20,30,40,50,60,70,80,90,100,110,120 --duration 4.033333333333333",
-      "commandSeconds": 5.4,
+      "commandSeconds": 18.1,
       "exitCode": 0,
       "signal": null,
       "log": "logs/R4.log",
       "stdoutTail": [
-        "PROGRESS bake overlay=a phase=cache-hit ms=12",
+        "PROGRESS timing name=encoder_flush ms=102",
+        "PROGRESS timing name=osr_ffprobe ms=1033",
+        "PROGRESS timing name=window_destroy ms=6",
+        "PROGRESS timing name=child_run_json ms=2",
+        "PROGRESS timing name=window_destroy_to_exit ms=3",
+        "PROGRESS exit code=0",
+        "PROGRESS bake overlay=a phase=end ms=8057",
         "bakes: [{\"overlayId\":\"a\",\"frames\":121,\"sha256\":\"d284a16944c7\"}]",
         "runtime eligibility: {\"same\":0,\"three\":0,\"dom\":3,\"degraded\":0,\"unsupported\":0}",
         "sysctlbyname for kern.hv_vmm_present failed with status -1",
@@ -367,16 +373,16 @@
       },
       "receipt": null,
       "outputs": [],
-      "durationSeconds": 5.8,
+      "durationSeconds": 18.6,
       "load": {
-        "before": 16.54,
+        "before": 16.1,
         "waitedSeconds": 0,
         "gateSatisfied": true,
         "capReached": false
       },
       "electronGate": {
         "pids": 0,
-        "waitedSeconds": 0,
+        "waitedSeconds": 0.1,
         "satisfied": true,
         "capReached": false
       }

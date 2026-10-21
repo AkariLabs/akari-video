@@ -73,7 +73,7 @@ CSS 変数・`calc()` で書かれた角度、名前付き色の背景、疑似�
   `fixture-work/` は gitignore（再生成は下記）。
 - R1 = `render-cut --engine osr --codec png`（基準）、R2 = `--engine auto --bake-cache off`、
   R3 = R2 をもう 1 走、R4 = R2 と同じ構成の capture 13 コマ（`preparePartBake` +
-  `captureFramesWithGpu`）。Electron は各走の前に `pgrep` が空になるまで待ち、`caffeinate -i`・
+  `captureFramesWithGpu`・`bakeCache: "off"`）。Electron は各走の前に `pgrep` が空になるまで待ち、`caffeinate -i`・
   load gate（1 分 load 整数部 < 24）で包んだ。待ちはすべてフォアグラウンド。
 
 | 走 | 内容 | 秒 | load（開始前） | 待ち |
@@ -81,7 +81,7 @@ CSS 変数・`calc()` で書かれた角度、名前付き色の背景、疑似�
 | R1 | OSR png（121 コマ） | 6.9 | 14.62 | 0 s |
 | R2 | auto 1 走目（bake A 7,530 ms） | 18.3 | 14.01 | 0 s |
 | R3 | auto 2 走目（bake A 7,685 ms） | 18.6 | 14.72 | 0 s |
-| R4 | capture 13 コマ（bake A 込み） | 5.8 | 16.54 | 0 s |
+| R4 | capture 13 コマ（bake A 8,057 ms・キャッシュ off） | 18.6 | 16.10 | 0 s |
 
 - 環境: MacBookAir10,1 / Apple M1 / 16 GiB / Darwin 25.2.0 / Node v26.3.0 /
   Electron 39.8.7（Chromium 142.0.7444.265）/ ffmpeg 8.1.1。
