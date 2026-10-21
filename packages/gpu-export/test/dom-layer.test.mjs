@@ -63,8 +63,9 @@ test("GPU Electron applies one ordered DOM flag source and the receipt reads it"
   assert.match(runtimeSource, /flags: Array\.isArray\(this\.config\.domLayerFlags\) \? \[\.\.\.this\.config\.domLayerFlags\] : \[\]/u);
 });
 
-// 契約 §9 / §15.3: DOM 層の <video> は局所秒へ seek し、seeked を待ってから描く。
-// OSR の __akariSeekVideos と同じ規則（playbackRate を掛ける・loop は長さで折り返す）。
+// 契約 §9 / §15.3: DOM 層の <video> はタイムライン秒へ seek し、提示を待ってから描く。
+// OSR の __akariSeekVideos と同じ規則（overlay の開始を引かない・playbackRate を掛ける・
+// loop は長さで折り返す）。
 class FakeVideo {
   constructor({ duration = 12, loop = false, playbackRate = 1, readyState = 4, currentTime = 0, fireSeeked = true } = {}) {
     this.duration = duration;
@@ -101,6 +102,14 @@ class FakeVideo {
     });
   }
 }
+
+test("DOM video seek target is the timeline second, not overlay-local", async () => {
+  const value = await internals();
+  // OSR の __akariSeekVideos は `seconds`（タイムライン秒）で seek する。overlay が 1 秒から
+  // 始まっても 6 秒のコマは 6 を指す（局所化して 5 にすると基準 PNG と 1 秒ずれる）。
+  assert.equal(value.domVideoSeekTargetForEntry({ duration: 12, loop: true }, { start: 1, duration: 10 }, 6), 6);
+  assert.equal(value.domVideoSeekTargetForEntry({ duration: 12, loop: false }, { start: 4, duration: 3 }, 2), 2);
+});
 
 test("DOM video seek target respects playbackRate and loop length", async () => {
   const value = await internals();

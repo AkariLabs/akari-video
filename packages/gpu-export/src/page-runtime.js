@@ -2697,8 +2697,11 @@
   }
 
   // DOM 層の <video> seek（契約 §9・§15）。OSR の __akariSeekVideos（render-cut/src/rasterize.mjs）
-  // と同じ「pause → currentTime → seeked → 提示待ち」の順で進める。playbackRate は無視せず掛け、
+  // と同じ「pause → currentTime → 提示待ち」の順で進める。playbackRate は無視せず掛け、
   // loop は要素の長さ（duration が未確定なら overlay の窓の長さ）で折り返す。
+  // 時刻は OSR と同じ**タイムライン秒**（overlay の開始を引かない）。OSR の __akariSeek は
+  // 通常の <video> を `seconds` で seek するため、overlay の開始を引くと基準 PNG と 1 窓ぶん
+  // ずれる（実測: 1 秒開始の video-part で矩形 MAD 78.8）。局所化は OSR 側の変更と同じ票で行う。
   const DOM_VIDEO_SEEK_TIMEOUT_MS = 5000;
   const DOM_VIDEO_READY_TIMEOUT_MS = 15000;
 
@@ -2707,14 +2710,20 @@
     return Number.isFinite(rate) && rate > 0 ? rate : 1;
   }
 
-  function domVideoSeekTarget(video, localSeconds, windowSeconds = null) {
-    const local = Number(localSeconds);
-    const target = (Number.isFinite(local) ? Math.max(0, local) : 0) * domVideoPlaybackRate(video);
+  function domVideoSeekTarget(video, timelineSeconds, windowSeconds = null) {
+    const seconds = Number(timelineSeconds);
+    const target = (Number.isFinite(seconds) ? Math.max(0, seconds) : 0) * domVideoPlaybackRate(video);
     const duration = Number(video?.duration);
     const period = Number.isFinite(duration) && duration > 0
       ? duration
       : (Number.isFinite(windowSeconds) && windowSeconds > 0 ? windowSeconds : null);
     return video?.loop === true && period !== null ? target % period : target;
+  }
+
+  // overlay の窓（start / duration）から target を決める唯一の場所。entry.start を引かないのは
+  // OSR の __akariSeekVideos がタイムライン秒で seek するため（上のコメント）。
+  function domVideoSeekTargetForEntry(video, entry, timelineSeconds) {
+    return domVideoSeekTarget(video, timelineSeconds, entry?.duration);
   }
 
   // 失敗は型（type）付きで返し、呼び出し側が inspect() に残す。export は止めない（OSR と同じ
@@ -3037,7 +3046,6 @@
     // entry の局所秒へ <video> を進める。活性コマだけを対象にし、窓の外は前の状態を保つ
     // （dom-isolated の仮想時計と同じ規則）。戻り値は失敗の配列（呼び出し側は止めない）。
     async seekVideos(entry, container, isolatedFrame, seconds) {
-      const localSeconds = Math.max(0, seconds - entry.start);
       const videos = [];
       try { videos.push(...container.querySelectorAll("video")); } catch {}
       if (isolatedFrame) {
@@ -3046,7 +3054,8 @@
       if (videos.length === 0) return [];
       const failures = [];
       for (const [index, video] of videos.entries()) {
-        const target = domVideoSeekTarget(video, localSeconds, entry.duration);
+        // OSR と同じタイムライン秒（entry.start を引かない）。詳細は domVideoSeekTarget のコメント。
+        const target = domVideoSeekTargetForEntry(video, entry, seconds);
         const failure = await seekDomVideo(video, target);
         this.video.seeks += 1;
         this.video.lastTargetMs = Math.round(target * 1000);
@@ -3417,7 +3426,7 @@
     detectPreserve3dOrderConflicts, domLayerLayoutAttribute, vgpuDrawState, threeCanvasDrawState,
     threeCanvasStateFromStyles, threeCanvasPlacement, syncAnchorElementStyles,
     // DOM 層の <video> seek（単体テストが vm で読む）。純関数と seek 本体を分けて公開する。
-    domVideoSeekTarget, domVideoPlaybackRate, seekDomVideo, waitForDomVideoReady,
+    domVideoSeekTarget, domVideoSeekTargetForEntry, domVideoPlaybackRate, seekDomVideo, waitForDomVideoReady,
   };
 
   // ブレンドがあるフレームだけ使う WebGL パス。SpriteCompositor の通常描画を区切り、
