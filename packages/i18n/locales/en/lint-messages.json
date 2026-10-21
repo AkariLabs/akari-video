@@ -181,6 +181,8 @@
   "lint-messages.slot.v1.draftMissing": "Draft reference does not exist: {path}",
   "lint-messages.fix.note.slotExpectsKind": "Set expects.kind from the name suffix: {id} -> {kind}",
   "lint-messages.slot.v1.unfilled": "{n} unfilled placeholder slot(s) remain (video-storyboard export is a separate ticket)",
+  "lint-messages.script.v1.slotRef": "script.json line {id} references a slot that edit.json does not contain: {slot}",
+  "lint-messages.export.gate.slots": "{count} unfilled placeholder slot(s) (--storyboard required)",
   "lint-messages.export.gate.engine.gpu": "engine: gpu",
   "lint-messages.export.gate.engine.gpuBake": "engine: gpu (bake {count}: {ids})",
   "lint-messages.export.gate.engine.osr": "engine: osr (reason: {reasons})",

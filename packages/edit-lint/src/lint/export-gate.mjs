@@ -75,6 +75,20 @@ function blockedConditionText(entry) {
 /** 予告の 1 行（標準出力の末尾・--json の exportGate.line）。 */
 export function formatExportGateLine(gate) {
   if (!isRecord(gate)) return "";
+  return `${formatEngineLine(gate)}${formatStoryboardSuffix(gate)}`;
+}
+
+// 空の仮枠は engine の判定を変えない（info のまま）。--storyboard が要ることを 1 句だけ足す。
+function formatStoryboardSuffix(gate) {
+  const slots = Array.isArray(gate.slots) ? gate.slots : [];
+  if (slots.length === 0) return "";
+  return ` — ${lintText("lint-messages.export.gate.slots", {
+    count: slots.length,
+    n: slots.length,
+  })}`;
+}
+
+function formatEngineLine(gate) {
   if (gate.engine === "osr") {
     return lintText("lint-messages.export.gate.engine.osr", { reasons: osrReasons(gate) });
   }
@@ -134,6 +148,7 @@ export function summarizeExportGate(gate) {
     engine: gate.engine,
     line: formatExportGateLine(gate),
     summary: gate.eligibility?.summary ?? gate.effectiveEligibility?.summary ?? null,
+    ...(Array.isArray(gate.slots) && gate.slots.length > 0 ? { slots: gate.slots } : {}),
     bake: {
       candidates: [...(gate.bake?.candidates ?? [])],
       blocked: (gate.bake?.blocked ?? []).map((entry) => ({
@@ -156,7 +171,8 @@ export function validateExportGate(gate, findings) {
   // （stdout / --json / report の予告は常に出す）。既存 fixture の verdict と所見を動かさない。
   const hasPrediction = entries.length > 0
     || (gate.bake?.candidates?.length ?? 0) > 0
-    || gate.gpuRefusal !== null;
+    || gate.gpuRefusal !== null
+    || (Array.isArray(gate.slots) && gate.slots.length > 0);
   if (hasPrediction) {
     addFinding(findings, {
       severity: "info",
