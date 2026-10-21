@@ -48,6 +48,7 @@ import { renderMediaReferencesPath } from "../../osr-export/src/static-server.mj
 import { FALLBACK_REASONS, exportWithGpu, gpuRuntimeFallbackReason } from "../../gpu-export/src/index.mjs";
 import { evaluateGpuEligibility } from "../../gpu-export/src/eligibility.mjs";
 import { embedFragmentAssets } from "./fragment-assets.mjs";
+import { inlineFragmentScripts } from "../../gpu-export/src/inline-fragment-scripts.mjs";
 import { resolveGpuLauncher, isVgpuFailure } from "../../gpu-export/src/runner.mjs";
 import { buildGpuElectronArguments, launchGpuExport } from "../../gpu-export/src/runner.mjs";
 import {
@@ -332,6 +333,7 @@ async function collectRenderInputs({ options, codec, env, projectRoot, editText,
   const loadedOverlays = await loadOverlays(projectRoot, edit, env);
   // eligibility に渡す HTML は、描く側（gpu/osr の page-builder）と同じ embedFragmentAssets で
   // project 相対資源を data: にしてから判定する。別の取り込み規則を持たない。
+  const inlinedScripts = { count: 0, bytes: 0 };
   const embeddedOverlays = loadedOverlays.map((overlay, index) => {
     if (overlay?.enabled === false) return overlay;
     const declared = edit.overlays[index];
@@ -339,12 +341,17 @@ async function collectRenderInputs({ options, codec, env, projectRoot, editText,
     // 宣言パス（file 断片は html、inline 断片は htmlPath）を基準にする。
     const inline = isInlineHtml(declared?.html);
     const htmlPath = inline ? declared?.htmlPath : overlaySourcePath(declared);
-    const html = inline && !htmlPath
-      ? overlay.html
-      : embedFragmentAssets(overlay.html, { projectRoot, htmlPath, overlayId: overlay.id });
-    return { ...overlay, html };
+    if (inline && !htmlPath) return { ...overlay, html: overlay.html };
+    // 相対 `<script src>` も描く側と同じ関数・同じ htmlPath で本文に取り込む。
+    const inlined = inlineFragmentScripts(
+      embedFragmentAssets(overlay.html, { projectRoot, htmlPath, overlayId: overlay.id }),
+      { projectRoot, htmlPath, overlayId: overlay.id },
+    );
+    inlinedScripts.count += inlined.inlined.length;
+    inlinedScripts.bytes += inlined.inlined.reduce((sum, entry) => sum + entry.bytes, 0);
+    return { ...overlay, html: inlined.html };
   });
-  return { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays };
+  return { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts };
 }
 
 export async function renderProject(input, options = {}, io = console) {
@@ -381,7 +388,7 @@ export async function renderProject(input, options = {}, io = console) {
     resolveEngineChoice(engineRequested, process.platform);
   }
 
-  const { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit });
+  const { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit });
   // 出口（mp4 / mov / directory）に依らず、gpu / auto なら eligibility を評価する。
   // prores422（mov）と png（directory）は GPU では sink: readback で出す（契約 §13）。
   const shouldEvaluateGpu = engineRequested === "gpu" || engineRequested === "auto";
@@ -556,6 +563,7 @@ export async function renderProject(input, options = {}, io = console) {
           runGpu: () => withGpuDecoderEnvironment(options, () => exportWithGpu({
             ...commonV2Options,
             eligibility: gpuEligibility,
+            inlinedScripts,
             force: forceGpu,
             launcher: gpuLauncher,
             ...(runtimeLauncher ? { launcherRunner: runtimeLauncher.gpu } : {}),

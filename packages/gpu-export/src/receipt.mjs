@@ -2,7 +2,7 @@ import { normalizeGpuPreferenceRecord } from "../../osr-export/src/gpu-preferenc
 import { resolveMemoryBudget } from "../../osr-export/src/memory.mjs";
 import { normalizeGpuCaptionReceiptEntries } from "../../render-cut/src/render-receipt.mjs";
 
-export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility = { entries: [] }, forced = null, finalVerify = null, audio = null, profile = "gpu", gpuPreference = null, codec = run?.codec ?? "h264", sink = "webcodecs" } = {}) {
+export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility = { entries: [] }, forced = null, finalVerify = null, audio = null, profile = "gpu", gpuPreference = null, codec = run?.codec ?? "h264", sink = "webcodecs", inlinedScripts = null } = {}) {
   const fallbackBudget = resolveMemoryBudget({ soft: profile === "soft", env: {} });
   const memory = run?.memory ?? {};
   const resolvedSink = sink === "readback" ? "readback" : "webcodecs";
@@ -45,7 +45,7 @@ export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility =
       captionRasterBatches: normalizeBatchSummary(run?.gpu?.captionRasterBatches),
       captionStartup: normalizeCaptionStartup(run?.gpu?.captionStartup),
       preview: normalizePreview(run?.preview),
-      domLayer: run?.domLayer ?? null,
+      domLayer: normalizeDomLayer(run?.domLayer, inlinedScripts),
       three: normalizeThreeSummary(run?.three),
       ...(run?.vgpu ? { vgpu: normalizeVgpuSummary(run.vgpu) } : {}),
       viewport: normalizeViewport(run?.viewport),
@@ -70,6 +70,16 @@ export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility =
     finalVerify,
     audio: normalizeGpuAudioRecord(audio),
   };
+}
+
+function normalizeDomLayer(value, inlinedScripts = null) {
+  if (!value || typeof value !== "object") return null;
+  const isolated = value.isolated;
+  if (!isolated || typeof isolated !== "object" || Array.isArray(isolated)) return value;
+  // 相対 `<script src>` の取り込み実績（描画側で取り込んだ数を render-cut から受け取る）。
+  const count = nonNegativeInteger(inlinedScripts?.count) ?? 0;
+  const bytes = nonNegativeInteger(inlinedScripts?.bytes) ?? 0;
+  return { ...value, isolated: { ...isolated, inlinedScripts: { count, bytes } } };
 }
 
 function normalizeReadbackSinkStats(value) {

@@ -378,6 +378,18 @@ function addAkariInput(inputs, role, absolute) {
   });
 }
 
+function isInlineableScriptSrc(html, at, reference) {
+  if (reference.startsWith("//") || /^[A-Za-z][A-Za-z0-9+.-]*:/u.test(reference)) return false;
+  if (reference.startsWith("/") || reference.includes("\\") || /[?#&]/u.test(reference)) return false;
+  const open = html.lastIndexOf("<", at);
+  if (open < 0) return false;
+  // 開きタグの中だけを見る。inline script の本文にある `src="…"` の文字列を
+  // 外部参照として許可しない。
+  const tagEnd = html.indexOf(">", open);
+  if (tagEnd < 0 || at > tagEnd) return false;
+  return /^<script(?:\s|\/|>)/iu.test(html.slice(open, at));
+}
+
 function assertNoUndeclaredHtmlAssets(html, overlayLabel, fragmentReferences = []) {
   const declared = new Set(fragmentReferences.map((reference) => reference.raw));
   const activeHtml = stripHtmlComments(html);
@@ -394,6 +406,10 @@ function assertNoUndeclaredHtmlAssets(html, overlayLabel, fragmentReferences = [
     const reference = (match[1] ?? "").trim();
     if (reference === "" || reference.startsWith("#") || reference.startsWith("data:")) continue;
     if (!/^href\b/iu.test(match[0]) && declared.has(reference)) continue;
+    // project 内の相対 classic script は inlineFragmentScripts が本文へ取り込む（root 内・実在・
+    // 8 MiB 以下だけ。取り込めないものは src のまま残り eligibility が degraded にする）。
+    // ここで未宣言資源として止めると、その取り込みに到達できない。
+    if (/^src\b/iu.test(match[0]) && isInlineableScriptSrc(activeHtml, match.index, reference)) continue;
     throw new RenderInputError(`${overlayLabel} contains an undeclared local/network asset reference: ${reference}`);
   }
   for (const value of [...css.values, ...css.unfinished]) assertDeclared(value);

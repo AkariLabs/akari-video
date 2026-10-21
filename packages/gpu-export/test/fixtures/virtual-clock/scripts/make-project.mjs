@@ -22,7 +22,7 @@ const DEFAULT_OUT = resolve(HERE, "..", "project");
 const WIDTH = 1920;
 const HEIGHT = 1080;
 const FPS = 30;
-const DURATION = 9;
+const DURATION = 10;
 const FRAMES = DURATION * FPS;
 
 const args = process.argv.slice(2);
@@ -35,13 +35,17 @@ for (let index = 0; index < args.length; index += 1) {
 }
 
 function osrClockShim(startSeconds, durationSeconds) {
+  return `<script>${osrClockShimBody(startSeconds, durationSeconds)}<\/script>`;
+}
+
+function osrClockShimBody(startSeconds, durationSeconds) {
   // 製品 OSR のシートは自走時計を仮想化しない。断片ごとに独立した仮想時計を作り、
   // __akariSyncAnimations(seconds) のたびに「その断片の区間内なら local = seconds - start」で
   // 進める。シート自身の rAF / setTimeout / performance.now は owner が居ないとき実物へ委譲する。
   //
   // GPU は親が iframe ごとに __akariClock を入れるので、ここでは何もしない（同じ断片 HTML を
   // GPU / OSR の両方に使う）。OSR では __akariOsrClockHost を立てて区別する。
-  return `<script>(function () {
+  return `(function () {
   if (window.__akariClock && !window.__akariOsrClockHost) return;
   // この断片のルート。CSS アニメーションを GPU の iframe と同じ「断片ローカル時刻」へ
   // 合わせ直すために使う（製品 OSR のシートは全 animation をページ全体の秒で固定する）。
@@ -211,12 +215,41 @@ function osrClockShim(startSeconds, durationSeconds) {
   // 断片の script が終わるまで owner を保つ（rAF の初回登録をこの時計へ入れる）。
   // ホスト側は __akariSyncAnimations の setter が owner を外す。
   state.owner = entry;
-})();<\/script>`;
+})();`;
 }
 
+const CLOCK_RAF_BODY = `(() => { const box = document.getElementById('box'); const loop = (timestamp) => { const t = timestamp / 1000; box.style.left = (200 + t * 600) + 'px'; box.style.transform = 'rotate(' + (t * 90) + 'deg)'; box.textContent = t.toFixed(3); requestAnimationFrame(loop); }; requestAnimationFrame(loop); })();`;
+const CLOCK_RAF_HTML = `<div id="box" data-vc-target style="position:absolute;top:400px;left:200px;width:320px;height:320px;background:#f97316;border-radius:32px;display:grid;place-items:center;font-size:56px;font-weight:900">0.000</div>
+<script>${CLOCK_RAF_BODY}</script>`;
+
+// 断片が `<script src>` だけなので、要素は本文がホスト（GPU は iframe の body、
+// OSR は断片の container）へ作る。clock-raf と同じ絵・同じ動きにする。
+const CLOCK_SCRIPT_SRC_BODY = `(() => {
+  const scriptElement = document.currentScript;
+  const scriptParent = scriptElement ? scriptElement.parentElement : null;
+  const mount = () => {
+    // srcdoc が <script> だけのとき、パーサは script を <head> に置くことがある。head への
+    // appendChild は描画されないので、body が出来てから body（OSR は断片の container）へ置く。
+    const host = scriptParent && scriptParent !== document.head && scriptParent !== document.documentElement
+      ? scriptParent : (document.body || document.documentElement);
+    const box = document.createElement('div');
+    box.id = 'box';
+    box.setAttribute('data-vc-target', '');
+    box.style.cssText = 'position:absolute;top:400px;left:200px;width:320px;height:320px;background:#f97316;border-radius:32px;display:grid;place-items:center;font-size:56px;font-weight:900';
+    box.textContent = '0.000';
+    host.appendChild(box);
+    const loop = (timestamp) => { const t = timestamp / 1000; box.style.left = (200 + t * 600) + 'px'; box.style.transform = 'rotate(' + (t * 90) + 'deg)'; box.textContent = t.toFixed(3); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  };
+  // OSR は断片の container に script が居る（body は既にある）ので即座に、GPU の
+  // script だけの srcdoc は head に居るので body が出来るまで待つ。
+  if (document.readyState === 'loading' && (!scriptParent || scriptParent === document.head || scriptParent === document.documentElement)) {
+    document.addEventListener('DOMContentLoaded', mount, { once: true });
+  } else mount();
+})();`;
+
 const CLOCK_FRAGMENTS = {
-  "clock-raf": `<div id="box" data-vc-target style="position:absolute;top:400px;left:200px;width:320px;height:320px;background:#f97316;border-radius:32px;display:grid;place-items:center;font-size:56px;font-weight:900">0.000</div>
-<script>(() => { const box = document.getElementById('box'); const loop = (timestamp) => { const t = timestamp / 1000; box.style.left = (200 + t * 600) + 'px'; box.style.transform = 'rotate(' + (t * 90) + 'deg)'; box.textContent = t.toFixed(3); requestAnimationFrame(loop); }; requestAnimationFrame(loop); })();</script>`,
+  "clock-raf": CLOCK_RAF_HTML,
   "clock-timeout": `<div id="ticks" data-vc-target style="position:absolute;left:160px;top:300px;display:flex;gap:16px;flex-wrap:wrap;width:1600px"></div><div id="count" style="position:absolute;left:0;right:0;top:120px;text-align:center;font-size:84px;font-weight:900;color:#fff">ticks=0</div>
 <script>(() => { let n = 0; const ticks = document.getElementById('ticks'); const count = document.getElementById('count'); const step = () => { n += 1; const chip = document.createElement('div'); chip.style.cssText = 'width:120px;height:120px;border-radius:24px;background:hsl(' + (n * 29) + ' 80% 55%)'; ticks.appendChild(chip); count.textContent = 'ticks=' + n; setTimeout(step, 100); }; setTimeout(step, 100); })();</script>`,
   "clock-datenow": `<div id="bar" data-vc-target style="position:absolute;left:160px;top:460px;height:160px;width:0;background:#22d3ee;border-radius:24px"></div><div id="label" style="position:absolute;left:0;right:0;top:160px;text-align:center;font-size:72px;font-weight:900;color:#fff">-</div>
@@ -289,6 +322,7 @@ const THREE_SCENE = `<div class="vc-root" style="position:absolute;inset:0">
 // 1 部品ずつ 1 秒（30 コマ）の時間窓。断片は等倍のまま、他の部品と時間方向に重ねない。
 // clock-raf だけは three と同じ 0〜1 秒に同居させる（受け入れ条件の「three 同居」）。
 // r2 で clock-css-mix の 1 秒窓を末尾に足した（合計 9 秒 = 270 コマ）。
+// script-src で相対 `<script src>` の 1 秒窓をさらに足した（合計 10 秒 = 300 コマ）。
 const WINDOWS = [
   ["three-scene", 0, 30],
   ["clock-raf", 0, 30],
@@ -298,10 +332,12 @@ const WINDOWS = [
   ["canvas-2d", 120, 30],
   ["canvas-webgl", 150, 90],
   ["clock-css-mix", 240, 30],
+  ["clock-script-src", 270, 30],
 ];
 
 async function build(root) {
   await mkdir(join(root, "overlays"), { recursive: true });
+  await mkdir(join(root, "overlays", "lib"), { recursive: true });
   await mkdir(join(root, "assets"), { recursive: true });
   const windows = new Map(WINDOWS.map(([id, start, duration]) => [id, { start, duration }]));
   const fragments = {
@@ -313,10 +349,17 @@ async function build(root) {
     "canvas-2d": CANVAS_2D,
     "canvas-webgl": CANVAS_WEBGL,
     "three-scene": THREE_SCENE,
+    // 相対 `<script src>` だけの断片。時計の shim と rAF の本文は lib 側に置く。
+    "clock-script-src": '<script src="lib/clock-script-src.js"></script>',
   };
   for (const [id, html] of Object.entries(fragments)) {
     await writeFile(join(root, "overlays", `${id}.fragment`), `${html}\n`);
   }
+  const scriptWindow = windows.get("clock-script-src");
+  await writeFile(
+    join(root, "overlays", "lib", "clock-script-src.js"),
+    `${osrClockShimBody(scriptWindow.start / FPS, scriptWindow.duration / FPS)}\n${CLOCK_SCRIPT_SRC_BODY}\n`,
+  );
   await writeFile(join(root, "assets", "visible-cube.glb"), visibleCubeGlb());
   const tracks = WINDOWS.map(([id, start, duration]) => ({
     id: `v-${id}`,
@@ -396,7 +439,7 @@ function visibleCubeGlb() {
 }
 
 async function hashTree(root) {
-  const files = ["edit.json", "assets/visible-cube.glb"];
+  const files = ["edit.json", "assets/visible-cube.glb", "overlays/lib/clock-script-src.js"];
   const overlays = (await readFile(join(root, "edit.json"), "utf8"));
   for (const track of JSON.parse(overlays).tracks) {
     for (const item of track.items) files.push(item.source.path);

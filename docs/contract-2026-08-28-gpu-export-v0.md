@@ -378,7 +378,8 @@ overlay HTML 内の project 相対資源は、書き出し（GPU・OSR）とプ�
 `dom` の許可条件に加えて、次の 3 つを **`dom-isolated`** として適格化する。描画は DOM 層のまま、
 断片ごとの同一オリジン `<iframe srcdoc>` の中で行う。
 
-- インライン `<script>` 本体を持つ `self-driving-clock` / `script-runtime` の断片。
+- インライン `<script>` 本体を持つ `self-driving-clock` / `script-runtime` の断片（project 内の
+  相対パス classic script を本文として取り込んだ `<script src>` を含む）。
 - `data-akari-3d-scene` を持たない素の `<canvas>`（inline script で 1 回描くもの、およびスクリプトの
   無い静止 canvas）。宣言型 3D は従来の three 経路のまま。
 - 上記に `animation-timing` / `advanced-css` / 奥行きでない `css-3d-transform` /
@@ -386,8 +387,21 @@ overlay HTML 内の project 相対資源は、書き出し（GPU・OSR）とプ�
 
 次は `dom-isolated` にしない（従来の分類のまま fail-closed）。
 
-- `<script src>` を含む断片。相対・`file://`・`http(s)://`・`data:` を問わず、iframe の中へ取り込まない。
-  Station 2 の `embedFragmentAssets` は script を対象外にしているため、判定と描画の入力が一致しない。
+- `<script src>` を持つ断片のうち、`inline-fragment-scripts.mjs` の `inlineFragmentScripts` が
+  本文へ取り込めないもの。同関数は `<script src="…">` のうち、project root 内に実在する
+  相対パス（`lib/x.js` / `./x.js` / `../x.js`）で、`type` が無いか `text/javascript` の
+  classic script だけを本文に置き換える（`type="text/javascript"` と `defer` / `async` は捨て、
+  それ以外の属性は残す。本文の `</script` は `<\/script` にエスケープする）。取り込むのは
+  8 MiB 以下で、`realpath` が project root の外へ出る symlink は含めない。`http(s)://`・`//`・
+  `file:///`・`data:`・`type="module"`・root 外・不在・8 MiB 超は**置換せずそのまま残す**ので、
+  `scriptInventory` の `hasSource` が立ち、従来どおり `degraded` になる。
+  判定（`render-cut` の `collectRenderInputs`）と描画（`page-builder` の `loadAndBuildGpuPage`）は、
+  `embedFragmentAssets` の直後に同じ関数・同じ `projectRoot` / `htmlPath` / `overlayId` で適用する。
+  OSR とプレビューが共有する `renderOverlaySheet`（`render-cut/src/rasterize.mjs`）も同じ関数を通す。
+  OSR の static server は `/media/` と字幕フォントしか配らず、project 相対の script を返さないため、
+  ここで取り込まないと OSR / プレビューだけ script が 404 になる。
+  よって「判定した HTML」と「描いた HTML」は一致する。取り込み実績は receipt の
+  `gpu.domLayer.isolated.inlinedScripts: { count, bytes }` に残す。
 - `video` / `audio`、`css-3d-backface-hidden`、奥行き transform、`object` / `embed` / `src` 付き iframe、
   外部 URL、宣言型 3D、`data-akari-3d-anchor` 付き断片。
 - `script-runtime` / `self-driving-clock` が文字列として現れるだけで、実行されるインライン script を

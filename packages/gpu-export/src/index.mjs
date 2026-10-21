@@ -73,6 +73,9 @@ export async function exportWithGpu({
   // Windows のアプリ別 GPU 設定の一時上書き方針（auto | off | force）。undefined なら env AKARI_EXPORT_GPU_PREFERENCE → 保存済み許可 → off。
   gpuPreference = undefined,
   eligibility,
+  // 相対 `<script src>` の取り込み実績（render-cut の collectRenderInputs が数える）。
+  // page-runtime は触らず、receipt の gpu.domLayer.isolated にだけ足す。
+  inlinedScripts = null,
   force = false,
   ffmpegCommand = null,
   ffprobeCommand = null,
@@ -156,7 +159,7 @@ export async function exportWithGpu({
       return {
         launcher,
         run,
-        receipt: buildGpuReceipt({ tier: launcher.tier, launcher, run, eligibility, forced: force ? eligibility : null, finalVerify: null, profile: soft ? "soft" : "gpu", gpuPreference: gpuPreferenceRecord, codec }),
+        receipt: buildGpuReceipt({ tier: launcher.tier, launcher, run, eligibility, forced: force ? eligibility : null, finalVerify: null, profile: soft ? "soft" : "gpu", gpuPreference: gpuPreferenceRecord, codec, inlinedScripts }),
       };
     }
     if (run.status !== "completed") throw new Error(`GPU encoder unavailable: ${run.status}`);
@@ -273,6 +276,7 @@ export async function exportWithGpu({
       gpuPreference: gpuPreferenceRecord,
       codec,
       sink: sinkMode ? "readback" : "webcodecs",
+      inlinedScripts,
     });
     recordTiming("parent_receipt", receiptStarted);
     return {

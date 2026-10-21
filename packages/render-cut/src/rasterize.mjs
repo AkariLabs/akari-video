@@ -8,6 +8,7 @@ import { stripHtmlComments } from "./html-scan.mjs";
 import { runtimes, runtimeRoot, readDeclarations, declarationPattern, scriptApplies } from "../../overlay-runtime/runtimes.mjs";
 import { scopeFragmentCss } from "../../overlay-runtime/src/fragment-css-scope.mjs";
 import { embedFragmentAssets } from "./fragment-assets.mjs";
+import { inlineFragmentScripts } from "../../gpu-export/src/inline-fragment-scripts.mjs";
 import { fragmentNeedsBoxSizingDefault } from "./fragment-box-sizing.mjs";
 import { setCaptionInkClipVariables } from "./caption-ink-clip.mjs";
 import { createRequire } from "node:module";
@@ -89,7 +90,13 @@ export function renderOverlaySheet({ overlays, edit, projectRoot, duration, scop
     : overlays;
   const orderedOverlays = orderOverlaysByTrack(scopedOverlays).map((overlay) => overlay.htmlPath ? {
     ...overlay,
-    html: embedFragmentAssets(overlay.html, { projectRoot, htmlPath: overlay.htmlPath, overlayId: overlay.id }),
+    // GPU の page-builder と同じ関数・同じ htmlPath で相対 classic script を本文に取り込む。
+    // OSR の static server は project 相対の script を配らない（/media/ と字幕フォントだけ）ため、
+    // ここで取り込まないと OSR / プレビューだけ script が 404 になり、GPU と絵が食い違う。
+    html: inlineFragmentScripts(
+      embedFragmentAssets(overlay.html, { projectRoot, htmlPath: overlay.htmlPath, overlayId: overlay.id }),
+      { projectRoot, htmlPath: overlay.htmlPath, overlayId: overlay.id },
+    ).html,
   } : overlay);
   // 利用者の断片で幅・高さと padding/border を併記するときだけ、プレビューと同じ border-box を明示する。
   // 字幕生成 HTML は内部 CSS が該当しても対象外にし、既存シートのバイト列を保つ。

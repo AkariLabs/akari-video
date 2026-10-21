@@ -10,6 +10,7 @@ import { typewriterDurations, typewriterStepTiming } from "../../render-cut/src/
 import { renderOverlaySheet } from "../../render-cut/src/rasterize.mjs";
 import { scopeFragmentCss } from "../../overlay-runtime/src/fragment-css-scope.mjs";
 import { embedFragmentAssets } from "../../render-cut/src/fragment-assets.mjs";
+import { inlineFragmentScripts } from "./inline-fragment-scripts.mjs";
 import { resolveDeclaredProjectInput, resolveLutPath } from "../../render-cut/src/render-inputs.mjs";
 import { readRenderEdit } from "../../render-cut/src/internal-render.mjs";
 import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
@@ -41,6 +42,15 @@ const SLOT_PARAMS_RUNTIME = join(PACKAGE_ROOT, "..", "overlay-runtime", "src", "
 const ITEM_KEYFRAMES_RUNTIME = join(PACKAGE_ROOT, "..", "overlay-runtime", "src", "keyframes.mjs");
 const ITEM_MOTION_RUNTIME = join(PACKAGE_ROOT, "..", "overlay-runtime", "src", "item-motion.js");
 
+function normalizeInlinedScripts(value) {
+  const count = Number(value?.count);
+  const bytes = Number(value?.bytes);
+  return {
+    count: Number.isFinite(count) && count > 0 ? Math.round(count) : 0,
+    bytes: Number.isFinite(bytes) && bytes > 0 ? Math.round(bytes) : 0,
+  };
+}
+
 export function buildGpuPage({
   edit,
   captions = [],
@@ -57,6 +67,7 @@ export function buildGpuPage({
   adjustLutCubeTexts = {},
   eligibility = null,
   forceDegraded = false,
+  inlinedScripts = { count: 0, bytes: 0 },
   frameEngineBundle = readFileSync(FRAME_ENGINE_BUNDLE, "utf8"),
   pageRuntime = readFileSync(PAGE_RUNTIME, "utf8"),
   slotParamsRuntime = readFileSync(SLOT_PARAMS_RUNTIME, "utf8"),
@@ -332,6 +343,7 @@ export function buildGpuPage({
     spriteManifest,
     edit: projectedEdit,
     eligibility: effectiveEligibility,
+    inlinedScripts: normalizeInlinedScripts(inlinedScripts),
     manifest: {
       version: 1,
       dimensions: { width, height },
@@ -465,17 +477,24 @@ export async function loadAndBuildGpuPage({
   );
   const animatedCaptions = projectCaptionAnimators(filteredCaptions, styledCaptions, renderEdit.internal, trackZByItemId);
   const captions = animatedCaptions.captions;
+  const inlinedScripts = { count: 0, bytes: 0 };
+  const inlineAfterEmbed = (html, htmlPath, overlayId) => {
+    const result = inlineFragmentScripts(html, { projectRoot, htmlPath, overlayId });
+    inlinedScripts.count += result.inlined.length;
+    inlinedScripts.bytes += result.inlined.reduce((sum, entry) => sum + entry.bytes, 0);
+    return result.html;
+  };
   const overlays = await Promise.all((prepared.edit.overlays ?? []).filter((overlay) => overlay?.enabled !== false
     && !animatedCaptions.overlayIds.has(String(overlay.id))).map(async (overlay) => {
     const expanded = { ...overlay, z: resolveRecordTrackZ(trackZByItemId, overlay) };
     if (typeof overlay.html === "string" && overlay.html.trimStart().startsWith("<")) {
       return overlay.htmlPath
-        ? { ...expanded, html: embedFragmentAssets(overlay.html, { projectRoot, htmlPath: overlay.htmlPath, overlayId: overlay.id }) }
+        ? { ...expanded, html: inlineAfterEmbed(embedFragmentAssets(overlay.html, { projectRoot, htmlPath: overlay.htmlPath, overlayId: overlay.id }), overlay.htmlPath, overlay.id) }
         : expanded;
     }
     const htmlPath = overlay.html;
     const html = await readFile(resolveDeclaredProjectInput(projectRoot, htmlPath, `overlay:${overlay.id}`, process.env), "utf8");
-    return { ...expanded, htmlPath, html: embedFragmentAssets(html, { projectRoot, htmlPath, overlayId: overlay.id }) };
+    return { ...expanded, htmlPath, html: inlineAfterEmbed(embedFragmentAssets(html, { projectRoot, htmlPath, overlayId: overlay.id }), htmlPath, overlay.id) };
   }));
   const edit = { ...prepared.edit, overlays };
   let lutCubeText = null;
@@ -515,6 +534,7 @@ export async function loadAndBuildGpuPage({
     adjustLutCubeTexts,
     eligibility,
     forceDegraded,
+    inlinedScripts,
   });
   return { ...page, warnings: [...prepared.warnings, ...page.warnings] };
 }

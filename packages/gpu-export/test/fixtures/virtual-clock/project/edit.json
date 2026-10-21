@@ -126,6 +126,21 @@
           }
         }
       ]
+    },
+    {
+      "id": "v-clock-script-src",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "clock-script-src",
+          "at": 270,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/clock-script-src.fragment"
+          }
+        }
+      ]
     }
   ]
 }

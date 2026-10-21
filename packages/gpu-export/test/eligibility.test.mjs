@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { generateCaptionOverlays } from "../../render-cut/src/captions.mjs";
 import { typewriterDurations, typewriterStepTiming } from "../../render-cut/src/caption-typewriter.mjs";
 import { evaluateGpuEligibility } from "../src/eligibility.mjs";
+import { inlineFragmentScripts } from "../src/inline-fragment-scripts.mjs";
 import { buildGpuPage } from '../src/page-builder.mjs';
 
 const require = createRequire(import.meta.url);
@@ -241,6 +245,45 @@ test("script src stays fail-closed instead of entering the isolated DOM layer", 
   assert.deepEqual(jsonOnly.entries[0].conditions, []);
   const inlineWithVideo = evaluate([{ id: "video-script", html: "<video></video><script>tick()</script>" }]);
   assert.equal(inlineWithVideo.entries[0].classification, "degraded");
+});
+
+test("inlining a project-relative script src changes the classification to dom-isolated", async () => {
+  const root = await mkdtemp(join(tmpdir(), "akari-eligibility-inline-"));
+  try {
+    await mkdir(join(root, "overlays", "lib"), { recursive: true });
+    await writeFile(join(root, "overlays", "lib", "clock.js"),
+      "requestAnimationFrame(() => { document.body.dataset.tick = '1'; });\n");
+    const html = '<div class="clock"></div>\n<script src="lib/clock.js"></script>';
+    // 取り込み前は hasSource のまま = 従来どおり degraded。
+    const raw = evaluate([{ id: "relative-script", html }]);
+    assert.equal(raw.entries[0].classification, "degraded");
+    assert.deepEqual(raw.entries[0].conditions, ["script-runtime"]);
+    // 同じ関数・同じ htmlPath で取り込むと、インライン script として dom-isolated になる。
+    const inlined = inlineFragmentScripts(html, {
+      projectRoot: root,
+      htmlPath: "overlays/clock.fragment",
+      overlayId: "relative-script",
+    });
+    assert.equal(inlined.inlined.length, 1);
+    const result = evaluate([{ id: "relative-script", html: inlined.html }]);
+    assert.equal(result.entries[0].classification, "dom-isolated");
+    assert.equal(result.entries[0].reason, "dom-isolated-virtual-clock");
+    assert.deepEqual(result.entries[0].conditions, ["self-driving-clock", "script-runtime"]);
+    assert.equal(result.eligible, true);
+    // 取り込めない src は関数を通しても degraded のまま。
+    for (const src of ["https://example.invalid/x.js", "//example.invalid/x.js",
+      "file:///project/x.js", "data:text/javascript,void(0)"]) {
+      const external = inlineFragmentScripts(`<script src="${src}"></script>`, {
+        projectRoot: root,
+        htmlPath: "overlays/clock.fragment",
+        overlayId: "relative-script",
+      });
+      assert.equal(external.inlined.length, 0, src);
+      assert.equal(evaluate([{ id: "external", html: external.html }]).entries[0].classification, "degraded", src);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 
