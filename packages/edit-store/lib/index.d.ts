@@ -27,6 +27,7 @@ export * from './caption-semantics';
 export * from './generation-meta';
 export * from './edit-v2';
 export * from './empty-edit-v2';
+export * from './slot';
 export * from './edit-v2-item-write';
 export * from './internal-model';
 export * from './legacy-audio-view';
