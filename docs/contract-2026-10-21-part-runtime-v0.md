@@ -62,7 +62,10 @@ interface RuntimeEntry {
 - **`accepts` は fail-closed**。既定は `validate` を包み、エラーが 1 つでもあれば `ok: false` を返す。
   Eligibility は `accepts` が false の部品を先へ進めない。
 - **`classify` はランタイム固有の分類**（3D の直描き / composite、vgpu の宣言検証、DOM の隔離判定など）。
-  条件名だけでは決まらない判定を、Eligibility ではなくランタイム側に置く。
+  条件名だけでは決まらない判定を、Eligibility ではなくランタイム側に置く。例: `dom` の `classify` は
+  条件 `css-3d-transform` だけでは degraded になる動く depth transform でも、裏返しカードの 8 条
+  （`packages/gpu-export/src/flip-card.mjs` の `detectFlipCard`）を満たすときだけ `dom` +
+  `flipCard: { cards }` を返す（2026-10-22・Station 2-c）。
 - **`conditions` が条件表の正本**。ランタイム固有の正規表現と、DOM 層が使う条件集合はここにだけ書く。
   `conditions.eligibility` を省略したエントリは、`declaration.attr` から `<id>-runtime` を自動で作る。
 - **`dom` は `declaration: "default"`**。断片から宣言を読まず、ブラウザへスクリプトも配らない

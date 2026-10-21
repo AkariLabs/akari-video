@@ -375,6 +375,23 @@ CSS 3D は次の 3 群に分けて判定する。
   `translateZ` / `rotateY` や `preserve-3d` の入れ子は DOM 層（条件 `css-3d-transform`）で描く。
   degraded になるのは `@keyframes` / `transition` / `animation` / script の書き換えで transform が
   変わるものだけ（`hasAuthoredDepthAnimation`、2026-10-22・Station 2-b）。
+- **裏返しカード（B の形）は動く depth transform でも DOM 層**（2026-10-22・Station 2-c）。
+  `backface-visibility` を一切使わず、表と裏を別要素にして 90 度の交差時刻で `visibility`
+  （または `steps(1, end)` で離散化した `opacity`）を切り替える書き方は、8 条をすべて満たすときだけ
+  `dom`（reason `dom-layer-draw-element`・entry に `flipCard: { cards }`）へ落とす。判定は
+  `packages/gpu-export/src/flip-card.mjs` の `detectFlipCard(html)` が HTML / CSS の走査だけで行い、
+  `runtimes.mjs` の `dom` エントリの `classify` が ok のときだけ印を付ける。8 条は
+  (1) overlay 内に `backface-visibility` が無い、(2) 3D 変換が 1 つの wrapper の `rotateY` または
+  `rotateX` の `0 → ±180 度` アニメーションだけ（`translateZ` / 多軸 / 多段 `preserve-3d` は不可）、
+  (3) 表と裏が wrapper の直接の子で同じ矩形（裏は 180 度）、(4) 各面の `visibility` / `opacity` が
+  90 度の交差時刻で離散に切り替わる、(5) 面の背景が不透明で `mix-blend-mode` / `filter` /
+  `backdrop-filter` を含まない、(6) wrapper が `preserve-3d` で `perspective` は祖先（1 段だけ）、
+  (7) `visibility` を script / 自走時計で変えていない、(8) 外部参照・`<video>` / `<canvas>` など他の
+  degraded 条件を同時に持たない。1 つでも外れれば従来どおり degraded（ベイク）へ戻る。
+  実測（1080p30・0〜180 度の 13 コマ）は `packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/`
+  にあり、B の矩形 MAD 0.2088・裏漏れ 0 コマ・GPU 2 走の mp4 SHA 一致、A（backface 指定あり）は
+  焼きのまま（mp4 復号の矩形 MAD 1.6742）だった。`backface-visibility` の判定（`css-3d-backface-hidden`）
+  は不変。
 
 vgpu の理由語彙は `vgpu-scene-canvas-direct`、`vgpu-stateful-unsupported`、`vgpu-invalid-declaration`、`vgpu-condition:<条件をカンマ連結>`（[vgpu v0 契約](./contract-2026-09-06-vgpu-layer-v0.md)）。
 `vgpu-scene-stateful-direct` は妥当な `mode: "stateful"` 宣言を表し、状態を持つ WebGPU 効果を固定ステップ replay で canvas 直結する。
@@ -860,8 +877,11 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   `visible` に切り替える。lab 実測（2026-10-22・1080p30・0〜180 度の 13 コマ）では、この書き方の
   GPU DOM 層と OSR の矩形 MAD が最大 0.2088（裏が透けたコマ 0）で一致した。`visibility` は
   「どちらかの端点が visible なら区間は visible」に補間されるため、hidden 区間を 90 度の直前まで
-  維持するか `steps(1, end)` で離散化する。**2026-10-22 時点の判定は従来どおり degraded（ベイク）**
-  で、この書き方を dom に戻すかは別票（2-b の続き）で決める。- `--plan-only` は焼けないので対象外。`AKARI_FORCE_GPU=1` の強制経路でも焼かない。
+  維持するか `steps(1, end)` で離散化する。**この 8 条を満たせば焼かれない**（§9 の `dom`・
+  `flipCard`）。1 つでも外れれば従来どおり degraded として焼く（A の `backface-visibility` は不変）。
+  判定は `packages/gpu-export/src/flip-card.mjs` の `detectFlipCard` が行い、`edit-lint` の予告も
+  B の形なら「gpu（ベイク 1 件: A）」のようにベイク対象から外れる（2026-10-22・Station 2-c）。
+- `--plan-only` は焼けないので対象外。`AKARI_FORCE_GPU=1` の強制経路でも焼かない。
 
 ### 14.2 焼き器（osr-export の bake モード）
 
