@@ -12,7 +12,7 @@
     "check:frame-engine-drift": "node ../../scripts/gen-frame-engine-bundles.mjs --check",
     "assert-zero-readback": "node scripts/assert-zero-readback.mjs",
     "test": "node --import ../../scripts/ci/default-test-language.mjs --test test/*.test.mjs",
-    "ci:required": "npm test && npm run assert-zero-readback"
+    "ci:required": "node --import ../../scripts/ci/default-test-language.mjs --test --test-concurrency=1 test/*.test.mjs && npm run assert-zero-readback"
   },
   "dependencies": {
     "@akari-video/frame-engine": "0.1.0"

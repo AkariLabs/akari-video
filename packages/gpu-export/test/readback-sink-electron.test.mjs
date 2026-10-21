@@ -29,6 +29,10 @@ function electronAvailable() {
 }
 
 const skip = electronAvailable() ? false : "Electron is unavailable in this environment";
+// CI の SwiftShader 検収（AKARI_GPU_SOFT=1）では子プロセスにも soft 起動を渡す。テストは
+// require("electron") の実行ファイルを直接 spawn するので、環境変数だけでは子に届かない。
+// soft でも 2 走の png SHA と capture 経路との画素一致は同じ契約として検査する。
+const SOFT = process.env.AKARI_GPU_SOFT === "1";
 
 // exportWithGpu は .akari/gpu-run.json を残す。他の fixture 走査テスト（force-eligibility は
 // test/fixtures 配下の *.html を列挙する）を汚さないよう、このファイルのテスト後に消す。
@@ -61,6 +65,7 @@ test("readback sink png is byte-identical to the capture path and deterministic"
       codec: "png",
       sink: "readback",
       eligibility: built.eligibility,
+      soft: SOFT,
     });
     return { out, result };
   };
@@ -105,6 +110,7 @@ test("readback sink png is byte-identical to the capture path and deterministic"
     duration: DURATION,
     frames: FRAMES,
     eligibility: built.eligibility,
+    soft: SOFT,
   });
   assert.equal(capture.run.status, "completed");
   assert.equal(capture.run.verify.matched, true);

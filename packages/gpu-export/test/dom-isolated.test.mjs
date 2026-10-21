@@ -26,6 +26,10 @@ function electronAvailable() {
 }
 
 const skip = electronAvailable() ? false : "Electron is unavailable in this environment";
+// CI の SwiftShader 検収（AKARI_GPU_SOFT=1）では子プロセスにも soft 起動（--disable-gpu /
+// --enable-unsafe-swiftshader / --use-angle=swiftshader）を渡す。テストは require("electron") の
+// 実行ファイルを直接 spawn するので、環境変数だけでは子に届かない。
+const SOFT = process.env.AKARI_GPU_SOFT === "1";
 
 test("dom-isolated fragments render the same pixels in two Electron processes", { skip, timeout: 240_000 }, async () => {
   // render-cut は書き出し後に edit.json の sources[] へ出力を追記する。毎回作り直して入力 hash を揃える。
@@ -59,6 +63,7 @@ test("dom-isolated fragments render the same pixels in two Electron processes", 
       height: 1080,
       duration: 10,
       eligibility: built.eligibility,
+      soft: SOFT,
     });
     const isolated = result.run.domLayer?.isolated;
     assert.ok(isolated, "capture run carries gpu.domLayer.isolated");

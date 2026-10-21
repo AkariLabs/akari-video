@@ -158,9 +158,19 @@ function electronAvailable() {
 }
 
 const FIXTURE_PROJECT = join(import.meta.dirname, "fixtures", "part-bake", "project");
+// CI の SwiftShader 検収（AKARI_GPU_SOFT=1）ではハードウェア H.264 が無い（prefer-hardware が
+// unsupported で GPU 経路が止まる）。renderProject は soft オプションを持たず、--codec は
+// overlay-only 経路の buildOverlayOnlyGpuArguments が子へ渡さない（製品コードは本票で変えない）。
+// そのため soft ではこの GPU 統合 1 本だけを理由つきで skip する。GPU 経路とベイクは
+// gpu-export の Electron 3 本と osr-export の part-bake（soft 分岐あり）が担う。
+const SOFT = process.env.AKARI_GPU_SOFT === "1";
+const electronSkip = electronAvailable() ? false : "Electron is unavailable in this environment";
+const skip = SOFT
+  ? "SwiftShader にはハードウェア H.264 が無く、renderProject は soft 起動を子へ渡さない（FINDINGS 2026-10-22-gpu-ci-soft）"
+  : electronSkip;
 
 test("--engine auto bakes the degraded overlay, then hits the cache on the second run", {
-  skip: electronAvailable() ? false : "Electron is unavailable in this environment",
+  skip,
   timeout: 300_000,
 }, async (t) => {
   const fixtureRoot = join(import.meta.dirname, "fixtures", "part-bake", ".akari");

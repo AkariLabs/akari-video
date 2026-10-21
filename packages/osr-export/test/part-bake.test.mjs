@@ -139,7 +139,9 @@ test("baking a backface card twice yields identical alpha ProRes 4444", { skip: 
     await exportWithOsr({
       projectRoot: PROJECT_ROOT, editPath, out, fps: 30, width: 320, height: 180,
       duration: 1, frames: 30, bake: { overlayId: "backface", alpha: true },
-      soft: false, launcher, ffmpegCommand: ffmpeg, ffprobeCommand: ffprobe,
+      // CI の SwiftShader 検収（AKARI_GPU_SOFT=1）では soft 起動を子へ渡す。alpha ProRes の
+      // 2 走 byte 一致は soft でも同じ契約として検査する（焼き器は readback を使わない）。
+      soft: process.env.AKARI_GPU_SOFT === "1", launcher, ffmpegCommand: ffmpeg, ffprobeCommand: ffprobe,
     });
     const probe = JSON.parse(execFileSync(ffprobe, [
       "-v", "error", "-select_streams", "v:0", "-count_frames",

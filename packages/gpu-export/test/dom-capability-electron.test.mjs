@@ -25,6 +25,10 @@ function electronExecutable() {
 
 const executable = electronExecutable();
 const skip = executable ? false : "Electron is unavailable in this environment";
+// CI の SwiftShader 検収（AKARI_GPU_SOFT=1）では子プロセスにも soft 起動を渡す。テストは
+// require("electron") の実行ファイルを直接 spawn するので、環境変数だけでは子に届かない。
+// 能力の値は描画バックエンドでも変わり得るが、receipt とキャッシュの契約は soft でも同じように検査する。
+const SOFT = process.env.AKARI_GPU_SOFT === "1";
 
 async function reset(name) {
   await rm(join(WORK_ROOT, name), { recursive: true, force: true });
@@ -55,6 +59,7 @@ test("Electron 39 probe receipt reports the DOM layer capabilities and keeps the
     verifyFrames: true,
     preview: "off",
     collectLuma: false,
+    soft: SOFT,
   });
   const capabilities = staticRun.receipt.gpu.domLayer?.capabilities;
   assert.ok(capabilities, "DOM-layer receipt carries gpu.domLayer.capabilities");
@@ -97,6 +102,7 @@ test("Electron 39 probe receipt reports the DOM layer capabilities and keeps the
     eligibility: plainBuilt.eligibility,
     preview: "off",
     collectLuma: false,
+    soft: SOFT,
   });
   assert.equal(plainRun.receipt.gpu.domLayer?.runs, 0);
   assert.equal(plainRun.receipt.gpu.domLayer?.capabilities, undefined);
