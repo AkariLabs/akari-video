@@ -218,6 +218,13 @@ test("inline self-driving clocks and plain scripts use the isolated DOM layer", 
   const withCss = evaluate([{ id: "clock-css", html: "<style>.x{animation:fade 1s}</style><script>requestAnimationFrame(step)</script>" }]);
   assert.equal(withCss.entries[0].classification, "dom-isolated");
   assert.deepEqual(withCss.entries[0].conditions, ["self-driving-clock", "script-runtime", "animation-timing"]);
+  // r2 の fixture（clock-css-mix）と同じ形: @keyframes で動く箱 + その外で rAF が描くカウンタ。
+  const clockCssMix = `<style>@keyframes vc-slide{from{transform:translateX(0)}to{transform:translateX(1400px)}}.vc-slide{animation:vc-slide 1s linear both}</style><div id="css-box" class="vc-slide"></div><div id="css-count">css 0</div><script>(() => { const count = document.getElementById('css-count'); let frames = 0; const loop = (timestamp) => { frames += 1; count.textContent = 'css ' + frames + ' @ ' + Math.round(timestamp) + 'ms'; requestAnimationFrame(loop); }; requestAnimationFrame(loop); })();</script>`;
+  const mix = evaluate([{ id: "clock-css-mix", html: clockCssMix }]);
+  assert.equal(mix.entries[0].classification, "dom-isolated");
+  assert.equal(mix.entries[0].reason, "dom-isolated-virtual-clock");
+  assert.ok(mix.entries[0].conditions.includes("animation-timing"));
+  assert.equal(mix.eligible, true);
 });
 
 test("script src stays fail-closed instead of entering the isolated DOM layer", () => {

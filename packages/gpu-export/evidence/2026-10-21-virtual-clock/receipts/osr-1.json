@@ -1,13 +1,13 @@
 {
   "version": 1,
   "receipt_scope": "akari-declared-render-inputs/v1",
-  "createdAt": "2026-10-21T09:16:49.566Z",
+  "createdAt": "2026-10-21T09:31:00.303Z",
   "inputs": [
     {
       "role": "edit",
       "path": "edit.json",
-      "bytes": 2318,
-      "sha256": "5bdbd81285c50187d1cddacae65ba045f5c8738c27811269be4e13374aa13ed8"
+      "bytes": 2627,
+      "sha256": "05042b8b478329cf7a1c21a527c1809f82d98ad5b6d90f92e514d35af5c4e097"
     },
     {
       "role": "overlay:canvas-2d",
@@ -22,28 +22,34 @@
       "sha256": "56d31d920519db5a0063b8af468c9155a94d647c66887341865c14b4d254820d"
     },
     {
+      "role": "overlay:clock-css-mix",
+      "path": "overlays/clock-css-mix.fragment",
+      "bytes": 12581,
+      "sha256": "1fe1a1f8e29f1341d841e07852cb835e9f9109a7b72cea3bae82d40636534611"
+    },
+    {
       "role": "overlay:clock-datenow",
       "path": "overlays/clock-datenow.fragment",
-      "bytes": 11287,
-      "sha256": "a4bbeb03fe1e52e2087b62d7efa753251ca5d5c00475801ed1ee5615cfaa154c"
+      "bytes": 12680,
+      "sha256": "22d360b367d1d7aa49f41fe9fd104097f0a86b15d534a939d4a95fb7e0503985"
     },
     {
       "role": "overlay:clock-raf",
       "path": "overlays/clock-raf.fragment",
-      "bytes": 11021,
-      "sha256": "0ae79c9cab3b715da77c2709437d0888f6286047839332b95cf26a47b342bc1b"
+      "bytes": 12414,
+      "sha256": "232bfdff08d465166e2c0cc3c7aea0238b2f7d0c5c8d438e34eb8b3b330ee405"
     },
     {
       "role": "overlay:clock-timeout",
       "path": "overlays/clock-timeout.fragment",
-      "bytes": 11190,
-      "sha256": "28cd482c9de4dad061fde27aedce688b22779e3c278edc3a2e2ed2af1cb5f5e8"
+      "bytes": 12583,
+      "sha256": "4e18e890841b77c2b55a1cfdabbe253a4f9f7455a30c7dff26d19f6110247592"
     },
     {
       "role": "overlay:script-dom-rewrite",
       "path": "overlays/script-dom-rewrite.fragment",
-      "bytes": 11463,
-      "sha256": "f658afb024b3c2f4224edcd26fb28bd14ec44150421e3a6c9ce0f07b0fc2591a"
+      "bytes": 12856,
+      "sha256": "bd57c4ecccb67e0d6806b0ec2f6bc7da655d579b861dbb6e38a0074502fcab2d"
     },
     {
       "role": "overlay:three-scene",
@@ -60,10 +66,10 @@
   ],
   "output": {
     "path": "exports/osr-1.mp4",
-    "bytes": 306286,
-    "sha256": "6688812f9cc79e9487eadc20fa70c3a2620d8b71f537838beee90681ba45800c",
+    "bytes": 326562,
+    "sha256": "8c60ece8a8597f10c85b12e75493ac1eefa5600940645552e4d505318ee26e95",
     "ffprobe": {
-      "duration_seconds": 8,
+      "duration_seconds": 9,
       "width": 1920,
       "height": 1080,
       "fps": 30,
@@ -72,11 +78,11 @@
       "pixel_format": "yuv420p",
       "color_range": "tv",
       "audio_codec": null,
-      "frame_count": 240
+      "frame_count": 270
     }
   },
-  "plan_sha256": "e2be070fd78d7a24f3de6bea193370312f5ee4426aa3af3202d06f233f174721",
-  "lint_sha256": "da5c4edf786710987a85c1ee7fcaa1f79f39de71b9b9faa5f84e7ca15ab26cbd",
+  "plan_sha256": "cb7f5bcedf9a56031fe89a314642f366ddfa92f9728b411070df8b5c8c24b026",
+  "lint_sha256": "542986046cb5008f446e918ed4a03ad854970669703ceeabcc7423e92074e1a6",
   "review_sha256": "c28822b08ffd55f4712244d2dd11dd21332b300cdf1749fae918ad8a056a47cc",
   "review_state": "absent",
   "verify": {
@@ -94,7 +100,7 @@
     },
     "sources": [],
     "proxy_used": false,
-    "render_tmp_dir": ".akari/render-tmp/2026-10-21T09-16-36-881Z-90453-63bBNu",
+    "render_tmp_dir": ".akari/render-tmp/2026-10-21T09-30-46-305Z-20995-YRqvJR",
     "rasterizer": {
       "planned": "osr",
       "adopted": "osr",
@@ -139,7 +145,7 @@
         "machine_capped": false,
         "machine_floor": true,
         "total_memory_bytes": 17179869184,
-        "peak_bytes": 339886080,
+        "peak_bytes": 350273536,
         "warning_exceeded": false,
         "hard_stop_exceeded": false
       },
@@ -165,7 +171,7 @@
       "warm_up": {
         "attempts": 3,
         "empty_attempts": 2,
-        "elapsed_ms": 65,
+        "elapsed_ms": 52,
         "satisfied": true
       },
       "output_scale": {
@@ -191,14 +197,14 @@
           "audioDuration": true
         },
         "expected": {
-          "frames": 240,
+          "frames": 270,
           "fps": 30,
           "width": 1920,
           "height": 1080,
-          "duration": 8,
+          "duration": 9,
           "requireAudio": true,
           "audioPacketSeconds": 0.021333333333333333,
-          "audioMaxDuration": 8.035333333333334
+          "audioMaxDuration": 9.035333333333334
         },
         "measured": {
           "programs": [],
@@ -212,8 +218,8 @@
               "height": 1080,
               "pix_fmt": "yuv420p",
               "r_frame_rate": "30/1",
-              "duration": "8.000000",
-              "nb_read_frames": "240"
+              "duration": "9.000000",
+              "nb_read_frames": "270"
             },
             {
               "codec_name": "aac",
@@ -221,12 +227,12 @@
               "codec_type": "audio",
               "sample_rate": "48000",
               "r_frame_rate": "0/0",
-              "duration": "8.000000",
-              "nb_read_frames": "375"
+              "duration": "9.000000",
+              "nb_read_frames": "422"
             }
           ],
           "format": {
-            "duration": "8.000000"
+            "duration": "9.000000"
           }
         }
       }

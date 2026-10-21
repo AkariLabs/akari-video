@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 const PROJECT_ROOT = join(import.meta.dirname, "fixtures", "virtual-clock", "project");
 const WORK_ROOT = join(import.meta.dirname, "fixtures", "virtual-clock", "fixture-work");
 const MAKE_PROJECT = join(import.meta.dirname, "fixtures", "virtual-clock", "scripts", "make-project.mjs");
-const FRAMES = [0, 30, 60, 90, 120, 150, 239];
+const FRAMES = [0, 30, 60, 90, 120, 150, 239, 240, 255, 269];
 
 function electronAvailable() {
   if (process.platform === "linux" && !process.env.DISPLAY) return false;
@@ -30,7 +30,7 @@ const skip = electronAvailable() ? false : "Electron is unavailable in this envi
 test("dom-isolated fragments render the same pixels in two Electron processes", { skip, timeout: 240_000 }, async () => {
   // render-cut は書き出し後に edit.json の sources[] へ出力を追記する。毎回作り直して入力 hash を揃える。
   execFileSync(process.execPath, [MAKE_PROJECT], { stdio: "pipe" });
-  const built = await loadAndBuildGpuPage({ projectRoot: PROJECT_ROOT, duration: 8 });
+  const built = await loadAndBuildGpuPage({ projectRoot: PROJECT_ROOT, duration: 9 });
   assert.equal(built.eligibility.eligible, true);
   assert.equal(built.eligibility.summary.degraded, 0);
   assert.deepEqual(
@@ -38,7 +38,7 @@ test("dom-isolated fragments render the same pixels in two Electron processes", 
       .filter((entry) => entry.classification === "dom-isolated")
       .map((entry) => entry.id)
       .sort(),
-    ["canvas-2d", "canvas-webgl", "clock-datenow", "clock-raf", "clock-timeout", "script-dom-rewrite"],
+    ["canvas-2d", "canvas-webgl", "clock-css-mix", "clock-datenow", "clock-raf", "clock-timeout", "script-dom-rewrite"],
   );
 
   const capture = async (name) => {
@@ -47,19 +47,33 @@ test("dom-isolated fragments render the same pixels in two Electron processes", 
     const result = await captureFramesWithGpu({
       projectRoot: PROJECT_ROOT,
       outputDirectory,
+      // 仮想時計は「どのコマを取ったか」でタイマーの刻み方が変わる。0→120→240 のような
+      // 非単調な順は seek が no-op になって別の絵になるため、2 プロセスとも昇順の同じ列で描く。
       frameNumbers: FRAMES,
       fps: 30,
       width: 1920,
       height: 1080,
-      duration: 8,
+      duration: 9,
       eligibility: built.eligibility,
     });
     const isolated = result.run.domLayer?.isolated;
     assert.ok(isolated, "capture run carries gpu.domLayer.isolated");
-    assert.equal(isolated.count, 6);
+    assert.equal(isolated.count, 7);
     assert.equal(isolated.rewinds, 0);
     assert.deepEqual(isolated.errors, []);
-    assert.ok(isolated.seeks >= 6, `expected a seek for every isolated overlay, got ${isolated.seeks}`);
+    assert.ok(isolated.seeks >= 7, `expected a seek for every isolated overlay, got ${isolated.seeks}`);
+    // iframe の中の CSS アニメーションが currentTime で固定されていることを直接確かめる。
+    // 最後に撮るコマは clock-css-mix の区間内（240..269）の 269。
+    const animation = isolated.animation;
+    assert.ok(animation, "dom-isolated animation freeze is reported in the receipt");
+    assert.equal(animation.overlayId, "clock-css-mix");
+    assert.equal(animation.playState, "paused");
+    assert.ok(animation.count >= 1);
+    const localMs = (269 - 240) / 30 * 1000;
+    assert.ok(Math.abs(animation.localMs - localMs) <= 1e-6,
+      `expected localMs ${localMs}, got ${animation.localMs}`);
+    assert.ok(Math.abs(animation.currentTimeMs - localMs) <= 1e-6,
+      `expected currentTime ${localMs}, got ${animation.currentTimeMs}`);
     const files = FRAMES.map((frameNumber) => {
       const output = result.run.outputs?.find((entry) => entry.frameNumber === frameNumber);
       return output?.path ?? join(outputDirectory, `frame-${frameNumber}.png`);

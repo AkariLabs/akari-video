@@ -22,7 +22,7 @@ const DEFAULT_OUT = resolve(HERE, "..", "project");
 const WIDTH = 1920;
 const HEIGHT = 1080;
 const FPS = 30;
-const DURATION = 8;
+const DURATION = 9;
 const FRAMES = DURATION * FPS;
 
 const args = process.argv.slice(2);
@@ -43,6 +43,9 @@ function osrClockShim(startSeconds, durationSeconds) {
   // GPU / OSR の両方に使う）。OSR では __akariOsrClockHost を立てて区別する。
   return `<script>(function () {
   if (window.__akariClock && !window.__akariOsrClockHost) return;
+  // この断片のルート。CSS アニメーションを GPU の iframe と同じ「断片ローカル時刻」へ
+  // 合わせ直すために使う（製品 OSR のシートは全 animation をページ全体の秒で固定する）。
+  var root = document.currentScript ? document.currentScript.parentElement : null;
   var state = window.__akariOsrClockState;
   if (!state) {
     state = {
@@ -156,7 +159,21 @@ function osrClockShim(startSeconds, durationSeconds) {
             try { entry.clock.seek(local); } finally { state.owner = previous; }
             entry.last = local;
           }
-          return fn.apply(this, arguments);
+          var result = fn.apply(this, arguments);
+          // シート（ホスト）は全 container の animation をページ全体の seconds で固定する。
+          // この断片の CSS アニメーションだけは、GPU の iframe が使う断片ローカル時刻
+          // max(0, seconds - start) * 1000 に合わせ直す（fixture 側のパリティ用シム）。
+          if (root && typeof document.getAnimations === "function" && state.clocks.length > 0) {
+            var localMs = Math.max(0, seconds - state.clocks[0].startSeconds) * 1000;
+            var animations = document.getAnimations();
+            for (var animationIndex = 0; animationIndex < animations.length; animationIndex += 1) {
+              var target = animations[animationIndex].effect && animations[animationIndex].effect.target;
+              if (!target || !root.contains(target)) continue;
+              try { animations[animationIndex].pause(); } catch (error) {}
+              try { animations[animationIndex].currentTime = localMs; } catch (error) {}
+            }
+          }
+          return result;
         };
       }
     });
@@ -210,6 +227,15 @@ const CLOCK_FRAGMENTS = {
   requestAnimationFrame(loop);
   setInterval(() => { items += 1; const li = document.createElement('li'); li.textContent = 'item ' + items + ' (' + Math.round(performance.now()) + 'ms)'; li.className = items % 2 ? 'odd' : 'even'; list.appendChild(li); if (items % 3 === 0) list.firstElementChild.style.textDecoration = 'line-through'; }, 150);
 })();</script>`,
+  // r2: iframe の中の CSS アニメーションも製品がコマ時刻で固定することを測る断片。
+  // インライン rAF でカウンタを描きつつ、箱を @keyframes で 1 秒かけて横へ動かす。
+  // カウンタは動く箱の外に置く: 動く要素の中の text は、frac の translateX で GPU の
+  // drawElementImage と OSR の直接ラスタの subpixel 位相がずれ、描画一致を測れない
+  // （2026-10-21 実測: 箱の位置が整数 px のコマだけ 0、他は MAD 0.119）。箱は無地にする。
+  "clock-css-mix": `<style>@keyframes vc-slide{from{transform:translateX(0)}to{transform:translateX(1400px)}}.vc-slide{position:absolute;left:200px;top:400px;width:240px;height:240px;border-radius:32px;background:#a855f7;animation:vc-slide 1s linear both}</style>
+<div id="css-box" data-vc-target class="vc-slide"></div>
+<div id="css-count" style="position:absolute;left:200px;top:680px;font-size:40px;font-weight:900;color:#fff">css 0</div>
+<script>(() => { const count = document.getElementById('css-count'); let frames = 0; const loop = (timestamp) => { frames += 1; count.textContent = 'css ' + frames + ' @ ' + Math.round(timestamp) + 'ms'; requestAnimationFrame(loop); }; requestAnimationFrame(loop); })();</script>`,
 };
 
 const CANVAS_2D = `<div class="vc-root" style="position:absolute;inset:0">
@@ -262,6 +288,7 @@ const THREE_SCENE = `<div class="vc-root" style="position:absolute;inset:0">
 // 縮めると text の AA だけで矩形 MAD 2.4 になり、描画の一致を測れない（2026-10-21 実測）。
 // 1 部品ずつ 1 秒（30 コマ）の時間窓。断片は等倍のまま、他の部品と時間方向に重ねない。
 // clock-raf だけは three と同じ 0〜1 秒に同居させる（受け入れ条件の「three 同居」）。
+// r2 で clock-css-mix の 1 秒窓を末尾に足した（合計 9 秒 = 270 コマ）。
 const WINDOWS = [
   ["three-scene", 0, 30],
   ["clock-raf", 0, 30],
@@ -270,6 +297,7 @@ const WINDOWS = [
   ["script-dom-rewrite", 90, 30],
   ["canvas-2d", 120, 30],
   ["canvas-webgl", 150, 90],
+  ["clock-css-mix", 240, 30],
 ];
 
 async function build(root) {

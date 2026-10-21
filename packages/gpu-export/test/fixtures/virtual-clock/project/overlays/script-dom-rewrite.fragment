@@ -1,6 +1,9 @@
 <div class="vc-clock-root" style="position:absolute;inset:0">
 <script>(function () {
   if (window.__akariClock && !window.__akariOsrClockHost) return;
+  // この断片のルート。CSS アニメーションを GPU の iframe と同じ「断片ローカル時刻」へ
+  // 合わせ直すために使う（製品 OSR のシートは全 animation をページ全体の秒で固定する）。
+  var root = document.currentScript ? document.currentScript.parentElement : null;
   var state = window.__akariOsrClockState;
   if (!state) {
     state = {
@@ -114,7 +117,21 @@
             try { entry.clock.seek(local); } finally { state.owner = previous; }
             entry.last = local;
           }
-          return fn.apply(this, arguments);
+          var result = fn.apply(this, arguments);
+          // シート（ホスト）は全 container の animation をページ全体の seconds で固定する。
+          // この断片の CSS アニメーションだけは、GPU の iframe が使う断片ローカル時刻
+          // max(0, seconds - start) * 1000 に合わせ直す（fixture 側のパリティ用シム）。
+          if (root && typeof document.getAnimations === "function" && state.clocks.length > 0) {
+            var localMs = Math.max(0, seconds - state.clocks[0].startSeconds) * 1000;
+            var animations = document.getAnimations();
+            for (var animationIndex = 0; animationIndex < animations.length; animationIndex += 1) {
+              var target = animations[animationIndex].effect && animations[animationIndex].effect.target;
+              if (!target || !root.contains(target)) continue;
+              try { animations[animationIndex].pause(); } catch (error) {}
+              try { animations[animationIndex].currentTime = localMs; } catch (error) {}
+            }
+          }
+          return result;
         };
       }
     });

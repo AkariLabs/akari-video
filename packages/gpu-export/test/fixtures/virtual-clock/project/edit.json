@@ -111,6 +111,21 @@
           }
         }
       ]
+    },
+    {
+      "id": "v-clock-css-mix",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "clock-css-mix",
+          "at": 240,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/clock-css-mix.fragment"
+          }
+        }
+      ]
     }
   ]
 }

@@ -5,7 +5,7 @@
     "width": 1920,
     "height": 1080,
     "fps": "30/1",
-    "frames": 240,
+    "frames": 270,
     "sampledFrames": [
       0,
       2,
@@ -84,7 +84,20 @@
       168,
       170,
       172,
-      174
+      174,
+      240,
+      242,
+      244,
+      246,
+      248,
+      250,
+      252,
+      254,
+      256,
+      258,
+      260,
+      262,
+      264
     ],
     "sourceHashes": "regenerated before every run (make-project.mjs --verify)"
   },
@@ -96,8 +109,8 @@
     },
     "osr": {
       "path": "fixture-work/outputs/osr-1.mp4",
-      "sha256": "6688812f9cc79e9487eadc20fa70c3a2620d8b71f537838beee90681ba45800c",
-      "seconds": 12.993,
+      "sha256": "8c60ece8a8597f10c85b12e75493ac1eefa5600940645552e4d505318ee26e95",
+      "seconds": 14.314,
       "receipt": {
         "engine": "osr",
         "engineRequested": "osr",
@@ -120,8 +133,8 @@
     },
     "auto1": {
       "path": "fixture-work/outputs/auto-1.mp4",
-      "sha256": "fb15483291fdef32f8d95d9c5b4dbb5d4d9cc36de95aca0d4b11f885e02102df",
-      "seconds": 5.41,
+      "sha256": "13a4225753baa2cf98150bc1070721b5e548aa38ec1342b39bdf7f409afca731",
+      "seconds": 5.704,
       "receipt": {
         "engine": "gpu",
         "engineRequested": "auto",
@@ -198,19 +211,30 @@
                 "three-or-canvas-runtime",
                 "script-runtime"
               ]
+            },
+            {
+              "kind": "overlay",
+              "id": "clock-css-mix",
+              "classification": "dom-isolated",
+              "reason": "dom-isolated-virtual-clock",
+              "conditions": [
+                "self-driving-clock",
+                "script-runtime",
+                "animation-timing"
+              ]
             }
           ],
           "summary": {
             "same": 0,
             "three": 1,
-            "dom": 6,
+            "dom": 7,
             "degraded": 0,
             "unsupported": 0
           }
         },
         "domLayer": {
-          "runs": 7,
-          "overlays": 7,
+          "runs": 8,
+          "overlays": 8,
           "policy": "sync-layout",
           "flags": [
             "--enable-features=CanvasDrawElement",
@@ -224,38 +248,38 @@
             "settlePolicy": "sync-layout"
           },
           "cost": {
-            "p50": 5.4000000059604645,
-            "p95": 8.899999976158142,
+            "p50": 5.0999999940395355,
+            "p95": 8,
             "breakdown": {
               "timeFixMs": {
-                "count": 270,
-                "p50": 0.09999999403953552,
-                "p95": 0.19999998807907104
-              },
-              "waitMs": {
-                "count": 270,
+                "count": 300,
                 "p50": 0.09999999403953552,
                 "p95": 0.30000001192092896
               },
+              "waitMs": {
+                "count": 300,
+                "p50": 0.09999999403953552,
+                "p95": 0.20000001788139343
+              },
               "drawElementMs": {
-                "count": 270,
-                "p50": 4.600000023841858,
-                "p95": 8.099999994039536
+                "count": 300,
+                "p50": 0.5,
+                "p95": 7.799999982118607
               },
               "uploadMs": {
-                "count": 270,
+                "count": 300,
                 "p50": 0.10000002384185791,
                 "p95": 0.3999999761581421
               },
               "domLayerCostMs": {
-                "count": 270,
-                "p50": 4.9000000059604645,
-                "p95": 8.199999988079071
+                "count": 300,
+                "p50": 1.9000000059604645,
+                "p95": 8
               },
               "frameCostMs": {
-                "count": 240,
-                "p50": 5.4000000059604645,
-                "p95": 8.899999976158142
+                "count": 270,
+                "p50": 5.0999999940395355,
+                "p95": 8
               }
             }
           },
@@ -269,10 +293,17 @@
             "mismatches": []
           },
           "isolated": {
-            "count": 6,
-            "seeks": 240,
+            "count": 7,
+            "seeks": 270,
             "rewinds": 0,
-            "errors": []
+            "errors": [],
+            "animation": {
+              "overlayId": "clock-css-mix",
+              "count": 1,
+              "playState": "paused",
+              "currentTimeMs": 966.6666666666667,
+              "localMs": 966.6666666666667
+            }
           },
           "preserve3dOrderConflicts": []
         },
@@ -281,8 +312,8 @@
     },
     "auto2": {
       "path": "fixture-work/outputs/auto-2.mp4",
-      "sha256": "fb15483291fdef32f8d95d9c5b4dbb5d4d9cc36de95aca0d4b11f885e02102df",
-      "seconds": 4.599,
+      "sha256": "13a4225753baa2cf98150bc1070721b5e548aa38ec1342b39bdf7f409afca731",
+      "seconds": 4.867,
       "receipt": {
         "engine": "gpu",
         "engineRequested": "auto",
@@ -359,19 +390,30 @@
                 "three-or-canvas-runtime",
                 "script-runtime"
               ]
+            },
+            {
+              "kind": "overlay",
+              "id": "clock-css-mix",
+              "classification": "dom-isolated",
+              "reason": "dom-isolated-virtual-clock",
+              "conditions": [
+                "self-driving-clock",
+                "script-runtime",
+                "animation-timing"
+              ]
             }
           ],
           "summary": {
             "same": 0,
             "three": 1,
-            "dom": 6,
+            "dom": 7,
             "degraded": 0,
             "unsupported": 0
           }
         },
         "domLayer": {
-          "runs": 7,
-          "overlays": 7,
+          "runs": 8,
+          "overlays": 8,
           "policy": "sync-layout",
           "flags": [
             "--enable-features=CanvasDrawElement",
@@ -385,38 +427,38 @@
             "settlePolicy": "sync-layout"
           },
           "cost": {
-            "p50": 5.4000000059604645,
-            "p95": 8.300000011920929,
+            "p50": 5.0999999940395355,
+            "p95": 7.699999988079071,
             "breakdown": {
               "timeFixMs": {
-                "count": 270,
-                "p50": 0.09999999403953552,
-                "p95": 0.20000001788139343
-              },
-              "waitMs": {
-                "count": 270,
+                "count": 300,
                 "p50": 0.09999999403953552,
                 "p95": 0.30000001192092896
               },
+              "waitMs": {
+                "count": 300,
+                "p50": 0.09999999403953552,
+                "p95": 0.20000001788139343
+              },
               "drawElementMs": {
-                "count": 270,
-                "p50": 5,
-                "p95": 7.4000000059604645
+                "count": 300,
+                "p50": 0.4000000059604645,
+                "p95": 7.199999988079071
               },
               "uploadMs": {
-                "count": 270,
+                "count": 300,
                 "p50": 0.10000002384185791,
-                "p95": 0.4000000059604645
+                "p95": 0.3999999761581421
               },
               "domLayerCostMs": {
-                "count": 270,
-                "p50": 5.200000017881393,
-                "p95": 7.5999999940395355
+                "count": 300,
+                "p50": 1.600000023841858,
+                "p95": 7.4000000059604645
               },
               "frameCostMs": {
-                "count": 240,
-                "p50": 5.4000000059604645,
-                "p95": 8.300000011920929
+                "count": 270,
+                "p50": 5.0999999940395355,
+                "p95": 7.699999988079071
               }
             }
           },
@@ -430,10 +472,17 @@
             "mismatches": []
           },
           "isolated": {
-            "count": 6,
-            "seeks": 240,
+            "count": 7,
+            "seeks": 270,
             "rewinds": 0,
-            "errors": []
+            "errors": [],
+            "animation": {
+              "overlayId": "clock-css-mix",
+              "count": 1,
+              "playState": "paused",
+              "currentTimeMs": 966.6666666666667,
+              "localMs": 966.6666666666667
+            }
           },
           "preserve3dOrderConflicts": []
         },
@@ -441,22 +490,22 @@
       }
     },
     "twoRunPixelsMatch": true,
-    "twoRunFrameHashes": "03cf759bfef99aa77ec6d31d4d8ea5b573843b3ce1bc6da8d11d9c87f1189b52",
+    "twoRunFrameHashes": "061f321cefcc19cafdc96b124e4131a4525adea08e7b8f05fd8d56f6d2b619b5",
     "load": {
       "before": [
-        2.954,
-        3.901,
-        3.725
+        3.001,
+        3.641,
+        3.652
       ],
       "atStart": {
-        "auto-1": 3.758,
-        "auto-2": 4.258,
-        "osr-1": 4.181
+        "auto-1": 3.401,
+        "auto-2": 3.529,
+        "osr-1": 3.626
       },
       "after": [
-        4.184,
-        4.142,
-        3.83
+        3.35,
+        3.64,
+        3.651
       ]
     }
   },
@@ -468,7 +517,8 @@
       "script-dom-rewrite",
       "canvas-2d",
       "canvas-webgl",
-      "three-scene"
+      "three-scene",
+      "clock-css-mix"
     ],
     "frames": [
       {
@@ -2498,10 +2548,322 @@
             "pixels": 156800
           }
         }
+      },
+      {
+        "frame": 240,
+        "timeSeconds": 8,
+        "losslessFullFrame": {
+          "mad": 0,
+          "maxChannelDifference": 0,
+          "over8Percent": 0,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 200,
+              "top": 400,
+              "right": 440,
+              "bottom": 640
+            },
+            "mad": 0,
+            "maxChannelDifference": 0,
+            "over8Percent": 0,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 242,
+        "timeSeconds": 8.066667,
+        "losslessFullFrame": {
+          "mad": 0.001671,
+          "maxChannelDifference": 53,
+          "over8Percent": 0.007137,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 293,
+              "top": 400,
+              "right": 533,
+              "bottom": 640
+            },
+            "mad": 0.055793,
+            "maxChannelDifference": 53,
+            "over8Percent": 0.239583,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 244,
+        "timeSeconds": 8.133333,
+        "losslessFullFrame": {
+          "mad": 0.001671,
+          "maxChannelDifference": 53,
+          "over8Percent": 0.007137,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 387,
+              "top": 400,
+              "right": 627,
+              "bottom": 640
+            },
+            "mad": 0.055793,
+            "maxChannelDifference": 53,
+            "over8Percent": 0.239583,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 246,
+        "timeSeconds": 8.2,
+        "losslessFullFrame": {
+          "mad": 0,
+          "maxChannelDifference": 0,
+          "over8Percent": 0,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 480,
+              "top": 400,
+              "right": 720,
+              "bottom": 640
+            },
+            "mad": 0,
+            "maxChannelDifference": 0,
+            "over8Percent": 0,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 248,
+        "timeSeconds": 8.266667,
+        "losslessFullFrame": {
+          "mad": 0.001671,
+          "maxChannelDifference": 53,
+          "over8Percent": 0.007137,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 573,
+              "top": 400,
+              "right": 813,
+              "bottom": 640
+            },
+            "mad": 0.055793,
+            "maxChannelDifference": 53,
+            "over8Percent": 0.239583,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 250,
+        "timeSeconds": 8.333333,
+        "losslessFullFrame": {
+          "mad": 0.001671,
+          "maxChannelDifference": 53,
+          "over8Percent": 0.007137,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 667,
+              "top": 400,
+              "right": 907,
+              "bottom": 640
+            },
+            "mad": 0.055793,
+            "maxChannelDifference": 53,
+            "over8Percent": 0.239583,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 252,
+        "timeSeconds": 8.4,
+        "losslessFullFrame": {
+          "mad": 0,
+          "maxChannelDifference": 0,
+          "over8Percent": 0,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 760,
+              "top": 400,
+              "right": 1000,
+              "bottom": 640
+            },
+            "mad": 0,
+            "maxChannelDifference": 0,
+            "over8Percent": 0,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 254,
+        "timeSeconds": 8.466667,
+        "losslessFullFrame": {
+          "mad": 0.001671,
+          "maxChannelDifference": 53,
+          "over8Percent": 0.007137,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 853,
+              "top": 400,
+              "right": 1093,
+              "bottom": 640
+            },
+            "mad": 0.055793,
+            "maxChannelDifference": 53,
+            "over8Percent": 0.239583,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 256,
+        "timeSeconds": 8.533333,
+        "losslessFullFrame": {
+          "mad": 0.001671,
+          "maxChannelDifference": 53,
+          "over8Percent": 0.007137,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 947,
+              "top": 400,
+              "right": 1187,
+              "bottom": 640
+            },
+            "mad": 0.055793,
+            "maxChannelDifference": 53,
+            "over8Percent": 0.239583,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 258,
+        "timeSeconds": 8.6,
+        "losslessFullFrame": {
+          "mad": 0,
+          "maxChannelDifference": 0,
+          "over8Percent": 0,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 1040,
+              "top": 400,
+              "right": 1280,
+              "bottom": 640
+            },
+            "mad": 0,
+            "maxChannelDifference": 0,
+            "over8Percent": 0,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 260,
+        "timeSeconds": 8.666667,
+        "losslessFullFrame": {
+          "mad": 0.001671,
+          "maxChannelDifference": 53,
+          "over8Percent": 0.007137,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 1133,
+              "top": 400,
+              "right": 1373,
+              "bottom": 640
+            },
+            "mad": 0.055793,
+            "maxChannelDifference": 53,
+            "over8Percent": 0.239583,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 262,
+        "timeSeconds": 8.733333,
+        "losslessFullFrame": {
+          "mad": 0.001671,
+          "maxChannelDifference": 53,
+          "over8Percent": 0.007137,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 1227,
+              "top": 400,
+              "right": 1467,
+              "bottom": 640
+            },
+            "mad": 0.055793,
+            "maxChannelDifference": 53,
+            "over8Percent": 0.239583,
+            "pixels": 57600
+          }
+        }
+      },
+      {
+        "frame": 264,
+        "timeSeconds": 8.8,
+        "losslessFullFrame": {
+          "mad": 0,
+          "maxChannelDifference": 0,
+          "over8Percent": 0,
+          "pixels": 2073600
+        },
+        "parts": {
+          "clock-css-mix": {
+            "rect": {
+              "left": 1320,
+              "top": 400,
+              "right": 1560,
+              "bottom": 640
+            },
+            "mad": 0,
+            "maxChannelDifference": 0,
+            "over8Percent": 0,
+            "pixels": 57600
+          }
+        }
       }
     ],
-    "clockRectMaxMad": 0.000202,
-    "allRectMaxMad": 0.000202,
+    "clockRectMaxMad": 0.055793,
+    "allRectMaxMad": 0.055793,
     "thresholdMad": 0.1,
     "pass": true,
     "encodedFullFrame": [
@@ -3050,41 +3412,132 @@
         "maxChannelDifference": 98,
         "over8Percent": 0.137555,
         "pixels": 2073600
+      },
+      {
+        "frame": 240,
+        "mad": 0.044712,
+        "maxChannelDifference": 68,
+        "over8Percent": 0.090696,
+        "pixels": 2073600
+      },
+      {
+        "frame": 242,
+        "mad": 0.048516,
+        "maxChannelDifference": 90,
+        "over8Percent": 0.128376,
+        "pixels": 2073600
+      },
+      {
+        "frame": 244,
+        "mad": 0.045417,
+        "maxChannelDifference": 73,
+        "over8Percent": 0.117766,
+        "pixels": 2073600
+      },
+      {
+        "frame": 246,
+        "mad": 0.043803,
+        "maxChannelDifference": 93,
+        "over8Percent": 0.092159,
+        "pixels": 2073600
+      },
+      {
+        "frame": 248,
+        "mad": 0.052731,
+        "maxChannelDifference": 89,
+        "over8Percent": 0.129935,
+        "pixels": 2073600
+      },
+      {
+        "frame": 250,
+        "mad": 0.045888,
+        "maxChannelDifference": 89,
+        "over8Percent": 0.109471,
+        "pixels": 2073600
+      },
+      {
+        "frame": 252,
+        "mad": 0.045162,
+        "maxChannelDifference": 62,
+        "over8Percent": 0.114117,
+        "pixels": 2073600
+      },
+      {
+        "frame": 254,
+        "mad": 0.051644,
+        "maxChannelDifference": 70,
+        "over8Percent": 0.1191,
+        "pixels": 2073600
+      },
+      {
+        "frame": 256,
+        "mad": 0.04865,
+        "maxChannelDifference": 80,
+        "over8Percent": 0.104199,
+        "pixels": 2073600
+      },
+      {
+        "frame": 258,
+        "mad": 0.045948,
+        "maxChannelDifference": 68,
+        "over8Percent": 0.091242,
+        "pixels": 2073600
+      },
+      {
+        "frame": 260,
+        "mad": 0.051708,
+        "maxChannelDifference": 77,
+        "over8Percent": 0.125514,
+        "pixels": 2073600
+      },
+      {
+        "frame": 262,
+        "mad": 0.047726,
+        "maxChannelDifference": 74,
+        "over8Percent": 0.111545,
+        "pixels": 2073600
+      },
+      {
+        "frame": 264,
+        "mad": 0.04994,
+        "maxChannelDifference": 92,
+        "over8Percent": 0.103138,
+        "pixels": 2073600
       }
     ],
     "encodedFullFrameMaxMad": 0.286098,
     "images": [
       {
-        "frame": 2,
-        "part": "clock-raf",
+        "frame": 242,
+        "part": "clock-css-mix",
         "kind": "diff",
-        "path": "diffs/frame-002-clock-raf-diff-x255.png",
-        "width": 320,
-        "height": 320,
-        "bytes": 1221,
-        "mad": 0.000202,
+        "path": "diffs/frame-242-clock-css-mix-diff-x255.png",
+        "width": 240,
+        "height": 240,
+        "bytes": 1275,
+        "mad": 0.055793,
         "amplification": 255
       },
       {
-        "frame": 24,
-        "part": "clock-raf",
+        "frame": 244,
+        "part": "clock-css-mix",
         "kind": "diff",
-        "path": "diffs/frame-024-clock-raf-diff-x255.png",
-        "width": 320,
-        "height": 320,
-        "bytes": 1235,
-        "mad": 0.000127,
+        "path": "diffs/frame-244-clock-css-mix-diff-x255.png",
+        "width": 240,
+        "height": 240,
+        "bytes": 1286,
+        "mad": 0.055793,
         "amplification": 255
       },
       {
-        "frame": 22,
-        "part": "clock-raf",
+        "frame": 248,
+        "part": "clock-css-mix",
         "kind": "diff",
-        "path": "diffs/frame-022-clock-raf-diff-x255.png",
-        "width": 320,
-        "height": 320,
-        "bytes": 1217,
-        "mad": 0.000098,
+        "path": "diffs/frame-248-clock-css-mix-diff-x255.png",
+        "width": 240,
+        "height": 240,
+        "bytes": 1275,
+        "mad": 0.055793,
         "amplification": 255
       },
       {
@@ -3101,13 +3554,13 @@
         ]
       },
       {
-        "frame": 60,
-        "part": "clock-datenow",
+        "frame": 252,
+        "part": "clock-css-mix",
         "kind": "osr-vs-gpu",
-        "path": "diffs/frame-060-clock-datenow-osr-vs-gpu.png",
-        "width": 964,
-        "height": 169,
-        "bytes": 8591,
+        "path": "diffs/frame-252-clock-css-mix-osr-vs-gpu.png",
+        "width": 804,
+        "height": 400,
+        "bytes": 3782,
         "order": [
           "osr",
           "gpu"

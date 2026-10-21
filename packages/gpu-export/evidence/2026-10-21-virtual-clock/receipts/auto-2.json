@@ -1,13 +1,13 @@
 {
   "version": 1,
   "receipt_scope": "akari-declared-render-inputs/v1",
-  "createdAt": "2026-10-21T09:16:36.288Z",
+  "createdAt": "2026-10-21T09:30:45.699Z",
   "inputs": [
     {
       "role": "edit",
       "path": "edit.json",
-      "bytes": 2320,
-      "sha256": "1b1119833d589414918492578d9cdb8a24fce8d8360dba0acaf94f95da68cf16"
+      "bytes": 2629,
+      "sha256": "bc6e0a445cd8b952fad4302d9bedd6efaa6dfe57589dc2da79c2ce703b201527"
     },
     {
       "role": "overlay:canvas-2d",
@@ -22,28 +22,34 @@
       "sha256": "56d31d920519db5a0063b8af468c9155a94d647c66887341865c14b4d254820d"
     },
     {
+      "role": "overlay:clock-css-mix",
+      "path": "overlays/clock-css-mix.fragment",
+      "bytes": 12581,
+      "sha256": "1fe1a1f8e29f1341d841e07852cb835e9f9109a7b72cea3bae82d40636534611"
+    },
+    {
       "role": "overlay:clock-datenow",
       "path": "overlays/clock-datenow.fragment",
-      "bytes": 11287,
-      "sha256": "a4bbeb03fe1e52e2087b62d7efa753251ca5d5c00475801ed1ee5615cfaa154c"
+      "bytes": 12680,
+      "sha256": "22d360b367d1d7aa49f41fe9fd104097f0a86b15d534a939d4a95fb7e0503985"
     },
     {
       "role": "overlay:clock-raf",
       "path": "overlays/clock-raf.fragment",
-      "bytes": 11021,
-      "sha256": "0ae79c9cab3b715da77c2709437d0888f6286047839332b95cf26a47b342bc1b"
+      "bytes": 12414,
+      "sha256": "232bfdff08d465166e2c0cc3c7aea0238b2f7d0c5c8d438e34eb8b3b330ee405"
     },
     {
       "role": "overlay:clock-timeout",
       "path": "overlays/clock-timeout.fragment",
-      "bytes": 11190,
-      "sha256": "28cd482c9de4dad061fde27aedce688b22779e3c278edc3a2e2ed2af1cb5f5e8"
+      "bytes": 12583,
+      "sha256": "4e18e890841b77c2b55a1cfdabbe253a4f9f7455a30c7dff26d19f6110247592"
     },
     {
       "role": "overlay:script-dom-rewrite",
       "path": "overlays/script-dom-rewrite.fragment",
-      "bytes": 11463,
-      "sha256": "f658afb024b3c2f4224edcd26fb28bd14ec44150421e3a6c9ce0f07b0fc2591a"
+      "bytes": 12856,
+      "sha256": "bd57c4ecccb67e0d6806b0ec2f6bc7da655d579b861dbb6e38a0074502fcab2d"
     },
     {
       "role": "overlay:three-scene",
@@ -60,10 +66,10 @@
   ],
   "output": {
     "path": "exports/auto-2.mp4",
-    "bytes": 717377,
-    "sha256": "fb15483291fdef32f8d95d9c5b4dbb5d4d9cc36de95aca0d4b11f885e02102df",
+    "bytes": 750489,
+    "sha256": "13a4225753baa2cf98150bc1070721b5e548aa38ec1342b39bdf7f409afca731",
     "ffprobe": {
-      "duration_seconds": 8,
+      "duration_seconds": 9,
       "width": 1920,
       "height": 1080,
       "fps": 30,
@@ -72,11 +78,11 @@
       "pixel_format": "yuv420p",
       "color_range": "tv",
       "audio_codec": null,
-      "frame_count": 240
+      "frame_count": 270
     }
   },
-  "plan_sha256": "46bb89c9a3914054c92237ec387bd98aa5265c6778b1345de3693a7d8a4039a5",
-  "lint_sha256": "6fc344a0f10d97cda2b2fdf59005264976e4548077c542b078ca59c8e1beb5bc",
+  "plan_sha256": "b55212c85447057f4bb59d2d3a948fe63662ef3d3e4e5a9eac10d3420ff3a731",
+  "lint_sha256": "591bdb7ee27575759ad0340e4ff2e3cb66bd8fff0fc99cb034532dfeb2962946",
   "review_sha256": "c28822b08ffd55f4712244d2dd11dd21332b300cdf1749fae918ad8a056a47cc",
   "review_state": "absent",
   "verify": {
@@ -94,7 +100,7 @@
     },
     "sources": [],
     "proxy_used": false,
-    "render_tmp_dir": ".akari/render-tmp/2026-10-21T09-16-32-007Z-90048-fLZsJa",
+    "render_tmp_dir": ".akari/render-tmp/2026-10-21T09-30-41-157Z-20577-uZbHsX",
     "rasterizer": {
       "planned": "gpu",
       "adopted": "gpu",
@@ -148,8 +154,8 @@
         "quality": "standard",
         "bitrate": 8000000,
         "queueDepth": 4,
-        "queueWaits": 228,
-        "rss_peak": 398770176,
+        "queueWaits": 255,
+        "rss_peak": 399720448,
         "readback": {
           "webglReadbackCalls": 0,
           "videoFrameCopyCalls": 0,
@@ -217,11 +223,11 @@
         },
         "preview": {
           "mode": "auto",
-          "frames": 8
+          "frames": 9
         },
         "domLayer": {
-          "runs": 7,
-          "overlays": 7,
+          "runs": 8,
+          "overlays": 8,
           "policy": "sync-layout",
           "flags": [
             "--enable-features=CanvasDrawElement",
@@ -235,38 +241,38 @@
             "settlePolicy": "sync-layout"
           },
           "cost": {
-            "p50": 5.4000000059604645,
-            "p95": 8.300000011920929,
+            "p50": 5.0999999940395355,
+            "p95": 7.699999988079071,
             "breakdown": {
               "timeFixMs": {
-                "count": 270,
-                "p50": 0.09999999403953552,
-                "p95": 0.20000001788139343
-              },
-              "waitMs": {
-                "count": 270,
+                "count": 300,
                 "p50": 0.09999999403953552,
                 "p95": 0.30000001192092896
               },
+              "waitMs": {
+                "count": 300,
+                "p50": 0.09999999403953552,
+                "p95": 0.20000001788139343
+              },
               "drawElementMs": {
-                "count": 270,
-                "p50": 5,
-                "p95": 7.4000000059604645
+                "count": 300,
+                "p50": 0.4000000059604645,
+                "p95": 7.199999988079071
               },
               "uploadMs": {
-                "count": 270,
+                "count": 300,
                 "p50": 0.10000002384185791,
-                "p95": 0.4000000059604645
+                "p95": 0.3999999761581421
               },
               "domLayerCostMs": {
-                "count": 270,
-                "p50": 5.200000017881393,
-                "p95": 7.5999999940395355
+                "count": 300,
+                "p50": 1.600000023841858,
+                "p95": 7.4000000059604645
               },
               "frameCostMs": {
-                "count": 240,
-                "p50": 5.4000000059604645,
-                "p95": 8.300000011920929
+                "count": 270,
+                "p50": 5.0999999940395355,
+                "p95": 7.699999988079071
               }
             }
           },
@@ -280,10 +286,17 @@
             "mismatches": []
           },
           "isolated": {
-            "count": 6,
-            "seeks": 240,
+            "count": 7,
+            "seeks": 270,
             "rewinds": 0,
-            "errors": []
+            "errors": [],
+            "animation": {
+              "overlayId": "clock-css-mix",
+              "count": 1,
+              "playState": "paused",
+              "currentTimeMs": 966.6666666666667,
+              "localMs": 966.6666666666667
+            }
           },
           "preserve3dOrderConflicts": []
         },
@@ -307,11 +320,11 @@
             "copy": {
               "count": 30,
               "p50": 0.09999999403953552,
-              "p95": 0.09999999403953552
+              "p95": 0.20000001788139343
             },
             "domLayerCostMs": {
-              "p50": 5.200000017881393,
-              "p95": 7.5999999940395355
+              "p50": 1.600000023841858,
+              "p95": 7.4000000059604645
             }
           }
         },
@@ -399,6 +412,17 @@
               "three-or-canvas-runtime",
               "script-runtime"
             ]
+          },
+          {
+            "kind": "overlay",
+            "id": "clock-css-mix",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-virtual-clock",
+            "conditions": [
+              "self-driving-clock",
+              "script-runtime",
+              "animation-timing"
+            ]
           }
         ],
         "forced": null
@@ -412,7 +436,7 @@
         "machine_capped": false,
         "machine_floor": true,
         "total_memory_bytes": 17179869184,
-        "peak_bytes": 398770176,
+        "peak_bytes": 399720448,
         "warning_exceeded": false,
         "hard_stop_exceeded": false
       },
@@ -440,14 +464,14 @@
           "avTermination": true
         },
         "expected": {
-          "frames": 240,
+          "frames": 270,
           "fps": 30,
           "width": 1920,
           "height": 1080,
-          "duration": 8,
+          "duration": 9,
           "requireAudio": true,
           "audioPacketSeconds": 0.021333333333333333,
-          "audioMaxDuration": 8.035333333333334
+          "audioMaxDuration": 9.035333333333334
         },
         "measured": {
           "programs": [],
@@ -463,8 +487,8 @@
               "color_range": "tv",
               "r_frame_rate": "30/1",
               "avg_frame_rate": "30/1",
-              "duration": "8.000000",
-              "nb_read_frames": "240"
+              "duration": "9.000000",
+              "nb_read_frames": "270"
             },
             {
               "codec_name": "aac",
@@ -473,12 +497,12 @@
               "sample_rate": "48000",
               "r_frame_rate": "0/0",
               "avg_frame_rate": "0/0",
-              "duration": "8.000000",
-              "nb_read_frames": "375"
+              "duration": "9.000000",
+              "nb_read_frames": "422"
             }
           ],
           "format": {
-            "duration": "8.000000"
+            "duration": "9.000000"
           }
         },
         "decode": {
@@ -489,8 +513,8 @@
           "matched": true,
           "deltaSeconds": 0,
           "toleranceSeconds": 0.03333333333333333,
-          "videoDuration": 8,
-          "audioDuration": 8
+          "videoDuration": 9,
+          "audioDuration": 9
         }
       },
       "audio": {
@@ -499,41 +523,41 @@
         "source_has_audio": true
       },
       "timing": {
-        "electron_ready": 409,
-        "page_build": 118,
-        "window_create": 116,
-        "server_start": 126,
-        "gpu_info": 215,
-        "load_url": 230,
+        "electron_ready": 407,
+        "page_build": 119,
+        "window_create": 122,
+        "server_start": 132,
+        "gpu_info": 224,
+        "load_url": 236,
         "viewport_settle": 65,
-        "first_frame": 131,
-        "encoder_flush": 33,
-        "luma_total": 454,
-        "mux_finish": 2,
+        "first_frame": 142,
+        "encoder_flush": 31,
+        "luma_total": 569,
+        "mux_finish": 1,
         "window_destroy": 5,
         "child_run_json": 4,
-        "window_destroy_to_exit": 4,
-        "audio_mux": 64,
-        "final_ffprobe": 126,
+        "window_destroy_to_exit": 5,
+        "audio_mux": 61,
+        "final_ffprobe": 135,
         "run_json": 1,
         "parent_receipt": 1,
         "audio_mix": 30,
-        "verify_probe": 27,
-        "verify_video_identity": 60,
+        "verify_probe": 28,
+        "verify_video_identity": 61,
         "verify_decode": 0,
         "verify_audio": 0,
         "verify_leading_gap_sync": 0,
         "verify_motion": 0,
         "verify_blank": 0,
-        "verify_total": 89,
-        "contact_sheet": 949
+        "verify_total": 91,
+        "contact_sheet": 1008
       }
     },
     "verify_evidence_reuse": {
       "scope": "video-only",
       "audio_mix_operation": "ffmpeg",
-      "video_bitstream_sha256": "d98bd90579bfd6538aebd4c8ef601fae25f77eba711e32aa9b57976fe3ea0fe2",
-      "video_frames": 240,
+      "video_bitstream_sha256": "fb7308acf9d97bb30e0a7090bf6378812b00865f20c71f3069dc16c1a960d633",
+      "video_frames": 270,
       "video_luma_reused": true,
       "audio_evidence_reused": false
     }

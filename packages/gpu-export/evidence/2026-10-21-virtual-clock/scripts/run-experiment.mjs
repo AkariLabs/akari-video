@@ -34,6 +34,9 @@ const PARTS = [
   { id: "canvas-2d", frames: SAMPLE(120), x: 1240, y: 360, width: 560, height: 280 },
   { id: "canvas-webgl", frames: SAMPLE(150), x: 40, y: 680, width: 560, height: 280 },
   { id: "three-scene", frames: SAMPLE(0), x: 40, y: 40, width: 560, height: 280 },
+  // r2: iframe 内に CSS アニメーション（@keyframes）を持つ断片。箱は 1 秒で 1400px 動く。
+  // x は断片ローカル（240 コマ目 = 0 秒）で計算する。全体秒で計算すると窓の外へ飛ぶ。
+  { id: "clock-css-mix", frames: SAMPLE(240), x: (t) => 200 + Math.max(0, t - 8) * 1400, y: 400, width: 240, height: 240 },
 ];
 const FRAMES = [...new Set(PARTS.flatMap((part) => part.frames))].sort((left, right) => left - right);
 const { loadAndBuildGpuPage } = await import(join(ROOT, "packages", "gpu-export", "src", "page-builder.mjs"));
@@ -98,18 +101,18 @@ run(process.execPath, [RENDER_CUT, PROJECT, "--out", "exports/osr-png", "--engin
 rmSync(OSR_PNG, { recursive: true, force: true });
 cpSync(join(PROJECT, "exports", "osr-png"), OSR_PNG, { recursive: true });
 rmSync(GPU_CAPTURE, { recursive: true, force: true });
-const built = await loadAndBuildGpuPage({ projectRoot: PROJECT, duration: 8 });
+const built = await loadAndBuildGpuPage({ projectRoot: PROJECT, duration: 9 });
 if (!built.eligibility.eligible) throw new Error(`GPU eligibility failed: ${JSON.stringify(built.eligibility.summary)}`);
 await captureFramesWithGpu({
   projectRoot: PROJECT,
   outputDirectory: GPU_CAPTURE,
-  // 仮想時計は「どのコマを取ったか」でタイマーの刻み方が変わる。OSR は全 240 コマを
-  // シークするので、GPU capture も全 240 コマを同じ順で進めてから 13 コマを比べる。
-  frameNumbers: Array.from({ length: 240 }, (_, index) => index),
+  // 仮想時計は「どのコマを取ったか」でタイマーの刻み方が変わる。OSR は全 270 コマを
+  // シークするので、GPU capture も全 270 コマを同じ順で進めてから 13 コマを比べる。
+  frameNumbers: Array.from({ length: 270 }, (_, index) => index),
   fps: 30,
   width: 1920,
   height: 1080,
-  duration: 8,
+  duration: 9,
   eligibility: built.eligibility,
 });
 prepare();
@@ -223,7 +226,7 @@ const allRectMaxMad = Math.max(...rows.flatMap((row) => Object.values(row.parts)
 // 自前で間引くときは行ストライドに幅を使う（高さを使うと並置が崩れる）。生 rgb24 を
 // 作ってから PNG にし、同じサイズで decode し直して元の画素と byte 一致を確かめる。
 const frameIndex = new Map(FRAMES.map((frame, index) => [frame, index]));
-const clockPartIds = new Set(["clock-raf", "clock-timeout", "clock-datenow", "script-dom-rewrite"]);
+const clockPartIds = new Set(["clock-raf", "clock-timeout", "clock-datenow", "clock-css-mix", "script-dom-rewrite"]);
 
 function cropScale(data, rect, targetWidth) {
   const sourceWidth = Math.max(1, rect.right - rect.left);
@@ -292,7 +295,7 @@ for (const pick of ranked.slice(0, 3)) {
 //    切れにくいよう 80 px 広げ、左右の境目に 4 px の黒を挟む。
 const SIDE_PADDING = 80;
 const SIDE_GAP = 4;
-for (const [id, frame] of [["clock-raf", 0], ["clock-datenow", 60], ["script-dom-rewrite", 90]]) {
+for (const [id, frame] of [["clock-raf", 0], ["clock-css-mix", 252], ["script-dom-rewrite", 90]]) {
   const inner = partRect(PARTS.find((part) => part.id === id), frame);
   const rect = {
     left: Math.max(0, inner.left - SIDE_PADDING),

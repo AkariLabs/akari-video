@@ -387,17 +387,25 @@ overlay HTML 内の project 相対資源は、書き出し（GPU・OSR）とプ�
    settle は既存の policy の前に `contentDocument.body.getBoundingClientRect()` を 1 回読んで
    iframe 内の layout を確定させ、最後に `drawElementImage(root)` で container ごと写す。
 5. **決定論の責任分界**: 時計（rAF / タイマー / `Date` / `performance.now`）は製品が持つ。
-   乱数は断片の責任で、`Math.random` は差し替えない（seed を自前で持つ）。CSS アニメーションは
-   従来どおり親の `getAnimations` で固定する（iframe 内の CSS アニメーションは対象外）。
-6. receipt は `gpu.domLayer.isolated = { count, seeks, rewinds, errors[] }` を足す。`errors` は
-   仮想時計が握った例外の先頭 5 件。`count` は隔離した断片数、`seeks` は呼んだ回数。
+   乱数は断片の責任で、`Math.random` は差し替えない（seed を自前で持つ）。CSS アニメーション /
+   transition / WAAPI は iframe の中も含めて製品がコマ時刻で固定する（親と同じ規則）。iframe の
+   `contentDocument.getAnimations()` を、親の `container.getAnimations({ subtree: true })` と同じ
+   `pause()` + `currentTime = max(0, seconds - entry.start) * 1000` で毎コマ止める。親の
+   `getAnimations` は iframe の document を覗かないため、この 1 手を省くと `dom-isolated` の
+   CSS アニメーションだけが壁時計で走り、同じコマでも直前の撮影内容で絵が変わる。
+6. receipt は `gpu.domLayer.isolated = { count, seeks, rewinds, errors[], animation }` を足す。
+   `errors` は仮想時計が握った例外の先頭 5 件。`count` は隔離した断片数、`seeks` は呼んだ回数。
+   `animation` は固定の診断で、最後に固定した iframe 内 animation の
+   `{ overlayId, count, playState, currentTimeMs, localMs }`（無ければ `null`）。
+   `playState: "paused"` と `currentTimeMs === localMs` が固定の証拠になる。
 
 パリティの測定: 製品 OSR は断片の自走時計を仮想化しない（`render-cut/src/rasterize.mjs` は CSS
 アニメーションだけを seek する）。GPU と OSR を同じ時刻で比べるときは、同じ断片 HTML の先頭に
 「OSR のときだけ仮想時計を入れ、`__akariSyncAnimations(seconds)` で `(seconds - start)` を seek する」
 fixture 側のシムを置き、ホスト（シート自身）の rAF / タイマー / `performance.now` は実物へ委譲する。
-2026-10-21 の実測は全 240 コマを同じ順で進めた lossless PNG 同士で、4 つの自走時計の矩形 MAD は
-最大 0.000202、2 走の mp4 は全コマ画素一致だった。
+2026-10-21 の実測は全 270 コマを同じ順で進めた lossless PNG 同士で、既存 4 つの自走時計の矩形 MAD は
+最大 0.000202、iframe 内に CSS アニメーションを持つ `clock-css-mix` は最大 0.055793（閾値 0.1。
+差は動く箱の輪郭の subpixel AA で、2 走の mp4 は全コマ画素一致だった）。
 
 
 次の条件は fail-closed のまま `degraded` とし、receipt に overlay id、理由、検出条件を全件残す。

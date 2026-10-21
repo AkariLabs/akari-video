@@ -2673,7 +2673,7 @@
       this.api = { drawElementImage: null, devicePixelRatio: window.devicePixelRatio };
       this.metrics = { timeFixMs: [], waitMs: [], drawElementMs: [], uploadMs: [], domLayerCostMs: [], frameCostMs: [] };
       // dom-isolated: 断片ごとの iframe と仮想時計。seeks / rewinds / errors は receipt に出す。
-      this.isolated = { count: 0, seeks: 0, rewinds: 0, errors: [] };
+      this.isolated = { count: 0, seeks: 0, rewinds: 0, errors: [], animation: null };
       this.isolatedRewinds = new Map();
       this.isolatedWarned = new Set();
       this.preserve3dOrder = new Map(this.runs.flatMap((run) => run.entries).map((entry) => {
@@ -2866,7 +2866,9 @@
 
     async settle(record) {
       // iframe の中の layout は親の getComputedStyle では確定しない。body の rect を 1 回読んで
-      // 同期させてから、既存の settle（sync-layout / raf2-paint-event）へ渡す。
+      // 同期させてから、既存の settle（sync-layout / raf2-paint-event）へ渡す。順序は
+      // captureRun で iframe 内 animation を currentTime に固定した「後」— 固定が先、layout の
+      // 同期が後（固定した姿勢をそのまま layout に反映させる。r2 で確認）。
       for (const { container, isolatedFrame } of record.containers) {
         if (!isolatedFrame || !container.hasAttribute("data-akari-active")) continue;
         try { void isolatedFrame.contentDocument?.body?.getBoundingClientRect(); } catch {}
@@ -2944,6 +2946,48 @@
       this.isolated.errors.push(text);
     }
 
+    pinIsolatedAnimations(entry, frame, seconds) {
+      // iframe の document は親の container.getAnimations({ subtree: true }) に入らない。ここで
+      // 親側と同じ規則（活性なら (seconds - entry.start) * 1000、非活性でも止めて時刻を書く）を
+      // 写さないと、dom-isolated の CSS アニメーション / transition / WAAPI だけが壁時計で走り、
+      // 同じコマでも「直前に何を撮ったか」で絵が変わる（2 走一致が崩れる）。
+      const localMs = Math.max(0, seconds - entry.start) * 1000;
+      let isolatedDocument = null;
+      try { isolatedDocument = frame.contentDocument; } catch (error) {
+        this.recordIsolatedError(entry.id, error);
+        return;
+      }
+      if (!isolatedDocument) {
+        this.recordIsolatedError(entry.id, "isolated frame document is inaccessible");
+        return;
+      }
+      if (typeof isolatedDocument.getAnimations !== "function") {
+        this.recordIsolatedError(entry.id, "isolated frame document has no getAnimations");
+        return;
+      }
+      try {
+        const animations = isolatedDocument.getAnimations();
+        for (const animation of animations) {
+          try { animation.pause(); } catch {}
+          try { animation.currentTime = localMs; } catch {}
+        }
+        // receipt の診断: 実際に iframe の中の animation がコマ時刻で止まったことを残す。
+        // 画面側の probe は撮影後に触れないので、固定した直後の状態をここで写す。
+        if (animations.length > 0) {
+          const first = animations[0];
+          this.isolated.animation = {
+            overlayId: String(entry.id),
+            count: animations.length,
+            playState: first.playState,
+            currentTimeMs: Number(first.currentTime),
+            localMs,
+          };
+        }
+      } catch (error) {
+        this.recordIsolatedError(entry.id, error);
+      }
+    }
+
     seekIsolatedClock(entry, frame, localMs) {
       let clock = null;
       try { clock = frame.contentWindow?.__akariClock; } catch (error) {
@@ -3011,6 +3055,10 @@
           try { animation.pause(); } catch {}
           try { animation.currentTime = Math.max(0, seconds - entry.start) * 1000; } catch {}
         }
+        // iframe の中は container.getAnimations の subtree に入らない。同じ固定を
+        // contentDocument.getAnimations() にも行う（iframe 内の CSS / transition / WAAPI が
+        // 壁時計で走ると 2 走一致が崩れる）。r2: iframe 内の CSS アニメーションの固定。
+        if (isolatedFrame) this.pinIsolatedAnimations(entry, isolatedFrame, seconds);
         if (!active) continue;
         if (itemMotion) {
           const state = window.akari.itemMotion.evaluateOverlayMotion(itemMotion, seconds, this.config.fps);
@@ -3109,6 +3157,7 @@
           seeks: this.isolated.seeks,
           rewinds: this.isolated.rewinds,
           errors: [...this.isolated.errors],
+          animation: this.isolated.animation ? { ...this.isolated.animation } : null,
         },
         preserve3dOrderConflicts: [...this.preserve3dOrder.values()]
           .filter((state) => state.pairs > 0)
