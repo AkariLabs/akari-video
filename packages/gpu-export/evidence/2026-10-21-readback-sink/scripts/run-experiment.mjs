@@ -8,7 +8,7 @@
 // 残す。比較は scripts/compare.mjs が行う。
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { loadavg } from "node:os";
+import { homedir, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,6 +30,23 @@ const FPS = 30;
 const DURATION = 9;
 const FRAMES = [0, 30, 60, 90, 120, 150, 180, 210, 239, 240, 255, 269];
 const FRAME_COUNT = DURATION * FPS;
+// 部分再走（r1 の png 2 走など）: `node run-experiment.mjs gpu-png capture`。引数なしは全走。
+const ONLY = new Set(process.argv.slice(2));
+const selected = (name) => ONLY.size === 0 || ONLY.has(name);
+const HOME = homedir();
+
+// receipt を保存する時点で作業ツリーの絶対パス・ホームを伏せる（公開リポにマシン固有パスを残さない）。
+// ROOT は HOME の下にあるので、先に ROOT → <public>、次に HOME → <home>。
+function scrubReceipt(value) {
+  if (typeof value === "string") {
+    return value.split(ROOT).join("<public>").split(HOME).join("<home>");
+  }
+  if (Array.isArray(value)) return value.map(scrubReceipt);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, scrubReceipt(entry)]));
+  }
+  return value;
+}
 
 const RUNS = [
   { name: "osr-png", engine: "osr", codec: "png", ext: "png" },
@@ -96,7 +113,7 @@ function exportRun(definition) {
     cpSync(join(PROJECT, "exports", "run.json"), join(outputDirectory, "run.json"));
   }
   const state = JSON.parse(readFileSync(join(PROJECT, ".akari", "render.json"), "utf8"));
-  writeFileSync(join(RECEIPTS, `${definition.name}.json`), `${JSON.stringify(state, null, 2)}\n`);
+  writeFileSync(join(RECEIPTS, `${definition.name}.json`), `${JSON.stringify(scrubReceipt(state), null, 2)}\n`);
   return {
     name: definition.name,
     engine: definition.engine,
@@ -112,40 +129,49 @@ function exportRun(definition) {
 }
 
 const loadBefore = loadavg().map((value) => Number(value.toFixed(3)));
-const runs = {};
-for (const definition of RUNS) runs[definition.name] = exportRun(definition);
+// 部分再走では前回の他走の数値を残す（runs.json を 2 走だけで上書きしない）。
+const RUNS_PATH = join(EVIDENCE, "runs.json");
+const previousRuns = existsSync(RUNS_PATH)
+  ? JSON.parse(readFileSync(RUNS_PATH, "utf8"))?.runs ?? {}
+  : {};
+const runs = { ...previousRuns };
+for (const definition of RUNS) {
+  if (selected(definition.name)) runs[definition.name] = exportRun(definition);
+}
 
-// ⑦ capture: 同じ fixture から 13 コマを PNG で取る。
-prepare();
-const { loadAndBuildGpuPage } = await import(join(ROOT, "packages", "gpu-export", "src", "page-builder.mjs"));
-const { captureFramesWithGpu } = await import(join(ROOT, "packages", "gpu-export", "src", "index.mjs"));
-const built = await loadAndBuildGpuPage({ projectRoot: PROJECT, duration: DURATION });
-if (!built.eligibility.eligible) throw new Error(`GPU eligibility failed: ${JSON.stringify(built.eligibility.summary)}`);
-rmSync(CAPTURE, { recursive: true, force: true });
-const captureStarted = Date.now();
-const capture = await captureFramesWithGpu({
-  projectRoot: PROJECT,
-  outputDirectory: CAPTURE,
-  frameNumbers: Array.from({ length: FRAME_COUNT }, (_, index) => index),
-  fps: FPS,
-  width: WIDTH,
-  height: HEIGHT,
-  duration: DURATION,
-  frames: FRAME_COUNT,
-  eligibility: built.eligibility,
-});
-const captureSeconds = Number(((Date.now() - captureStarted) / 1000).toFixed(3));
-writeFileSync(join(RECEIPTS, "capture.json"), `${JSON.stringify(capture.receipt, null, 2)}\n`);
-runs.capture = {
-  name: "capture",
-  engine: "gpu",
-  codec: "png",
-  operation: "capture",
-  seconds: captureSeconds,
-  msPerFrame: Number(((captureSeconds * 1000) / FRAME_COUNT).toFixed(3)),
-  frames: FRAME_COUNT,
-  frameNumbers: FRAMES,
-};
+// ⑦ capture: 同じ fixture から全コマを PNG で取る（bit 一致は 270/270）。
+if (selected("capture")) {
+  prepare();
+  const { loadAndBuildGpuPage } = await import(join(ROOT, "packages", "gpu-export", "src", "page-builder.mjs"));
+  const { captureFramesWithGpu } = await import(join(ROOT, "packages", "gpu-export", "src", "index.mjs"));
+  const built = await loadAndBuildGpuPage({ projectRoot: PROJECT, duration: DURATION });
+  if (!built.eligibility.eligible) throw new Error(`GPU eligibility failed: ${JSON.stringify(built.eligibility.summary)}`);
+  rmSync(CAPTURE, { recursive: true, force: true });
+  const captureStarted = Date.now();
+  const capture = await captureFramesWithGpu({
+    projectRoot: PROJECT,
+    outputDirectory: CAPTURE,
+    frameNumbers: Array.from({ length: FRAME_COUNT }, (_, index) => index),
+    fps: FPS,
+    width: WIDTH,
+    height: HEIGHT,
+    duration: DURATION,
+    frames: FRAME_COUNT,
+    eligibility: built.eligibility,
+  });
+  const captureSeconds = Number(((Date.now() - captureStarted) / 1000).toFixed(3));
+  writeFileSync(join(RECEIPTS, "capture.json"), `${JSON.stringify(scrubReceipt(capture.receipt), null, 2)}\n`);
+  runs.capture = {
+    name: "capture",
+    engine: "gpu",
+    codec: "png",
+    operation: "capture",
+    seconds: captureSeconds,
+    msPerFrame: Number(((captureSeconds * 1000) / FRAME_COUNT).toFixed(3)),
+    frames: FRAME_COUNT,
+    frameNumbers: FRAMES,
+  };
+}
 const loadAfter = loadavg().map((value) => Number(value.toFixed(3)));
 
 const result = {

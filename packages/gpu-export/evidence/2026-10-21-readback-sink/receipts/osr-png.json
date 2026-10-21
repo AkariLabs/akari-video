@@ -150,7 +150,7 @@
           "48000",
           "-t",
           "9",
-          "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-39-397Z-20996-6axpMy/cut-audio.mp4"
+          "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-39-397Z-20996-6axpMy/cut-audio.mp4"
         ]
       },
       "tail_pad_audio": {
@@ -162,7 +162,7 @@
           "-nostdin",
           "-y",
           "-i",
-          "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-39-397Z-20996-6axpMy/cut-audio.mp4",
+          "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-39-397Z-20996-6axpMy/cut-audio.mp4",
           "-filter_complex",
           "[0:a]apad=whole_dur=9[pada]",
           "-map",
@@ -174,13 +174,13 @@
           "48000",
           "-t",
           "9",
-          "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-39-397Z-20996-6axpMy/cut-audio-tail-padded.mp4"
+          "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-39-397Z-20996-6axpMy/cut-audio-tail-padded.mp4"
         ]
       },
       "audio_mix": {
         "operation": "copy",
-        "input": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-39-397Z-20996-6axpMy/composite/audio.wav",
-        "output": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-39-397Z-20996-6axpMy/final-audio.wav",
+        "input": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-39-397Z-20996-6axpMy/composite/audio.wav",
+        "output": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-39-397Z-20996-6axpMy/final-audio.wav",
         "warnings": [],
         "hasNarration": false,
         "hasAudibleAudio": false,
@@ -703,7 +703,7 @@
           }
         ],
         "format": {
-          "filename": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/osr-png/audio.wav",
+          "filename": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/osr-png/audio.wav",
           "nb_streams": 1,
           "nb_programs": 0,
           "nb_stream_groups": 0,
@@ -805,7 +805,7 @@
           }
         ],
         "format": {
-          "filename": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/osr-png/frame-00001.png",
+          "filename": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/osr-png/frame-00001.png",
           "nb_streams": 1,
           "nb_programs": 0,
           "nb_stream_groups": 0,
@@ -860,7 +860,7 @@
           }
         ],
         "format": {
-          "filename": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/osr-png/frame-00270.png",
+          "filename": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/osr-png/frame-00270.png",
           "nb_streams": 1,
           "nb_programs": 0,
           "nb_stream_groups": 0,
@@ -914,7 +914,7 @@
           }
         ],
         "format": {
-          "filename": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/osr-png/audio.wav",
+          "filename": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/osr-png/audio.wav",
           "nb_streams": 1,
           "nb_programs": 0,
           "nb_stream_groups": 0,

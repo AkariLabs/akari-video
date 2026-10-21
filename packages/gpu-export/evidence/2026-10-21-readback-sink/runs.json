@@ -1,20 +1,20 @@
 {
   "task": "2026-10-21-gpu-readback-sink",
-  "generatedAt": "2026-10-21T10:06:18.972Z",
+  "generatedAt": "2026-10-21T10:18:43.806Z",
   "environment": {
     "platform": "darwin",
     "node": "v26.3.0",
     "electron": "39.8.7",
     "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers",
     "loadBefore": [
-      2.15,
-      7.464,
-      9.822
+      2.948,
+      3.805,
+      6.167
     ],
     "loadAfter": [
-      4.443,
-      6.806,
-      9.307
+      4.148,
+      4.027,
+      6.152
     ]
   },
   "fixture": {
@@ -64,31 +64,31 @@
       "name": "gpu-png",
       "engine": "gpu",
       "codec": "png",
-      "seconds": 14.421,
-      "msPerFrame": 53.411,
+      "seconds": 15.66,
+      "msPerFrame": 58,
       "loadAtStart": [
-        3.961,
-        7.691,
-        9.876
+        2.948,
+        3.805,
+        6.167
       ],
       "loadAtEnd": [
-        3.373,
-        7.379,
-        9.726
+        3.476,
+        3.879,
+        6.152
       ],
       "engineResolved": "gpu",
       "sink": "readback",
       "gpuSink": {
         "frames": 270,
         "readbackMs": {
-          "p50": 7.899999991059303,
-          "p95": 11.299999998509884,
-          "max": 90.7000000178814
+          "p50": 8,
+          "p95": 10.900000005960464,
+          "max": 33.30000001192093
         },
         "pipeMs": {
-          "p50": 21.76127099999985,
-          "p95": 25.58815000000031,
-          "max": 32.256791999999905
+          "p50": 23.08897899999988,
+          "p95": 27.31022745000007,
+          "max": 52.574208
         },
         "backpressureWaits": 0,
         "bytes": 2239488000
@@ -221,8 +221,8 @@
       "engine": "gpu",
       "codec": "png",
       "operation": "capture",
-      "seconds": 13.399,
-      "msPerFrame": 49.626,
+      "seconds": 15.323,
+      "msPerFrame": 56.752,
       "frames": 270,
       "frameNumbers": [
         0,

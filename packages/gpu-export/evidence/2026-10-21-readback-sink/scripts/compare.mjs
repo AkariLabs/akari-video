@@ -133,7 +133,8 @@ const autoPngDirectory = join(OUTPUTS, "auto-png", "final");
 if (!existsSync(gpuPngDirectory)) throw new Error("gpu-png output is missing; run run-experiment.mjs first");
 
 const osrFramePath = (frame) => join(osrPngDirectory, `frame-${String(frame + 1).padStart(5, "0")}.png`);
-const gpuFramePath = (frame) => join(gpuPngDirectory, `frame-${String(frame).padStart(5, "0")}.png`);
+// r1: readback sink の png も OSR と同じ 1 始まり。コマ番号 n → frame-(n+1).png。
+const gpuFramePath = (frame) => join(gpuPngDirectory, `frame-${String(frame + 1).padStart(5, "0")}.png`);
 const captureFramePath = (frame) => join(CAPTURE, `frame-${frame}.png`);
 
 // png: sink と capture の file SHA（全 270 コマ。capture は 270 コマを順に描く）

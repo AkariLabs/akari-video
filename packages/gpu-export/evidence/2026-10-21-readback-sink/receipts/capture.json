@@ -325,7 +325,7 @@
       "bandsMax": 0
     },
     "captionStartup": {
-      "totalMs": 0.09999999403953552,
+      "totalMs": 0,
       "fontEncodeMs": 0,
       "fontBase64Bytes": 0,
       "measure": {
@@ -485,7 +485,7 @@
       "unsupported": 0
     }
   },
-  "elapsedMs": 12315.300000011921,
+  "elapsedMs": 13575.5,
   "gpu_preference": {
     "policy": "off",
     "exit": "gpu",

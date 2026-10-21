@@ -11,7 +11,7 @@ render-cut /path/to/project --engine osr
 ```
 
 `--codec prores422` / `--codec png` work with `--engine gpu|auto` too: the GPU path uses the readback
-sink (ProRes 422 HQ `.mov` with PCM audio, or a `frame-00000.png` sequence with `audio.wav`).
+sink (ProRes 422 HQ `.mov` with PCM audio, or a `frame-00001.png` sequence with `audio.wav`).
 `--engine osr` keeps the OSR output. h264 / hevc stay on the zero-readback WebCodecs sink.
 
 You can also run it through the package binary:

@@ -161,7 +161,7 @@ raw frame 読み戻しではない。
 |---|---|---|---|---|
 | `h264` / `hevc` | `.mp4` | `webcodecs`（既定） | AAC（copy / 無音 carrier） | 読み戻しゼロ。WebCodecs の chunk を incremental muxer が書く |
 | `prores422` | `.mov` | `readback` | `pcm_s16le` 48 kHz | ffmpeg `rawvideo` パイプ → `prores_ks` / `prores_videotoolbox`（Windows は `prores_ks`） |
-| `png` | 連番ディレクトリ | `readback` | `audio.wav`（`pcm_s16le` 48 kHz） | `frame-00000.png` 連番。capture 経路と同じ `encodeRgbaPng` |
+| `png` | 連番ディレクトリ | `readback` | `audio.wav`（`pcm_s16le` 48 kHz） | `frame-00001.png` 連番（OSR の image2 と同じ 1 始まり）。capture 経路と同じ `encodeRgbaPng` |
 
 sink は codec から render-cut が導出する（prores422 / png → `readback`、h264 / hevc → `webcodecs`）。
 `--engine osr` は従来どおり OSR の `.mov` / 連番を出し、`provenance.sink` は `null`。
@@ -742,8 +742,9 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
     起こし、`osr-export/src/encode.mjs` の `resolveOsrVideoEncodeArgs` が返す映像引数 + bt709 の
     `COLOR_ARGS` + `-movflags +faststart` で `${out}.gpu-video.mov` を書く。bounded queue と
     stdin drain は `encode.mjs` の `BoundedAsyncQueue` / `writeWithDrain` を再利用する。
-  - png: capture 経路と **同じ `encodeRgbaPng`** で `${out}.gpu-frames/frame-%05d.png`（0 始まり）を
-    書く。ffmpeg の PNG は pHYs チャンクと zlib 実装差で capture の PNG とバイト一致しないため、
+  - png: capture 経路と **同じ `encodeRgbaPng`** で `${out}.gpu-frames/frame-%05d.png`（OSR の
+    image2 と同じ **1 始まり**）を書く。ffmpeg の PNG は pHYs チャンクと zlib 実装差で capture の
+    PNG とバイト一致しないため、
     受け入れ条件「sink の png が capture の PNG と bit 一致」を満たすには同じエンコーダを使う必要が
     ある。出力サイズが描画サイズと違うときだけ ffmpeg で `scale` した RGBA を stdout から受け、
     同じ `encodeRgbaPng` で書く。
@@ -771,6 +772,6 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   RGBA（`readbackCanvasFrame`）なので 10 bit の情報は増えない。BT.709 limited を明示する。
 - **Windows** は `prores_videotoolbox` が無いため `encode-preset.mjs` の既存フォールバック
   （`prores_ks`）に任せる。
-- png の連番は **0 始まり**（`frame-00000.png`）。OSR の ffmpeg image2 は 1 始まり
-  （`frame-00001.png`）で、名前は 1 コマずれる。ffprobe のフレーム数・解像度は一致する。
+- png の連番は **1 始まり**（`frame-00001.png`）で、OSR の ffmpeg image2 と同じ並び。capture 経路の
+  `frame-<n>.png`（0 始まり・検証専用）とは別の名前空間。
 - readback は各コマを GPU → CPU へ読むため、既定経路より遅い。性能値は evidence に残す。

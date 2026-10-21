@@ -78,9 +78,11 @@ test("readback sink png is byte-identical to the capture path and deterministic"
     .filter((name) => /^frame-\d{5}\.png$/u.test(name))
     .sort();
   assert.equal(frameNames.length, FRAMES);
-  assert.equal(frameNames[0], "frame-00000.png");
-  assert.equal(frameNames.at(-1), `frame-${String(FRAMES - 1).padStart(5, "0")}.png`);
+  // OSR の ffmpeg image2 と同じく 1 始まり（capture 経路の frame-<n>.png は 0 始まり）。
+  assert.equal(frameNames[0], "frame-00001.png");
+  assert.equal(frameNames.at(-1), `frame-${String(FRAMES).padStart(5, "0")}.png`);
   assert.ok(existsSync(join(first.out, "audio.wav")));
+  const sinkFrameNumber = (name) => Number(name.replace(/^frame-/u, "").replace(/\.png$/u, "")) - 1;
 
   // 2 プロセス（exportWithGpu 2 回 = Electron 2 回）の png 連番が各ファイル SHA 一致。
   assert.deepEqual(
@@ -90,6 +92,7 @@ test("readback sink png is byte-identical to the capture path and deterministic"
 
   // 同じコマを capture 経路（captureFramesWithGpu）で出し、sink の png と file 単位で bit 一致。
   // どのコマも「0 から順に進めて描く」ので、sink と capture は同じコマを同じ順序で通る。
+  // 対応付けは名前ではなくコマ番号で取る（sink は 1 始まり、capture は 0 始まり）。
   const captureDirectory = join(WORK_ROOT, "capture");
   await rm(captureDirectory, { recursive: true, force: true });
   const capture = await captureFramesWithGpu({
@@ -106,9 +109,15 @@ test("readback sink png is byte-identical to the capture path and deterministic"
   assert.equal(capture.run.status, "completed");
   assert.equal(capture.run.verify.matched, true);
 
-  const sinkHashes = await Promise.all(frameNames.map((name) => sha256(join(first.out, name))));
-  const captureHashes = await Promise.all(Array.from({ length: FRAMES }, (_, frameNumber) =>
-    sha256(join(captureDirectory, `frame-${frameNumber}.png`))));
-  const mismatch = sinkHashes.findIndex((hash, index) => hash !== captureHashes[index]);
+  const sinkHashes = new Map(await Promise.all(frameNames.map(async (name) =>
+    [sinkFrameNumber(name), await sha256(join(first.out, name))])));
+  let mismatch = -1;
+  for (let frameNumber = 0; frameNumber < FRAMES; frameNumber += 1) {
+    const captureHash = await sha256(join(captureDirectory, `frame-${frameNumber}.png`));
+    if (sinkHashes.get(frameNumber) !== captureHash) {
+      mismatch = frameNumber;
+      break;
+    }
+  }
   assert.equal(mismatch, -1, `sink png differs from capture png at frame ${mismatch}`);
 });

@@ -24,7 +24,7 @@
   `degraded: 0`・`gpu_forced` なし。**
 - **既定経路（h264 mp4）は `provenance.sink: "webcodecs"`・`gpu.sink: null`・
   `gpu.readback` 全 0 のまま。`--trap-readback` も完走**（`default-path.json`）。
-- 性能（1920×1080・30fps・9 秒・270 コマ・load 3〜4）: png は GPU 53.4 ms/コマ vs OSR 41.3 ms/コマ、
+- 性能（1920×1080・30fps・9 秒・270 コマ・load 2.9〜4.1）: png は GPU 58.0 ms/コマ vs OSR 41.3 ms/コマ、
   prores422 は GPU 50.1 ms/コマ vs OSR 64.0 ms/コマ。読み戻し p50 は約 8 ms/コマ。
 
 ## 1. 方式（最終コード）
@@ -36,7 +36,7 @@
   `COLOR_ARGS` + `-movflags +faststart`）と、png の scale 用 rawvideo 引数を組み立てる。
 - `startReadbackSink` は prores422 で `osr-export/src/encode.mjs` の `BoundedAsyncQueue` /
   `writeWithDrain` を再利用し、`backpressureWaits`・`pipeMs` を記録する。png で出力サイズが
-  描画サイズと同じときは ffmpeg を起動せず `encodeRgbaPng` で 1 コマずつ書く（`frame-%05d.png`・0 始まり）。
+  描画サイズと同じときは ffmpeg を起動せず `encodeRgbaPng` で 1 コマずつ書く（`frame-%05d.png`・OSR と同じ 1 始まり）。
   サイズが違うときだけ ffmpeg で `scale` した RGBA を stdout から受け、同じ encoder で書く。
 - `finish({ readbackMs })` が `{ frames, bytes, readbackMs:{p50,p95,max}, pipeMs:{...},
   backpressureWaits }` を返す。
@@ -78,8 +78,8 @@
 
 `compare.json` の `png.bitMatchWithCapture`:
 
-- ② gpu-png の `frame-00000.png … frame-00269.png` と ⑦ capture の `frame-0.png … frame-269.png` を
-  **270/270 コマ**でファイル SHA-256 比較し、**不一致 0**。
+- ② gpu-png の `frame-00001.png … frame-00270.png` と ⑦ capture の `frame-0.png … frame-269.png` を
+  コマ番号で対応付けて **270/270 コマ**ファイル SHA-256 比較し、**不一致 0**。
 - 例: frame 0 は両方 `dc796d7ddd09b59e92088572bc7e87e10ce5693ae35e0767dae79d6dd6976b53`。
 - Electron テスト `test/readback-sink-electron.test.mjs` は 2 秒（60 コマ）で、
   **2 プロセスの png 連番 SHA 一致**と **capture 経路の PNG との file SHA 一致**を直接 assert する。
@@ -150,15 +150,16 @@ prores は bounded queue（depth 3）が毎コマ drain を待つため wait が
 | 走 | 合計秒 | ms/コマ | load(1 分) 開始 → 終了 | readback p50 | pipe p50 | waits |
 |---|---|---|---|---|---|---|
 | ① osr png | 11.140 | 41.259 | 2.15 → 3.96 | — | — | — |
-| ② gpu png | 14.421 | 53.411 | 3.96 → 3.37 | 7.9 | 21.8 | 0 |
+| ② gpu png（r1 再走） | 15.660 | 58.000 | 2.95 → 3.48 | 8.0 | 23.1 | 0 |
 | ③ auto png | 14.216 | 52.652 | 3.37 → 3.73 | 7.8 | 21.9 | 0 |
 | ④ osr prores | 17.292 | 64.044 | 3.73 → 3.85 | — | — | — |
 | ⑤ gpu prores | 13.535 | 50.130 | 3.85 → 3.72 | 8.6 | 7.2 | 270 |
 | ⑥ gpu prores 再走 | 13.516 | 50.059 | 3.72 → 4.26 | 8.5 | 6.4 | 270 |
-| ⑦ capture 270 コマ | 13.399 | 49.626 | — | — | — | — |
+| ⑦ capture 270 コマ（r1 再走） | 15.323 | 56.752 | — | — | — | — |
 
-load gate（1 分の整数部 < 24）内。png は書き込み（PNG 圧縮）が支配的で OSR より約 12 ms/コマ
-遅いが、prores は OSR より速い。readback 自体は p50 約 8 ms/コマ。
+load gate（1 分の整数部 < 24）内。png は書き込み（PNG 圧縮）が支配的で OSR より約 17 ms/コマ
+遅いが、prores は OSR より速い。readback 自体は p50 約 8 ms/コマ。③ auto png の output / receipt は
+r1 では再走していない（r0 のままで、当時の png 名は 0 始まり）。
 
 ## 8. テスト
 
@@ -182,15 +183,16 @@ load gate（1 分の整数部 < 24）内。png は書き込み（PNG 圧縮）�
 4. **`--out` は拡張子を補わない**（OSR / GPU 共通）。prores の実験スクリプトは `.mov` を明示する。
 5. **fixture の作り直し**。render-cut は書き出し後に `edit.json` の `sources[]` へ追記するため、
    各走の前に `make-project.mjs --out fixture-work/project` で作り直した。
+6. **r1: png の連番を OSR に揃えた**。readback sink の png を `frame-00000.png`（0 始まり）から
+   OSR の ffmpeg image2 と同じ `frame-00001.png`（1 始まり）にした。capture 経路（`frame-<n>.png`・
+   検証専用）は変えていない。r1 の再走は png の ②と⑦ だけで、bit 一致 270/270 と OSR 対比の MAD は
+   変わらない（§2・§3）。
 
 ## 10. 契約からの逸脱
 
 - **png の書き手**: 契約 §1 は「png → `-f image2`」を指定していたが、§2 の受け入れ条件
   （capture の PNG と bit 一致）を満たすため `encodeRgbaPng` にした。prores422 は指定どおり
   ffmpeg rawvideo パイプ。契約 §13 に理由と方式を追記済み。
-- **png のファイル名**: `frame-00000.png`（0 始まり）。OSR の ffmpeg image2 は 1 始まりで、
-  名前は 1 コマずれる（フレーム数・解像度は一致）。`verifyPngSequence` は 5 桁の連番を数えるので
-  どちらでも通る。
 - `readback-sink.mjs` は `packages/osr-export/src/encode.mjs` の `resolveOsrVideoEncodeArgs` /
   `BoundedAsyncQueue` / `writeWithDrain` を import して再利用した（osr-export は読み取りのみ）。
 - 所有パス外の変更は無い。`package-lock.json` は `git checkout --` で戻した（diff なし）。

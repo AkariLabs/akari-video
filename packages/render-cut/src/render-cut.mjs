@@ -90,7 +90,7 @@ output.fps; --progress emits stage lines, engine-originated "PROGRESS frame=<n> 
 audio-cut "PROGRESS out_time_ms=<n> total_ms=<n>" lines, then "PROGRESS done total_ms=<n>".
 --engine defaults to auto; eligible projects use gpu and ineligible projects use osr on every platform.
 --codec prores422|png also works with --engine gpu|auto: the GPU path uses the readback sink
-(prores422 -> .mov yuv422p10le + PCM, png -> frame-00000.png sequence + audio.wav); --engine osr keeps
+(prores422 -> .mov yuv422p10le + PCM, png -> frame-00001.png sequence + audio.wav); --engine osr keeps
 the OSR output. h264|hevc stay on the zero-readback WebCodecs sink.
 --gpu-preference (Windows hybrid GPU only) controls the temporary per-app GPU setting written for the
 export child process: auto (gpu engine only, skipped when the user pinned a preference), off,

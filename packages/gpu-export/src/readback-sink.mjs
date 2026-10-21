@@ -158,7 +158,9 @@ export async function startReadbackSink({
         }
         submitted += 1;
         const started = performance.now();
-        await writeFileImpl(join(outputPath, `frame-${String(frameNumber).padStart(5, "0")}.png`),
+        // OSR の ffmpeg image2（frame-%05d.png）に揃えて 1 始まり。capture 経路の
+        // `frame-<n>.png`（0 始まり・検証専用）とは別の名前空間。
+        await writeFileImpl(join(outputPath, `frame-${String(frameNumber + 1).padStart(5, "0")}.png`),
           encodeRgbaPng(Buffer.from(rgba), targetWidth, targetHeight));
         recordPipe(started);
         frames += 1;
@@ -227,7 +229,7 @@ export async function startReadbackSink({
           const frame = buffer.subarray(0, frameBytes);
           buffer = buffer.subarray(frameBytes);
           const started = performance.now();
-          await writeFileImpl(join(outputPath, `frame-${String(frameNumber).padStart(5, "0")}.png`),
+          await writeFileImpl(join(outputPath, `frame-${String(frameNumber + 1).padStart(5, "0")}.png`),
             encodeRgbaPng(frame, targetWidth, targetHeight));
           recordPipe(started);
           frames += 1;

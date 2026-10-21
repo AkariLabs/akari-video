@@ -47,7 +47,7 @@
   "validation": {
     "lint": {
       "verdict": "pass",
-      "sha256": "9e870911d4c8152a0e49c6434c810d80066e167cd3f36506f454f07c654bbd12",
+      "sha256": "c5379784ca4107973e13703b703d8ec81526db1da2c7be9ee70236a64b3624f5",
       "override": null
     },
     "environment": {
@@ -122,10 +122,10 @@
       ]
     },
     "intermediates": [
-      ".akari/render-tmp/2026-10-21T10-04-50-984Z-21542-BsKg7v/cut-audio.mp4",
-      ".akari/render-tmp/2026-10-21T10-04-50-984Z-21542-BsKg7v/cut-audio-tail-padded.mp4",
-      ".akari/render-tmp/2026-10-21T10-04-50-984Z-21542-BsKg7v/composite",
-      ".akari/render-tmp/2026-10-21T10-04-50-984Z-21542-BsKg7v/final-audio.wav"
+      ".akari/render-tmp/2026-10-21T10-18-12-187Z-48548-HeZZrZ/cut-audio.mp4",
+      ".akari/render-tmp/2026-10-21T10-18-12-187Z-48548-HeZZrZ/cut-audio-tail-padded.mp4",
+      ".akari/render-tmp/2026-10-21T10-18-12-187Z-48548-HeZZrZ/composite",
+      ".akari/render-tmp/2026-10-21T10-18-12-187Z-48548-HeZZrZ/final-audio.wav"
     ],
     "commands": {
       "cut_audio": {
@@ -150,7 +150,7 @@
           "48000",
           "-t",
           "9",
-          "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-50-984Z-21542-BsKg7v/cut-audio.mp4"
+          "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-18-12-187Z-48548-HeZZrZ/cut-audio.mp4"
         ]
       },
       "tail_pad_audio": {
@@ -162,7 +162,7 @@
           "-nostdin",
           "-y",
           "-i",
-          "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-50-984Z-21542-BsKg7v/cut-audio.mp4",
+          "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-18-12-187Z-48548-HeZZrZ/cut-audio.mp4",
           "-filter_complex",
           "[0:a]apad=whole_dur=9[pada]",
           "-map",
@@ -174,13 +174,13 @@
           "48000",
           "-t",
           "9",
-          "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-50-984Z-21542-BsKg7v/cut-audio-tail-padded.mp4"
+          "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-18-12-187Z-48548-HeZZrZ/cut-audio-tail-padded.mp4"
         ]
       },
       "audio_mix": {
         "operation": "copy",
-        "input": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-50-984Z-21542-BsKg7v/composite/audio.wav",
-        "output": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-04-50-984Z-21542-BsKg7v/final-audio.wav",
+        "input": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-18-12-187Z-48548-HeZZrZ/composite/audio.wav",
+        "output": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/.akari/render-tmp/2026-10-21T10-18-12-187Z-48548-HeZZrZ/final-audio.wav",
         "warnings": [],
         "hasNarration": false,
         "hasAudibleAudio": false,
@@ -241,7 +241,7 @@
     },
     "sources": [],
     "proxy_used": false,
-    "render_tmp_dir": ".akari/render-tmp/2026-10-21T10-04-50-984Z-21542-BsKg7v",
+    "render_tmp_dir": ".akari/render-tmp/2026-10-21T10-18-12-187Z-48548-HeZZrZ",
     "rasterizer": {
       "planned": "gpu",
       "adopted": "gpu",
@@ -295,7 +295,7 @@
         "bitrate": null,
         "queueDepth": 4,
         "queueWaits": 0,
-        "rss_peak": 649904128,
+        "rss_peak": 614793216,
         "readback": {
           "webglReadbackCalls": 0,
           "videoFrameCopyCalls": 0,
@@ -307,14 +307,14 @@
         "sink": {
           "frames": 270,
           "readbackMs": {
-            "p50": 7.899999991059303,
-            "p95": 11.299999998509884,
-            "max": 90.7000000178814
+            "p50": 8,
+            "p95": 10.900000005960464,
+            "max": 33.30000001192093
           },
           "pipeMs": {
-            "p50": 21.76127099999985,
-            "p95": 25.58815000000031,
-            "max": 32.256791999999905
+            "p50": 23.08897899999988,
+            "p95": 27.31022745000007,
+            "max": 52.574208
           },
           "backpressureWaits": 0,
           "bytes": 2239488000
@@ -398,12 +398,12 @@
           },
           "cost": {
             "p50": 1.300000011920929,
-            "p95": 2.7999999821186066,
+            "p95": 4.199999988079071,
             "breakdown": {
               "timeFixMs": {
                 "count": 300,
                 "p50": 0.09999999403953552,
-                "p95": 0.29999998211860657
+                "p95": 0.5
               },
               "waitMs": {
                 "count": 300,
@@ -412,23 +412,23 @@
               },
               "drawElementMs": {
                 "count": 300,
-                "p50": 0.5,
+                "p50": 0.4000000059604645,
                 "p95": 1.9000000059604645
               },
               "uploadMs": {
                 "count": 300,
-                "p50": 0.09999999403953552,
+                "p50": 0.10000002384185791,
                 "p95": 0.30000001192092896
               },
               "domLayerCostMs": {
                 "count": 300,
                 "p50": 1.2999999821186066,
-                "p95": 2.0999999940395355
+                "p95": 2.9000000059604645
               },
               "frameCostMs": {
                 "count": 270,
                 "p50": 1.300000011920929,
-                "p95": 2.7999999821186066
+                "p95": 4.199999988079071
               }
             }
           },
@@ -476,11 +476,11 @@
             "copy": {
               "count": 30,
               "p50": 0.09999999403953552,
-              "p95": 0.09999999403953552
+              "p95": 0.19999998807907104
             },
             "domLayerCostMs": {
               "p50": 1.2999999821186066,
-              "p95": 2.0999999940395355
+              "p95": 2.9000000059604645
             }
           }
         },
@@ -592,7 +592,7 @@
         "machine_capped": false,
         "machine_floor": true,
         "total_memory_bytes": 17179869184,
-        "peak_bytes": 649904128,
+        "peak_bytes": 614793216,
         "warning_exceeded": false,
         "hard_stop_exceeded": false
       },
@@ -622,7 +622,6 @@
         },
         "measured": {
           "frameFiles": [
-            "frame-00000.png",
             "frame-00001.png",
             "frame-00002.png",
             "frame-00003.png",
@@ -891,7 +890,8 @@
             "frame-00266.png",
             "frame-00267.png",
             "frame-00268.png",
-            "frame-00269.png"
+            "frame-00269.png",
+            "frame-00270.png"
           ],
           "first": {
             "programs": [],
@@ -937,27 +937,26 @@
         "source_has_audio": true
       },
       "timing": {
-        "electron_ready": 428,
-        "page_build": 146,
-        "server_start": 10,
-        "window_create": 124,
-        "gpu_info": 251,
-        "load_url": 268,
-        "viewport_settle": 67,
+        "electron_ready": 869,
+        "page_build": 205,
+        "server_start": 13,
+        "window_create": 167,
+        "gpu_info": 301,
+        "load_url": 314,
+        "viewport_settle": 86,
         "sink_start": 0,
-        "first_frame": 293,
-        "encoder_flush": 1,
+        "first_frame": 203,
+        "encoder_flush": 2,
         "luma_total": 0,
         "sink_finish": 0,
-        "window_destroy": 3,
-        "child_run_json": 4,
-        "window_destroy_to_exit": 4,
-        "audio_mux": 151,
-        "final_ffprobe": 0,
+        "window_destroy": 8,
+        "child_run_json": 5,
+        "window_destroy_to_exit": 5,
+        "readback_finalize": 160,
         "run_json": 1,
         "parent_receipt": 1,
         "audio_mix": 2,
-        "verify_total": 106
+        "verify_total": 111
       }
     }
   },
@@ -1015,7 +1014,7 @@
           }
         ],
         "format": {
-          "filename": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/gpu-png/audio.wav",
+          "filename": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/gpu-png/audio.wav",
           "nb_streams": 1,
           "nb_programs": 0,
           "nb_stream_groups": 0,
@@ -1117,7 +1116,7 @@
           }
         ],
         "format": {
-          "filename": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/gpu-png/frame-00000.png",
+          "filename": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/gpu-png/frame-00001.png",
           "nb_streams": 1,
           "nb_programs": 0,
           "nb_stream_groups": 0,
@@ -1172,7 +1171,7 @@
           }
         ],
         "format": {
-          "filename": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/gpu-png/frame-00269.png",
+          "filename": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/gpu-png/frame-00270.png",
           "nb_streams": 1,
           "nb_programs": 0,
           "nb_stream_groups": 0,
@@ -1226,7 +1225,7 @@
           }
         ],
         "format": {
-          "filename": "/Users/ryoma/_edit/30_products/akari-video-wt/2026-10-21-gpu-readback-sink/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/gpu-png/audio.wav",
+          "filename": "<public>/packages/gpu-export/evidence/2026-10-21-readback-sink/fixture-work/project/exports/gpu-png/audio.wav",
           "nb_streams": 1,
           "nb_programs": 0,
           "nb_stream_groups": 0,
