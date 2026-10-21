@@ -34479,11 +34479,26 @@ void main() {
   }
   async function evaluateFrame(plan, context) {
     const decoded = [];
+    const converted = [];
     const baseFrames = [];
     const layerFrames = [];
     const composedLayers = [];
     const maskSync = [];
     try {
+      const forCompositor = async (frame) => {
+        if (String(frame.format) !== "I444") return frame;
+        const started = performance.now();
+        const bitmap = await createImageBitmap(frame);
+        const rgba = new VideoFrame(bitmap, {
+          timestamp: Number(frame.timestamp ?? 0),
+          ...typeof frame.duration === "number" ? { duration: frame.duration } : {}
+        });
+        bitmap.close();
+        rgba.rotationDeg = frame.rotationDeg;
+        converted.push(rgba);
+        context.metrics.record("copy", performance.now() - started);
+        return rgba;
+      };
       for (const layer of plan.base) {
         if (layer.kind === "image") {
           baseFrames.push(await layer.image.load());
@@ -34493,7 +34508,7 @@ void main() {
         const frame = await layer.source.decode(layer.sourceTimeUs, context.metrics, { streamId: layer.id });
         context.metrics.record("decode", performance.now() - decodeStarted);
         decoded.push(frame);
-        baseFrames.push(frame);
+        baseFrames.push(await forCompositor(frame));
       }
       for (const layer of plan.layers) {
         if (layer.kind === "filter") {
@@ -34513,8 +34528,9 @@ void main() {
           composedLayers.push(layer);
           continue;
         }
-        const frame = prepared.color;
-        decoded.push(frame);
+        const decodedColor = prepared.color;
+        decoded.push(decodedColor);
+        const frame = await forCompositor(decodedColor);
         const mask = prepared.mask;
         if (mask) {
           decoded.push(mask);
@@ -34596,6 +34612,7 @@ void main() {
       };
     } finally {
       for (const frame of decoded) frame.close();
+      for (const frame of converted) frame.close();
     }
   }
 

@@ -45,6 +45,13 @@ export function alphaMaskPathFor(input) {
   return outputPathFor(input, "mask");
 }
 
+// 4:4:4 + alpha（ProRes 4444 等）は色差サブサンプリングを持たない。色 mp4 も 444 で持てば
+// 縁の色差が落ちない（Electron 39 の WebCodecs は avc1.f4xx をソフトウェア復号できる）。
+// 入力が 4:2:0 の alpha webm 等は従来どおり yuv420p のままにする（出力バイト不変）。
+function colorPixelFormatFor(source) {
+  return /^yuva444p/u.test(String(source?.pix_fmt ?? "")) ? "yuv444p" : "yuv420p";
+}
+
 function inputDecoderArguments(source) {
   if (!source.alpha_mode) return [];
   if (source.codec_name === "vp9") return ["-c:v", "libvpx-vp9"];
@@ -79,8 +86,11 @@ function verifyPair(source, colorPath, maskPath, ffprobe) {
   const color = probeVideo(colorPath, ffprobe);
   const mask = probeVideo(maskPath, ffprobe);
   const failures = [];
+  const expectedColorFormat = colorPixelFormatFor(source);
   if (color.codec_name !== "h264") failures.push(`color codec=${color.codec_name}`);
-  if (color.pix_fmt !== "yuv420p") failures.push(`color pix_fmt=${color.pix_fmt}`);
+  if (color.pix_fmt !== expectedColorFormat) {
+    failures.push(`color pix_fmt=${color.pix_fmt} (expected ${expectedColorFormat})`);
+  }
   if (mask.codec_name !== "h264") failures.push(`mask codec=${mask.codec_name}`);
   for (const [label, probe] of [["color", color], ["mask", mask]]) {
     if (probe.width !== source.width || probe.height !== source.height) failures.push(`${label} size mismatch`);
@@ -126,11 +136,16 @@ function acquireFileLock(lockPath) {
   }
 }
 
-function ensureColor(input, source, { output, ffmpeg, force }) {
+function ensureColor(input, source, { output, ffmpeg, ffprobe, force }) {
   const inputStat = fs.statSync(input);
+  const pixelFormat = colorPixelFormatFor(source);
   if (!force) {
     try {
-      if (fs.statSync(output).mtimeMs >= inputStat.mtimeMs) return { skipped: true };
+      const fresh = fs.statSync(output).mtimeMs >= inputStat.mtimeMs;
+      // 以前の版が書いた yuv420p の色 mp4 を 4444 入力で掴み直さない（品質の後退を防ぐ）。
+      if (fresh && (pixelFormat === "yuv420p" || probeVideo(output, ffprobe).pix_fmt === pixelFormat)) {
+        return { skipped: true };
+      }
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }
@@ -141,8 +156,10 @@ function ensureColor(input, source, { output, ffmpeg, force }) {
     const converted = run(ffmpeg, [
       "-hide_banner", "-nostdin", "-loglevel", "error",
       ...inputDecoderArguments(source), "-i", input,
-      "-map", "0:v:0", "-an", "-vf", "setpts=PTS-STARTPTS,format=yuv420p",
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "medium", "-crf", String(MASK_CRF),
+      "-map", "0:v:0", "-an", "-vf", `setpts=PTS-STARTPTS,format=${pixelFormat}`,
+      "-c:v", "libx264", "-pix_fmt", pixelFormat,
+      ...(pixelFormat === "yuv444p" ? ["-profile:v", "high444"] : []),
+      "-preset", "medium", "-crf", String(MASK_CRF),
       "-threads", "1",
       "-g", String(gop), "-keyint_min", String(gop), "-sc_threshold", "0", "-bf", "0",
       "-movflags", "+faststart", "-y", temporary,
@@ -173,10 +190,35 @@ function ensureAlphaIntakeSync(inputPath, options) {
         try { return fs.statSync(output).mtimeMs >= stat.mtimeMs; } catch { return false; }
       });
       if (!options.force && outputsFresh) {
-        return {
-          ok: true, alpha: true, skipped: true, input, colorPath, maskPath,
-          maskFormat: MASK_FORMAT, reason: null, elapsedMs: performance.now() - startedAt,
-        };
+        // MOV は 4444 かもしれない。以前の 420 色 mp4 を掴まないよう、4444 のときだけ pix_fmt を見る。
+        const requiresFormatCheck = /\.mov$/iu.test(input);
+        if (!requiresFormatCheck) {
+          return {
+            ok: true, alpha: true, skipped: true, input, colorPath, maskPath,
+            maskFormat: MASK_FORMAT, reason: null, elapsedMs: performance.now() - startedAt,
+          };
+        }
+        const fastFfprobe = options.ffprobe ?? resolveFfprobe();
+        let fastSource = null;
+        try {
+          fastSource = (options.probe ?? probeAlphaSource)(input, { ffprobe: fastFfprobe });
+        } catch {
+          fastSource = null;
+        }
+        if (!fastSource || colorPixelFormatFor(fastSource) !== "yuv444p") {
+          return {
+            ok: true, alpha: true, skipped: true, input, colorPath, maskPath,
+            maskFormat: MASK_FORMAT, reason: null, elapsedMs: performance.now() - startedAt,
+          };
+        }
+        let existingFormat = null;
+        try { existingFormat = probeVideo(colorPath, fastFfprobe).pix_fmt; } catch { existingFormat = null; }
+        if (existingFormat === "yuv444p") {
+          return {
+            ok: true, alpha: true, skipped: true, input, colorPath, maskPath,
+            maskFormat: MASK_FORMAT, reason: null, elapsedMs: performance.now() - startedAt,
+          };
+        }
       }
       const ffmpeg = options.ffmpeg ?? resolveFfmpeg();
       const ffprobe = options.ffprobe ?? resolveFfprobe();
@@ -190,7 +232,7 @@ function ensureAlphaIntakeSync(inputPath, options) {
       });
       if (!mask.ok) throw new Error(mask.reason);
       const color = ensureColor(input, source, {
-        output: colorPath, ffmpeg, force,
+        output: colorPath, ffmpeg, ffprobe, force,
       });
       const probe = verifyPair(source, colorPath, maskPath, ffprobe);
       return {
