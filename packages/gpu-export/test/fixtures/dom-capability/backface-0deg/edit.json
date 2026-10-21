@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "output": { "width": 640, "height": 360, "fps": 30 },
+  "sources": [],
+  "tracks": [
+    {
+      "id": "v-backface-0deg",
+      "lane": "visual",
+      "items": [
+        { "id": "backface-0deg", "at": 0, "duration": 30, "source": { "kind": "html", "path": "overlays/backface-0deg.fragment" } }
+      ]
+    }
+  ]
+}

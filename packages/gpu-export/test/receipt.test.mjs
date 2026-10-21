@@ -273,3 +273,39 @@ test("GPU receipt carries provenance.gpu_preference (Windows per-app GPU overrid
   assert.equal(buildGpuReceipt({ tier: 2 }).provenance.gpu_preference, null);
   assert.equal(buildGpuReceipt({ tier: 2, run: { status: "completed" } }).provenance.mux, "mp4box-direct");
 });
+
+test("GPU receipt reports the probe capabilities and the Electron version", () => {
+  const capabilities = {
+    drawElementImage: true,
+    layoutAttribute: "layoutsubtree",
+    backfaceHidden: false,
+    video: false,
+    requestPaint: false,
+    settlePolicy: "sync-layout",
+    chromium: "142.0.7444.265",
+    electron: "39.8.7",
+    probeMs: 528,
+    videoState: "4:224x224",
+  };
+  const receipt = buildGpuReceipt({
+    tier: 2,
+    run: {
+      gpu: { chromium: "142.0.7444.265", electron: "39.8.7", capabilities },
+      domLayer: { runs: 1, overlays: 1, policy: "sync-layout" },
+    },
+  });
+  assert.equal(receipt.gpu.electron, "39.8.7");
+  assert.deepEqual(receipt.gpu.domLayer, {
+    runs: 1, overlays: 1, policy: "sync-layout", capabilities,
+  });
+  // 能力プローブが無い run（既定の mp4 経路・プローブ前の receipt）には付かない。
+  const without = buildGpuReceipt({ tier: 2, run: { gpu: {}, domLayer: { runs: 0, overlays: 0, policy: null } } });
+  assert.equal(without.gpu.domLayer.capabilities, undefined);
+  assert.equal(without.gpu.electron, null);
+  // 形の崩れた capabilities は捨てる（receipt を未知のままにしない）。
+  const broken = buildGpuReceipt({
+    tier: 2,
+    run: { gpu: { capabilities: { ...capabilities, layoutAttribute: "layout-subtree" } }, domLayer: { runs: 1 } },
+  });
+  assert.equal(broken.gpu.domLayer.capabilities, undefined);
+});

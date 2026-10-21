@@ -730,3 +730,57 @@ test("unterminated image data URI values never hide later external URLs", () => 
     assert.ok(result.entries[0].conditions.includes("absolute-external-url"), html);
   }
 });
+
+// 契約 §15: 能力プローブが「この版は 0 度で backface を落とす」と実測したときだけ
+// css-3d-backface-hidden を DOM 層の条件として扱う。未知なら従来どおり degraded。
+const BACKFACE_FRAGMENT = `<style>
+  .bc { position: absolute; inset: 0; width: 640px; height: 360px; perspective: 900px; }
+  .bc .flip { position: absolute; left: 80px; top: 80px; width: 320px; height: 160px; transform-style: preserve-3d; transform: rotateY(0deg); }
+  .bc .face { position: absolute; inset: 0; backface-visibility: hidden; background: #dc2626; }
+  .bc .back { background: #16a34a; transform: rotateY(180deg); }
+</style><div class="bc"><div class="flip"><div class="face"></div><div class="face back"></div></div></div>`;
+
+test("capabilities gate css-3d-backface-hidden for the DOM layer", () => {
+  const unknown = evaluate([{ id: "bc", html: BACKFACE_FRAGMENT }]).entries[0];
+  assert.equal(unknown.classification, "degraded");
+  assert.equal(unknown.reason, "css-3d-transform, css-3d-backface-hidden");
+  assert.equal(unknown.capabilityUsed, undefined);
+
+  const measuredFalse = evaluate([{ id: "bc", html: BACKFACE_FRAGMENT }], [], {
+    capabilities: { backfaceHidden: false },
+  }).entries[0];
+  assert.equal(measuredFalse.classification, "degraded");
+  assert.equal(measuredFalse.capabilityUsed, undefined);
+
+  const measuredTrue = evaluate([{ id: "bc", html: BACKFACE_FRAGMENT }], [], {
+    capabilities: { backfaceHidden: true },
+  });
+  assert.equal(measuredTrue.entries[0].classification, "dom");
+  assert.equal(measuredTrue.entries[0].reason, "dom-layer-draw-element");
+  assert.deepEqual(measuredTrue.entries[0].capabilityUsed, ["backfaceHidden"]);
+  assert.equal(measuredTrue.eligible, true);
+});
+
+test("backface capability does not relax other dynamic conditions", () => {
+  const html = `${BACKFACE_FRAGMENT}<video></video>`;
+  const result = evaluate([{ id: "bc", html }], [], { capabilities: { backfaceHidden: true } });
+  assert.equal(result.entries[0].classification, "degraded");
+  assert.ok(result.entries[0].conditions.includes("media-element"));
+  assert.equal(result.entries[0].capabilityUsed, undefined);
+});
+
+test("child process page build follows the cached capabilities bootstrap", async () => {
+  const { setProcessGpuCapabilities } = await import("../src/eligibility.mjs");
+  try {
+    setProcessGpuCapabilities({ backfaceHidden: true });
+    const inherited = evaluate([{ id: "bc", html: BACKFACE_FRAGMENT }]).entries[0];
+    assert.equal(inherited.classification, "dom");
+    assert.deepEqual(inherited.capabilityUsed, ["backfaceHidden"]);
+    // 明示 null は「未知」でプロセスの既定値を上書きする（render-cut のキャッシュ無し）。
+    const explicit = evaluate([{ id: "bc", html: BACKFACE_FRAGMENT }], [], { capabilities: null }).entries[0];
+    assert.equal(explicit.classification, "degraded");
+  } finally {
+    setProcessGpuCapabilities(null);
+  }
+  assert.equal(evaluate([{ id: "bc", html: BACKFACE_FRAGMENT }]).entries[0].classification, "degraded");
+});

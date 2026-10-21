@@ -237,4 +237,30 @@ frame-engine bundle は `packages/frame-engine/generated/frame-engine.iife.js` �
 有効化できません。DOM frame 検証は隔離した texture sentinel を使い、選択した settle policy
 （`raf2-paint-event` または `sync-layout`）を receipt に記録します。
 
+### DOM 層の能力プローブ
+
+DOM 層は属性名を決め打ちしません。mount の前に Electron 子プロセスが同じ `BrowserWindow` で
+512×512 のプローブを 1 枚描き、`layoutsubtree` と `content="drawable"`（Chrome 155 以降の改名）の
+どちらが実際に画素を出すか、`backface-visibility: hidden` が 0 度で裏面を落とすか、`<video>` が
+転写されるか、`requestPaint` があるかを画素で測ります。結果は receipt の
+`gpu.domLayer.capabilities`、Electron の版は `gpu.electron`、画素の実測値は `run.gpu.domProbe` に
+残ります。どちらの属性も効かなければ DOM 層は `dom-layer-unavailable` で fail-closed となり、
+`--engine auto` は OSR へ落ちます。
+
+実測値は project と Electron 実行ファイルごとに
+`<projectRoot>/.akari/cache/gpu-capabilities/<sha256>.json` へ保存され、2 回目の書き出しから版に
+追従します（`capabilities.backfaceHidden === true` のときだけ `css-3d-backface-hidden` を緩和。
+未知・false は従来どおり `degraded`）。CI の版マトリクス化は別票です。
+
+```sh
+node packages/gpu-export/scripts/dom-capability-matrix.mjs \
+  --electron node_modules/electron/dist \
+  --electron /path/to/electron-43.1.1/node_modules/electron/dist
+```
+
+runner は Electron を同時 1 つで起動し、1 秒の 3 fixture（`static-dom` / `css-anim-sweep` /
+`backface-0deg`）を書き出して、`matrix.json` / `matrix.md`・版ごとの receipt・読み戻し検査付きの
+0 度 backface 差分 PNG を `packages/gpu-export/evidence/2026-10-21-dom-capability-probe/` に残します。
+契約 §15 を参照。
+
 宣言型 `data-akari-vgpu-scene` は同梱 vgpu 0.4.0 の WebGPU ランタイムで描き、描画直後の canvas を GPU 合成へ渡す。v0 は pure な fragment パス、先行パスの texture 入力、CSS `--vgpu-*` ツマミに対応する。ライブプレビューは辺あたり半解像度、GPU 書き出しは等倍で、配置と時刻を共有する。WebGPU の probe・device 障害は `auto` でも失敗として伝播し OSR へ落とさない。receipt の `gpu.vgpu` は使用時だけ追加する。`mode: "stateful"` の宣言（compute パスと ping-pong 状態バッファ）は固定ステップ・seed・リセット再生で決定論・シーク可能になり、receipt の `gpu.vgpu` に `stateful` / `replaySteps` が記録される。詳しくは [vgpu v0 契約](../../docs/contract-2026-09-06-vgpu-layer-v0.md)。

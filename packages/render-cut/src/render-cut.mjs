@@ -52,6 +52,7 @@ import { embedFragmentAssets } from "./fragment-assets.mjs";
 import { preparePartBake, selectBakeCandidates } from "./part-bake.mjs";
 import { inlineFragmentScripts } from "../../gpu-export/src/inline-fragment-scripts.mjs";
 import { resolveGpuLauncher, isVgpuFailure } from "../../gpu-export/src/runner.mjs";
+import { readCapabilityCache } from "../../gpu-export/src/capability-cache.mjs";
 import { buildGpuElectronArguments, launchGpuExport } from "../../gpu-export/src/runner.mjs";
 import {
   projectRendererCompatibilityEdit,
@@ -394,6 +395,15 @@ export async function renderProject(input, options = {}, io = console) {
   // 出口（mp4 / mov / directory）に依らず、gpu / auto なら eligibility を評価する。
   // prores422（mov）と png（directory）は GPU では sink: readback で出す（契約 §13）。
   const shouldEvaluateGpu = engineRequested === "gpu" || engineRequested === "auto";
+  // eligibility の前に launcher を解決し、前回の書き出しが残した能力キャッシュを読む
+  // （2 回目から版に追従する）。キャッシュが無い・壊れている・launcher 不明なら null =
+  // 従来どおり保守的に判定する。プローブのためだけに Electron は起動しない。
+  let gpuLauncher = null;
+  let gpuCapabilities = null;
+  if (shouldEvaluateGpu) {
+    gpuLauncher = await resolveGpuLauncher();
+    gpuCapabilities = await readCapabilityCache({ projectRoot, launcher: gpuLauncher });
+  }
   const gpuEligibility = shouldEvaluateGpu
     ? evaluateGpuEligibility({
         edit: { ...edit, overlays: embeddedOverlays },
@@ -401,6 +411,7 @@ export async function renderProject(input, options = {}, io = console) {
         defaultTextStyle: plannedCaptions.defaultTextStyle,
         emphasisWords: plannedCaptions.emphasisWords,
         forceDegraded: forceGpu,
+        capabilities: gpuCapabilities,
       })
     : null;
   // 契約 §14: degraded の部品だけを OSR で焼き、実行時 edit の baked レイヤーへ差し替えて
@@ -601,7 +612,7 @@ export async function renderProject(input, options = {}, io = console) {
 
   try {
     let osrLauncher = resolvedEngine === "osr" ? await resolveOsrLauncher() : null;
-    let gpuLauncher = resolvedEngine === "gpu" ? await resolveGpuLauncher() : null;
+    if (resolvedEngine === "gpu" && gpuLauncher === null) gpuLauncher = await resolveGpuLauncher();
     if (resolvedEngine === "gpu" && gpuLauncher?.tier === 3) {
       if (engineRequested === "gpu") throw new RefusalError(`GPU export is unavailable: ${gpuLauncher.reason}`);
       addWarning(state, `GPU export is unavailable; using OSR: ${gpuLauncher.reason}`);

@@ -2662,12 +2662,23 @@
     }
   }
 
+  // DOM 層の属性は能力プローブの結果で選ぶ（契約 §15）。どちらも効かない版は fail-closed。
+  function domLayerLayoutAttribute(config, overlayIds = "") {
+    const value = config?.domCapabilities?.layoutAttribute ?? null;
+    if (value !== "layoutsubtree" && value !== "drawable") {
+      throw new Error(`GPU DOM layer requires layoutsubtree or content="drawable" (dom-layer-unavailable)${overlayIds ? `; overlays: ${overlayIds}` : ""}`);
+    }
+    return value;
+  }
+
   class DomLayerRuntime {
     constructor(config, runs, spriteCompositor, verifier = null) {
       this.config = config;
       this.runs = runs ?? [];
       this.spriteCompositor = spriteCompositor;
       this.verifier = verifier;
+      // main プロセスの能力プローブ（layoutsubtree / content="drawable" の選択・backface・video）。
+      this.capabilities = config.domCapabilities ?? null;
       this.records = new Map();
       this.settlePolicy = null;
       this.api = { drawElementImage: null, devicePixelRatio: window.devicePixelRatio };
@@ -2717,6 +2728,10 @@
         fontStyle.textContent = "@font-face{font-family:'Noto Sans JP';src:url('/caption-font.ttf') format('truetype');font-display:block}";
         stage.appendChild(fontStyle);
       }
+      // DOM 層の属性は能力プローブの結果で選ぶ（39 は layoutsubtree・Chrome 155+ は
+      // content="drawable" に改名された）。どちらも効かなければ fail-closed: auto は OSR へ落ちる。
+      const layoutAttribute = domLayerLayoutAttribute(this.config,
+        this.runs.flatMap((run) => run.entries.map((entry) => entry.id)).join(", "));
       const isolatedMounts = [];
       const needsIsolated = this.runs.some((run) => run.entries.some((entry) => entry.isolated === true));
       const clockScript = typeof this.config.virtualClockScript === "string" ? this.config.virtualClockScript : "";
@@ -2726,7 +2741,8 @@
       for (const run of this.runs) {
         const host = document.createElement("canvas");
         host.className = "akari-dom-host";
-        host.setAttribute("layoutsubtree", "");
+        if (layoutAttribute === "drawable") host.setAttribute("content", "drawable");
+        else host.setAttribute("layoutsubtree", "");
         host.width = this.config.width;
         host.height = this.config.height;
         stage.appendChild(host);
@@ -3175,7 +3191,7 @@
   window.__akariGpuDomInternals = {
     sentinelColor, chooseSettlePolicy, runActiveAt, threeEntranceStateAt, orderedSpriteDraws,
     sampledDrawStateFromMatrix, isSupported2DMatrix, boxMatchesFrame, preserve3dSampleTimes,
-    detectPreserve3dOrderConflicts, vgpuDrawState, threeCanvasDrawState,
+    detectPreserve3dOrderConflicts, domLayerLayoutAttribute, vgpuDrawState, threeCanvasDrawState,
     threeCanvasStateFromStyles, threeCanvasPlacement, syncAnchorElementStyles,
   };
 
@@ -4049,6 +4065,10 @@
                 backpressureWaits: sink.backpressureWaits,
               }
             : null,
+          // DOM 層を使ったページだけ。既定の mp4 経路（DOM 層なし）には付かない。
+          ...(domRuntime?.capabilities
+            ? { capabilities: { ...domRuntime.capabilities, settlePolicy: domRuntime.settlePolicy ?? domRuntime.capabilities.settlePolicy } }
+            : {}),
         },
         domLayer: domRuntime.summary(),
         three: { ...threeSampling.summary(), composite: threeComposite.summary() },

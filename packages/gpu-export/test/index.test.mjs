@@ -62,7 +62,13 @@ test("final GPU ffprobe performs one count_frames pass and retains decode stderr
 });
 
 test("GPU runtime fallback reasons are a closed shared set", () => {
-  assert.deepEqual(FALLBACK_REASONS, ["caption-measure-unstable", "hevc-unsupported", "memory-hard-stop"]);
+  assert.deepEqual(FALLBACK_REASONS, [
+    "caption-measure-unstable",
+    "hevc-unsupported",
+    "memory-hard-stop",
+    // DOM 層の属性がどの版でも効かないときは auto を OSR で完走させる（§15）。
+    "dom-layer-unavailable",
+  ]);
   assert.equal(Object.isFrozen(FALLBACK_REASONS), true);
 });
 

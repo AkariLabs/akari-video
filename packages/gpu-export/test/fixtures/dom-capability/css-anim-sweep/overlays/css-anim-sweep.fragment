@@ -1,0 +1,12 @@
+<div class="dc-sweep">
+  <style>
+    .dc-sweep, .dc-sweep * { box-sizing: border-box; }
+    .dc-sweep { position: absolute; inset: 0; width: 640px; height: 360px; overflow: hidden; background: #07111f; font-family: system-ui, sans-serif; }
+    .dc-sweep .bar { position: absolute; left: 0; top: 150px; width: 160px; height: 60px; background: #edae49; animation: dc-sweep 1s linear both; }
+    @keyframes dc-sweep {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(480px); }
+    }
+  </style>
+  <div class="bar"></div>
+</div>

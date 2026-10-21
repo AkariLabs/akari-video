@@ -16,6 +16,8 @@ import { describeHardwareEncoderFailure, firstLine, HARDWARE_ENCODER_UNSUPPORTED
 import { isReadbackSinkCodec } from "./readback-sink.mjs";
 import { buildGpuReceipt } from "./receipt.mjs";
 import { buildGpuElectronArguments, launchGpuExport, resolveGpuLauncher } from "./runner.mjs";
+import { writeCapabilityCache } from "./capability-cache.mjs";
+import { DOM_LAYER_UNAVAILABLE_REASON } from "./dom-capability-probe.js";
 
 export const HEVC_UNSUPPORTED_REASON = "hevc-unsupported";
 // auto のとき OSR へ切り替えて完走させる失敗理由。memory-hard-stop は「この機械では
@@ -24,6 +26,8 @@ export const FALLBACK_REASONS = Object.freeze([
   CAPTION_MEASURE_UNSTABLE_REASON,
   HEVC_UNSUPPORTED_REASON,
   MEMORY_HARD_STOP_REASON,
+  // 能力プローブで DOM 層の属性が効かないと分かった版（fail-closed）。
+  DOM_LAYER_UNAVAILABLE_REASON,
 ]);
 
 export function gpuRuntimeFallbackReason(error, fallbackReasons = FALLBACK_REASONS) {
@@ -156,11 +160,9 @@ export async function exportWithGpu({
       await mkdir(dirname(persistentRunPath), { recursive: true });
       await copyFile(runPath, persistentRunPath);
       run.persistentPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
-      return {
-        launcher,
-        run,
-        receipt: buildGpuReceipt({ tier: launcher.tier, launcher, run, eligibility, forced: force ? eligibility : null, finalVerify: null, profile: soft ? "soft" : "gpu", gpuPreference: gpuPreferenceRecord, codec, inlinedScripts }),
-      };
+      const receipt = buildGpuReceipt({ tier: launcher.tier, launcher, run, eligibility, forced: force ? eligibility : null, finalVerify: null, profile: soft ? "soft" : "gpu", gpuPreference: gpuPreferenceRecord, codec, inlinedScripts });
+      await persistCapabilities({ projectRoot, launcher, receipt, io }).catch(() => {});
+      return { launcher, run, receipt };
     }
     if (run.status !== "completed") throw new Error(`GPU encoder unavailable: ${run.status}`);
     assertNoSkippedLayers(run);
@@ -279,6 +281,8 @@ export async function exportWithGpu({
       inlinedScripts,
     });
     recordTiming("parent_receipt", receiptStarted);
+    // 1 回目の書き出しで測った能力を版ごとに保存し、2 回目以降の eligibility が読む。
+    await persistCapabilities({ projectRoot, launcher, receipt, io });
     return {
       launcher,
       run: persistentRun,
@@ -289,6 +293,19 @@ export async function exportWithGpu({
     throw error;
   } finally {
     await rm(videoOnlyPath, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// 能力キャッシュの保存は書き出しの成否を変えない（読めない・書けない project でも
+// 従来どおり動く）。未知（capabilities 無し）は何も書かない。
+async function persistCapabilities({ projectRoot, launcher, receipt, io }) {
+  const capabilities = receipt?.gpu?.domLayer?.capabilities ?? null;
+  if (capabilities === null) return null;
+  try {
+    return await writeCapabilityCache({ projectRoot, launcher, capabilities });
+  } catch (error) {
+    io?.error?.(`GPU capability cache write failed: ${error?.message ?? error}`);
+    return null;
   }
 }
 

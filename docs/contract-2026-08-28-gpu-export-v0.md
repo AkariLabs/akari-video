@@ -255,6 +255,7 @@ GPU と OSR の decode 比較は、engine-only 区間の per-frame MAD 1.0 以�
   "gpu": {
     "platform": "win32",
     "chromium": "140.0.0.0",
+    "electron": "39.8.7",
     "renderer": { "vendor": "NVIDIA Corporation", "renderer": "ANGLE (NVIDIA GeForce RTX)" },
     "encoder_support": { "prefer-hardware": true, "prefer-software": false },
     "encoder": "WebCodecsH264Encoder",
@@ -279,6 +280,11 @@ GPU と OSR の decode 比較は、engine-only 区間の per-frame MAD 1.0 以�
 `audio.mode` は `copy`（明示ソースの音声を copy）、`silent-carrier`（明示ソースに音声が無く §5 の
 carrier を付与）、`none`（音声ソース未指定・映像のみ）のいずれかである。`source` は basename だけを
 記録し、絶対パスは残さない。`none` の `source` と `source_has_audio` はともに `null` とする。
+
+`gpu.domLayer.capabilities` は DOM 層を使った書き出しだけに入る能力プローブの実測値（§15）。
+キーは `drawElementImage` / `layoutAttribute` / `backfaceHidden` / `video` / `requestPaint` /
+`settlePolicy` / `chromium` / `electron` / `probeMs`。DOM 層を使わない既定の mp4 経路では
+`gpu.domLayer` は従来どおり `runs: 0` のままで、`capabilities` も probe の timing も増えない。
 
 `gpu.eligibility[]` は overlay/caption/edit の id、4 分類、理由、検出条件を省略せず並べる。memory は
 OSR receipt と同じ warning/hard-stop 語彙を使う。`--engine osr` と `--engine gpu` は receipt 以外の
@@ -328,6 +334,11 @@ v1 は、CSS animation、transition、`@keyframes`、Web Animations、`@property
 エンジン時計で元の animation を pause・seek してから `drawElementImage` で透過 2D canvas へ転写する。
 その canvas は `SpriteCompositor.updateSprite` で直接 texture 化する。Three.js canvas は従来の別 texture の
 ままとし、DOM host へ入れない。
+
+DOM 層の属性は決め打ちしない。mount の前に同じ BrowserWindow で能力プローブを 1 回描き（§15）、
+`layoutsubtree`（Chrome 142–150）と `content="drawable"`（Chrome 155 以降の改名・Origin Trial 中）の
+うち、実際に画素が出た方を選ぶ。どちらも効かなければ DOM 層を mount せず `dom-layer-unavailable` で
+fail-closed とし、`--engine auto` は OSR へ落ちる（`--engine gpu` は拒否）。
 
 GPU 出口だけに `--enable-features=CanvasDrawElement`、`--disable-gpu-vsync`、
 `--disable-frame-rate-limit` を付け、`--force-device-scale-factor=1` を維持する。DOM ランは `overlays[]` の
@@ -867,3 +878,82 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 - 焼いた部品の比較は、透明ページのテキスト AA と matte の色 mp4（yuv420p）の色差で、縁・文字の
   画素に床が残る。実機 11 部品では面の内部は一致し、カードの縁と文字だけで矩形 MAD 1.20
   （backface）/ 1.52（nested）、枠のない video-part は 0.93 だった。
+
+## 15. 能力プローブと版追従（2026-10-21 追加・Station 6）
+
+`layoutsubtree` は Chrome 155 で `content="drawable"` に改名され、Origin Trial は Chrome 160 まで。
+`backface-visibility: hidden` と `<video>` の転写も版依存なので、「API があるか」ではなく
+「この版で何が写るか」を画素で測る。測定は製品の Electron 子プロセスが行い、結果は receipt と
+eligibility の両方に使う。
+
+### 15.1 プローブ（5 項目・画素判定）
+
+DOM 層を mount する前に、同じ BrowserWindow を 512×512 にして 1 ページだけ描く
+（`packages/gpu-export/src/dom-capability-probe.js`）。画素は main プロセスの
+`webContents.capturePage()` だけで読み、renderer / 既定経路の読み戻しゼロ（§4）は破らない。
+`capturePage` は display の色空間へ変換するため、ページに較正パッチを置き、その実測色を基準色に
+許容 24 で判定する（macOS の Display P3 でも同じ判定になる）。
+
+| 項目 | 測り方 | 判定 |
+|---|---|---|
+| `drawElementImage` | 関数の有無 + 単色 div を `drawElementImage` で 224×224 に描く | 期待色 ≥ 90%（どちらかの属性で） |
+| `layoutAttribute` | `layoutsubtree` と `content="drawable"` を別々の canvas に描く | 期待色 ≥ 90% の方を `layoutsubtree` → `drawable` の順で選ぶ。両方駄目なら `null` |
+| `backfaceHidden` | 前面 `#dc2626` / 背面 `#16a34a`・両面 `backface-visibility: hidden`・`transform: rotateY(0deg)` のカードを placeholder canvas に描く | front なら true、back / both / neither なら false（許容 24・面積 20%） |
+| `video` | 1 コマの白 mp4（`test/fixtures/dom-capability/probe-video.mp4` を data: URL で同梱）を `<video>` で placeholder canvas に描く | 期待色 ≥ 50% |
+| `requestPaint` | placeholder canvas の `requestPaint` の有無 | 有無。settle policy 名は `raf2-paint-event` / `sync-layout` |
+
+結果は `gpu.domLayer.capabilities`（§7）。`gpu.electron` は `process.versions.electron`。
+`run.gpu.domProbe` には画素の実測値（coverage / face / capture 寸法）を残す（receipt には出さない）。
+所要は実測 0.5–0.9 秒（Electron 39.8.7 / 43.1.1 / 45.0.0）。プローブは DOM 層を使うページでだけ
+走らせ、既定の mp4 経路の時間・バイト列は変えない。
+
+プローブ自体の待ち（`loadURL` / `capturePage` / 状態読み）には 4 秒の上限を置く。GPU プロセスが
+落ちて `capturePage` が永久に返らない版では、その版を「属性なし」= fail-closed にして
+`dom-layer-unavailable` で auto を OSR へ落とす（実測: Electron 43.1.1 + `--disable-frame-rate-limit`
+で GPU プロセスが exit_code=11、`capturePage` が返らない。§15.4）。
+
+### 15.2 能力キャッシュ（project ごと・実行ファイルごと）
+
+- キー = `sha256(executable の絶対パス + "\n" + Electron の version ファイル内容)`。
+  version ファイルが無い launcher（インストール済みアプリ等）は `unknown`。
+- 置き場 = `<projectRoot>/.akari/cache/gpu-capabilities/<key>.json`。project の外には書かない。
+- `exportWithGpu` の完了時に receipt の capabilities を書く。壊れた JSON・型の違う値は「未知」として
+  読まない（従来どおり保守的に判定）。
+- `render-cut` は eligibility の前に launcher を解決してキャッシュを読む。**プローブのためだけに
+  Electron は起動しない**。
+
+### 15.3 2 段の挙動
+
+1 回目の書き出しで能力が分かり、2 回目から eligibility が版に追従する（同じ project・同じ
+Electron 実行ファイル）。
+
+- `capabilities.backfaceHidden === true` のときだけ `css-3d-backface-hidden` を `DOM_LAYER_CONDITIONS`
+  として扱い、その entry に `capabilityUsed: ["backfaceHidden"]` を残す。他の条件は変えない
+  （`media-element` は本票では緩和しない）。
+- 未知（キャッシュ無し・プローブ失敗）は従来どおり `degraded`。`backfaceHidden: false` も `degraded`。
+- 実測（2026-10-21・本機 macOS / Apple M1）では 39.8.7 / 43.1.1 / 45.0.0 のいずれも 0 度で裏面が
+  出た（`backfaceHidden: false`）。つまり本票の範囲では backface の緩和は発火せず、39.8.7 の
+  2 走目も eligibility は変わらない（`evidence/2026-10-21-dom-capability-probe/FINDINGS.md`）。
+  `--engine auto` の backface 部品は Station 5 のベイク対象のまま。
+
+### 15.4 開発者用マトリクス runner
+
+`node packages/gpu-export/scripts/dom-capability-matrix.mjs --electron <dist> [--electron ...]`。
+各版で 3 fixture（`static-dom` / `css-anim-sweep` / `backface-0deg`）を GPU で 1 秒ずつ書き出し、
+(1) プローブ結果、(2) 0 度 backface の raw 1 コマの矩形判定、(3) `--verify-frames` の sentinel を
+`packages/gpu-export/evidence/2026-10-21-dom-capability-probe/` に残す。0deg の差分 PNG は全面
+640×360・100 KB 以下・行ストライド = 幅で読み戻し検査する。
+
+製品の起動スイッチでプローブが成立しない版は、能力だけを測る harness（`--disable-frame-rate-limit`
+を外した測定専用起動）で補い、`probeSource: "probe-harness"` と失敗理由を matrix に残す。
+実測: Electron 43.1.1（Chromium 150）は `--disable-frame-rate-limit` で GPU プロセスが exit_code=11、
+`capturePage` が返らないため、製品経路の DOM 層は fail-closed（auto は OSR）。39.8.7 と 45.0.0 は
+製品経路で測れた。
+
+### 15.5 限界
+
+- キャッシュは **project ごと**。project を跨ぐと 1 回目は従来判定に戻る。
+- プローブは **Electron 実行ファイル単位**。同じ版でも再インストールでパスが変われば別キー。
+- CI の版マトリクス化は別票（本票は開発者用 runner と evidence まで）。
+- `capturePage` は display の色空間を通る。較正パッチで吸収するが、display が無い環境（ヘッドレス）は
+  対象外。

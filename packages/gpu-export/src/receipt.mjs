@@ -24,6 +24,7 @@ export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility =
     gpu: {
       platform: run?.gpu?.platform ?? process.platform,
       chromium: run?.gpu?.chromium ?? process.versions.chrome ?? null,
+      electron: run?.gpu?.electron ?? process.versions.electron ?? null,
       renderer: normalizeRenderer(run?.gpu?.renderer),
       encoder_support: normalizeEncoderSupport(run?.gpu?.encoder_support),
       encoder: run?.gpu?.encoder ?? null,
@@ -45,7 +46,7 @@ export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility =
       captionRasterBatches: normalizeBatchSummary(run?.gpu?.captionRasterBatches),
       captionStartup: normalizeCaptionStartup(run?.gpu?.captionStartup),
       preview: normalizePreview(run?.preview),
-      domLayer: normalizeDomLayer(run?.domLayer, inlinedScripts),
+      domLayer: normalizeDomLayer(run?.domLayer, inlinedScripts, run?.gpu?.capabilities),
       three: normalizeThreeSummary(run?.three),
       ...(run?.vgpu ? { vgpu: normalizeVgpuSummary(run.vgpu) } : {}),
       viewport: normalizeViewport(run?.viewport),
@@ -72,14 +73,41 @@ export function buildGpuReceipt({ tier, launcher = null, run = {}, eligibility =
   };
 }
 
-function normalizeDomLayer(value, inlinedScripts = null) {
+function normalizeDomLayer(value, inlinedScripts = null, capabilities = null) {
   if (!value || typeof value !== "object") return null;
+  const normalizedCapabilities = normalizeDomCapabilities(capabilities);
+  const withCapabilities = normalizedCapabilities === null ? value : { ...value, capabilities: normalizedCapabilities };
   const isolated = value.isolated;
-  if (!isolated || typeof isolated !== "object" || Array.isArray(isolated)) return value;
+  if (!isolated || typeof isolated !== "object" || Array.isArray(isolated)) return withCapabilities;
   // 相対 `<script src>` の取り込み実績（描画側で取り込んだ数を render-cut から受け取る）。
   const count = nonNegativeInteger(inlinedScripts?.count) ?? 0;
   const bytes = nonNegativeInteger(inlinedScripts?.bytes) ?? 0;
-  return { ...value, isolated: { ...isolated, inlinedScripts: { count, bytes } } };
+  return { ...withCapabilities, isolated: { ...isolated, inlinedScripts: { count, bytes } } };
+}
+
+// 能力プローブの結果（契約 §15）。型が崩れた値は出さない（未知 = 従来どおりの判定に戻す）。
+function normalizeDomCapabilities(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { drawElementImage, backfaceHidden, video, requestPaint, settlePolicy } = value;
+  if (typeof drawElementImage !== "boolean" || typeof backfaceHidden !== "boolean"
+    || typeof video !== "boolean" || typeof requestPaint !== "boolean") return null;
+  if (value.layoutAttribute !== null && value.layoutAttribute !== "layoutsubtree" && value.layoutAttribute !== "drawable") {
+    return null;
+  }
+  if (typeof settlePolicy !== "string") return null;
+  return {
+    drawElementImage,
+    layoutAttribute: value.layoutAttribute,
+    backfaceHidden,
+    video,
+    requestPaint,
+    settlePolicy,
+    ...(typeof value.chromium === "string" ? { chromium: value.chromium } : {}),
+    ...(typeof value.electron === "string" ? { electron: value.electron } : {}),
+    ...(finiteNonNegative(value.probeMs) === null ? {} : { probeMs: Math.round(value.probeMs) }),
+    ...(typeof value.error === "string" && value.error !== "" ? { error: value.error.slice(0, 500) } : {}),
+    ...(typeof value.videoState === "string" ? { videoState: value.videoState } : {}),
+  };
 }
 
 function normalizeReadbackSinkStats(value) {

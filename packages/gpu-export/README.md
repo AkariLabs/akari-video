@@ -263,4 +263,28 @@ Frame hashing is available only through the isolated verification module and can
 with the runtime readback trap. DOM frame verification uses an isolated texture sentinel and
 records the selected settle policy (`raf2-paint-event` or `sync-layout`) in the receipt.
 
+### DOM-layer capability probe
+
+The DOM layer does not assume an attribute name. Before mounting, the Electron child draws one 512×512
+probe page in the same `BrowserWindow` and measures, in pixels, whether `layoutsubtree` or
+`content="drawable"` (Chrome 155+ rename) actually renders, whether `backface-visibility: hidden`
+removes the back face at 0°, whether `<video>` transfers, and whether `requestPaint` exists. The result
+is `gpu.domLayer.capabilities` in the receipt and `gpu.electron` is the Electron version; the raw pixel
+measurements stay in `run.gpu.domProbe`. If neither attribute renders, the DOM layer fails closed with
+`dom-layer-unavailable` and `--engine auto` falls back to OSR.
+
+Measured values are cached per project and per Electron executable at
+`<projectRoot>/.akari/cache/gpu-capabilities/<sha256>.json`, so a project's second export follows the
+version (`capabilities.backfaceHidden === true` relaxes `css-3d-backface-hidden`; unknown/false keeps
+the conservative `degraded`). A CI version matrix is a separate ticket.
+
+```sh
+node packages/gpu-export/scripts/dom-capability-matrix.mjs   --electron node_modules/electron/dist   --electron /path/to/electron-43.1.1/node_modules/electron/dist
+```
+
+The runner starts one Electron at a time, exports three 1-second fixtures (`static-dom`,
+`css-anim-sweep`, `backface-0deg`), and writes `matrix.json` / `matrix.md`, per-version receipts and
+a read-back-checked 0° backface diff PNG under
+`packages/gpu-export/evidence/2026-10-21-dom-capability-probe/`. See contract §15.
+
 Declarative `data-akari-vgpu-scene` overlays use the vendored vgpu 0.4.0 WebGPU runtime and transfer each freshly drawn canvas into the GPU compositor. v0 supports pure fragment passes, earlier-pass texture inputs, and CSS `--vgpu-*` uniforms. Live preview defaults to half resolution per edge; GPU export uses full resolution with the same placement and time. WebGPU probe/device failures are fatal, including in `auto` (no OSR fallback); `gpu.vgpu` is present in receipts only when used. Declarations with `mode: "stateful"` (compute passes and ping-pong state buffers) are deterministic and seekable through fixed steps, a seed, and reset-and-replay, with `stateful` and `replaySteps` recorded in the receipt's `gpu.vgpu`. See the [vgpu v0 contract](../../docs/contract-2026-09-06-vgpu-layer-v0.md) (Japanese).

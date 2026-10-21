@@ -18,6 +18,9 @@ import { isReadbackSinkCodec, startReadbackSink } from "./readback-sink.mjs";
 import { CAPTION_MEASURE_UNSTABLE_REASON } from "./eligibility.mjs";
 import { describeError, extractGpuDiagnostics, stripGpuDiagnosticsMarker } from "./gpu-diagnostics.mjs";
 import { resolveDecoderOptions } from "./decoder-options.mjs";
+import { DOM_LAYER_UNAVAILABLE_REASON, runDomCapabilityProbe } from "./dom-capability-probe.js";
+import { readCapabilityCache } from "./capability-cache.mjs";
+import { setProcessGpuCapabilities } from "./eligibility.mjs";
 import { deviceEmulationParameters, measurePageViewport, VIEWPORT_SETTLE_TIMEOUT_MS, viewportMatches } from "../../osr-export/src/viewport.mjs";
 export { deviceEmulationParameters, viewportMatches } from "../../osr-export/src/viewport.mjs";
 
@@ -152,6 +155,13 @@ export async function runGpuExport(options) {
   const readyStarted = performance.now();
   const readyPromise = app.isReady() ? Promise.resolve() : app.whenReady();
   const pageBuildStarted = performance.now();
+  // 親（render-cut）と同じ project 内キャッシュを子も読む。backface を能力で緩和した版では、
+  // 子の page build も同じ判定で DOM ランを組まないと eligibility 不一致で止まる。
+  // キャッシュが無ければ null（従来どおり）。プローブのために Electron は起動しない。
+  setProcessGpuCapabilities(await readCapabilityCache({
+    projectRoot,
+    launcher: { tier: 2, executable: process.execPath },
+  }).catch(() => null));
   const builtPromise = loadAndBuildGpuPage({
     projectRoot,
     editPath: editPath ?? join(projectRoot, "edit.json"),
@@ -280,6 +290,9 @@ export async function runGpuExport(options) {
       viewport,
       output_scale: outputScale,
     };
+    // 最初のコマより前に失敗すると出力先の親ディレクトリがまだ無い。checkpoint 自体を
+    // 落とさないよう、書く前に作る（成功経路の mux が作る場所と同じ）。
+    await mkdir(dirname(runPath), { recursive: true });
     await writeFile(runPath, `${JSON.stringify(running, null, 2)}\n`);
     if (Number.isInteger(value?.framesCompleted)) {
       const total = captureMode ? requestedCaptureFrames.length : frames;
@@ -396,6 +409,33 @@ export async function runGpuExport(options) {
     });
     recordTiming("window_create", windowStarted);
     await serverPromise;
+    // DOM 層を使うページだけ、同じ BrowserWindow で 512x512 の能力プローブを 1 回描く。
+    // 既定の mp4 経路（DOM 層なし）では走らせず、時間もバイト列も変えない。
+    let domProbe = null;
+    if (Number(built.manifest?.domRunCount ?? 0) > 0) {
+      const capabilityStarted = performance.now();
+      try {
+        const probed = await runDomCapabilityProbe({ window: windowRef });
+        runtimeConfig.domCapabilities = probed.capabilities;
+        // receipt には capabilities だけを出し、画素の実測値（coverage / face）は run.json に残す。
+        domProbe = probed.measurements;
+      } catch (error) {
+        // プローブ自体が失敗したら「属性は未知 = 使えない」に倒す（auto は OSR へ）。
+        runtimeConfig.domCapabilities = {
+          drawElementImage: false,
+          layoutAttribute: null,
+          backfaceHidden: false,
+          video: false,
+          requestPaint: false,
+          settlePolicy: "sync-layout",
+          chromium: process.versions.chrome,
+          electron: process.versions.electron,
+          probeMs: 0,
+          error: String(error?.message ?? error).split("\n")[0].slice(0, 300),
+        };
+      }
+      recordTiming("dom_capability_probe", capabilityStarted);
+    }
     const loadUrlStarted = performance.now();
     await windowRef.loadURL(server.url);
     recordTiming("load_url", loadUrlStarted);
@@ -459,6 +499,8 @@ export async function runGpuExport(options) {
         ...result?.gpu,
         platform: process.platform,
         chromium: process.versions.chrome,
+        electron: process.versions.electron,
+        ...(domProbe ? { domProbe } : {}),
         devices: gpuDevices,
       },
       preview: {
@@ -511,6 +553,7 @@ export async function runGpuExport(options) {
       gpu: {
         platform: process.platform,
         chromium: process.versions.chrome,
+        electron: process.versions.electron,
         renderer: gpuDiagnostics?.renderer ?? null,
         encoder_support: gpuDiagnostics?.encoder_support ?? null,
         devices: gpuDevices,
@@ -551,6 +594,8 @@ export function gpuFailureReasonCode(error) {
   // RSS hard stop は「この機械では GPU 経路が通らない」であって編集の不備ではないので、
   // auto なら OSR で完走させる（issue #52）
   if (message.includes(MEMORY_HARD_STOP_MARKER)) return MEMORY_HARD_STOP_REASON;
+  // DOM 層の属性がどちらも効かない版。auto は OSR で完走させる（fail-closed）。
+  if (message.includes(DOM_LAYER_UNAVAILABLE_REASON)) return DOM_LAYER_UNAVAILABLE_REASON;
   return message.includes(CAPTION_MEASURE_UNSTABLE_REASON) ? CAPTION_MEASURE_UNSTABLE_REASON : null;
 }
 

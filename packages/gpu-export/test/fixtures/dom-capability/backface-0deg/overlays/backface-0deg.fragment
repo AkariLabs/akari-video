@@ -1,0 +1,17 @@
+<div class="dc-backface">
+  <style>
+    .dc-backface, .dc-backface * { box-sizing: border-box; }
+    .dc-backface { position: absolute; inset: 0; width: 640px; height: 360px; overflow: hidden; background: #111827; font-family: system-ui, sans-serif; }
+    .dc-backface .stage { position: absolute; inset: 0; perspective: 900px; }
+    .dc-backface .flip { position: absolute; inset: 0; transform-style: preserve-3d; transform: rotateY(0deg); }
+    .dc-backface .face { position: absolute; inset: 0; backface-visibility: hidden; display: grid; place-items: center; font: 900 28px system-ui, sans-serif; color: #ffffff; }
+    .dc-backface .front { background: #dc2626; }
+    .dc-backface .back { background: #16a34a; transform: rotateY(180deg); }
+  </style>
+  <div class="stage">
+    <div class="flip">
+      <div class="face front">FRONT</div>
+      <div class="face back">BACK</div>
+    </div>
+  </div>
+</div>

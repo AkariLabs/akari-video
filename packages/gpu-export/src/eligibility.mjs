@@ -394,13 +394,25 @@ const UNSUPPORTED_MOTIONS = new Set();
 const SUPPORTED_WORD_STYLES = new Set(["karaoke", "pop", "reveal", "reveal-word"]);
 const GEOMETRY_EMPHASIS_STYLES = new Set(["one-char-bang", "one-char-jumble", "size-pulse"]);
 
+// Electron 子プロセスの page build も親と同じ能力キャッシュに追従させるための既定値。
+// electron-main が書き出し開始時に一度だけ設定する（renderer / 通常の Node 呼び出しでは null）。
+let processCapabilities = null;
+
+export function setProcessGpuCapabilities(value) {
+  processCapabilities = value && typeof value === "object" ? value : null;
+}
+
 export function evaluateGpuEligibility({
   edit = {},
   captions = [],
   defaultTextStyle = null,
   emphasisWords = [],
   forceDegraded = false,
+  // 能力プローブ（capability-cache）の実測値。未知（null）なら従来どおり保守的に判定する。
+  // undefined は「呼び出し側の指定なし」で、子プロセスの既定値（setProcessGpuCapabilities）を使う。
+  capabilities = undefined,
 } = {}) {
+  const resolvedCapabilities = capabilities === undefined ? processCapabilities : capabilities;
   const entries = [];
   for (const [index, overlay] of (edit.overlays ?? []).entries()) {
     if (overlay?.enabled === false) continue;
@@ -415,6 +427,9 @@ export function evaluateGpuEligibility({
       conditions.unshift({ condition: "item-keyframes", kind: "dynamic" });
     }
     const names = conditions.map((entry) => entry.condition);
+    // 版が backface を 0 度でも正しく落とすと実測できたときだけ、backface を DOM 層の
+    // 条件として扱う。測れていない版（未知）は従来どおり degraded のまま。
+    const backfaceCapability = resolvedCapabilities?.backfaceHidden === true && names.includes("css-3d-backface-hidden");
     const animated = names.includes("animation-timing");
     const entrance = names.includes("three-or-canvas-runtime") && animated
       ? parseThreeEntrance(html, { vars: overlay.vars, transform: overlay.transform, role: overlay.role })
@@ -477,8 +492,11 @@ export function evaluateGpuEligibility({
       }
     } else if (names.length === 0) {
       entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "same", "static-html-sprite", []));
-    } else if (names.every((name) => DOM_LAYER_CONDITIONS.has(name))) {
-      entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "dom", "dom-layer-draw-element", names));
+    } else if (names.every((name) => DOM_LAYER_CONDITIONS.has(name)
+      || (backfaceCapability && name === "css-3d-backface-hidden"))) {
+      const result = entry("overlay", overlay.id ?? `overlay-${index}`, "dom", "dom-layer-draw-element", names);
+      if (backfaceCapability) result.capabilityUsed = ["backfaceHidden"];
+      entries.push(result);
     } else {
       entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "degraded", names.join(", "), names));
     }

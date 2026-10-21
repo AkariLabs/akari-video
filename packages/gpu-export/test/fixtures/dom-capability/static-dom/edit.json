@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "output": { "width": 640, "height": 360, "fps": 30 },
+  "sources": [],
+  "tracks": [
+    {
+      "id": "v-static-dom",
+      "lane": "visual",
+      "items": [
+        { "id": "static-dom", "at": 0, "duration": 30, "source": { "kind": "html", "path": "overlays/static-dom.fragment" } }
+      ]
+    }
+  ]
+}

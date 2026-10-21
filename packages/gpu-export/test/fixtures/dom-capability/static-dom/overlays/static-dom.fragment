@@ -1,0 +1,10 @@
+<div class="dc-static">
+  <style>
+    .dc-static, .dc-static * { box-sizing: border-box; }
+    .dc-static { position: absolute; inset: 0; width: 640px; height: 360px; overflow: hidden; background: #0b1220; font-family: system-ui, sans-serif; perspective: 900px; }
+    .dc-static .tile { position: absolute; left: 80px; top: 60px; width: 200px; height: 120px; background: #dc2626; transform: rotateY(0deg); }
+    .dc-static .wave { position: absolute; left: 340px; top: 200px; width: 220px; height: 90px; background: #00798c; }
+  </style>
+  <div class="tile"></div>
+  <div class="wave"></div>
+</div>
