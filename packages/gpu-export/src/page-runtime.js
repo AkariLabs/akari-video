@@ -2753,11 +2753,15 @@
       let seeked = null;
       let frameOne = null;
       let frameTwo = null;
+      let videoFrame = null;
       const finish = (failure = null) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         if (seeked) video.removeEventListener?.("seeked", seeked);
+        if (videoFrame !== null && typeof video.cancelVideoFrameCallback === "function") {
+          video.cancelVideoFrameCallback(videoFrame);
+        }
         if (frameOne !== null && typeof window.cancelAnimationFrame === "function") {
           window.cancelAnimationFrame(frameOne);
         }
@@ -2774,6 +2778,15 @@
           frameTwo = window.requestAnimationFrame(() => finish());
         });
       };
+      // OSR の __akariSeekVideos（render-cut/src/rasterize.mjs）と同じ順: 版が
+      // requestVideoFrameCallback を持つなら、seeked ではなく「新しいコマが提示された」
+      // 通知を待つ。45 の DOM 層では seeked だけでは描画が提示されないことがある。
+      const waitForPresentedVideoFrame = () => {
+        videoFrame = video.requestVideoFrameCallback(() => {
+          videoFrame = null;
+          finish();
+        });
+      };
       const timer = setTimeout(
         () => finish(domVideoSeekFailure("video-seek-timeout",
           `video seek/presentation timeout after ${timeoutMs}ms at ${target}s`, { target })),
@@ -2785,12 +2798,17 @@
         const alreadyAtTarget = !video.seeking && ready
           && Math.abs(Number(video.currentTime) - target) < 0.000001;
         if (alreadyAtTarget) { finish(); return; }
-        seeked = () => {
-          seeked = null;
-          waitForPresentation();
-        };
-        video.addEventListener?.("seeked", seeked, { once: true });
-        video.currentTime = target;
+        if (typeof video.requestVideoFrameCallback === "function") {
+          video.currentTime = target;
+          waitForPresentedVideoFrame();
+        } else {
+          seeked = () => {
+            seeked = null;
+            waitForPresentation();
+          };
+          video.addEventListener?.("seeked", seeked, { once: true });
+          video.currentTime = target;
+        }
       } catch (error) {
         finish(domVideoSeekFailure("video-seek-failed", String(error?.message ?? error), { target }));
       }

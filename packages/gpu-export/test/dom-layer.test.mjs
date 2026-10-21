@@ -141,3 +141,44 @@ test("DOM video seek reports a typed timeout and keeps going", async () => {
   assert.equal(failure.target, 1);
   assert.match(failure.message, /timeout/u);
 });
+
+// OSR の __akariSeekVideos と同じく、版が requestVideoFrameCallback を持つなら seeked
+// ではなく「新しいコマが提示された」通知を待つ（45 の DOM 層で必要）。
+class FakePresentingVideo extends FakeVideo {
+  constructor(options = {}) {
+    super({ ...options, fireSeeked: false });
+    this.frameCallbacks = new Map();
+    this.nextFrameId = 1;
+    this.cancelledFrames = [];
+  }
+
+  requestVideoFrameCallback(callback) {
+    const id = this.nextFrameId;
+    this.nextFrameId += 1;
+    this.frameCallbacks.set(id, callback);
+    queueMicrotask(() => {
+      const present = this.frameCallbacks.get(id);
+      if (!present) return;
+      this.frameCallbacks.delete(id);
+      this.seeking = false;
+      present(0, {});
+    });
+    return id;
+  }
+
+  cancelVideoFrameCallback(id) {
+    this.cancelledFrames.push(id);
+    this.frameCallbacks.delete(id);
+  }
+}
+
+test("DOM video seek prefers requestVideoFrameCallback when the version has it", async () => {
+  const value = await internals();
+  const video = new FakePresentingVideo();
+  const failure = await value.seekDomVideo(video, 4);
+  assert.equal(failure, null);
+  assert.equal(video.currentTime, 4);
+  // seeked は張らない（提示通知だけを待つ）。
+  assert.equal(video.listeners.size, 0);
+  assert.equal(video.frameCallbacks.size, 0);
+});
