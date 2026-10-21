@@ -79,8 +79,8 @@ test('harvest-playbook --template keeps the skeleton: empty slots, settings, cod
     assert.equal(book.placeholders[0].role, 'broll');
     const [visual, overlay, audio] = book.template.tracks;
     const main = visual.items[0];
-    // 差し替え対象は空の仮枠になり、目的・frame / fit・設定・依存は残る
-    assert.deepEqual(main.source, { kind: 'slot' });
+    // 差し替え対象は空の仮枠になり、目的・frame / fit・設定・依存・次へのつなぎは残る
+    assert.deepEqual(main.source, { kind: 'slot', transition_out: { type: 'dissolve', duration: 0.4 } });
     assert.equal(main.locked, undefined);
     assert.equal(main.slot.fit, 'cover');
     assert.equal(main.slot.on_audio, 'mute');
@@ -106,8 +106,8 @@ test('harvest-playbook --template keeps the skeleton: empty slots, settings, cod
     assert.deepEqual(book.template.settings.audio, { bgm: { ducking: true, duck_db: -12 } });
     assert.equal(book.template.settings.lut, 'presets/luts/warm.cube');
     assert.deepEqual(book.template.reuse_notes.map(note => [note.id, note.slot]), [['n1', 'slot-main']]);
-    // トランジションは仮枠の葉に持てないため外し、FINDINGS に残す
-    assert.match(result.findings.map(finding => finding.message).join('\n'), /トランジションを外しました/);
+    // トランジションは仮枠の葉に残す（外したことを告げる FINDINGS は出さない）
+    assert.equal(result.findings.some(finding => finding.kind === 'transition'), false);
     assert.match(result.findings.map(finding => finding.message).join('\n'), /パラメータ化候補/);
     assert.equal((await validatePlaybookFiles(join(result.dir, 'playbook.json'))).ok, true);
   } finally { await rm(scratch, { recursive: true, force: true }); }

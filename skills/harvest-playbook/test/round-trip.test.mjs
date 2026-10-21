@@ -84,6 +84,9 @@ test('round trip: harvest a skeleton, start a new project with akari new --from,
     const bed = items.find(item => item.id === 'slot-bed');
     assert.equal(main.source.kind, 'slot');
     assert.equal(bed.source.kind, 'slot');
+    // 次へのつなぎ（transition_out）は骨組みを経て新しいプロジェクトの仮枠の葉にも残る
+    assert.deepEqual(main.source.transition_out, { type: 'dissolve', duration: 0.4 });
+    assert.equal(bed.source.transition_out, undefined);
     assert.deepEqual(main.slot.frame, { x: 0.1, y: 0.1, w: 0.8, h: 0.8 });
     assert.equal(main.slot.fit, 'cover');
     assert.equal(main.slot.on_audio, 'mute');

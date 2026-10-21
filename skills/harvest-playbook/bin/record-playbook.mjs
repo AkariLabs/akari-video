@@ -485,7 +485,11 @@ function localUnbind(document, itemId) {
   if (!item) throw new Error(`item が見つかりません: ${itemId}`);
   if (item.source?.kind === 'slot') return copy;
   const standin = item.source?.standin;
-  item.source = { kind: 'slot', ...(typeof standin === 'string' ? { standin } : {}) };
+  // unbindSlot（edit-store）と同じく、素材に写した transition_out は仮枠の葉へ戻す。
+  const transitionOut = item.source?.kind === 'media' && Object.hasOwn(item.source, 'transition_out')
+    ? structuredClone(item.source.transition_out) : undefined;
+  item.source = { kind: 'slot', ...(typeof standin === 'string' ? { standin } : {}),
+    ...(transitionOut !== undefined ? { transition_out: transitionOut } : {}) };
   for (const key of SLOT_MATERIAL_FIELDS) delete item[key];
   return copy;
 }
@@ -657,13 +661,8 @@ export async function recordTemplate(projectRoot, options = {}) {
     const originalPath = sourcePaths.get(original.source.src);
     const audioDefaults = {};
     for (const key of AUDIO_DEFAULT_FIELDS) if (original[key] !== undefined) audioDefaults[key] = original[key];
-    const transition = original.source.transition_out;
-    if (transition && typeof transition === 'object') {
-      // のりしろは media の source にしか置けない（仮枠の葉は source.kind: slot だけ）。
-      // 骨組みでは外し、黙って消さずに記録だけ残す。
-      findings.push({ kind: 'transition', item: original.id,
-        message: `トランジションを外しました（仮枠の葉は source に transition_out を持てません）: ${original.id} — ${transition.type ?? '?'} ${transition.duration ?? '?'} 秒` });
-    }
+    // transition_out は unbind が仮枠の葉（source.kind: "slot"）へ戻す（template-v0 §2）。
+    // 骨組みでも「次へのつなぎ」はそのまま残す。
     document = unbind(document, original.id);
     const item = findDocItem(document, original.id);
     if (!item) continue;
@@ -685,7 +684,9 @@ export async function recordTemplate(projectRoot, options = {}) {
   const convertToPartSlot = (item, projectPath) => {
     findings.push({ kind: 'site-reference', item: item.id,
       message: `site の素材参照を止め、仮枠にしました: ${item.id}（${projectPath}）` });
-    item.source = { kind: 'slot' };
+    const transitionOut = item.source?.kind === 'media' && Object.hasOwn(item.source, 'transition_out')
+      ? structuredClone(item.source.transition_out) : undefined;
+    item.source = { kind: 'slot', ...(transitionOut !== undefined ? { transition_out: transitionOut } : {}) };
     item.slot = { ...(item.slot ?? {}), intent: intentOf(item), expects: { kind: 'part' } };
   };
   const bundle = async (item, key, value) => {
