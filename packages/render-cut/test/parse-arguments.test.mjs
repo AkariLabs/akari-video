@@ -64,3 +64,11 @@ test("parseArguments leaves gpuPreference undefined when the flag is omitted (sa
   assert.equal(Object.hasOwn(options, "gpuPreference"), true);
   assert.equal(options.gpuPreference, undefined);
 });
+
+test("parseArguments accepts --bake-cache on|off and defaults to on", () => {
+  assert.equal(parseArguments(["/project"]).bakeCache, "on");
+  assert.equal(parseArguments(["/project", "--bake-cache", "off"]).bakeCache, "off");
+  assert.equal(parseArguments(["/project", "--bake-cache=on"]).bakeCache, "on");
+  assert.throws(() => parseArguments(["/project", "--bake-cache", "never"]), /--bake-cache must be on\|off, got: never/u);
+  assert.throws(() => parseArguments(["/project", "--bake-cache"]), /--bake-cache requires a value/u);
+});

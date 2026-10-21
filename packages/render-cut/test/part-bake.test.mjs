@@ -15,6 +15,7 @@ import {
 } from "../src/part-bake.mjs";
 import { renderProject } from "../src/render-cut.mjs";
 import { enumerateBakeRenderInputs } from "../src/render-inputs.mjs";
+import { sha256File } from "../src/render-support.mjs";
 import { PROGRESS_STAGES } from "../src/progress.mjs";
 
 function entry(id, reason, conditions) {
@@ -158,7 +159,7 @@ function electronAvailable() {
 
 const FIXTURE_PROJECT = join(import.meta.dirname, "fixtures", "part-bake", "project");
 
-test("--engine auto bakes the degraded overlay and finishes on the GPU", {
+test("--engine auto bakes the degraded overlay, then hits the cache on the second run", {
   skip: electronAvailable() ? false : "Electron is unavailable in this environment",
   timeout: 300_000,
 }, async (t) => {
@@ -174,13 +175,15 @@ test("--engine auto bakes the degraded overlay and finishes on the GPU", {
   delete env.AKARI_FORCE_GPU;
   delete env.AKARI_OSR_ELECTRON;
   delete env.AKARI_EXPORT_ALLOW_DESKTOP;
-  const state = await renderProject(projectRoot, {
+  const run = (name) => renderProject(projectRoot, {
     engine: "auto",
-    out: ".akari/out/part-bake.mp4",
+    out: `.akari/out/${name}.mp4`,
     writeState: false,
     progress: false,
     env,
   }, { log: () => {}, error: () => {} });
+
+  const state = await run("part-bake-1");
 
   assert.equal(state.provenance.engine, "gpu");
   assert.equal(state.gpu_forced, undefined);
@@ -193,6 +196,8 @@ test("--engine auto bakes the degraded overlay and finishes on the GPU", {
   assert.equal(bakes[0].frames, 30);
   assert.equal(bakes[0].osrLauncherTier, 2);
   assert.ok(bakes[0].ms >= 0);
+  assert.equal(bakes[0].cache, "miss");
+  assert.match(bakes[0].cacheKey, /^[0-9a-f]{16}$/u);
   assert.ok(bakes[0].conditions.includes("css-3d-backface-hidden"));
 
   // GPU 側は焼き直した実行時 edit で再評価され、元の degraded は eligibilityBeforeBake に残る。
@@ -201,7 +206,7 @@ test("--engine auto bakes the degraded overlay and finishes on the GPU", {
   assert.ok(before.some((entry) => entry.kind === "overlay" && entry.id === "backface" && entry.classification === "degraded"));
   assert.equal(state.provenance.bake_failures, undefined);
 
-  // receipt の宣言済み入力に role bake:<id> で mov の hash が入る（焼き直しはしない）。
+  // receipt の宣言済み入力に role bake:<id> で mov の hash が入る。
   const receipt = JSON.parse(await readFile(join(projectRoot, state.render_receipt.path), "utf8"));
   const bakedInput = receipt.inputs.find((input) => input.role === "bake:backface");
   assert.ok(bakedInput, "receipt inputs must carry bake:backface");
@@ -209,7 +214,35 @@ test("--engine auto bakes the degraded overlay and finishes on the GPU", {
   const receiptBake = receipt.provenance.bake.find((entry) => entry.overlayId === "backface");
   assert.ok(receiptBake);
   assert.equal(receiptBake.sha256, bakes[0].sha256);
+  assert.equal(receiptBake.cache, "miss");
+  assert.equal(receiptBake.cacheKey, bakes[0].cacheKey);
   assert.ok(Array.isArray(receipt.provenance.gpu.gpu.eligibility));
   assert.equal(receipt.provenance.gpu.gpu.eligibility.filter((entry) => entry.classification === "degraded").length, 0);
   assert.equal(receipt.provenance.gpu.provenance.engine, "gpu");
+
+  // 2 走目は同じ入力なのでキャッシュに当たり、焼き直さずに同じ mov を使う。
+  const second = await run("part-bake-2");
+  assert.equal(second.provenance.engine, "gpu");
+  const secondBakes = second.provenance.bake;
+  assert.equal(secondBakes.length, 1);
+  assert.equal(secondBakes[0].overlayId, "backface");
+  assert.equal(secondBakes[0].cache, "hit");
+  assert.equal(secondBakes[0].cacheKey, bakes[0].cacheKey);
+  assert.equal(secondBakes[0].sha256, bakes[0].sha256);
+  assert.match(secondBakes[0].src, /^\.akari\/cache\/part-bake\/[0-9a-f]{64}\.mov$/u);
+  assert.ok(secondBakes[0].ms < 1_000, `cache lookup took ${secondBakes[0].ms}ms`);
+
+  // ヒットでも入力 hash は従来どおり実体を指す。
+  const secondReceipt = JSON.parse(await readFile(join(projectRoot, second.render_receipt.path), "utf8"));
+  const secondInput = secondReceipt.inputs.find((input) => input.role === "bake:backface");
+  assert.ok(secondInput);
+  assert.equal(secondInput.path, secondBakes[0].src);
+  assert.equal(secondInput.sha256, bakes[0].sha256);
+  assert.equal(secondReceipt.provenance.bake[0].cache, "hit");
+
+  // キャッシュ経由でも最終 mp4 は 1 走目とバイト一致する。
+  assert.equal(
+    await sha256File(join(projectRoot, ".akari", "out", "part-bake-2.mp4")),
+    await sha256File(join(projectRoot, ".akari", "out", "part-bake-1.mp4")),
+  );
 });
