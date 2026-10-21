@@ -283,6 +283,11 @@ export interface SlotV2 {
 export interface SlotSourceV2 {
     kind: 'slot';
     standin?: string;
+    /**
+     * 仮枠の段階で決めた「次へのつなぎ」。media の source と同じ欄名・同じ型。
+     * bindSlot が素材の source へ写し、unbindSlot が戻す（contract-2026-10-21-placeholder-v1.md §1.1）。
+     */
+    transition_out?: Record<string, unknown> | null;
     src?: string;
     in?: number;
     out?: number;
@@ -928,9 +933,12 @@ function validateSlot(value: unknown, path: string): asserts value is SlotV2 {
 
 function validateSlotSource(value: unknown, path: string): asserts value is SlotSourceV2 {
     requireRecord(value, path);
-    requireExactKeys(value, new Set(['kind', 'standin']), path);
+    requireExactKeys(value, new Set(['kind', 'standin', 'transition_out']), path);
     if (value.kind !== 'slot') throw invalid(`${path}.kind`, 'slot である必要があります');
     if (hasOwn(value, 'standin')) requireText(value.standin, `${path}.standin`);
+    if (hasOwn(value, 'transition_out') && value.transition_out !== null) {
+        requireRecord(value.transition_out, `${path}.transition_out`);
+    }
 }
 
 function validateAudioMediaSource(value: unknown, path: string, sourceIds: Set<string>): asserts value is AudioMediaSourceV2 {

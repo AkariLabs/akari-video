@@ -990,10 +990,13 @@ function buildV2VisualItem(item, fps, ref, pathOf, chromaKeyOf, legacyIndexCount
                     source: { kind: 'placeholder',
                         ...(item.slot?.intent !== undefined ? { intent: item.slot.intent } : {}),
                         ...(item.source.standin !== undefined ? { standin: item.source.standin } : {}),
+                        ...(item.source.transition_out !== undefined ? { transition_out: structuredClone(item.source.transition_out) } : {}),
                         ...(item.slot?.frame !== undefined ? { frame: { ...item.slot.frame } } : {}),
                         ...(item.slot?.fit !== undefined ? { fit: item.slot.fit } : {}),
                         ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
-                    declaration: { id: item.id, ...(item.name ? { name: item.name } : {}), at: item.at, duration: item.duration, ...common },
+                    declaration: { id: item.id, ...(item.name ? { name: item.name } : {}), at: item.at, duration: item.duration,
+                        ...(item.source.transition_out !== undefined ? { transition_out: structuredClone(item.source.transition_out) } : {}),
+                        ...common },
                     legacy: { collection: 'items', index: nextLegacyIndex(legacyIndexCounters, 'items') }
                 } });
         case 'group':
@@ -1029,10 +1032,12 @@ function buildV2AudioItem(item, fps, ref, pathOf, legacyIndexCounters) {
                 source: { kind: 'placeholder',
                     ...(item.slot?.intent !== undefined ? { intent: item.slot.intent } : {}),
                     ...(item.source.standin !== undefined ? { standin: item.source.standin } : {}),
+                    ...(item.source.transition_out !== undefined ? { transition_out: structuredClone(item.source.transition_out) } : {}),
                     ...(item.slot?.frame !== undefined ? { frame: { ...item.slot.frame } } : {}),
                     ...(item.slot?.fit !== undefined ? { fit: item.slot.fit } : {}),
                     ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
                 declaration: { id: item.id, at: item.at, duration: item.duration,
+                    ...(item.source.transition_out !== undefined ? { transition_out: structuredClone(item.source.transition_out) } : {}),
                     ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
                 legacy: { collection: 'items', index: nextLegacyIndex(legacyIndexCounters, 'items') }
             } };

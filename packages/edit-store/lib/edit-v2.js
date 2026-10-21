@@ -455,11 +455,14 @@ function validateSlot(value, path) {
 }
 function validateSlotSource(value, path) {
     requireRecord(value, path);
-    requireExactKeys(value, new Set(['kind', 'standin']), path);
+    requireExactKeys(value, new Set(['kind', 'standin', 'transition_out']), path);
     if (value.kind !== 'slot')
         throw invalid(`${path}.kind`, 'slot である必要があります');
     if (hasOwn(value, 'standin'))
         requireText(value.standin, `${path}.standin`);
+    if (hasOwn(value, 'transition_out') && value.transition_out !== null) {
+        requireRecord(value.transition_out, `${path}.transition_out`);
+    }
 }
 function validateAudioMediaSource(value, path, sourceIds) {
     requireRecord(value, path);

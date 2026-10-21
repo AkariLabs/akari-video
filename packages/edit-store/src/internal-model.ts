@@ -85,6 +85,8 @@ export interface InternalPlaceholderSource {
     frame?: { x: number; y: number; w: number; h: number };
     fit?: 'contain' | 'cover';
     slot?: SlotV2;
+    /** 仮枠の段階で決めた「次へのつなぎ」。media の投影と同じ形で通す。 */
+    transition_out?: Record<string, unknown> | null;
 }
 export interface InternalCaptionsSource { kind: 'captions'; path: 'captions.json'; exclude?: string[] }
 export interface InternalCaptionSource { kind: 'caption'; path: 'captions.json'; id: string }
@@ -1287,10 +1289,13 @@ function buildV2VisualItem(
                 source: { kind: 'placeholder',
                     ...(item.slot?.intent !== undefined ? { intent: item.slot.intent } : {}),
                     ...(item.source.standin !== undefined ? { standin: item.source.standin } : {}),
+                    ...(item.source.transition_out !== undefined ? { transition_out: structuredClone(item.source.transition_out) } : {}),
                     ...(item.slot?.frame !== undefined ? { frame: { ...item.slot.frame } } : {}),
                     ...(item.slot?.fit !== undefined ? { fit: item.slot.fit } : {}),
                     ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
-                declaration: { id: item.id, ...(item.name ? { name: item.name } : {}), at: item.at, duration: item.duration, ...common },
+                declaration: { id: item.id, ...(item.name ? { name: item.name } : {}), at: item.at, duration: item.duration,
+                    ...(item.source.transition_out !== undefined ? { transition_out: structuredClone(item.source.transition_out) } : {}),
+                    ...common },
                 legacy: { collection: 'items', index: nextLegacyIndex(legacyIndexCounters, 'items') }
             } });
         case 'group':
@@ -1333,10 +1338,12 @@ function buildV2AudioItem(
             source: { kind: 'placeholder',
                 ...(item.slot?.intent !== undefined ? { intent: item.slot.intent } : {}),
                 ...(item.source.standin !== undefined ? { standin: item.source.standin } : {}),
+                ...(item.source.transition_out !== undefined ? { transition_out: structuredClone(item.source.transition_out) } : {}),
                 ...(item.slot?.frame !== undefined ? { frame: { ...item.slot.frame } } : {}),
                 ...(item.slot?.fit !== undefined ? { fit: item.slot.fit } : {}),
                 ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
             declaration: { id: item.id, at: item.at, duration: item.duration,
+                ...(item.source.transition_out !== undefined ? { transition_out: structuredClone(item.source.transition_out) } : {}),
                 ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
             legacy: { collection: 'items', index: nextLegacyIndex(legacyIndexCounters, 'items') }
         } };

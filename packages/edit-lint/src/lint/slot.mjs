@@ -5,6 +5,7 @@
  * validateV2ObjectTreeFiles（非同期・paths あり）が受け持つ。
  */
 import { addFinding, isFiniteNumber, isRecord } from "./shared.mjs";
+import { validateTransitionOut } from "./cuts-tracks.mjs";
 import { lintText } from "../i18n.mjs";
 
 const ROUTES = new Set(["shoot", "import", "author", "generate", "external", "undecided"]);
@@ -123,6 +124,10 @@ export function validateSlots(edit, findings) {
     if (source?.kind === "slot") {
       if (Object.hasOwn(source, "standin") && typeof source.standin !== "string") {
         invalid(findings, `${path}.source.standin`, "standin must be a string");
+      }
+      // 仮枠の葉の transition_out も media と同じ検査（型・duration・未知の align/fill）を通す。
+      if (Object.hasOwn(source, "transition_out")) {
+        validateTransitionOut(source.transition_out, findings, `${path}.source.transition_out`);
       }
     } else if (source?.kind !== undefined && !isRecord(slot)) {
       // 埋めた後の item は slot 欄が無くてもよい（後方互換）。

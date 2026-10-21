@@ -69,6 +69,8 @@ export interface InternalPlaceholderSource {
     };
     fit?: 'contain' | 'cover';
     slot?: SlotV2;
+    /** 仮枠の段階で決めた「次へのつなぎ」。media の投影と同じ形で通す。 */
+    transition_out?: Record<string, unknown> | null;
 }
 export interface InternalCaptionsSource {
     kind: 'captions';

@@ -6,6 +6,7 @@ import {
   slotExpectsKind, slotState, unbindSlot,
 } from '../lib/slot.js';
 import { readEditV2 } from '../lib/edit-v2.js';
+import { readInternalEdit } from '../lib/internal-model.js';
 
 const fps = 30;
 
@@ -201,4 +202,46 @@ test('replaceMaterial routes through bindSlot and stops overwriting in with 0', 
   assert.equal(next.tracks[0].items[0].source.in, 1);
   assert.equal(next.tracks[0].items[0].source.out, 4.9);
   assert.deepEqual(next.tracks[0].items[0].source.freeze, { at_sec: 4.9, duration_sec: 2.1 });
+});
+
+test('bindSlot carries the slot transition_out to the media source and unbindSlot restores it', () => {
+  const edit = baseEdit();
+  edit.tracks[0].items[0].source.transition_out = { type: 'dissolve', duration: 0.4 };
+  const { edit: bound, diagnostics } = bindSlot(edit, {
+    itemId: 'slot-1', material: { kind: 'media', path: 'assets/broll/clip.mp4',
+      probe: { durationSeconds: 3, width: 1920, height: 1080 } },
+  });
+  assert.deepEqual(diagnostics.filter(entry => entry.severity === 'error'), []);
+  const media = bound.tracks[0].items[0].source;
+  assert.equal(media.kind, 'media');
+  assert.deepEqual(media.transition_out, { type: 'dissolve', duration: 0.4 });
+  const { edit: unbound } = unbindSlot(bound, { itemId: 'slot-1' });
+  assert.deepEqual(unbound.tracks[0].items[0].source,
+    { kind: 'slot', transition_out: { type: 'dissolve', duration: 0.4 } });
+});
+
+test('internal-model projects the slot transition_out onto the placeholder source and declaration', () => {
+  const edit = baseEdit();
+  edit.tracks[0].items[0].source.transition_out = { type: 'fade', duration: 0.3 };
+  const internal = readInternalEdit(edit);
+  const item = internal.tracks[0].items[0];
+  assert.equal(item.source.kind, 'placeholder');
+  assert.deepEqual(item.source.transition_out, { type: 'fade', duration: 0.3 });
+  assert.deepEqual(item.declaration.transition_out, { type: 'fade', duration: 0.3 });
+});
+
+test('bindSlot leaves the material transition alone when the slot declares none, and keeps null explicit', () => {
+  const edit = baseEdit();
+  const { edit: bound } = bindSlot(edit, {
+    itemId: 'slot-1', material: { kind: 'media', path: 'assets/broll/clip.mp4',
+      probe: { durationSeconds: 3, width: 1920, height: 1080 } },
+  });
+  assert.equal(Object.hasOwn(bound.tracks[0].items[0].source, 'transition_out'), false);
+  const cleared = baseEdit();
+  cleared.tracks[0].items[0].source.transition_out = null;
+  const { edit: next } = bindSlot(cleared, {
+    itemId: 'slot-1', material: { kind: 'media', path: 'assets/broll/clip.mp4',
+      probe: { durationSeconds: 3, width: 1920, height: 1080 } },
+  });
+  assert.equal(next.tracks[0].items[0].source.transition_out, null);
 });

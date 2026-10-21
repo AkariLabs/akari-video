@@ -338,6 +338,12 @@ function buildMediaSource(
     }
     // frame を持つ仮枠は transform / crop が位置を決める。古い framing は残さない。
     if (slot.frame) delete carried.framing;
+    // 仮枠の source に transition_out があればそれが正（素材側の指定より優先しない = 上書きする）。
+    // null も「明示的に無し」として写す。仮枠が未指定なら素材側の値をそのまま残す。
+    if (kind !== 'audio' && previousSource?.kind === 'slot'
+        && Object.prototype.hasOwnProperty.call(previousSource, 'transition_out')) {
+        carried.transition_out = structuredClone(previousSource.transition_out);
+    }
     const resolved = {
         ...carried,
         kind: 'media' as const, src: sourceId, in: timing.in, out: timing.out,
@@ -502,7 +508,14 @@ export function unbindSlot(edit: EditV2, options: { itemId: string }): UnbindSlo
     const item = location.item as unknown as Record<string, unknown>;
     const source = item.source as { kind?: string } | undefined;
     if (source?.kind === 'slot') return { edit: document, diagnostics };
-    item.source = { kind: 'slot' };
+    // 仮枠へ戻すときは、束縛時に素材へ写した transition_out を slot の source へ戻す（往復）。
+    const transitionOut = source?.kind === 'media'
+        && Object.prototype.hasOwnProperty.call(source, 'transition_out')
+        ? structuredClone((source as { transition_out?: unknown }).transition_out) : undefined;
+    item.source = {
+        kind: 'slot',
+        ...(transitionOut !== undefined ? { transition_out: transitionOut } : {})
+    };
     // 素材に付いていた音の欄は空の仮枠には置けない（schema が拒否する）。
     for (const key of ['audio', 'gain_db', 'mute', 'fade_in', 'fade_out', 'ducking',
         'duck_db', 'duck_attack', 'duck_release', 'provenance', 'script', 'reading']) {

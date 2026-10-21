@@ -287,6 +287,11 @@ export interface SlotV2 {
 export interface SlotSourceV2 {
     kind: 'slot';
     standin?: string;
+    /**
+     * 仮枠の段階で決めた「次へのつなぎ」。media の source と同じ欄名・同じ型。
+     * bindSlot が素材の source へ写し、unbindSlot が戻す（contract-2026-10-21-placeholder-v1.md §1.1）。
+     */
+    transition_out?: Record<string, unknown> | null;
     src?: string;
     in?: number;
     out?: number;

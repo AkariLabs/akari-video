@@ -108,3 +108,27 @@ test('unusable boundary keeps the zero-overlap warning', () => {
   assert.deepEqual(findings.map(finding => [finding.check, finding.severity]),
     [['cuts.transition-out.zero-overlap', 'warning']]);
 });
+
+test('a slot leaf transition_out goes through the same align/fill checks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'edit-lint-slot-transition-'));
+  try {
+    const edit = {
+      version: 2, output: { width: 320, height: 180, fps: 30 }, sources: [],
+      tracks: [{ id: 'main', lane: 'visual', items: [{
+        id: 'slot-a', name: 'A [video]', at: 0, duration: 60,
+        source: { kind: 'slot', transition_out: { type: 'dissolve', duration: 0.5, align: 'sideways', fill: 'repeat' } },
+        slot: { expects: { kind: 'video' } }
+      }] }]
+    };
+    await writeFile(join(root, 'edit.json'), `${JSON.stringify(edit)}\n`);
+    const findings = (await lintProject(root, { writeReports: false })).findings;
+    for (const field of ['align', 'fill']) {
+      const named = findings.filter(finding => finding.check === `cuts.transition-out.unknown-${field}`);
+      assert.equal(named.length, 1, JSON.stringify(findings));
+      assert.equal(named[0].path, `edit.json#tracks[0].items[0].source.transition_out.${field}`);
+    }
+    assert.equal(findings.filter(finding => finding.check === 'cuts.transition-out.duration').length, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

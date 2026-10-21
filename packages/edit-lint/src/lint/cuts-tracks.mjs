@@ -38,7 +38,7 @@ function transitionHintLabel(value) {
   return value === null ? 'null' : typeof value;
 }
 
-function validateTransitionOut(value, findings, path) {
+export function validateTransitionOut(value, findings, path) {
   if (value === undefined || value === null) return;
   if (!isRecord(value)) {
     addFinding(findings, { severity: "error", check: "cuts.transition-out.structure", message: "transition_out must be an object", path });
