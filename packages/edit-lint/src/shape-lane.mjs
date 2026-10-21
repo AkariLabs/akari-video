@@ -1,7 +1,7 @@
-const visualKinds = new Set(['media', 'html', 'shape', 'telop', 'filter', 'group', 'captions', 'caption']);
+const visualKinds = new Set(['media', 'html', 'shape', 'telop', 'filter', 'group', 'captions', 'caption', 'slot']);
 
 export function isSourceCompatibleWithLane(lane, kind) {
-  return lane === 'audio' ? kind === 'media' : lane === 'visual' && visualKinds.has(kind);
+  return lane === 'audio' ? kind === 'media' || kind === 'slot' : lane === 'visual' && visualKinds.has(kind);
 }
 
 export function isInlineOverlayHtml(value) {

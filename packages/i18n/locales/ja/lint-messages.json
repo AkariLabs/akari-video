@@ -170,5 +170,15 @@
   "lint-messages.fix.note.laneMove": "トラックを移動: {id} （{from} → {to}）",
   "lint-messages.fix.note.overlapMove": "重なりを解消するため別トラックへ移動: {id} （{from} → {to}）",
   "lint-messages.fix.note.sortItems": "at の順に並べ直し: {track}",
-  "lint-messages.fix.note.removeEmptyTrack": "空のトラックを削除: {track}"
+  "lint-messages.fix.note.removeEmptyTrack": "空のトラックを削除: {track}",
+  "lint-messages.slot.v1.invalid": "仮枠の指定が不正です: {reason}",
+  "lint-messages.slot.v1.selfDependency": "仮枠 {id} が自分自身に依存しています",
+  "lint-messages.slot.v1.dependencyRef": "依存先の仮枠が見つかりません: {id}",
+  "lint-messages.slot.v1.dependencyCycle": "仮枠の依存が循環しています: {cycle}",
+  "lint-messages.slot.v1.lane": "expects.kind={kind} の仮枠を {lane} トラックに置けません",
+  "lint-messages.slot.v1.nameKind": "名前の末尾 [{nameKind}] と expects.kind={expectsKind} が一致しません: {name}",
+  "lint-messages.slot.v1.standinMissing": "standin のファイルが見つかりません: {path}",
+  "lint-messages.slot.v1.draftMissing": "下書きの参照先が見つかりません: {path}",
+  "lint-messages.fix.note.slotExpectsKind": "名前の末尾に合わせて expects.kind を設定: {id} → {kind}",
+  "lint-messages.slot.v1.unfilled": "空の仮枠が {n} 件あります（仮枠のまま書き出すビデオコンテは別票）"
 }
