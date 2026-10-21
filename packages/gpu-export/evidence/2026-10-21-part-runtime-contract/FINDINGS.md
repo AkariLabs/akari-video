@@ -57,6 +57,7 @@ GPU run receipt（`gpu-run.json`）の `eligibility.entries` は 13 件で、con
 | `packages/gpu-export`（`test/*.test.mjs`） | **698 pass / 0 fail / 2 skip**（既存 693 件は移行前と同じ。新規 5 件は表の契約テスト。golden・sha256 の期待値は 1 つも更新していない） |
 | `packages/overlay-runtime`（`test-harness/*.test.mjs`） | 501 pass / 4 fail / 1 skip。失敗は移行前の基準線と同じ環境要因（Chrome 実行パス未指定 1・glass プレビュー 1・three 2）。`browserManifest()` の DOM `selector` を `:not(*)` にして world registry の回帰は解消済み |
 | `packages/render-cut`（`test/*.test.mjs`） | 890 pass / 5 fail / 1 skip。失敗 2 件（glass / vgpu のシート byte 固定）は**移行前の worktree でも同じ actual hash** で失敗する既知の環境差。残り 3 件も Electron/ffmpeg の環境要因 |
+| `packages/gpu-export` の Electron golden（`dom-isolated` / `readback-sink-electron`） | 2 pass / 0 fail（dom-isolated は 2 走の画素 SHA 一致、readback sink は capture 経路と byte 一致） |
 | `packages/osr-export`（`test/*.test.mjs`） | 280 pass / 0 fail |
 | `node packages/gpu-export/scripts/assert-zero-readback.mjs` | `GPU product path has zero readback calls` |
 | `npm run check:docs-sync` | drift なし（契約 98 件） |
