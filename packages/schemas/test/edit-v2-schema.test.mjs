@@ -63,6 +63,10 @@ function fixture(name) {
   return JSON.parse(readFileSync(join(examplesRoot, name, "edit.json"), "utf8"));
 }
 
+function slotFixture() {
+  return JSON.parse(readFileSync(join(packageRoot, "test/fixtures/edit-v2-slot-valid.json"), "utf8"));
+}
+
 test('キャンバス v0 は空でも有効で、背景色と性質を閉じて検証する', () => {
   const value = fixture('edit-v2-valid');
   const canvas = { id: 'canvas-1', name: '導入', at: 300, duration: 150,
@@ -450,3 +454,35 @@ for (const name of [
     assert.ok(validate.errors?.length > 0);
   });
 }
+
+test('placeholder v1 slot sources and item-level slot fields validate', () => {
+  const value = slotFixture();
+  assert.equal(validate(value), true, JSON.stringify(validate.errors));
+  const items = value.tracks[1].items;
+  assert.equal(items[0].source.kind, 'slot');
+  assert.equal(items[0].slot.expects.kind, 'video');
+  assert.equal(items[1].source.standin, 'assets/standin.png');
+  assert.equal(items[2].source.kind, 'media');
+  assert.equal(items[2].slot.expects.kind, 'video');
+  assert.equal(value.tracks[0].items[0].slot.expects.kind, 'audio');
+});
+
+test('placeholder v1 rejects broken frame, route, unknown keys and kinds', () => {
+  const cases = [
+    edit => { edit.tracks[1].items[0].slot.frame = { x: 1.2, y: 0, w: 0.2, h: 0.2 }; },
+    edit => { edit.tracks[1].items[0].slot.frame = { x: 0, y: 0, w: 0, h: 0.2 }; },
+    edit => { edit.tracks[1].items[0].slot.route = 'teleport'; },
+    edit => { edit.tracks[1].items[0].slot.expects.min_px = [1920]; },
+    edit => { edit.tracks[1].items[0].slot.expects.alpha = 'yes'; },
+    edit => { edit.tracks[1].items[0].slot.depends[0].as = 'third_frame'; },
+    edit => { edit.tracks[1].items[0].slot.notes[0].by = 'robot'; },
+    edit => { edit.tracks[1].items[0].slot.unknown_key = 1; },
+    edit => { edit.tracks[1].items[0].source.unknown_key = 1; },
+    edit => { edit.tracks[0].items[0].slot.audio_defaults.gain_db = 13; },
+  ];
+  for (const change of cases) {
+    const value = slotFixture();
+    change(value);
+    assert.equal(validate(value), false, JSON.stringify(change.toString()));
+  }
+});
