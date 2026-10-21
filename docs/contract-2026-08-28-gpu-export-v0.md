@@ -846,6 +846,13 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 - `css-3d-transform` の静的変形も、`hasAuthoredDepthAnimation` が inline style の depth transform を
   「作者の 3D 変形」として degraded にするため、この経路では**焼き対象**になる（実測: 11 部品の
   fixture で css3d-static / css3d-nested / css3d-backface / video-part の 4 件）。
+- `css-3d-backface-hidden` の**作者側の回避**: 表と裏を別要素にし（裏は `rotateY(180deg)`）、
+  `backface-visibility` を使わず、回転が 90 度を越える時点で表 `visibility: hidden` / 裏
+  `visible` に切り替える。lab 実測（2026-10-22・1080p30・0〜180 度の 13 コマ）では、この書き方の
+  GPU DOM 層と OSR の矩形 MAD が最大 0.2088（裏が透けたコマ 0）で一致した。`visibility` は
+  「どちらかの端点が visible なら区間は visible」に補間されるため、hidden 区間を 90 度の直前まで
+  維持するか `steps(1, end)` で離散化する。**2026-10-22 時点の判定は従来どおり degraded（ベイク）**
+  で、この書き方を dom に戻すかは別票（2-b の続き）で決める。
 - `--plan-only` は焼けないので対象外。`AKARI_FORCE_GPU=1` の強制経路でも焼かない。
 
 ### 14.2 焼き器（osr-export の bake モード）

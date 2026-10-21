@@ -42,6 +42,9 @@ function guidanceKey(entry) {
   if (names.some((name) => name === "font-face-external-resource")) return "font";
   if (names.some((name) => name === "media-element")) return "video";
   if (names.some((name) => name === "self-driving-clock")) return "clock";
+  // backface は「焼く」以外に、表と裏を別要素にして 90 度で visibility を切り替える
+  // 作者側の回避がある（lab/backface-authoring の実測）。判定は変えず、直し方だけ分ける。
+  if (names.some((name) => name === "css-3d-backface-hidden")) return "backface";
   if (names.some((name) => name.startsWith("css-3d"))) return "css3d";
   if (names.some((name) => Object.hasOwn(EXTERNAL_CONDITIONS, name))) return "external";
   if (typeof entry?.reason === "string" && entry.reason.startsWith("caption-")) return "caption";
