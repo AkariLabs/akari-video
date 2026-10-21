@@ -258,6 +258,8 @@ npm run bundle:frame-engine
 npm run check:frame-engine-drift
 ```
 
+PNG readback frames are encoded by a `worker_threads` pool that runs the same `encodeRgbaPng` as the capture path (byte-identical output, written in frame order); set `AKARI_PNG_ENCODE_WORKERS=0` to fall back to main-thread encoding.
+
 The frame-engine bundle is generated at `packages/frame-engine/generated/frame-engine.iife.js`. Do not edit it directly.
 Frame hashing is available only through the isolated verification module and cannot be combined
 with the runtime readback trap. DOM frame verification uses an isolated texture sentinel and

@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
+import { encodeRgbaPng } from "../../osr-export/src/png.mjs";
 import { exportWithGpu } from "../src/index.mjs";
 import { buildGpuReceipt } from "../src/receipt.mjs";
 import {
   assertReadbackSinkCodec,
   buildReadbackSinkArgs,
   isReadbackSinkCodec,
+  startReadbackSink,
   summarizeTiming,
 } from "../src/readback-sink.mjs";
 
@@ -88,11 +93,83 @@ test("exportWithGpu rejects readback sink with h264/hevc and with --trap-readbac
   }), /webcodecs sink/u);
 });
 
+test("png readback sink encodes through the worker pool and writes in frameNumber order", async () => {
+  const root = await mkdtemp(join(tmpdir(), "png-sink-pool-"));
+  const width = 96;
+  const height = 48;
+  const frames = 5;
+  const rgbaFrames = Array.from({ length: frames }, (_, frameIndex) => {
+    const rgba = Buffer.alloc(width * height * 4);
+    for (let index = 0; index < rgba.length; index += 1) rgba[index] = (index + frameIndex * 13) % 251;
+    return rgba;
+  });
+  const expected = rgbaFrames.map((rgba) => encodeRgbaPng(Buffer.from(rgba), width, height));
+  const writes = [];
+  try {
+    const sink = await startReadbackSink({
+      codec: "png",
+      width,
+      height,
+      fps: 30,
+      outputPath: root,
+      pngEncodeWorkers: 2,
+      queueDepth: 2,
+      writeFileImpl: async (path, data) => { writes.push({ path, data: Buffer.from(data) }); },
+    });
+    for (let frameNumber = 0; frameNumber < frames; frameNumber += 1) {
+      await sink.write(Buffer.from(rgbaFrames[frameNumber]), frameNumber);
+    }
+    const stats = await sink.finish({ readbackMs: [1, 2, 3] });
+    assert.equal(stats.frames, frames);
+    assert.equal(stats.workers, 2);
+    assert.equal(stats.encodeMs.p50 !== null, true);
+    assert.equal(typeof stats.encodeMs.p95, "number");
+    // 完成順ではなく frameNumber 順に書く（frame-00001 始まり）。
+    assert.deepEqual(writes.map((entry) => entry.path.split("/").at(-1)),
+      Array.from({ length: frames }, (_, index) => `frame-${String(index + 1).padStart(5, "0")}.png`));
+    for (const [index, entry] of writes.entries()) {
+      assert.ok(entry.data.equals(expected[index]), `written png differs at frame ${index}`);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("AKARI_PNG_ENCODE_WORKERS=0 keeps the synchronous main-thread png write", async () => {
+  const root = await mkdtemp(join(tmpdir(), "png-sink-main-"));
+  const width = 96;
+  const height = 48;
+  const writes = [];
+  try {
+    const sink = await startReadbackSink({
+      codec: "png",
+      width,
+      height,
+      fps: 30,
+      outputPath: root,
+      pngEncodeWorkers: 0,
+      writeFileImpl: async (path, data) => { writes.push({ path, data: Buffer.from(data) }); },
+    });
+    const rgba = Buffer.alloc(width * height * 4, 7);
+    await sink.write(rgba, 0);
+    // 従来どおり write が戻る時点で書き込みは完了している。
+    assert.equal(writes.length, 1);
+    assert.ok(writes[0].data.equals(encodeRgbaPng(Buffer.from(rgba), width, height)));
+    const stats = await sink.finish();
+    assert.equal(stats.workers, 0);
+    assert.equal(typeof stats.encodeMs.p50, "number");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("GPU receipt carries provenance.sink and gpu.sink only for the readback sink", () => {
   const stats = {
     frames: 60, bytes: 60 * 640 * 360 * 4,
     readbackMs: { p50: 1.5, p95: 2.5, max: 3 },
     pipeMs: { p50: 0.5, p95: 0.9, max: 1 },
+    encodeMs: { p50: 0.7, p95: 0.9, max: 1.1 },
+    workers: 4,
     backpressureWaits: 2,
   };
   const readback = buildGpuReceipt({
@@ -103,6 +180,8 @@ test("GPU receipt carries provenance.sink and gpu.sink only for the readback sin
   assert.equal(readback.gpu.sink.frames, 60);
   assert.equal(readback.gpu.sink.backpressureWaits, 2);
   assert.deepEqual(readback.gpu.sink.readbackMs, stats.readbackMs);
+  assert.deepEqual(readback.gpu.sink.encodeMs, stats.encodeMs);
+  assert.equal(readback.gpu.sink.workers, 4);
 
   const webcodecs = buildGpuReceipt({
     tier: 2, run: { gpu: {} }, codec: "h264",

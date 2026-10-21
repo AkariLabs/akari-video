@@ -1,0 +1,185 @@
+{
+  "task": "2026-10-22-png-encode-workers",
+  "generatedAt": "2026-10-21T18:39:20.613Z",
+  "environment": {
+    "platform": "darwin",
+    "node": "v26.3.0",
+    "electron": "39.8.7",
+    "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers",
+    "loadBefore": [
+      20.241,
+      23.365,
+      27.264
+    ],
+    "loadAfter": [
+      30.229,
+      25.603,
+      27.744
+    ]
+  },
+  "fixture": {
+    "source": "packages/gpu-export/test/fixtures/virtual-clock",
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration_seconds": 9,
+    "frames": 270
+  },
+  "runs": {
+    "osr-png": {
+      "name": "osr-png",
+      "engine": "osr",
+      "codec": "png",
+      "env": {},
+      "seconds": 11.759,
+      "msPerFrame": 43.552,
+      "loadAtStart": [
+        20.241,
+        23.365,
+        27.264
+      ],
+      "loadAtEnd": [
+        19.886,
+        23.174,
+        27.15
+      ],
+      "engineResolved": "osr",
+      "sink": null,
+      "gpuSink": null
+    },
+    "gpu-png": {
+      "name": "gpu-png",
+      "engine": "gpu",
+      "codec": "png",
+      "env": {},
+      "seconds": 10.544,
+      "msPerFrame": 39.052,
+      "loadAtStart": [
+        20.215,
+        23.188,
+        27.131
+      ],
+      "loadAtEnd": [
+        20.742,
+        23.225,
+        27.1
+      ],
+      "engineResolved": "gpu",
+      "sink": "readback",
+      "gpuSink": {
+        "frames": 270,
+        "readbackMs": {
+          "p50": 9.599999994039536,
+          "p95": 13.974999988079063,
+          "max": 51
+        },
+        "pipeMs": {
+          "p50": 0.8287709999999606,
+          "p95": 6.577483550000213,
+          "max": 14.567917000000307
+        },
+        "encodeMs": {
+          "p50": 28.187395500000093,
+          "p95": 50.45246510000056,
+          "max": 110.6387080000004
+        },
+        "workers": 4,
+        "backpressureWaits": 0,
+        "bytes": 2239488000
+      }
+    },
+    "gpu-png-2": {
+      "name": "gpu-png-2",
+      "engine": "gpu",
+      "codec": "png",
+      "env": {},
+      "seconds": 11.124,
+      "msPerFrame": 41.2,
+      "loadAtStart": [
+        20.742,
+        23.225,
+        27.1
+      ],
+      "loadAtEnd": [
+        20.535,
+        23.102,
+        27.01
+      ],
+      "engineResolved": "gpu",
+      "sink": "readback",
+      "gpuSink": {
+        "frames": 270,
+        "readbackMs": {
+          "p50": 10.400000005960464,
+          "p95": 16,
+          "max": 36.599999994039536
+        },
+        "pipeMs": {
+          "p50": 0.8622290000002977,
+          "p95": 6.784542000000169,
+          "max": 20.599917000000005
+        },
+        "encodeMs": {
+          "p50": 27.476000499999827,
+          "p95": 53.23084604999992,
+          "max": 91.17491699999982
+        },
+        "workers": 4,
+        "backpressureWaits": 0,
+        "bytes": 2239488000
+      }
+    },
+    "gpu-png-main": {
+      "name": "gpu-png-main",
+      "engine": "gpu",
+      "codec": "png",
+      "env": {
+        "AKARI_PNG_ENCODE_WORKERS": "0"
+      },
+      "seconds": 21.752,
+      "msPerFrame": 80.563,
+      "loadAtStart": [
+        20.535,
+        23.102,
+        27.01
+      ],
+      "loadAtEnd": [
+        37.759,
+        26.476,
+        28.107
+      ],
+      "engineResolved": "gpu",
+      "sink": "readback",
+      "gpuSink": {
+        "frames": 270,
+        "readbackMs": {
+          "p50": 11.600000023841858,
+          "p95": 23.48500000387429,
+          "max": 224.59999999403954
+        },
+        "pipeMs": {
+          "p50": 27.081541499999958,
+          "p95": 53.31226644999996,
+          "max": 295.417958
+        },
+        "encodeMs": {
+          "p50": 25.552083500000208,
+          "p95": 49.833881099999275,
+          "max": 264.39916599999924
+        },
+        "workers": 0,
+        "backpressureWaits": 0,
+        "bytes": 2239488000
+      }
+    },
+    "capture": {
+      "name": "capture",
+      "engine": "gpu",
+      "codec": "png",
+      "operation": "capture",
+      "seconds": 20.218,
+      "msPerFrame": 74.881,
+      "frames": 270
+    }
+  }
+}

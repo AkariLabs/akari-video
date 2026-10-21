@@ -799,7 +799,9 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 ### 13.3 receipt
 
 `provenance.sink`（`webcodecs` | `readback` | `null`）と、readback のときだけ `gpu.sink`
-（`frames` / `readbackMs` / `pipeMs` / `backpressureWaits` / `bytes`）を記録する（§7）。
+（`frames` / `readbackMs` / `pipeMs` / `encodeMs` / `workers` / `backpressureWaits` / `bytes`）を
+記録する（§7）。`encodeMs` は png 符号化そのものの統計、`workers` は実際に使ったプール数
+（main 同期符号化と prores422 は `workers: 0`・`encodeMs` は null の 3 つ組）。
 
 ### 13.4 限界
 
@@ -810,6 +812,21 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 - png の連番は **1 始まり**（`frame-00001.png`）で、OSR の ffmpeg image2 と同じ並び。capture 経路の
   `frame-<n>.png`（0 始まり・検証専用）とは別の名前空間。
 - readback は各コマを GPU → CPU へ読むため、既定経路より遅い。性能値は evidence に残す。
+
+### 13.5 png の符号化は worker プール（2026-10-22 追加・Station 7-c）
+
+- png の読み戻し経路（同サイズ / scale ありの両方）は、capture 経路と**同じ `encodeRgbaPng`** を
+  `worker_threads` のプール（新規 `src/png-encode-pool.mjs`）で走らせる。**符号化器は変えない**ので
+  出力 PNG は main で符号化した場合と byte 一致し、capture 経路との bit 一致（§13.1）も保たれる。
+  prores422 経路はプールを使わない。
+- worker 数は既定 `min(os.availableParallelism() - 1, 4)`・最低 1。main は `frameNumber` 付きで投入し、
+  **書き込みは完成順ではなく `frameNumber` 順**。in-flight 上限は「プール数 + `queueDepth`」で、
+  `BoundedAsyncQueue` と同じ背圧。`finish()` は全コマを drain してから統計を返す。
+- **`AKARI_PNG_ENCODE_WORKERS=0`** でプールを使わず従来どおり main で同期符号化する（CI の
+  SwiftShader 等の退避。既定では使わない）。`1`〜`4` で worker 数を明示できる（上限は並列度 - 1）。
+- worker が落ちた場合はその書き出しを失敗させる（黙って main に落とさない）。理由はエラーに載る。
+- receipt の `gpu.sink` に `encodeMs`（p50/p95/max）と `workers` を足す（§13.3）。
+- 実測と byte / SHA 一致の証拠は `packages/gpu-export/evidence/2026-10-22-png-encode-workers/`。
 
 ## 14. 不適格部品のベイク（2026-10-21 追加・Station 5）
 
