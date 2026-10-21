@@ -64,6 +64,9 @@ mask 可逆 + full-range。`alpha` は mask の alpha 面だけの B との MAD�
 
 - mask の可逆化はバイトを **6% 減らす**（CRF 0 の方が小さい。mask がほぼ 0/255 の平坦だから）。
   ただし high444 profile になり、alpha の利得は 0.0001。**採用しない**。
+- 復号形式: `-pix_fmt gray` は ffmpeg が **yuvj420p / High / pc** で出力し、現行 mask と同じ
+  WebCodecs 復号経路（実機 R5 が現行 mask で成功）。CRF 0 は **High 4:4:4 Predictive** になるが
+  採用しないため Electron 側の追加対応は不要。`isConfigSupported` の個別 probe は足していない。
 
 ## 実測の受理（Station 5 の 4 走）
 
