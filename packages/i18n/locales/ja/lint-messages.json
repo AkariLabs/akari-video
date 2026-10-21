@@ -204,6 +204,7 @@
   "lint-messages.export.gate.guidance.video": "`<video>` は部品ごと焼いて GPU 続行（ベイク対象）",
   "lint-messages.export.gate.guidance.clock": "自走時計をやめて仮想時計（時刻 t で描く）にする",
   "lint-messages.export.gate.guidance.css3d": "CSS 3D は焼いて GPU 続行（ベイク対象）",
+  "lint-messages.export.gate.guidance.backface": "表と裏を別要素にして 90 度で visibility を切り替えると、backface-visibility を使わずに DOM 層で直接描ける（今の判定はベイクのまま）",
   "lint-messages.export.gate.guidance.caption": "対応している字幕スタイル / モーションに変える",
   "lint-messages.export.gate.guidance.generic": "理由の条件を外すか、部品を焼く（ベイク）",
   "lint-messages.export.gate.report.title": "書き出しの予告",

@@ -204,6 +204,7 @@
   "lint-messages.export.gate.guidance.video": "`<video>` is baked as a part and GPU continues (bake target)",
   "lint-messages.export.gate.guidance.clock": "replace the self-driving clock with virtual time (draw at time t)",
   "lint-messages.export.gate.guidance.css3d": "bake the CSS 3D part and continue on GPU (bake target)",
+  "lint-messages.export.gate.guidance.backface": "split the front and back into separate elements and switch visibility at 90° to draw directly on the DOM layer without backface-visibility (the current verdict still bakes it)",
   "lint-messages.export.gate.guidance.caption": "switch to a supported caption style / motion",
   "lint-messages.export.gate.guidance.generic": "remove the condition in the reason, or bake the part",
   "lint-messages.export.gate.report.title": "Export preview",

@@ -27,6 +27,8 @@ const cliPath = join(packageRoot, "bin", "edit-lint.mjs");
 const PLAIN_HTML = '<div style="position:absolute;inset:0;background:#fff"></div>';
 const VIDEO_HTML = '<div style="position:absolute;inset:0"><video autoplay muted loop playsinline></video></div>';
 const EXTERNAL_HTML = '<div style="position:absolute;inset:0"><img src="https://example.invalid/x.png"></div>';
+// backface の作者側の回避（表裏を別要素・90 度で visibility）を案内する対象。
+const BACKFACE_HTML = '<div style="position:absolute;inset:0"><style>@keyframes flip{from{transform:rotateY(0deg)}to{transform:rotateY(180deg)}}</style><div style="position:absolute;inset:0;perspective:900px"><div style="position:absolute;inset:0;transform-style:preserve-3d;animation:flip 4s linear both"><div style="position:absolute;inset:0;backface-visibility:hidden;background:#dc2626">FRONT</div><div style="position:absolute;inset:0;backface-visibility:hidden;background:#16a34a;transform:rotateY(180deg)">BACK</div></div></div></div>';
 
 function baseEdit(overlay = null, captions = false) {
   const tracks = [];
@@ -129,6 +131,22 @@ test("engine gpu (bake): a degraded overlay that can be baked is predicted as gp
     assert.equal(degraded.severity, "warning");
     assert.match(degraded.message, /overlay clip: degraded/u);
     assert.match(degraded.message, /ベイクで GPU 続行/u);
+    assert.equal(degraded.details.outcome, "bake");
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});
+
+test("backface: the fix names the 90-degree visibility workaround (verdict stays bake)", async () => {
+  const project = await createProject({ overlay: { id: "flip" }, html: BACKFACE_HTML });
+  try {
+    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja" }));
+    assert.equal(result.verdict, "pass");
+    assert.deepEqual(result.exportGate.bake.candidates, ["flip"]);
+    const degraded = exportFindings(result).find((finding) => finding.check === "v2.export-part-degraded");
+    assert.deepEqual(degraded.details.conditions, ["css-3d-transform", "css-3d-backface-hidden", "animation-timing"]);
+    assert.match(degraded.message, /表と裏を別要素にして 90 度で visibility を切り替える/u);
+    assert.match(degraded.message, /backface-visibility を使わずに DOM 層で直接描ける/u);
     assert.equal(degraded.details.outcome, "bake");
   } finally {
     await rm(project, { recursive: true, force: true });
