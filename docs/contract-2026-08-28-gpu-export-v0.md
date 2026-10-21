@@ -789,3 +789,81 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 - png の連番は **1 始まり**（`frame-00001.png`）で、OSR の ffmpeg image2 と同じ並び。capture 経路の
   `frame-<n>.png`（0 始まり・検証専用）とは別の名前空間。
 - readback は各コマを GPU → CPU へ読むため、既定経路より遅い。性能値は evidence に残す。
+
+## 14. 不適格部品のベイク（2026-10-21 追加・Station 5）
+
+`--engine auto|gpu` で eligibility が `degraded` を返しても、**ベイクできる部品だけ**を OSR で
+アルファ付き動画に焼き、実行時 edit で `kind: "baked"` レイヤーへ差し替えて GPU 書き出しを続行する。
+全体 OSR に落ちる理由は「外部 URL を含む部品」「OSR launcher が無い」「焼きに失敗した」のときだけ。
+`eligibility.mjs` の条件表は変えない（選別は render-cut 側の集合で行う）。
+
+### 14.1 対象の選別
+
+- `collectRenderInputs` → `evaluateGpuEligibility` の直後・`resolveEngineChoice` の前に、
+  `engineRequested ∈ {gpu, auto}` かつ `eligible === false` のときだけ試す。
+- `degraded` のうち `kind === "overlay"` かつ conditions に
+  `absolute-external-url` / `font-face-external-resource` / `image-external-resource` /
+  `background-image-external-resource` を**含まない**ものを焼く。`unsupported` が 1 つでもある、
+  外部 URL 系を含む、overlay 以外の degraded がある、のいずれかなら従来どおり全体 OSR。
+- `css-3d-transform` の静的変形も、`hasAuthoredDepthAnimation` が inline style の depth transform を
+  「作者の 3D 変形」として degraded にするため、この経路では**焼き対象**になる（実測: 11 部品の
+  fixture で css3d-static / css3d-nested / css3d-backface / video-part の 4 件）。
+- `--plan-only` は焼けないので対象外。`AKARI_FORCE_GPU=1` の強制経路でも焼かない。
+
+### 14.2 焼き器（osr-export の bake モード）
+
+- `exportWithOsr({ bake: { overlayId, alpha: true }, editPath })` / CLI `--bake-overlay <id>`。
+  `editPath` は render-cut が書く**派生 edit**（下記）で、必ず子プロセスへ `--edit` で渡す。
+- そのモードだけ BrowserWindow を `transparent: true` / `backgroundColor: "#00000000"` にし、
+  OSR ページの `html, body` / `#akari-stage` を透明にする。既定の OSR 出力は 1 バイトも変えない。
+- ページに載せるのは指定 overlay 1 つだけ。engine canvas は置かず（透明ページに黒を描かない）、
+  字幕・他 overlay・cuts は載せない。`page-runtime.js` は engine canvas が無いとき合成器を作らず
+  `renderAt` を no-op にする。
+- **stamp 行は残す**。コマの新鮮さを通常の OSR と同じ stamp 検証で確かめるためで、encode 直前に
+  `stripStampRow` で 1 行落とすので出力は `width × height` の透明 mov。stamp を切ると overlay の
+  開始コマで前の paint を掴み、同じ入力の 2 回で mov が一致しない（実測: frame 60 の 156,496 画素）。
+- 符号化は bgra パイプのまま `prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0`（mov）。
+  `encode-preset.mjs` は変えない。出力は `<temp>/bake/<overlayId>.mov`・音声なし。
+- 出口検証 `verifyBakedAlphaVideo` は `codec_name = prores` / profile 4 / アルファ付き 4:4:4
+  10–12 bit（`yuva444p10le|yuva444p12le`）/ コマ数 / 寸法 / 尺を見る。ffmpeg 8 の 4444 デコーダは
+  仕様どおり 12-bit を返すため、符号化引数の 10le とデコーダの 12le の両方を受ける。
+
+### 14.3 派生 edit と実行時 edit
+
+- 派生 edit（`buildBakeDerivedEdit`）: v2・`sources: []`・visual トラック 1 本・対象 item 1 つ。
+  item の `at` は**元の開始位置のまま**、`duration` は窓のコマ数。`opacity` / `blend` はレイヤー
+  側で当てるので外す。`output` から `background` / `look` を外す。
+  - 0 秒に詰めない理由: `<video>` の `currentTime` や自走時計は composition 秒を絶対時刻として
+    読む。詰めると OSR と 1 秒ずれる（実測: video-part の矩形 MAD 10 前後）。
+  - 焼くコマ数は `start + window`。開始前の区間は透明（overlay は元の窓の外では非表示）。
+- 実行時 edit（`buildBakedRuntimeEdit`）: 元 item を tracks から外し、visual トラックの末尾に
+  `{ kind: "telop", preset: "part-bake", baked: <mov の project 相対パス> }` の item を足す。
+  baked レイヤーは `t: 0`・`duration: start + window`・`z` は元の段・`opacity` / `blend` は元の
+  宣言のまま。開始前はアルファ 0 なので他レイヤーを隠さない。
+  - v2 の `TelopSourceV2.baked` は既存の `internal-render.mjs` の `kind: "baked"` 経路に載る。
+  - `prepareAlphaLayers` が色 + マスクに分ける既存の matte 合成を使う（GPU 側に新しい入力型は
+    作らない）。
+- 実行時 edit で eligibility を**再評価**し、`eligible === true` を確認してから engine を決める。
+  GPU 子プロセスも同じ edit を読むので再判定が一致する。
+- 失敗したら焼けた分も捨てて全体 OSR に落とし、`provenance.bake_failures` と警告に理由を残す。
+- **キャッシュしない**（毎回焼く）。進捗 stage は `bake`（`prepare` の前）。
+
+### 14.4 receipt
+
+- `provenance.bake = [{ overlayId, reason, conditions, src, sha256, bytes, frames, ms, osrLauncherTier }]`
+  （`frames` は**部品の窓**のコマ数。開始前の透明区間は含めない）。`provenance.engine = "gpu"`。
+- `gpu.eligibility` は再評価後、`gpu.eligibilityBeforeBake` に元の entries。
+- `declaredInputs` / `inputSnapshot` に role `bake:<overlayId>` で mov の SHA-256 を足す
+  （`render-inputs.mjs` の role 語彙）。焼き直しはしないが、レンダが消費した実体として残す。
+- 焼きに失敗したときは `provenance.bake_failures`（`overlayId` / `reason`）。
+
+### 14.5 限界
+
+- **全画面サイズ**で焼く（部品の矩形に切り詰める最適化は後続）。1080p の 8–11 秒で 15–27 MB /
+  1 部品、所要 17–23 秒（本機実測）。
+- **毎回焼く**（mtime キャッシュは `prepareAlphaLayers` の既存分だけ）。
+- **外部 URL を含む部品は対象外**（ネットワークを引かない方針のまま。従来どおり全体 OSR）。
+- **断片内の音声は捨てる**（bake mov は音声なし）。
+- 焼いた部品の比較は、透明ページのテキスト AA と matte の色 mp4（yuv420p）の色差で、縁・文字の
+  画素に床が残る。実機 11 部品では面の内部は一致し、カードの縁と文字だけで矩形 MAD 1.20
+  （backface）/ 1.52（nested）、枠のない video-part は 0.93 だった。

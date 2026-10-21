@@ -16,6 +16,25 @@ render-cut /path/to/project --engine osr --out exports/final.mp4
 akari-osr-export /path/to/project --out /tmp/video.mp4 --duration 12 --fps 30
 ```
 
+### 不適格部品のベイク（`--bake-overlay`）
+
+render-cut の `--engine auto|gpu` が degraded の部品だけを焼くときの入口です。指定した overlay 1 つだけの
+**透明ページ**を作り、ProRes 4444（`prores_ks -profile:v 4 -pix_fmt yuva444p10le`・`.mov`・音声なし）で
+書き出します。通常の OSR 出力は透明にも stamp なしにもなりません。
+
+```sh
+akari-osr-export /path/to/project --out /tmp/part.mov --duration 8 --fps 30 \
+  --codec prores4444 --bake-overlay lower-third --edit /tmp/bake-lower-third-edit.json
+```
+
+- `--edit` は render-cut が書く派生 edit（対象 overlay 1 つ・元の `at` を保つ）。省略すると
+  `project/edit.json` を使う。
+- ページは透明で engine canvas を持たず、stamp 行だけ残します。stamp 行は encode 前に落とすので
+  出力は `width × height`。stamp 検証（`--verify stamp`）は通常どおり効き、開始コマの取り違えを防ぎます。
+- コマ数・寸法・`prores` / profile 4 / `yuva444p10le|yuva444p12le` は ffprobe で検証します
+  （ffmpeg 8 の 4444 デコーダは 12-bit を返すため両方を受けます）。
+- 仕様と限界は [契約 §14](../../docs/contract-2026-08-28-gpu-export-v0.md#14-不適格部品のベイク2026-10-21-追加station-5)。
+
 `electron` は optionalDependency です。postinstall はプラットフォーム別バイナリ（約 150 MB）を取得します。取得しなかった環境では器の第2段が不成立となり、第3段の現行 PNG 経路へ警告付きでフォールバックします。postinstall を無効にした環境では次を実行し、`dist` の4エントリを確認できます。
 
 ```sh

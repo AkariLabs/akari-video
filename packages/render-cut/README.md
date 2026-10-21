@@ -14,6 +14,12 @@ render-cut /path/to/project --engine osr
 sink (ProRes 422 HQ `.mov` with PCM audio, or a `frame-00001.png` sequence with `audio.wav`).
 `--engine osr` keeps the OSR output. h264 / hevc stay on the zero-readback WebCodecs sink.
 
+With `--engine auto|gpu`, degraded overlay parts that can be baked are rendered by OSR into transparent
+ProRes 4444 fragments and replaced by `kind: "baked"` layers at runtime, so the GPU export continues.
+The whole export falls back to OSR only when a part uses an external URL, the OSR launcher is
+unavailable, or baking fails. The receipt records each bake under `provenance.bake` and each fragment
+movie under the declared input role `bake:<overlayId>`. See contract §14.
+
 You can also run it through the package binary:
 
 ```sh
