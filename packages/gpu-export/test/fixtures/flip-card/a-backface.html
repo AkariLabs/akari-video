@@ -1,0 +1,19 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: transparent; }
+  .a-slot { position:absolute;left:120px;top:390px;width:480px;height:300px;overflow:hidden; perspective: 900px; }
+  .a-card { position: absolute; inset: 0; transform-style: preserve-3d; animation: a-spin 4s linear both; animation-play-state: paused; }
+  .a-face { position: absolute; inset: 0; backface-visibility: hidden; display: grid; place-items: center; color: #fff; font: 900 64px system-ui, -apple-system, 'Hiragino Sans', 'Helvetica Neue', Arial, sans-serif; letter-spacing: 4px; }
+  .a-front { background: #dc2626; }
+  .a-back { background: #16a34a; transform: rotateY(180deg); }
+  @keyframes a-spin { from { transform: rotateY(0deg); } to { transform: rotateY(180deg); } }
+  [data-akari-active] .a-card { animation-play-state: running; }
+</style></head>
+<body><div class="a-root" style="position:absolute;inset:0">
+  <div class="a-slot">
+    <div class="a-card">
+      <div class="a-face a-front">FRONT</div>
+      <div class="a-face a-back">BACK</div>
+    </div>
+  </div>
+</div></body></html>

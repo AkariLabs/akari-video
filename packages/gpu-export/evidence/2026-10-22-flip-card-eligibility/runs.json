@@ -1,0 +1,385 @@
+{
+  "generatedAt": "2026-10-21T20:32:41.637Z",
+  "environment": {
+    "platform": "darwin arm64",
+    "node": "v26.3.0",
+    "electron": "39.8.7",
+    "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers",
+    "cpus": 3,
+    "loadAtStart": [
+      16.66,
+      16.69,
+      18.02
+    ],
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 4.033333333333333,
+    "frames": 121
+  },
+  "runs": [
+    {
+      "id": "R1",
+      "label": "① OSR 可逆コマ（--engine osr --codec png・比較の基準）",
+      "startedAt": "2026-10-21T20:31:51.933Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work --engine osr --codec png --out exports/osr-frames",
+      "commandSeconds": 6.4,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R1.log",
+      "stdoutTail": [
+        "PROGRESS timing name=encoder_flush ms=39",
+        "PROGRESS timing name=osr_ffprobe ms=104",
+        "PROGRESS timing name=window_destroy ms=6",
+        "PROGRESS timing name=child_run_json ms=4",
+        "PROGRESS timing name=window_destroy_to_exit ms=5",
+        "PROGRESS exit code=0",
+        "PASS: exports/osr-frames"
+      ],
+      "rebuild": {
+        "editSha256": "f115db3348ca059ef804ebabe5b50bbdd1ba51af6645393aa24ea793cb2f301d",
+        "overlays": [
+          "overlays/background.html",
+          "overlays/a.html",
+          "overlays/b.html",
+          "overlays/c.html"
+        ],
+        "lint": "PASS",
+        "lintWarningLines": [
+          "PASS: <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work (3 findings, 6 skipped)",
+          "- [info] v2.export-engine: engine: gpu（ベイク 1 件: a） (edit.json)",
+          "- [warning] v2.export-part-degraded: overlay a: degraded（css-3d-transform, css-3d-backface-hidden, animation-timing）— ベイクで GPU 続行。conditions: css-3d-transform, css-3d-backface-hidden, animation-timing。直し方: 表と裏を別要素にして 90 度で visibility を切り替えると、backface-visibility を使わずに DOM 層で直接描ける（今の判定はベイクのまま） (edit.json#overlays)",
+          "engine: gpu（ベイク 1 件: a）"
+        ]
+      },
+      "receipt": {
+        "engine": "osr",
+        "engineRequested": "osr",
+        "gpuForced": false,
+        "verifyVerdict": "pass",
+        "bake": [],
+        "bakeFailures": null,
+        "degradedAfterBake": null,
+        "eligibilityBeforeBake": [],
+        "planFrames": null
+      },
+      "outputs": [],
+      "durationSeconds": 6.9,
+      "load": {
+        "before": 14.62,
+        "waitedSeconds": 0,
+        "gateSatisfied": true,
+        "capReached": false
+      },
+      "electronGate": {
+        "pids": 0,
+        "waitedSeconds": 0,
+        "satisfied": true,
+        "capReached": false
+      }
+    },
+    {
+      "id": "R2",
+      "label": "② --engine auto --bake-cache off（A だけ bake → GPU）1 走目",
+      "startedAt": "2026-10-21T20:31:58.838Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work --engine auto --bake-cache off --out exports/auto-1.mp4",
+      "commandSeconds": 17.9,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R2.log",
+      "stdoutTail": [
+        "PROGRESS timing name=encoder_flush ms=98",
+        "PROGRESS timing name=osr_ffprobe ms=1013",
+        "PROGRESS timing name=window_destroy ms=6",
+        "PROGRESS timing name=child_run_json ms=2",
+        "PROGRESS timing name=window_destroy_to_exit ms=3",
+        "PROGRESS exit code=0",
+        "[OpenH264] this = 0x0x12401c87e60, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.",
+        "sysctlbyname for kern.hv_vmm_present failed with status -1",
+        "PROGRESS preview=0 path=<public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work/.akari/cache/export-preview/0.jpg",
+        "PROGRESS preview=30 path=<public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work/.akari/cache/export-preview/30.jpg",
+        "PROGRESS preview=60 path=<public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work/.akari/cache/export-preview/60.jpg",
+        "PROGRESS preview=90 path=<public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work/.akari/cache/export-preview/90.jpg",
+        "PROGRESS preview=120 path=<public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work/.akari/cache/export-preview/120.jpg",
+        "PROGRESS exit code=0",
+        "WARN verify.audio-level: 音声の宣言が無い無音トラック（-91 dB）",
+        "PASS: exports/auto-1.mp4"
+      ],
+      "rebuild": {
+        "editSha256": "f115db3348ca059ef804ebabe5b50bbdd1ba51af6645393aa24ea793cb2f301d",
+        "overlays": [
+          "overlays/background.html",
+          "overlays/a.html",
+          "overlays/b.html",
+          "overlays/c.html"
+        ],
+        "lint": "PASS",
+        "lintWarningLines": [
+          "PASS: <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work (3 findings, 6 skipped)",
+          "- [info] v2.export-engine: engine: gpu（ベイク 1 件: a） (edit.json)",
+          "- [warning] v2.export-part-degraded: overlay a: degraded（css-3d-transform, css-3d-backface-hidden, animation-timing）— ベイクで GPU 続行。conditions: css-3d-transform, css-3d-backface-hidden, animation-timing。直し方: 表と裏を別要素にして 90 度で visibility を切り替えると、backface-visibility を使わずに DOM 層で直接描ける（今の判定はベイクのまま） (edit.json#overlays)",
+          "engine: gpu（ベイク 1 件: a）"
+        ]
+      },
+      "receipt": {
+        "engine": "gpu",
+        "engineRequested": "auto",
+        "gpuForced": false,
+        "verifyVerdict": "pass",
+        "bake": [
+          {
+            "overlayId": "a",
+            "frames": 121,
+            "bytes": 8158877,
+            "ms": 7530,
+            "sha256": "d284a16944c76d7157ca4b0093d150e04fc77d7c31338bd3d8988a6be71f39fe",
+            "src": ".akari/render-tmp/2026-10-21T20-31-59-535Z-63311-jqTP1g/bake/a.mov",
+            "cache": "off"
+          }
+        ],
+        "bakeFailures": null,
+        "degradedAfterBake": 0,
+        "eligibilityBeforeBake": [
+          {
+            "id": "background",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "animation-timing"
+            ],
+            "flipCard": null
+          },
+          {
+            "id": "a",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+            "conditions": [
+              "css-3d-transform",
+              "css-3d-backface-hidden",
+              "animation-timing"
+            ],
+            "flipCard": null
+          },
+          {
+            "id": "b",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform",
+              "animation-timing"
+            ],
+            "flipCard": {
+              "cards": 1
+            }
+          },
+          {
+            "id": "c",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "animation-timing"
+            ],
+            "flipCard": null
+          }
+        ],
+        "planFrames": null
+      },
+      "outputs": [
+        {
+          "path": "exports/auto-1.mp4",
+          "bytes": 211717,
+          "sha256": "3c09316e2b8b8ac30fe810018336264f3346d110cf2f7dce94fb0c373680ddec"
+        }
+      ],
+      "durationSeconds": 18.3,
+      "load": {
+        "before": 14.01,
+        "waitedSeconds": 0,
+        "gateSatisfied": true,
+        "capReached": false
+      },
+      "electronGate": {
+        "pids": 0,
+        "waitedSeconds": 0,
+        "satisfied": true,
+        "capReached": false
+      }
+    },
+    {
+      "id": "R3",
+      "label": "③ ② をもう 1 走（mp4 SHA 一致の確認・--bake-cache off）",
+      "startedAt": "2026-10-21T20:32:17.144Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work --engine auto --bake-cache off --out exports/auto-2.mp4",
+      "commandSeconds": 18.2,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R3.log",
+      "stdoutTail": [
+        "PROGRESS timing name=encoder_flush ms=105",
+        "PROGRESS timing name=osr_ffprobe ms=1052",
+        "PROGRESS timing name=window_destroy ms=5",
+        "PROGRESS timing name=child_run_json ms=2",
+        "PROGRESS timing name=window_destroy_to_exit ms=3",
+        "PROGRESS exit code=0",
+        "[OpenH264] this = 0x0x11c01c87f80, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.",
+        "sysctlbyname for kern.hv_vmm_present failed with status -1",
+        "PROGRESS preview=0 path=<public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work/.akari/cache/export-preview/0.jpg",
+        "PROGRESS preview=30 path=<public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work/.akari/cache/export-preview/30.jpg",
+        "PROGRESS preview=60 path=<public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work/.akari/cache/export-preview/60.jpg",
+        "PROGRESS preview=90 path=<public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work/.akari/cache/export-preview/90.jpg",
+        "PROGRESS preview=120 path=<public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work/.akari/cache/export-preview/120.jpg",
+        "PROGRESS exit code=0",
+        "WARN verify.audio-level: 音声の宣言が無い無音トラック（-91 dB）",
+        "PASS: exports/auto-2.mp4"
+      ],
+      "rebuild": {
+        "editSha256": "f115db3348ca059ef804ebabe5b50bbdd1ba51af6645393aa24ea793cb2f301d",
+        "overlays": [
+          "overlays/background.html",
+          "overlays/a.html",
+          "overlays/b.html",
+          "overlays/c.html"
+        ],
+        "lint": "PASS",
+        "lintWarningLines": [
+          "PASS: <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work (3 findings, 6 skipped)",
+          "- [info] v2.export-engine: engine: gpu（ベイク 1 件: a） (edit.json)",
+          "- [warning] v2.export-part-degraded: overlay a: degraded（css-3d-transform, css-3d-backface-hidden, animation-timing）— ベイクで GPU 続行。conditions: css-3d-transform, css-3d-backface-hidden, animation-timing。直し方: 表と裏を別要素にして 90 度で visibility を切り替えると、backface-visibility を使わずに DOM 層で直接描ける（今の判定はベイクのまま） (edit.json#overlays)",
+          "engine: gpu（ベイク 1 件: a）"
+        ]
+      },
+      "receipt": {
+        "engine": "gpu",
+        "engineRequested": "auto",
+        "gpuForced": false,
+        "verifyVerdict": "pass",
+        "bake": [
+          {
+            "overlayId": "a",
+            "frames": 121,
+            "bytes": 8158877,
+            "ms": 7685,
+            "sha256": "d284a16944c76d7157ca4b0093d150e04fc77d7c31338bd3d8988a6be71f39fe",
+            "src": ".akari/render-tmp/2026-10-21T20-32-17-867Z-64338-428RxG/bake/a.mov",
+            "cache": "off"
+          }
+        ],
+        "bakeFailures": null,
+        "degradedAfterBake": 0,
+        "eligibilityBeforeBake": [
+          {
+            "id": "background",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "animation-timing"
+            ],
+            "flipCard": null
+          },
+          {
+            "id": "a",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+            "conditions": [
+              "css-3d-transform",
+              "css-3d-backface-hidden",
+              "animation-timing"
+            ],
+            "flipCard": null
+          },
+          {
+            "id": "b",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform",
+              "animation-timing"
+            ],
+            "flipCard": {
+              "cards": 1
+            }
+          },
+          {
+            "id": "c",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "animation-timing"
+            ],
+            "flipCard": null
+          }
+        ],
+        "planFrames": null
+      },
+      "outputs": [
+        {
+          "path": "exports/auto-2.mp4",
+          "bytes": 211717,
+          "sha256": "3c09316e2b8b8ac30fe810018336264f3346d110cf2f7dce94fb0c373680ddec"
+        }
+      ],
+      "durationSeconds": 18.6,
+      "load": {
+        "before": 14.72,
+        "waitedSeconds": 0,
+        "gateSatisfied": true,
+        "capReached": false
+      },
+      "electronGate": {
+        "pids": 0,
+        "waitedSeconds": 0,
+        "satisfied": true,
+        "capReached": false
+      }
+    },
+    {
+      "id": "R4",
+      "label": "④ ② と同じ構成の capture 13 コマ（可逆）",
+      "startedAt": "2026-10-21T20:32:35.817Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/scripts/capture-baked-frames.mjs --project <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work --out <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/gpu-raw/frames --frames 0,10,20,30,40,50,60,70,80,90,100,110,120 --duration 4.033333333333333",
+      "commandSeconds": 5.4,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R4.log",
+      "stdoutTail": [
+        "PROGRESS bake overlay=a phase=cache-hit ms=12",
+        "bakes: [{\"overlayId\":\"a\",\"frames\":121,\"sha256\":\"d284a16944c7\"}]",
+        "runtime eligibility: {\"same\":0,\"three\":0,\"dom\":3,\"degraded\":0,\"unsupported\":0}",
+        "sysctlbyname for kern.hv_vmm_present failed with status -1",
+        "PROGRESS exit code=0",
+        "{\"operation\":\"capture\",\"status\":\"completed\",\"frames\":null,\"verify\":true,\"bakes\":1,\"runtimeEligibility\":{\"same\":0,\"three\":0,\"dom\":3,\"degraded\":0,\"unsupported\":0}}"
+      ],
+      "rebuild": {
+        "editSha256": "f115db3348ca059ef804ebabe5b50bbdd1ba51af6645393aa24ea793cb2f301d",
+        "overlays": [
+          "overlays/background.html",
+          "overlays/a.html",
+          "overlays/b.html",
+          "overlays/c.html"
+        ],
+        "lint": "PASS",
+        "lintWarningLines": [
+          "PASS: <public>/packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/fixture-work (3 findings, 6 skipped)",
+          "- [info] v2.export-engine: engine: gpu（ベイク 1 件: a） (edit.json)",
+          "- [warning] v2.export-part-degraded: overlay a: degraded（css-3d-transform, css-3d-backface-hidden, animation-timing）— ベイクで GPU 続行。conditions: css-3d-transform, css-3d-backface-hidden, animation-timing。直し方: 表と裏を別要素にして 90 度で visibility を切り替えると、backface-visibility を使わずに DOM 層で直接描ける（今の判定はベイクのまま） (edit.json#overlays)",
+          "engine: gpu（ベイク 1 件: a）"
+        ]
+      },
+      "receipt": null,
+      "outputs": [],
+      "durationSeconds": 5.8,
+      "load": {
+        "before": 16.54,
+        "waitedSeconds": 0,
+        "gateSatisfied": true,
+        "capReached": false
+      },
+      "electronGate": {
+        "pids": 0,
+        "waitedSeconds": 0,
+        "satisfied": true,
+        "capReached": false
+      }
+    }
+  ]
+}

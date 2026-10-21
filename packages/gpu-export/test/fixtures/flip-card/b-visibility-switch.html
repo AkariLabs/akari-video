@@ -1,0 +1,23 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: transparent; }
+  .b-slot { position:absolute;left:720px;top:390px;width:480px;height:300px;overflow:hidden; perspective: 900px; }
+  .b-card { position: absolute; inset: 0; transform-style: preserve-3d; animation: b-spin 4s linear both; animation-play-state: paused; }
+  .b-face { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font: 900 64px system-ui, -apple-system, 'Hiragino Sans', 'Helvetica Neue', Arial, sans-serif; letter-spacing: 4px; }
+  .b-front { background: #dc2626; animation: b-front-vis 4s linear both; animation-play-state: paused; }
+  .b-back { background: #16a34a; transform: rotateY(180deg); animation: b-back-vis 4s linear both; animation-play-state: paused; }
+  /* 90 度の直前まで表・以後は裏。visibility は visible を含む区間で visible に補間されるため、
+     切り替え点を 49.999% に寄せ、標本コマ（50% = 90 度）でだけ裏へ倒す。 */
+  @keyframes b-spin { from { transform: rotateY(0deg); } to { transform: rotateY(180deg); } }
+  @keyframes b-front-vis { 0%, 49.999% { visibility: visible; } 50%, 100% { visibility: hidden; } }
+  @keyframes b-back-vis { 0%, 49.999% { visibility: hidden; } 50%, 100% { visibility: visible; } }
+  [data-akari-active] .b-card, [data-akari-active] .b-front, [data-akari-active] .b-back { animation-play-state: running; }
+</style></head>
+<body><div class="b-root" style="position:absolute;inset:0">
+  <div class="b-slot">
+    <div class="b-card">
+      <div class="b-face b-front">FRONT</div>
+      <div class="b-face b-back">BACK</div>
+    </div>
+  </div>
+</div></body></html>
