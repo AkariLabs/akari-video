@@ -5,6 +5,13 @@ export interface PlaceholderCardText {
   replaceHint: string;
 }
 
+export interface SlotFrameBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface PlanPlaceholderCard {
   id: string;
   name: string;
@@ -12,6 +19,10 @@ export interface PlanPlaceholderCard {
   at: number;
   duration: number;
   track: number;
+  /** placeholder-v1: 出力座標 0..1 の箱。無ければ全面。 */
+  frame?: SlotFrameBox;
+  /** placeholder-v1: 見た目用の下書き（project 相対パス）。 */
+  standin?: string;
 }
 
 export function placeholderCardMetrics(width: number, height: number) {
@@ -37,7 +48,9 @@ interface GroupNode {
   hidden?: boolean;
   at?: number;
   duration?: number;
-  source?: { kind?: string; canvas?: { origin?: string; intent?: string } };
+  source?: { kind?: string; canvas?: { origin?: string; intent?: string }; standin?: string;
+    slot?: { intent?: string; frame?: SlotFrameBox } };
+  slot?: { intent?: string; frame?: SlotFrameBox };
   items?: GroupNode[];
 }
 
@@ -57,6 +70,15 @@ export function collectPlanPlaceholderCards(
       const children = Array.isArray(item.items) ? item.items : [];
       const hasContent = (node: GroupNode): boolean => node.hidden === true ? false : node.source?.kind !== 'group'
         || (node.items ?? []).some(hasContent);
+      if (item.source?.kind === 'slot' && Number(item.duration) > 0) {
+        const slot = item.slot ?? item.source.slot;
+        const frame = slot?.frame;
+        cards.push({ id: String(item.id ?? ''), name: String(item.name ?? ''),
+          ...(slot?.intent ? { intent: slot.intent } : {}),
+          at: at / fps, duration: Number(item.duration) / fps, track: index,
+          ...(isFrameBox(frame) ? { frame } : {}),
+          ...(item.source.standin ? { standin: item.source.standin } : {}) });
+      }
       if (item.source?.kind === 'group' && item.source.canvas?.origin === 'plan'
         && !children.some(hasContent) && Number(item.duration) > 0) {
         cards.push({ id: String(item.id ?? ''), name: String(item.name ?? ''),
@@ -91,18 +113,102 @@ function lines(context: CanvasRenderingContext2D, value: string, maxWidth: numbe
   return result;
 }
 
+function isFrameBox(value: unknown): value is SlotFrameBox {
+  if (!value || typeof value !== 'object') return false;
+  const box = value as SlotFrameBox;
+  return [box.x, box.y, box.w, box.h].every(entry => typeof entry === 'number' && Number.isFinite(entry))
+    && box.w > 0 && box.h > 0;
+}
+
+/** 下書き画像。frame-engine の still レジストリから解決できたときだけ渡る。 */
+export interface PlaceholderStandin {
+  load(): Promise<StillImageBitmap>;
+}
+
+function drawCover(
+  context: CanvasRenderingContext2D,
+  image: StillImageBitmap,
+  box: { x: number; y: number; w: number; h: number }
+): void {
+  const scale = Math.max(box.w / image.width, box.h / image.height);
+  const width = image.width * scale;
+  const height = image.height * scale;
+  context.save();
+  context.beginPath();
+  context.rect(box.x, box.y, box.w, box.h);
+  context.clip();
+  context.drawImage(image.bitmap, box.x + (box.w - width) / 2, box.y + (box.h - height) / 2, width, height);
+  context.restore();
+  context.strokeStyle = 'rgba(255,255,255,0.18)';
+  context.lineWidth = Math.max(2, Math.min(box.w, box.h) * 0.002);
+  context.strokeRect(box.x, box.y, box.w, box.h);
+}
+
+function drawCard(
+  context: CanvasRenderingContext2D,
+  box: { x: number; y: number; w: number; h: number },
+  short: number,
+  metrics: ReturnType<typeof placeholderCardMetrics>,
+  card: PlanPlaceholderCard,
+  text: PlaceholderCardText
+): void {
+  context.save();
+  context.beginPath();
+  context.rect(box.x, box.y, box.w, box.h);
+  context.clip();
+  context.fillStyle = '#23262d';
+  context.fillRect(box.x, box.y, box.w, box.h);
+  context.strokeStyle = 'rgba(255,255,255,0.055)';
+  context.lineWidth = Math.max(1, short * 0.0015);
+  const step = Math.max(24, short * 0.042);
+  for (let x = box.x - box.h; x < box.x + box.w; x += step) {
+    context.beginPath(); context.moveTo(x, box.y); context.lineTo(x + box.h, box.y + box.h); context.stroke();
+  }
+  const { inset } = metrics;
+  context.strokeStyle = 'rgba(255,255,255,0.18)';
+  context.lineWidth = Math.max(2, short * 0.002);
+  context.strokeRect(box.x + inset, box.y + inset, box.w - 2 * inset, box.h - 2 * inset);
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.font = `600 ${metrics.titleSize}px sans-serif`;
+  const title = lines(context, card.name || text.defaultName, metrics.textWidth, 3);
+  const titleCenterY = box.y + box.h * 0.42;
+  const titleTop = titleCenterY - (title.length - 1) * metrics.titleLineHeight / 2;
+  context.fillStyle = '#f1f2f4';
+  title.forEach((line, index) =>
+    context.fillText(line, box.x + box.w / 2, titleTop + index * metrics.titleLineHeight));
+  if (card.intent && card.intent !== card.name) {
+    context.font = `400 ${metrics.intentSize}px sans-serif`;
+    context.fillStyle = '#c1c5cd';
+    const intentTop = titleTop + (title.length - 1) * metrics.titleLineHeight
+      + metrics.titleLineHeight * 0.7 + metrics.intentLineHeight * 0.5;
+    lines(context, card.intent, metrics.textWidth, 3).forEach((line, index) =>
+      context.fillText(line, box.x + box.w / 2, intentTop + index * metrics.intentLineHeight));
+  }
+  context.font = `400 ${metrics.hintSize}px sans-serif`;
+  context.fillStyle = '#a7adb7';
+  const hint = lines(context, text.replaceHint, metrics.textWidth, 2);
+  const hintTop = box.y + box.h - metrics.inset * 2 - (hint.length - 1) * metrics.hintLineHeight;
+  hint.forEach((line, index) =>
+    context.fillText(line, box.x + box.w / 2, hintTop + index * metrics.hintLineHeight));
+  context.restore();
+}
+
 export class PlaceholderCardSource implements StillImageSource {
   private image?: Promise<StillImageBitmap>;
   private readonly card: PlanPlaceholderCard;
   private readonly width: number;
   private readonly height: number;
   private readonly text: PlaceholderCardText;
+  private readonly standin?: PlaceholderStandin;
 
-  constructor(card: PlanPlaceholderCard, width: number, height: number, text: PlaceholderCardText) {
+  constructor(card: PlanPlaceholderCard, width: number, height: number, text: PlaceholderCardText,
+    standin?: PlaceholderStandin) {
     this.card = card;
     this.width = width;
     this.height = height;
     this.text = text;
+    this.standin = standin;
   }
 
   load(): Promise<StillImageBitmap> {
@@ -121,42 +227,27 @@ export class PlaceholderCardSource implements StillImageSource {
     canvas.height = this.height;
     const context = canvas.getContext('2d');
     if (!context) throw new Error('placeholder card context unavailable');
-    const metrics = placeholderCardMetrics(this.width, this.height);
-    const short = Math.min(this.width, this.height);
-    context.fillStyle = '#23262d';
-    context.fillRect(0, 0, this.width, this.height);
-    context.strokeStyle = 'rgba(255,255,255,0.055)';
-    context.lineWidth = Math.max(1, short * 0.0015);
-    const step = Math.max(24, short * 0.042);
-    for (let x = -this.height; x < this.width; x += step) {
-      context.beginPath(); context.moveTo(x, 0); context.lineTo(x + this.height, this.height); context.stroke();
+    // placeholder-v1: frame があればその箱の中へ描く（外は透明のまま）。
+    const box = this.card.frame
+      ? {
+        x: this.card.frame.x * this.width,
+        y: this.card.frame.y * this.height,
+        w: this.card.frame.w * this.width,
+        h: this.card.frame.h * this.height,
+      }
+      : { x: 0, y: 0, w: this.width, h: this.height };
+    const metrics = placeholderCardMetrics(box.w, box.h);
+    const short = Math.min(box.w, box.h);
+    if (this.standin) {
+      try {
+        const image = await this.standin.load();
+        drawCover(context, image, box);
+      } catch {
+        drawCard(context, box, short, metrics, this.card, this.text);
+      }
+    } else {
+      drawCard(context, box, short, metrics, this.card, this.text);
     }
-    const { inset } = metrics;
-    context.strokeStyle = 'rgba(255,255,255,0.18)';
-    context.lineWidth = Math.max(2, short * 0.002);
-    context.strokeRect(inset, inset, this.width - 2 * inset, this.height - 2 * inset);
-    context.textAlign = 'center';
-    context.textBaseline = 'middle';
-    context.font = `600 ${metrics.titleSize}px sans-serif`;
-    const title = lines(context, this.card.name || this.text.defaultName, metrics.textWidth, 3);
-    const titleTop = metrics.titleCenterY - (title.length - 1) * metrics.titleLineHeight / 2;
-    context.fillStyle = '#f1f2f4';
-    title.forEach((line, index) =>
-      context.fillText(line, this.width / 2, titleTop + index * metrics.titleLineHeight));
-    if (this.card.intent && this.card.intent !== this.card.name) {
-      context.font = `400 ${metrics.intentSize}px sans-serif`;
-      context.fillStyle = '#c1c5cd';
-      const intentTop = titleTop + (title.length - 1) * metrics.titleLineHeight
-        + metrics.titleLineHeight * 0.7 + metrics.intentLineHeight * 0.5;
-      lines(context, this.card.intent, metrics.textWidth, 3).forEach((line, index) =>
-        context.fillText(line, this.width / 2, intentTop + index * metrics.intentLineHeight));
-    }
-    context.font = `400 ${metrics.hintSize}px sans-serif`;
-    context.fillStyle = '#a7adb7';
-    const hint = lines(context, this.text.replaceHint, metrics.textWidth, 2);
-    const hintTop = metrics.hintBottomY - (hint.length - 1) * metrics.hintLineHeight;
-    hint.forEach((line, index) =>
-      context.fillText(line, this.width / 2, hintTop + index * metrics.hintLineHeight));
     return { bitmap: await createImageBitmap(canvas), width: this.width, height: this.height };
   }
 }
@@ -164,14 +255,15 @@ export class PlaceholderCardSource implements StillImageSource {
 const cardSources = new Map<string, PlaceholderCardSource>();
 
 export function placeholderCardSource(card: PlanPlaceholderCard, width: number, height: number,
-  text: PlaceholderCardText): PlaceholderCardSource {
-  const key = JSON.stringify([card.id, card.name, card.intent, width, height, text]);
+  text: PlaceholderCardText, standin?: PlaceholderStandin): PlaceholderCardSource {
+  const key = JSON.stringify([card.id, card.name, card.intent, card.frame, card.standin,
+    width, height, text, standin ? 'standin' : 'card']);
   let source = cardSources.get(key);
   if (source) {
     cardSources.delete(key);
     cardSources.set(key, source);
   } else {
-    source = new PlaceholderCardSource(card, width, height, text);
+    source = new PlaceholderCardSource(card, width, height, text, standin);
     cardSources.set(key, source);
     if (cardSources.size > 8) {
       const oldest = cardSources.keys().next().value;

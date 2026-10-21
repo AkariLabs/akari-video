@@ -66,6 +66,7 @@ const expectedSources = [
   'shape-markup.ts',
   'shape-preset.ts',
   'shape-source-validation.ts',
+  'slot.ts',
   'tasks-store.ts',
   'textstyle-catalog-merge.ts',
   'textstyle-library-node.ts',

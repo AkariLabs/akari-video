@@ -82,3 +82,35 @@ test('a group with a drawable descendant has no placeholder', () => {
   assert.deepEqual(collectPlanPlaceholderCards([{ id: 'visual', lane: 'visual', hidden: true,
     items: [group('slot', 'Slot', 0, 300)] }], 30), []);
 });
+
+test('placeholder v1 slot leaves become the same placeholder plan as plan canvases', () => {
+  const slot = (id, item) => ({ id, name: id, at: item.at, duration: item.duration, source: { kind: 'slot' }, ...item });
+  const tracks = [
+    { id: 'visual', lane: 'visual', items: [
+      slot('empty', { at: 0, duration: 60, slot: { intent: '手触り', frame: { x: 0.1, y: 0.2, w: 0.4, h: 0.4 } } }),
+      { id: 'draft', name: 'Draft', at: 60, duration: 60, source: { kind: 'slot', standin: 'assets/a.png' }, slot: { intent: '下書き' } },
+      { id: 'held', name: 'Held', at: 120, duration: 60, source: { kind: 'slot' }, slot: {}, hidden: true },
+    ] },
+    { id: 'group-track', lane: 'visual', items: [group('plan', 'Plan', 0, 180)] },
+  ];
+  const cards = collectPlanPlaceholderCards(tracks, 30);
+  assert.deepEqual(cards.map(card => card.id), ['empty', 'draft', 'plan']);
+  assert.deepEqual(cards[0].frame, { x: 0.1, y: 0.2, w: 0.4, h: 0.4 });
+  assert.equal(cards[0].intent, '手触り');
+  assert.equal(cards[1].standin, 'assets/a.png');
+  const timeline = buildResolvedTimelinePlan([], { fps: 30, placeholders: cards, placeholderText });
+  assert.equal(at(timeline, 1).base[0]?.id, 'placeholder:empty');
+  assert.equal(at(timeline, 2.5).base[0]?.id, 'placeholder:draft');
+  assert.equal(at(timeline, 4.5).base[0]?.id, 'placeholder:plan');
+});
+
+test('slot card with a frame still renders the existing full-frame card when no frame is declared', () => {
+  const cards = collectPlanPlaceholderCards([{ id: 'visual', lane: 'visual', items: [
+    { id: 'slot', name: 'Slot', at: 0, duration: 30, source: { kind: 'slot' }, slot: { intent: 'x' } },
+  ] }], 30);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].frame, undefined);
+  const timeline = buildResolvedTimelinePlan([], { fps: 30, placeholders: cards, placeholderText });
+  assert.equal(timeline.totalDuration, 1);
+  assert.equal(at(timeline, 0.5).base[0]?.id, 'placeholder:slot');
+});

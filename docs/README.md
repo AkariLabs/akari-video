@@ -94,6 +94,7 @@ All contracts follow the
 
 | File | Contents |
 |---|---|
+| [contract-2026-10-21-placeholder-v1.md](./contract-2026-10-21-placeholder-v1.md) | Placeholder v1: leaf placeholder slots (`source.kind: "slot"` plus an item-level `slot` field), derived state, the single `bindSlot` operation, save-time lint, and backward compatibility with both existing placeholder systems (Japanese) |
 | [contract-2026-09-25-canvas-v0.md](./contract-2026-09-25-canvas-v0.md) | Canvas v0: explicit containers, fixed duration, background, and display-only folding (Japanese) |
 | [contract-2026-09-25-motion-layers-v0.md](./contract-2026-09-25-motion-layers-v0.md) | Motion composition order, clocks, coordinates, and inverse editing (Japanese) |
 | [contract-2026-07-13-m1-m4.md](./contract-2026-07-13-m1-m4.md) | The settled edit.json schema v0 contract |

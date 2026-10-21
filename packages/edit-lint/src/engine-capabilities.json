@@ -139,6 +139,14 @@
     { "path": "tracks[].items[].keyframes[].easing", "applies_to": ["cuts", "layers", "baked"], "gpu": "partial", "osr": "partial", "evidence": "packages/frame-engine/src/timeline/layer-visual.ts LayerKeyframe/ease; packages/frame-engine/src/timeline/plan.ts filterQuadCornersAt", "note": "transform/opacity は共通評価の easing を使う。crop は linear と ease-in-out のみ。filter perspective は easing を無視する" },
     { "path": "tracks[].items[].keyframes[].easing", "applies_to": ["overlays"], "gpu": "consumed", "osr": "consumed", "evidence": "packages/overlay-runtime/src/keyframes.mjs easingAt/easingFor supports schema vocabulary and cubic-bezier" },
     { "path": "tracks[].items[].keyframes[].easing", "applies_to": ["captions"], "gpu": "ignored", "osr": "ignored", "evidence": "packages/render-cut/src/internal-render.mjs captionItemOverlays and packages/overlay-runtime/src/parts.mjs expandItem do not evaluate caption/group keyframes" },
-    { "path": "tracks[].items[].keyframes[].easing", "applies_to": ["group"], "gpu": "consumed", "osr": "consumed", "evidence": "packages/overlay-runtime/src/item-motion.js keyframeValue/ease; packages/frame-engine/src/timeline/plan.ts evaluateItemMotion", "note": "親の位置・拡縮・回転・不透明度へ適用" }
+    { "path": "tracks[].items[].keyframes[].easing", "applies_to": ["group"], "gpu": "consumed", "osr": "consumed", "evidence": "packages/overlay-runtime/src/item-motion.js keyframeValue/ease; packages/frame-engine/src/timeline/plan.ts evaluateItemMotion", "note": "親の位置・拡縮・回転・不透明度へ適用" },
+    {
+      "path": "tracks[].items[].slot",
+      "applies_to": ["cuts", "layers", "overlays", "baked", "audio", "captions", "group"],
+      "gpu": "other-subsystem",
+      "osr": "other-subsystem",
+      "consumer": "edit-store slotState/bindSlot/unbindSlot and frame-engine placeholder cards",
+      "evidence": "packages/edit-store/src/slot.ts; packages/edit-store/src/internal-model.ts InternalPlaceholderSource projection; packages/frame-engine/src/timeline/placeholder-card.ts collectPlanPlaceholderCards and PlaceholderCardSource"
+    }
   ]
 }

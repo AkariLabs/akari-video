@@ -3,7 +3,7 @@
 // Do not edit by hand.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ITEM_SOURCE_V2_KEYS_BY_DEFINITION = exports.ITEM_V2_KEYS_BY_DEFINITION = exports.SOURCE_KIND_V2 = exports.MOTION_FILE_V0_KEYS = exports.ANIMATOR_V0_KEYS = exports.MOTION_V0_KEYS = exports.KEYFRAME_V2_KEYS = exports.ITEM_SOURCE_V2_KEYS = exports.ITEM_V2_KEYS = void 0;
-exports.ITEM_V2_KEYS = ["id", "name", "hidden", "locked", "at", "duration", "anchor", "transform", "opacity", "blend", "crop", "adjust", "perspective", "motion", "animator", "keyframes", "items", "mask", "maskFeather", "regions", "erase", "flip", "frame", "source", "audio", "cut_edge", "role", "link", "reason", "label", "mute", "gain_db", "denoise", "lowcut_hz", "fade_in", "fade_out", "fade_in_shape", "fade_out_shape", "ducking", "duck_db", "duck_attack", "duck_release", "script", "reading", "caption_ref", "provenance"];
+exports.ITEM_V2_KEYS = ["id", "name", "hidden", "locked", "at", "duration", "anchor", "slot", "transform", "opacity", "blend", "crop", "adjust", "perspective", "motion", "animator", "keyframes", "items", "mask", "maskFeather", "regions", "erase", "flip", "frame", "source", "audio", "cut_edge", "role", "link", "reason", "label", "mute", "gain_db", "denoise", "lowcut_hz", "fade_in", "fade_out", "fade_in_shape", "fade_out_shape", "ducking", "duck_db", "duck_attack", "duck_release", "script", "reading", "caption_ref", "provenance"];
 exports.ITEM_SOURCE_V2_KEYS = ["kind", "src", "in", "out", "framing", "transition_out", "freeze", "fx", "speed", "gain_db", "mute", "chroma_key", "pitch_semitones", "formant", "path", "part", "style", "text", "elements", "exclude", "derivedFrom", "vars", "params", "shape", "preset", "baked", "from", "filter", "canvas", "id"];
 exports.KEYFRAME_V2_KEYS = ["t", "transform", "crop", "perspective", "opacity", "gain_db", "animator", "vars", "easing"];
 exports.MOTION_V0_KEYS = ["in", "out", "loop"];
@@ -19,6 +19,7 @@ exports.ITEM_V2_KEYS_BY_DEFINITION = {
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -47,6 +48,7 @@ exports.ITEM_V2_KEYS_BY_DEFINITION = {
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -67,6 +69,7 @@ exports.ITEM_V2_KEYS_BY_DEFINITION = {
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -86,6 +89,7 @@ exports.ITEM_V2_KEYS_BY_DEFINITION = {
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -106,6 +110,7 @@ exports.ITEM_V2_KEYS_BY_DEFINITION = {
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -126,6 +131,7 @@ exports.ITEM_V2_KEYS_BY_DEFINITION = {
         "at",
         "duration",
         "anchor",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -145,6 +151,7 @@ exports.ITEM_V2_KEYS_BY_DEFINITION = {
         "locked",
         "at",
         "duration",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -164,6 +171,7 @@ exports.ITEM_V2_KEYS_BY_DEFINITION = {
         "locked",
         "at",
         "duration",
+        "slot",
         "transform",
         "opacity",
         "blend",
@@ -184,6 +192,7 @@ exports.ITEM_V2_KEYS_BY_DEFINITION = {
         "at",
         "duration",
         "anchor",
+        "slot",
         "role",
         "link",
         "cut_edge",

@@ -170,5 +170,15 @@
   "lint-messages.fix.note.laneMove": "Moved to a compatible track: {id} ({from} -> {to})",
   "lint-messages.fix.note.overlapMove": "Moved to another track to clear the overlap: {id} ({from} -> {to})",
   "lint-messages.fix.note.sortItems": "Sorted items by at: {track}",
-  "lint-messages.fix.note.removeEmptyTrack": "Removed an empty track: {track}"
+  "lint-messages.fix.note.removeEmptyTrack": "Removed an empty track: {track}",
+  "lint-messages.slot.v1.invalid": "Invalid slot declaration: {reason}",
+  "lint-messages.slot.v1.selfDependency": "Slot {id} depends on itself",
+  "lint-messages.slot.v1.dependencyRef": "Slot dependency does not exist: {id}",
+  "lint-messages.slot.v1.dependencyCycle": "Slot dependencies form a cycle: {cycle}",
+  "lint-messages.slot.v1.lane": "A slot with expects.kind={kind} cannot live on a {lane} track",
+  "lint-messages.slot.v1.nameKind": "Name suffix [{nameKind}] and expects.kind={expectsKind} disagree: {name}",
+  "lint-messages.slot.v1.standinMissing": "standin file does not exist: {path}",
+  "lint-messages.slot.v1.draftMissing": "Draft reference does not exist: {path}",
+  "lint-messages.fix.note.slotExpectsKind": "Set expects.kind from the name suffix: {id} -> {kind}",
+  "lint-messages.slot.v1.unfilled": "{n} unfilled placeholder slot(s) remain (video-storyboard export is a separate ticket)"
 }

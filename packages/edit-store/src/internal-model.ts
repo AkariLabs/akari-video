@@ -16,7 +16,7 @@ import {
     LayerBlendMode,
     TimelineTrackKind,
 } from './edit-store';
-import { AudioMediaItemV2, EditV2, GroupSourceV2, ItemV2, KeyframesReferenceV2, SyncGroupV2, TrackV2, TransformV2, readEditV2 } from './edit-v2';
+import { AudioMediaItemV2, EditV2, GroupSourceV2, ItemV2, KeyframesReferenceV2, SlotV2, SyncGroupV2, TrackV2, TransformV2, readEditV2 } from './edit-v2';
 import { composeTransforms } from './tree-ops';
 import { AnchorCaption, resolveItemAnchors, withoutItemAnchors } from './item-anchor';
 import { isStillImageSourcePath } from './cut-adjacency';
@@ -74,6 +74,18 @@ export interface InternalFilterSource {
 }
 
 export interface InternalGroupSource { kind: 'group'; canvas?: GroupSourceV2['canvas'] }
+/**
+ * placeholder-v1: 空の仮枠。描画は placeholder-card（frame-engine）が intent のカードを描き、
+ * 束縛後は media 等の内部表現になる。slot 欄は埋めた後も declaration に残る。
+ */
+export interface InternalPlaceholderSource {
+    kind: 'placeholder';
+    intent?: string;
+    standin?: string;
+    frame?: { x: number; y: number; w: number; h: number };
+    fit?: 'contain' | 'cover';
+    slot?: SlotV2;
+}
 export interface InternalCaptionsSource { kind: 'captions'; path: 'captions.json'; exclude?: string[] }
 export interface InternalCaptionSource { kind: 'caption'; path: 'captions.json'; id: string }
 
@@ -84,7 +96,8 @@ export type InternalItemSource =
     | InternalFilterSource
     | InternalGroupSource
     | InternalCaptionsSource
-    | InternalCaptionSource;
+    | InternalCaptionSource
+    | InternalPlaceholderSource;
 
 /** 旧 edit.json の種別別配列の名前。v2 の `tracks[].items[]` は 'items'。 */
 export type LegacyCollection = 'cuts' | 'overlays' | 'layers' | 'sfx' | 'narration' | 'bgm' | 'speech' | 'items';
@@ -1007,6 +1020,7 @@ function buildV2VisualItem(
         ...(item.motion !== undefined ? { motion: structuredClone(item.motion) } : {}),
         ...(item.animator !== undefined ? { animator: structuredClone(item.animator) } : {}),
         ...(keyframes !== undefined ? { keyframes } : {}),
+        ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}),
         ...(item.source.kind === 'media' && 'mask' in item && item.mask !== undefined
             ? { mask: pathOf(item.mask) ?? item.mask } : {}),
         ...(item.source.kind === 'media' && captionSwitch !== undefined ? { captions: captionSwitch } : {})
@@ -1267,6 +1281,18 @@ function buildV2VisualItem(
                 }
             });
         }
+        case 'slot':
+            return finish({ item: {
+                id: item.id, atFrames, durationFrames, at, duration, children: [],
+                source: { kind: 'placeholder',
+                    ...(item.slot?.intent !== undefined ? { intent: item.slot.intent } : {}),
+                    ...(item.source.standin !== undefined ? { standin: item.source.standin } : {}),
+                    ...(item.slot?.frame !== undefined ? { frame: { ...item.slot.frame } } : {}),
+                    ...(item.slot?.fit !== undefined ? { fit: item.slot.fit } : {}),
+                    ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
+                declaration: { id: item.id, ...(item.name ? { name: item.name } : {}), at: item.at, duration: item.duration, ...common },
+                legacy: { collection: 'items', index: nextLegacyIndex(legacyIndexCounters, 'items') }
+            } });
         case 'group':
             return finish({ item: {
                 id: item.id, atFrames, durationFrames, at, duration, children: [],
@@ -1301,6 +1327,20 @@ function buildV2AudioItem(
     const durationFrames = item.duration;
     const at = atFrames / fps;
     const duration = durationFrames / fps;
+    if (item.source.kind === 'slot') {
+        return { item: {
+            id: item.id, atFrames, durationFrames, at, duration, children: [],
+            source: { kind: 'placeholder',
+                ...(item.slot?.intent !== undefined ? { intent: item.slot.intent } : {}),
+                ...(item.source.standin !== undefined ? { standin: item.source.standin } : {}),
+                ...(item.slot?.frame !== undefined ? { frame: { ...item.slot.frame } } : {}),
+                ...(item.slot?.fit !== undefined ? { fit: item.slot.fit } : {}),
+                ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
+            declaration: { id: item.id, at: item.at, duration: item.duration,
+                ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
+            legacy: { collection: 'items', index: nextLegacyIndex(legacyIndexCounters, 'items') }
+        } };
+    }
     const inSeconds = item.source.in ?? 0;
     const sourceClipFx = {
         ...(item.source.speed !== undefined ? { speed: item.source.speed } : {}),

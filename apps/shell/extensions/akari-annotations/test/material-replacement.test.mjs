@@ -29,18 +29,19 @@ test('B-roll preserves placement, settings and mute, and leaves input untouched'
  assert.deepEqual(doc, before);
  assert.deepEqual(next.sources, [...doc.sources, { id: 'src-1', path: 'new.mp4' }]);
  assert.deepEqual(next.tracks[0].items[0], { ...doc.tracks[0].items[0], source: {
- ...doc.tracks[0].items[0].source, src: 'src-1', in: 0, out: 4.9, freeze: { at_sec: 4.9, duration_sec: 1.1 } } });
+ // placeholder-v1: 既にある in を 0 に戻さない。freeze は in を差し引いた残り。
+ ...doc.tracks[0].items[0].source, src: 'src-1', in: 1, out: 4.9, freeze: { at_sec: 4.9, duration_sec: 2.1 } } });
 });
 test('audio stops at next item; image keeps duration; sources are reused', () => {
  const doc = fixture('audio', 'old.wav'); doc.sources.push({ id: 'src-1', path: 'new.wav' });
  doc.tracks[0].items.push({ id: 'next', at: 75, duration: 30, source: { kind: 'media', src: 'old' } });
  const next = replaceMaterial(doc, { itemId: 'item', relativePath: 'new.wav', kind: 'audio', actualDurationS: 10 });
- assert.equal(next.tracks[0].items[0].duration, 45); assert.equal(next.tracks[0].items[0].source.out, 1.5); assert.equal(next.sources.length, 2);
+ assert.equal(next.tracks[0].items[0].duration, 45); assert.equal(next.tracks[0].items[0].source.out, 2.5); assert.equal(next.sources.length, 2);
  assert.equal(replaceMaterial(fixture(), { itemId: 'item', relativePath: 'new.png', kind: 'image' }).tracks[0].items[0].duration, 180);
 });
 test('fractional audio duration never reads beyond media end', () => {
  const next = replaceMaterial(fixture('audio', 'old.wav'), { itemId: 'item', relativePath: 'new.wav', kind: 'audio', actualDurationS: 1.019 });
- assert.equal(next.tracks[0].items[0].duration, 30); assert.equal(next.tracks[0].items[0].source.out, 1);
+ assert.equal(next.tracks[0].items[0].duration, 30); assert.equal(next.tracks[0].items[0].source.out, 1.019);
 });
 test('main footage, non-media, and legacy BGM do not qualify', () => {
  assert.equal(materialSwapTarget(fixture('audio', 'old.wav'), 'item').kind, 'audio');
@@ -66,7 +67,7 @@ test('nested audio respects the next leaf on the same track in output frames', (
  const next = replaceMaterial(doc, { itemId: 'item', relativePath: 'new.wav', kind: 'audio', actualDurationS: 20 });
  assert.equal(next.tracks[0].items[0].items[0].at, 30);
  assert.equal(next.tracks[0].items[0].items[0].duration, 60);
- assert.equal(next.tracks[0].items[0].items[0].source.out, 2);
+ assert.equal(next.tracks[0].items[0].items[0].source.out, 3);
 });
 
 test('main cuts remain excluded after track reorder', () => {
@@ -79,13 +80,13 @@ test('video → still removes video-only window state, and still → short video
  const doc=fixture();Object.assign(doc.tracks[0].items[0].source,{freeze:{at_sec:2,duration_sec:4},speed:1.5});
  const still=replaceMaterial(doc,{itemId:'item',relativePath:'assets/still/br-photo/broll.png',kind:'image'});
  const item=still.tracks[0].items[0];assert.equal(item.duration,180);
- assert.equal(item.source.in,0);assert.equal(item.source.out,6);
+ assert.equal(item.source.in,1);assert.equal(item.source.out,7);
  for(const key of ['freeze','speed','mute'])assert.equal(key in item.source,false,key);
  assert.deepEqual(item.transform,doc.tracks[0].items[0].transform);
  const video=replaceMaterial(still,{itemId:'item',relativePath:'assets/broll/br-short/clip.mp4',kind:'video',actualDurationS:2});
  assert.equal(video.tracks[0].items[0].duration,180);
  assert.equal(video.tracks[0].items[0].source.out,2);
- assert.deepEqual(video.tracks[0].items[0].source.freeze,{at_sec:2,duration_sec:4});
+ assert.deepEqual(video.tracks[0].items[0].source.freeze,{at_sec:2,duration_sec:5});
 });
 
 test('both visual directions pass edit-lint without external tools',async t=>{

@@ -3,7 +3,7 @@
  * トラック配列順が下→上の合成順で、時刻は整数フレーム宣言を正本とする。
  */
 import { EditAudioBgm, EditAudioNarration, EditAudioSfx, EditBeat, EditCut, EditLayer, EditOverlay, EditSource, EditTimelineTrack, TimelineTrackKind } from './edit-store';
-import { GroupSourceV2, KeyframesReferenceV2, SyncGroupV2, TransformV2 } from './edit-v2';
+import { GroupSourceV2, KeyframesReferenceV2, SlotV2, SyncGroupV2, TransformV2 } from './edit-v2';
 import { AnchorCaption } from './item-anchor';
 export type InternalLane = 'visual' | 'audio';
 /** 素材の出どころ。1 アイテム = 1 種別で、種別ごとの分岐はここ 1 軸に集約する。 */
@@ -53,6 +53,23 @@ export interface InternalGroupSource {
     kind: 'group';
     canvas?: GroupSourceV2['canvas'];
 }
+/**
+ * placeholder-v1: 空の仮枠。描画は placeholder-card（frame-engine）が intent のカードを描き、
+ * 束縛後は media 等の内部表現になる。slot 欄は埋めた後も declaration に残る。
+ */
+export interface InternalPlaceholderSource {
+    kind: 'placeholder';
+    intent?: string;
+    standin?: string;
+    frame?: {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+    };
+    fit?: 'contain' | 'cover';
+    slot?: SlotV2;
+}
 export interface InternalCaptionsSource {
     kind: 'captions';
     path: 'captions.json';
@@ -63,7 +80,7 @@ export interface InternalCaptionSource {
     path: 'captions.json';
     id: string;
 }
-export type InternalItemSource = InternalMediaSource | InternalHtmlSource | InternalTelopSource | InternalFilterSource | InternalGroupSource | InternalCaptionsSource | InternalCaptionSource;
+export type InternalItemSource = InternalMediaSource | InternalHtmlSource | InternalTelopSource | InternalFilterSource | InternalGroupSource | InternalCaptionsSource | InternalCaptionSource | InternalPlaceholderSource;
 /** 旧 edit.json の種別別配列の名前。v2 の `tracks[].items[]` は 'items'。 */
 export type LegacyCollection = 'cuts' | 'overlays' | 'layers' | 'sfx' | 'narration' | 'bgm' | 'speech' | 'items';
 /**

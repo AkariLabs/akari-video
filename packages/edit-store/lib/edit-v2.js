@@ -54,13 +54,13 @@ const BLEND_MODES = new Set([
 ]);
 const ITEM_KEYS = new Set([
     'id', 'name', 'hidden', 'locked', 'reason', 'label', 'at', 'duration', 'transform', 'opacity', 'blend', 'crop', 'adjust', 'perspective',
-    'motion', 'animator', 'keyframes', 'items', 'mask', 'maskFeather', 'regions', 'erase', 'flip', 'frame', 'source', 'audio', 'anchor'
+    'motion', 'animator', 'keyframes', 'items', 'mask', 'maskFeather', 'regions', 'erase', 'flip', 'frame', 'source', 'audio', 'anchor', 'slot'
 ]);
 const MEDIA_ITEM_KEYS = new Set([...ITEM_KEYS, 'captions', 'cut_edge']);
 const AUDIO_ITEM_KEYS = new Set([
     'id', 'name', 'hidden', 'locked', 'at', 'duration', 'role', 'link', 'cut_edge', 'reason', 'label', 'mute', 'source', 'gain_db', 'keyframes',
     'fade_in', 'fade_out', 'fade_in_shape', 'fade_out_shape', 'ducking', 'duck_db', 'duck_attack', 'duck_release',
-    'denoise', 'lowcut_hz', 'script', 'reading', 'caption_ref', 'provenance', 'anchor'
+    'denoise', 'lowcut_hz', 'script', 'reading', 'caption_ref', 'provenance', 'anchor', 'slot'
 ]);
 /**
  * edit.json v2 だけを検証して内部表現へ読む。v0/v1 の変換は意図的に扱わない。
@@ -307,7 +307,13 @@ function validateAudioItem(value, path, ids, sourceIds) {
     }
     if (hasOwn(value, 'provenance'))
         validateNarrationProvenance(value.provenance, `${path}.provenance`);
-    validateAudioMediaSource(value.source, `${path}.source`, sourceIds);
+    if (hasOwn(value, 'slot'))
+        validateSlot(value.slot, `${path}.slot`);
+    if (value.source !== null && typeof value.source === 'object' && !Array.isArray(value.source)
+        && value.source.kind === 'slot')
+        validateSlotSource(value.source, `${path}.source`);
+    else
+        validateAudioMediaSource(value.source, `${path}.source`, sourceIds);
 }
 function validateNarrationProvenance(value, path) {
     requireRecord(value, path);
@@ -321,6 +327,139 @@ function validateNarrationProvenance(value, path) {
         || typeof value.credit !== 'string' || value.credit.trim().length === 0)) {
         throw invalid(`${path}.credit`, 'provider が voicevox のときは空でない文字列が必要です');
     }
+}
+const SLOT_KEYS = new Set([
+    'intent', 'expects', 'role', 'route', 'drafts', 'frame', 'fit', 'on_audio', 'on_short', 'on_long',
+    'look', 'depends', 'notes', 'from', 'audio_defaults'
+]);
+function validateSlot(value, path) {
+    requireRecord(value, path);
+    requireExactKeys(value, SLOT_KEYS, path);
+    if (hasOwn(value, 'intent') && typeof value.intent !== 'string')
+        throw invalid(`${path}.intent`, '文字列である必要があります');
+    if (hasOwn(value, 'role') && typeof value.role !== 'string')
+        throw invalid(`${path}.role`, '文字列である必要があります');
+    if (hasOwn(value, 'look'))
+        requireText(value.look, `${path}.look`);
+    if (hasOwn(value, 'from'))
+        requireText(value.from, `${path}.from`);
+    if (hasOwn(value, 'route') && !['shoot', 'import', 'author', 'generate', 'external', 'undecided'].includes(value.route)) {
+        throw invalid(`${path}.route`, 'shoot/import/author/generate/external/undecided のいずれかである必要があります');
+    }
+    if (hasOwn(value, 'fit') && value.fit !== 'contain' && value.fit !== 'cover')
+        throw invalid(`${path}.fit`, 'contain/cover である必要があります');
+    if (hasOwn(value, 'on_audio') && !['mute', 'keep', 'split-speech'].includes(value.on_audio)) {
+        throw invalid(`${path}.on_audio`, 'mute/keep/split-speech のいずれかである必要があります');
+    }
+    if (hasOwn(value, 'on_short') && !['freeze', 'speed', 'extend'].includes(value.on_short)) {
+        throw invalid(`${path}.on_short`, 'freeze/speed/extend のいずれかである必要があります');
+    }
+    if (hasOwn(value, 'on_long') && !['trim_start', 'trim_center', 'speed'].includes(value.on_long)) {
+        throw invalid(`${path}.on_long`, 'trim_start/trim_center/speed のいずれかである必要があります');
+    }
+    if (hasOwn(value, 'expects')) {
+        const expects = value.expects;
+        requireRecord(expects, `${path}.expects`);
+        requireExactKeys(expects, new Set(['kind', 'aspect', 'min_px', 'audio', 'alpha', 'color']), `${path}.expects`);
+        if (!['video', 'image', 'audio', 'part'].includes(expects.kind)) {
+            throw invalid(`${path}.expects.kind`, 'video/image/audio/part のいずれかである必要があります');
+        }
+        if (hasOwn(expects, 'aspect'))
+            requireText(expects.aspect, `${path}.expects.aspect`);
+        if (hasOwn(expects, 'min_px')) {
+            if (!Array.isArray(expects.min_px) || expects.min_px.length !== 2)
+                throw invalid(`${path}.expects.min_px`, '[width, height] が必要です');
+            expects.min_px.forEach((entry, index) => requirePositiveNumber(entry, `${path}.expects.min_px[${index}]`));
+        }
+        if (hasOwn(expects, 'audio') && !['none', 'optional', 'required'].includes(expects.audio)) {
+            throw invalid(`${path}.expects.audio`, 'none/optional/required のいずれかである必要があります');
+        }
+        if (hasOwn(expects, 'alpha') && typeof expects.alpha !== 'boolean')
+            throw invalid(`${path}.expects.alpha`, 'boolean である必要があります');
+        if (hasOwn(expects, 'color') && expects.color !== 'rec709' && expects.color !== 'log') {
+            throw invalid(`${path}.expects.color`, 'rec709/log である必要があります');
+        }
+    }
+    if (hasOwn(value, 'frame')) {
+        const frame = value.frame;
+        requireRecord(frame, `${path}.frame`);
+        requireExactKeys(frame, new Set(['x', 'y', 'w', 'h']), `${path}.frame`);
+        requireRange(frame.x, 0, 1, `${path}.frame.x`);
+        requireRange(frame.y, 0, 1, `${path}.frame.y`);
+        requireRange(frame.w, Number.EPSILON, 1, `${path}.frame.w`);
+        requireRange(frame.h, Number.EPSILON, 1, `${path}.frame.h`);
+        if (frame.x + frame.w > 1 + 1e-9 || frame.y + frame.h > 1 + 1e-9) {
+            throw invalid(`${path}.frame`, 'x + w / y + h は 1 以下である必要があります');
+        }
+    }
+    if (hasOwn(value, 'drafts')) {
+        requireRecord(value.drafts, `${path}.drafts`);
+        for (const [route, draft] of Object.entries(value.drafts)) {
+            const at = `${path}.drafts.${route}`;
+            requireRecord(draft, at);
+            requireExactKeys(draft, new Set(['ref']), at);
+            requireText(draft.ref, `${at}.ref`);
+        }
+    }
+    if (hasOwn(value, 'depends')) {
+        if (!Array.isArray(value.depends))
+            throw invalid(`${path}.depends`, '配列である必要があります');
+        value.depends.forEach((dependency, index) => {
+            const at = `${path}.depends[${index}]`;
+            requireRecord(dependency, at);
+            requireExactKeys(dependency, new Set(['slot', 'as']), at);
+            requireText(dependency.slot, `${at}.slot`);
+            if (!['first_frame', 'last_frame', 'reference'].includes(dependency.as)) {
+                throw invalid(`${at}.as`, 'first_frame/last_frame/reference のいずれかである必要があります');
+            }
+        });
+    }
+    if (hasOwn(value, 'notes')) {
+        if (!Array.isArray(value.notes))
+            throw invalid(`${path}.notes`, '配列である必要があります');
+        const ids = new Set();
+        value.notes.forEach((note, index) => {
+            const at = `${path}.notes[${index}]`;
+            requireRecord(note, at);
+            requireExactKeys(note, new Set(['id', 'by', 'text']), at);
+            requireText(note.id, `${at}.id`);
+            if (ids.has(note.id))
+                throw invalid(`${at}.id`, 'メモ id が重複しています');
+            ids.add(note.id);
+            if (!['plan', 'user', 'agent'].includes(note.by))
+                throw invalid(`${at}.by`, 'plan/user/agent のいずれかである必要があります');
+            if (typeof note.text !== 'string')
+                throw invalid(`${at}.text`, '文字列である必要があります');
+        });
+    }
+    if (hasOwn(value, 'audio_defaults')) {
+        const defaults = value.audio_defaults;
+        requireRecord(defaults, `${path}.audio_defaults`);
+        requireExactKeys(defaults, new Set(['gain_db', 'mute', 'fade_in', 'fade_out', 'ducking', 'duck_db', 'duck_attack', 'duck_release']), `${path}.audio_defaults`);
+        if (hasOwn(defaults, 'gain_db'))
+            requireRange(defaults.gain_db, -60, 12, `${path}.audio_defaults.gain_db`);
+        if (hasOwn(defaults, 'mute') && typeof defaults.mute !== 'boolean')
+            throw invalid(`${path}.audio_defaults.mute`, 'boolean である必要があります');
+        for (const key of ['fade_in', 'fade_out'])
+            if (hasOwn(defaults, key))
+                requireNonNegativeNumber(defaults[key], `${path}.audio_defaults.${key}`);
+        if (hasOwn(defaults, 'ducking') && typeof defaults.ducking !== 'boolean')
+            throw invalid(`${path}.audio_defaults.ducking`, 'boolean である必要があります');
+        if (hasOwn(defaults, 'duck_db'))
+            requireRange(defaults.duck_db, -40, 0, `${path}.audio_defaults.duck_db`);
+        if (hasOwn(defaults, 'duck_attack'))
+            requireRange(defaults.duck_attack, 0, 2, `${path}.audio_defaults.duck_attack`);
+        if (hasOwn(defaults, 'duck_release'))
+            requireRange(defaults.duck_release, 0, 5, `${path}.audio_defaults.duck_release`);
+    }
+}
+function validateSlotSource(value, path) {
+    requireRecord(value, path);
+    requireExactKeys(value, new Set(['kind', 'standin']), path);
+    if (value.kind !== 'slot')
+        throw invalid(`${path}.kind`, 'slot である必要があります');
+    if (hasOwn(value, 'standin'))
+        requireText(value.standin, `${path}.standin`);
 }
 function validateAudioMediaSource(value, path, sourceIds) {
     requireRecord(value, path);
@@ -392,6 +531,8 @@ function validateItem(value, path, ids, sourceIds) {
         validateAnimators(value.animator, `${path}.animator`);
     if (hasOwn(value, 'keyframes'))
         validateKeyframes(value.keyframes, `${path}.keyframes`);
+    if (hasOwn(value, 'slot'))
+        validateSlot(value.slot, `${path}.slot`);
     validateItemSource(value.source, `${path}.source`, sourceIds);
     if (hasOwn(value, 'cut_edge'))
         validateCutEdge(value.cut_edge, `${path}.cut_edge`);
@@ -663,8 +804,11 @@ function validateItemSource(value, path, sourceIds) {
                 throw invalid(`${path}.path`, 'captions.json である必要があります');
             requireText(value.id, `${path}.id`);
             return;
+        case 'slot':
+            validateSlotSource(value, path);
+            return;
         default:
-            throw invalid(`${path}.kind`, 'media/html/telop/filter/group/captions/caption のいずれかである必要があります');
+            throw invalid(`${path}.kind`, 'media/html/telop/filter/group/captions/caption/slot のいずれかである必要があります');
     }
 }
 function validateStringMap(value, path) {

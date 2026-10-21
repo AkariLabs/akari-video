@@ -722,6 +722,7 @@ function buildV2VisualItem(item, fps, ref, pathOf, chromaKeyOf, legacyIndexCount
         ...(item.motion !== undefined ? { motion: structuredClone(item.motion) } : {}),
         ...(item.animator !== undefined ? { animator: structuredClone(item.animator) } : {}),
         ...(keyframes !== undefined ? { keyframes } : {}),
+        ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}),
         ...(item.source.kind === 'media' && 'mask' in item && item.mask !== undefined
             ? { mask: pathOf(item.mask) ?? item.mask } : {}),
         ...(item.source.kind === 'media' && captionSwitch !== undefined ? { captions: captionSwitch } : {})
@@ -983,6 +984,18 @@ function buildV2VisualItem(item, fps, ref, pathOf, chromaKeyOf, legacyIndexCount
                 }
             });
         }
+        case 'slot':
+            return finish({ item: {
+                    id: item.id, atFrames, durationFrames, at, duration, children: [],
+                    source: { kind: 'placeholder',
+                        ...(item.slot?.intent !== undefined ? { intent: item.slot.intent } : {}),
+                        ...(item.source.standin !== undefined ? { standin: item.source.standin } : {}),
+                        ...(item.slot?.frame !== undefined ? { frame: { ...item.slot.frame } } : {}),
+                        ...(item.slot?.fit !== undefined ? { fit: item.slot.fit } : {}),
+                        ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
+                    declaration: { id: item.id, ...(item.name ? { name: item.name } : {}), at: item.at, duration: item.duration, ...common },
+                    legacy: { collection: 'items', index: nextLegacyIndex(legacyIndexCounters, 'items') }
+                } });
         case 'group':
             return finish({ item: {
                     id: item.id, atFrames, durationFrames, at, duration, children: [],
@@ -1010,6 +1023,20 @@ function buildV2AudioItem(item, fps, ref, pathOf, legacyIndexCounters) {
     const durationFrames = item.duration;
     const at = atFrames / fps;
     const duration = durationFrames / fps;
+    if (item.source.kind === 'slot') {
+        return { item: {
+                id: item.id, atFrames, durationFrames, at, duration, children: [],
+                source: { kind: 'placeholder',
+                    ...(item.slot?.intent !== undefined ? { intent: item.slot.intent } : {}),
+                    ...(item.source.standin !== undefined ? { standin: item.source.standin } : {}),
+                    ...(item.slot?.frame !== undefined ? { frame: { ...item.slot.frame } } : {}),
+                    ...(item.slot?.fit !== undefined ? { fit: item.slot.fit } : {}),
+                    ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
+                declaration: { id: item.id, at: item.at, duration: item.duration,
+                    ...(item.slot !== undefined ? { slot: structuredClone(item.slot) } : {}) },
+                legacy: { collection: 'items', index: nextLegacyIndex(legacyIndexCounters, 'items') }
+            } };
+    }
     const inSeconds = item.source.in ?? 0;
     const sourceClipFx = {
         ...(item.source.speed !== undefined ? { speed: item.source.speed } : {}),

@@ -23,6 +23,7 @@ export const FIXABLE_CHECKS = new Set([
   "v2.track-no-overlap",
   "timeline.items.order",
   "v2.empty-track",
+  "v2.slot-name-kind",
 ]);
 
 const TRACK_PATH_PATTERN = /^edit\.json#tracks\[(\d+)\](?:\.items\[(\d+)\])?/u;
@@ -127,6 +128,7 @@ export function applyFixes(edit, findings) {
 
   const laneMoves = [];
   const overlapMoves = [];
+  const nameKindFixes = [];
   for (const finding of Array.isArray(findings) ? findings : []) {
     if (!FIXABLE_CHECKS.has(finding?.check)) continue;
     const located = locateFinding(edit, finding);
@@ -135,7 +137,24 @@ export function applyFixes(edit, findings) {
       laneMoves.push({ ...located, findingPath: finding.path ?? null });
     } else if (finding.check === "v2.track-no-overlap" && located.item) {
       overlapMoves.push({ ...located, findingPath: finding.path ?? null });
+    } else if (finding.check === "v2.slot-name-kind" && located.item) {
+      nameKindFixes.push({ ...located, findingPath: finding.path ?? null });
     }
+  }
+
+  for (const { item, findingPath } of nameKindFixes) {
+    const kind = /\[(video|image|audio)\]$/u.exec(typeof item.name === "string" ? item.name : "")?.[1];
+    if (!kind) continue;
+    if (!isRecord(item.slot)) item.slot = {};
+    if (!isRecord(item.slot.expects)) item.slot.expects = {};
+    if (item.slot.expects.kind === kind) continue;
+    item.slot.expects.kind = kind;
+    changes.push({
+      check: "v2.slot-name-kind",
+      path: findingPath,
+      noteKey: "slotExpectsKind",
+      params: { id: String(item.id ?? "?"), kind },
+    });
   }
 
   for (const { track, item, findingPath } of laneMoves) {

@@ -1,10 +1,11 @@
-import { readFile, readdir } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import { lintText } from '../i18n.mjs';
 import { join, resolve } from "node:path";
 import { isSourceCompatibleWithLane } from "../shape-lane.mjs";
 import { EPSILON, addFinding, effectiveSourceOut, formatNumber, isFiniteNumber, isNonEmptyString, isPositiveNumber, isRecord, relativePath, structureFinding } from "./shared.mjs";
 import { isStillImageSourcePath, resolveItemAnchors, toAnchorCaptions } from "./external.mjs";
 import { validateAudioClipFxDeclaration, validateAudioDuckKeys, validateAudioEnvelopeDeclaration } from "./audio.mjs";
+import { validateSlots } from "./slot.mjs";
 import { validateAdjust, validateChromaKey, validateLook } from "./look-adjust.mjs";
 import { resolveElementAddresses } from "../../../overlay-runtime/src/parts.mjs";
 
@@ -311,6 +312,8 @@ export function validateEditV2(edit, findings) {
       }
     }
   }
+
+  validateSlots(edit, findings);
 
   const bgmItems = edit.tracks.flatMap((track, trackIndex) =>
     isRecord(track) && track.lane === "audio" && Array.isArray(track.items)
@@ -705,6 +708,30 @@ export async function validateV2ObjectTreeFiles(edit, findings, paths) {
 
   const referencedMotion = new Set();
   for (const { item, path: itemPath } of entries) {
+    if (item.source?.kind === "slot" && isNonEmptyString(item.source.standin)) {
+      const absolute = resolve(paths.projectRoot, item.source.standin);
+      try { await access(absolute); } catch {
+        addFinding(findings, {
+          severity: "error",
+          check: "v2.slot-standin-missing",
+          message: lintText("lint-messages.slot.standinMissing", { path: item.source.standin }),
+          path: `${itemPath}.source.standin`,
+        });
+      }
+    }
+    if (isRecord(item.slot?.drafts)) {
+      for (const [route, draft] of Object.entries(item.slot.drafts)) {
+        if (!isRecord(draft) || !isNonEmptyString(draft.ref)) continue;
+        try { await access(resolve(paths.projectRoot, draft.ref)); } catch {
+          addFinding(findings, {
+            severity: "warning",
+            check: "v2.slot-draft-missing",
+            message: lintText("lint-messages.slot.draftMissing", { path: draft.ref }),
+            path: `${itemPath}.slot.drafts.${route}.ref`,
+          });
+        }
+      }
+    }
     if (item.source?.kind === "telop" && item.source.baked === undefined) {
       addFinding(findings, {
         severity: "error",

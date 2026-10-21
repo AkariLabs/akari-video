@@ -226,6 +226,74 @@ export interface GroupSourceV2 {
     kind: 'group';
     canvas?: CanvasV0;
 }
+export type SlotExpectsKindV2 = 'video' | 'image' | 'audio' | 'part';
+export interface SlotFrameV2 {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+}
+export interface SlotAudioDefaultsV2 {
+    gain_db?: number;
+    mute?: boolean;
+    fade_in?: number;
+    fade_out?: number;
+    ducking?: boolean;
+    duck_db?: number;
+    duck_attack?: number;
+    duck_release?: number;
+}
+export interface SlotNoteV2 {
+    id: string;
+    by: 'plan' | 'user' | 'agent';
+    text: string;
+}
+export interface SlotDependencyV2 {
+    slot: string;
+    as: 'first_frame' | 'last_frame' | 'reference';
+}
+export interface SlotDraftV2 {
+    ref: string;
+}
+export interface SlotV2 {
+    intent?: string;
+    expects?: {
+        kind: SlotExpectsKindV2;
+        aspect?: string;
+        min_px?: [number, number];
+        audio?: 'none' | 'optional' | 'required';
+        alpha?: boolean;
+        color?: 'rec709' | 'log';
+    };
+    role?: string;
+    route?: 'shoot' | 'import' | 'author' | 'generate' | 'external' | 'undecided';
+    drafts?: Record<string, SlotDraftV2>;
+    frame?: SlotFrameV2;
+    fit?: 'contain' | 'cover';
+    on_audio?: 'mute' | 'keep' | 'split-speech';
+    on_short?: 'freeze' | 'speed' | 'extend';
+    on_long?: 'trim_start' | 'trim_center' | 'speed';
+    look?: string;
+    depends?: SlotDependencyV2[];
+    notes?: SlotNoteV2[];
+    from?: string;
+    audio_defaults?: SlotAudioDefaultsV2;
+}
+/**
+ * 空の仮枠の source。`src` / `in` / `out` 等は **TypeScript の型互換のためだけ**に任意で持つ
+ * （audio lane の item は AudioMediaSourceV2 と同じ欄を読む既存コードを通る）。
+ * edit.json の slot source にこれらのキーは現れず、readEditV2 の検証も拒否する。
+ */
+export interface SlotSourceV2 {
+    kind: 'slot';
+    standin?: string;
+    src?: string;
+    in?: number;
+    out?: number;
+    speed?: number;
+    pitch_semitones?: number;
+    formant?: 'preserve' | 'shift';
+}
 export interface CaptionsSourceV2 {
     kind: 'captions';
     path: 'captions.json';
@@ -236,7 +304,7 @@ export interface CaptionSourceV2 {
     path: 'captions.json';
     id: string;
 }
-export type SourceV2 = MediaSourceV2 | HtmlSourceV2 | ShapeSourceV2 | TelopSourceV2 | FilterSourceV2 | GroupSourceV2 | CaptionsSourceV2 | CaptionSourceV2;
+export type SourceV2 = MediaSourceV2 | HtmlSourceV2 | ShapeSourceV2 | TelopSourceV2 | FilterSourceV2 | GroupSourceV2 | CaptionsSourceV2 | CaptionSourceV2 | SlotSourceV2;
 export interface AdjustBasicV0 {
     exposure?: number;
     contrast?: number;
@@ -359,6 +427,8 @@ export interface ItemV2Base {
     /** inline keyframes. The lazy reference spelling is exposed as InternalItem.keyframesRef. */
     keyframes?: KeyframeV2[];
     items?: ItemV2[];
+    /** placeholder-v1: 仮枠の意図・期待・作り方・メモ。埋めた後も残す。 */
+    slot?: SlotV2;
 }
 export type MediaItemV2 = ItemV2Base & {
     source: MediaSourceV2;
@@ -421,6 +491,8 @@ export type ItemV2 = MediaItemV2 | (ItemV2Base & {
     source: CaptionsSourceV2;
 }) | (ItemV2Base & {
     source: CaptionSourceV2;
+}) | (ItemV2Base & {
+    source: SlotSourceV2;
 });
 export type AudioRoleV2 = 'sfx' | 'narration' | 'bgm' | 'speech';
 export interface NarrationProvenanceV2 {
@@ -455,7 +527,7 @@ export interface AudioMediaItemV2 {
     label?: string;
     /** item 単位のミュート。省略時は false。 */
     mute?: boolean;
-    source: AudioMediaSourceV2;
+    source: AudioMediaSourceV2 | SlotSourceV2;
     gain_db?: number;
     denoise?: {
         method: 'fft' | 'nlm';
@@ -475,6 +547,8 @@ export interface AudioMediaItemV2 {
     reading?: string;
     caption_ref?: string;
     provenance?: NarrationProvenanceV2;
+    /** placeholder-v1: 埋めた後も残る仮枠の情報。 */
+    slot?: SlotV2;
 }
 export interface ItemAnchorV2 {
     caption: string;
