@@ -14,6 +14,17 @@ description: "Harvest a finished AKARI Video project's workflow into planning/pl
 3. Group sources by their role. Sum the duration hints for sources serving the same role. For `own` and `site` material, write an empty placeholder without a sample. Do not put `own` or `site` items in `parts`.
 4. Ask the person once for `name`, `category`, and `license` only. Use `CC0-1.0` as the proposed license. Do not ask for each step, role, setting, or part. Fill uncertain wording with `要確認` and refine it from observed evidence.
 5. Keep the Markdown headings, including `## 内訳` after `## 必要な素材（仮枠）`, and the JSON schema in sync. For an existing playbook, increment `playbookVersion`. Use atomic writes.
+6. The depth 2 role aggregation above is unchanged. To save the **structure** of a finished project instead (tracks, empty slots, settings, dependencies, reusable parts, reuse notes), use the template mode below. A template is `depth: 3` with `template`; see `docs/contract-2026-10-16-template-v0.md` §8.
+
+## Template mode (skeleton extraction)
+
+Use it when the request is to reuse a project as a skeleton: "save this as a template", "start the next one from this", "keep the layout and leave the footage empty".
+
+1. Run `node skills/harvest-playbook/bin/record-playbook.mjs <project-root> --template --id <playbook-id> --name <name> --category <category> [--out <playbooks-dir>] [--license <license>] [--license-own <license>] [--keep-user-notes]`. The default output is `~/.akari/playbooks/<id>/`; `--out` is a playbooks directory (the template is written to `<out>/<id>/`). It never overwrites an existing template. From a scaffolded project, use `.claude/skills/harvest-playbook/bin/record-playbook.mjs`.
+2. The helper decides keep / replace / parameterize per element. Media items become empty slot leaves with `slot.frame` / `fit` / `on_*` / `look` / `slot.audio_defaults` / `depends` kept. Recipes (`slot.drafts[].ref`) are bundled under `template/drafts/` with workflow state such as job ids, failure status, and adoption stripped, and their inputs become `slot.depends`. Code parts (html / three / vgpu) keep their content with their files bundled under `template/media/`. `locked`, review annotations, and non-plan notes are not inherited; `--keep-user-notes` keeps `by: "user"` notes.
+3. Read the `FINDINGS:` lines the helper prints. They list parameterization candidates (literal text in code parts), site references that were turned into slots, dangling references, and transitions that had to be dropped (a slot leaf cannot carry `source.transition_out`). Mention them to the person; the helper never rewrites the wording automatically.
+4. Start the next project from the result with `akari new --from <playbook-id>` (or `akari playbook apply` on an existing project). It copies the tracks, creates the empty slot leaves, renumbers colliding ids (recording the original in `slot.from`), and rewrites `depends` / `link` / `template.slots[].item` through the same mapping. Then fill the slots with the usual skills.
+5. Re-check the written template with `node packages/schemas/validate-playbook.mjs <out>/<id>/playbook.json` when the repository checkout is available, and report the placeholder count, the bundled files, and the reuse notes on one screen.
 
 ## Procedure
 

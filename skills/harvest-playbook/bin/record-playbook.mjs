@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +24,12 @@ function slug(value) {
 
 function asArray(value) { return Array.isArray(value) ? value : []; }
 function stableById(items) { return items.sort((a, b) => a.id.localeCompare(b.id)); }
+
+/** 袋（group）の子まで降りて item を 1 つずつ見る。直下だけを見ると子の尺を取りこぼす。 */
+function eachItem(edit, visit) {
+  const walk = items => asArray(items).forEach(item => { visit(item); walk(item.items); });
+  for (const track of asArray(edit.tracks)) walk(track.items);
+}
 
 async function validateOutput(book, markdown) {
   const modulePath = path.join(repoRoot, 'packages', 'schemas', 'validate-playbook.mjs');
@@ -65,12 +72,10 @@ function sourceKind(source, observations) {
 function durationsBySource(edit) {
   const durations = new Map();
   const fps = edit.output?.fps || 30;
-  for (const track of asArray(edit.tracks)) {
-    for (const item of asArray(track.items)) {
-      const id = item.source?.src;
-      if (id) durations.set(id, (durations.get(id) ?? 0) + (item.duration ?? 0) / fps);
-    }
-  }
+  eachItem(edit, item => {
+    const id = item.source?.src;
+    if (id) durations.set(id, (durations.get(id) ?? 0) + (item.duration ?? 0) / fps);
+  });
   return durations;
 }
 
@@ -152,13 +157,14 @@ function settingsFromEdit(edit, intake, priorSettings = {}) {
   const height = edit.output?.height;
   const aspect = width && height ? (width < height ? '9:16' : width === height ? '1:1' : '16:9') : '16:9';
   const fps = Number.isInteger(edit.output?.fps) ? edit.output.fps : 30;
-  const seconds = asArray(edit.tracks).flatMap(track => asArray(track.items).map(item => ((item.at ?? 0) + (item.duration ?? 0)) / fps));
+  const seconds = [];
   const gains = { ...(priorSettings.audio?.roles ?? {}) };
-  for (const track of asArray(edit.tracks)) for (const item of asArray(track.items)) {
+  let transition;
+  eachItem(edit, item => {
+    seconds.push(((item.at ?? 0) + (item.duration ?? 0)) / fps);
     if (item.role && Number.isFinite(item.gain_db) && gains[item.role] === undefined) gains[item.role] = item.gain_db;
-  }
-  const transition = asArray(edit.tracks).flatMap(track => asArray(track.items))
-    .map(item => item.source?.transition_out?.kind ?? item.source?.transition_out?.type).find(Boolean);
+    if (transition === undefined) transition = item.source?.transition_out?.kind ?? item.source?.transition_out?.type;
+  });
   return { aspect, fps, targetDurationSec: Number.isFinite(intake.target?.duration_s) && intake.target.duration_s > 0
     ? intake.target.duration_s : Math.ceil(Math.max(0, ...seconds)),
     ...(priorSettings.captions ? { captions: priorSettings.captions } : {}),
@@ -443,14 +449,438 @@ export async function recordPlaybook(projectRoot, { name, category, license = 'C
   return book;
 }
 
+// ---------------------------------------------------------------------------
+// template v0.1 — 骨組みの抜き出し（contract-2026-10-16-template-v0.md の追記 /
+// placeholder-v1 §9）。役割の集約（depth 2）は上の recordPlaybook のまま変えない。
+// ---------------------------------------------------------------------------
+
+const TEMPLATE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+const NAME_KIND = /\[(video|image|audio|part)\]$/u;
+const SLOT_MATERIAL_FIELDS = ['audio', 'gain_db', 'mute', 'fade_in', 'fade_out', 'ducking', 'duck_db',
+  'duck_attack', 'duck_release', 'provenance', 'script', 'reading'];
+const AUDIO_DEFAULT_FIELDS = ['gain_db', 'mute', 'fade_in', 'fade_out', 'ducking', 'duck_db', 'duck_attack', 'duck_release'];
+// 生成ジョブ ID・失敗状態・採用済み判定は持ち越さない（Astra §5 の 3）。
+const DRAFT_UNINHERITED_FIELDS = ['job', 'jobId', 'job_id', 'status', 'state', 'adopted', 'selected', 'error',
+  'errorMessage', 'failure', 'history', 'locked', 'review'];
+const CODE_PART_KINDS = new Set(['html', 'vgpu', 'three']);
+
+function findDocItem(document, itemId) {
+  const find = items => {
+    for (const item of asArray(items)) {
+      if (item?.id === itemId) return item;
+      const nested = find(item?.items);
+      if (nested) return nested;
+    }
+  };
+  for (const track of asArray(document.tracks)) {
+    const found = find(track.items);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function localUnbind(document, itemId) {
+  const copy = structuredClone(document);
+  const item = findDocItem(copy, itemId);
+  if (!item) throw new Error(`item が見つかりません: ${itemId}`);
+  if (item.source?.kind === 'slot') return copy;
+  const standin = item.source?.standin;
+  item.source = { kind: 'slot', ...(typeof standin === 'string' ? { standin } : {}) };
+  for (const key of SLOT_MATERIAL_FIELDS) delete item[key];
+  return copy;
+}
+
+/** 同梱できない CLI では edit-store の unbindSlot を使えないため、同じ挙動の写しに落ちる。 */
+async function loadUnbindSlot() {
+  const modulePath = path.join(repoRoot, 'packages', 'edit-store', 'lib', 'index.js');
+  try {
+    await fs.access(modulePath);
+    const module = await import(pathToFileURL(modulePath).href);
+    const store = module.default ?? module;
+    if (typeof store.unbindSlot === 'function') {
+      return (document, itemId) => store.unbindSlot(document, { itemId }).edit;
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+  }
+  return localUnbind;
+}
+
+function kindOfPath(file) {
+  if (typeof file !== 'string') return undefined;
+  if (/\.(mp4|mov|m4v|webm|mkv)$/iu.test(file)) return 'video';
+  if (/\.(png|jpe?g|webp|gif|avif)$/iu.test(file)) return 'image';
+  if (/\.(wav|mp3|m4a|aac|flac|ogg|opus)$/iu.test(file)) return 'audio';
+  return undefined;
+}
+
+function intentOf(item) {
+  return String(item.name ?? item.id).replace(NAME_KIND, '').trim() || String(item.id);
+}
+
+async function sha256Of(file) {
+  return createHash('sha256').update(await fs.readFile(file)).digest('hex');
+}
+
+/** 参照台帳と assets の meta.json から、素材の出どころとライセンスを引く（template-v0 §6 と同じ）。 */
+async function rightsFromProject(project, edit) {
+  const ledger = await readOptional(path.join(project, '.akari', 'asset-references.json'), {});
+  const result = {};
+  const locations = new Set(asArray(edit.sources).map(source => source.path).filter(value => typeof value === 'string'));
+  eachItem(edit, item => {
+    for (const key of ['path', 'baked', 'derivedFrom', 'standin']) {
+      if (typeof item.source?.[key] === 'string') locations.add(item.source[key]);
+    }
+  });
+  for (const location of locations) {
+    const library = /^assets\/([^/]+)\/([^/]+)\//u.exec(String(location));
+    const record = library && asArray(ledger.references).find(entry => entry.category === library[1] && entry.id === library[2]);
+    const meta = library ? await readOptional(path.join(project, 'assets', library[1], library[2], 'meta.json'), null)
+      .catch(error => { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null; throw error; }) : null;
+    result[location] = { source: record?.sourceKind ?? record?.source ?? meta?.source,
+      license: record?.license ?? meta?.license };
+  }
+  return result;
+}
+
+function timelineEnd(tracks) {
+  let end = 0;
+  const walk = (items, offset) => asArray(items).forEach(item => {
+    end = Math.max(end, offset + (item.at ?? 0) + (item.duration ?? 0));
+    walk(item.items, offset + (item.at ?? 0));
+  });
+  for (const track of asArray(tracks)) walk(track.items, 0);
+  return end;
+}
+
+function templateSettings(edit, document) {
+  const settings = {};
+  const output = {};
+  if (edit.output?.background !== undefined) output.background = structuredClone(edit.output.background);
+  if (edit.output?.look !== undefined && edit.output.look !== null) output.look = structuredClone(edit.output.look);
+  if (Object.keys(output).length) settings.output = output;
+  const looks = new Map();
+  let bgm;
+  eachItem(document, item => {
+    const look = item.slot?.look;
+    if (typeof look === 'string') looks.set(look, (looks.get(look) ?? 0) + 1);
+    const defaults = item.slot?.audio_defaults;
+    if (bgm === undefined && defaults && (defaults.ducking !== undefined || defaults.duck_db !== undefined)) {
+      bgm = {};
+      for (const key of ['ducking', 'duck_db', 'duck_attack', 'duck_release']) if (defaults[key] !== undefined) bgm[key] = defaults[key];
+    }
+  });
+  if (bgm) settings.audio = { bgm };
+  const lut = [...looks].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0];
+  if (lut) settings.lut = lut;
+  return settings;
+}
+
+/** 書き出したテンプレートを丸ごと検査する（同梱版 CLI では基本検査だけに落ちる）。 */
+async function validateTemplateOutput(dir) {
+  const modulePath = path.join(repoRoot, 'packages', 'schemas', 'validate-playbook.mjs');
+  try {
+    await fs.access(modulePath);
+    const { validatePlaybookFiles } = await import(pathToFileURL(modulePath).href);
+    return validatePlaybookFiles(path.join(dir, 'playbook.json'));
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    const book = JSON.parse(await fs.readFile(path.join(dir, 'playbook.json'), 'utf8'));
+    const errors = [];
+    if (book.version !== 0 || book.kind !== 'akari-playbook' || !book.name || !categories.has(book.category)) errors.push('必須項目または category が不正です');
+    if (book.depth !== 3 || !book.template || !Array.isArray(book.template.tracks)) errors.push('depth 3 の template.tracks が必要です');
+    const ids = new Set();
+    for (const track of asArray(book.template?.tracks)) {
+      if (!['visual', 'audio'].includes(track.lane)) errors.push(`lane が不正です: ${track.id}`);
+      const visit = items => asArray(items).forEach(item => {
+        if (ids.has(item.id)) errors.push(`id が重複しています: ${item.id}`);
+        ids.add(item.id);
+        visit(item.items);
+      });
+      visit(track.items);
+    }
+    for (const slot of asArray(book.template?.slots)) if (!ids.has(slot.item)) errors.push(`slots[].item が見つかりません: ${slot.item}`);
+    if (asArray(book.template?.media).some(media => media.source === 'site')) errors.push('site の素材はテンプレに入れられません');
+    return { ok: errors.length === 0, errors, warnings: [] };
+  }
+}
+
+function renderTemplateMarkdown(book, findings) {
+  const rows = list => list.length ? list.map(item => `- ${item}`).join('\n') : '- なし';
+  const placeholders = (book.placeholders ?? []).map(item =>
+    `- ${item.role}（${item.kind}・${item.durationHintSec ?? '—'} 秒の目安）`);
+  const reuse = (book.template.reuse_notes ?? []).map(note => `- ${note.text}`);
+  const files = (book.template.media ?? []).map(media => `- ${media.path}（${media.source} / ${media.license}）`);
+  const steps = book.steps.map((step, index) => `${index + 1}. **${step.title}** — ${step.what}`).join('\n');
+  const findingsBlock = findings.length
+    ? `\n## 抜き出しの記録\n\n${rows(findings.map(item => item.message))}\n` : '';
+  return `# ${book.name}\n\n${book.category} のテンプレート。空いた仮枠を埋めて使います。\n\n## 目的とできあがり\n\n${book.category}、${book.settings.aspect}、${book.template.durationSec} 秒。仮枠 ${(book.placeholders ?? []).length} 個。\n\n## 流れ\n\n${steps}\n\n## 設定値\n\n${rows(Object.entries(book.settings).map(([key, value]) => `${key}: ${JSON.stringify(value)}`))}\n\n## 必要な素材（仮枠）\n\n${rows([...placeholders, ...reuse])}\n\n## 使った部品\n\n${rows(files)}\n\n## 要る道具\n\nAKARI Video（CLI ${book.requires.cli}）。\n\n## ライセンス\n\n${book.license}\n\n## 出どころ\n\n${book.provenance.fromProject} / ${book.provenance.recordedAt} / AKARI ${book.provenance.akariVersion}${findingsBlock}`;
+}
+
+/**
+ * 終わったプロジェクトから中身だけを抜いた骨組み（depth 3・template.tracks）を書き出す。
+ * 要素ごとに 保持 / 差し替え / パラメータ化 を決める（Astra §5 の 6 か条）。
+ */
+export async function recordTemplate(projectRoot, options = {}) {
+  const { id, name, category, license, out, keepUserNotes = false, licenseOwn, now = new Date() } = options;
+  if (!TEMPLATE_ID.test(id ?? '')) throw new Error('作り方の id は英小文字・数字・ハイフンで指定してください');
+  if (!name || !categories.has(category)) throw new Error('name と category（定義済み語彙）が必要です');
+  const project = path.resolve(projectRoot);
+  const edit = await readOptional(path.join(project, 'edit.json'), null);
+  if (!edit || edit.version !== 2 || !Array.isArray(edit.tracks)) throw new Error('テンプレの抜き出しには edit.json v2 が必要です');
+  const packageJson = await readOptional(path.join(repoRoot, 'packages', 'akari-launcher', 'package.json'));
+  const target = path.resolve(out ?? path.join(process.env.AKARI_HOME ?? path.join(os.homedir(), '.akari'), 'playbooks'), id);
+  if (await fs.stat(target).catch(() => null)) throw new Error(`既存の作り方は上書きしません: ${target}`);
+  const fps = edit.output?.fps || 30;
+  const findings = [];
+  const rights = await rightsFromProject(project, edit);
+  const sourcePaths = new Map(asArray(edit.sources).map(source => [source.id, source.path]));
+  const pathToItem = new Map();
+  eachItem(edit, item => {
+    const file = sourcePaths.get(item.source?.src);
+    if (typeof file === 'string') pathToItem.set(file, item.id);
+    if (typeof item.source?.path === 'string') pathToItem.set(item.source.path, item.id);
+  });
+  const unbind = await loadUnbindSlot();
+
+  // 1. 差し替え対象 = media の item。source の束縛を外し、目的・frame / fit・設定・依存を残す。
+  let document = structuredClone(edit);
+  const entries = [];
+  const collect = (items, lane, trackIndex) => asArray(items).forEach(item => {
+    entries.push({ item, lane, trackIndex });
+    collect(item.items, lane, trackIndex);
+  });
+  for (const track of document.tracks) collect(track.items, track.lane, document.tracks.indexOf(track));
+  for (const entry of entries) {
+    const original = entry.item;
+    if (original.source?.kind !== 'media') continue;
+    const originalPath = sourcePaths.get(original.source.src);
+    const audioDefaults = {};
+    for (const key of AUDIO_DEFAULT_FIELDS) if (original[key] !== undefined) audioDefaults[key] = original[key];
+    const transition = original.source.transition_out;
+    if (transition && typeof transition === 'object') {
+      // のりしろは media の source にしか置けない（仮枠の葉は source.kind: slot だけ）。
+      // 骨組みでは外し、黙って消さずに記録だけ残す。
+      findings.push({ kind: 'transition', item: original.id,
+        message: `トランジションを外しました（仮枠の葉は source に transition_out を持てません）: ${original.id} — ${transition.type ?? '?'} ${transition.duration ?? '?'} 秒` });
+    }
+    document = unbind(document, original.id);
+    const item = findDocItem(document, original.id);
+    if (!item) continue;
+    const slot = item.slot && typeof item.slot === 'object' ? item.slot : (item.slot = {});
+    if (!slot.expects || typeof slot.expects.kind !== 'string') {
+      const named = NAME_KIND.exec(original.name ?? '')?.[1];
+      slot.expects = { kind: named ?? kindOfPath(originalPath) ?? (entry.lane === 'audio' ? 'audio' : 'video') };
+    }
+    if (slot.intent === undefined) slot.intent = intentOf(original);
+    if (Object.keys(audioDefaults).length) slot.audio_defaults = { ...(slot.audio_defaults ?? {}), ...audioDefaults };
+  }
+
+  // 2. コード部品は中身ごと残す（依存ファイルを同梱・site の参照は止める）。生成の出力は source を外した時点で抜ける。
+  const usedMediaNames = new Set();
+  const mediaFiles = new Map();
+  const copyJobs = [];
+  const draftJobs = [];
+  const usedDraftNames = new Set();
+  const convertToPartSlot = (item, projectPath) => {
+    findings.push({ kind: 'site-reference', item: item.id,
+      message: `site の素材参照を止め、仮枠にしました: ${item.id}（${projectPath}）` });
+    item.source = { kind: 'slot' };
+    item.slot = { ...(item.slot ?? {}), intent: intentOf(item), expects: { kind: 'part' } };
+  };
+  const bundle = async (item, key, value) => {
+    const projectPath = key === 'src' || key === 'mask' ? sourcePaths.get(value) : value;
+    if (typeof projectPath !== 'string' || !projectPath) {
+      findings.push({ kind: 'dangling-reference', item: item.id, message: `参照先が分からないため外しました: ${value}` });
+      return undefined;
+    }
+    if (mediaFiles.has(projectPath)) return mediaFiles.get(projectPath).output;
+    const known = rights[projectPath];
+    const allowed = known?.license && known?.source ? known : (licenseOwn ? { source: 'own', license: licenseOwn } : null);
+    if (!allowed) throw new Error(`ライセンスまたは出どころが不明です: ${projectPath}`);
+    if (allowed.source === 'site') { convertToPartSlot(item, projectPath); return undefined; }
+    const base = path.basename(projectPath);
+    let fileName = base;
+    for (let number = 2; usedMediaNames.has(fileName); number++) {
+      fileName = `${path.basename(base, path.extname(base))}-${number}${path.extname(base)}`;
+    }
+    usedMediaNames.add(fileName);
+    const output = `template/media/${fileName}`;
+    mediaFiles.set(projectPath, { output, input: projectPath, license: allowed.license, source: allowed.source });
+    copyJobs.push({ from: path.join(project, projectPath), to: path.join(target, output) });
+    return output;
+  };
+  const finalItems = [];
+  const walkFinal = items => asArray(items).forEach(item => { finalItems.push(item); walkFinal(item.items); });
+  for (const track of document.tracks) walkFinal(track.items);
+  const codePartFiles = new Map();
+  for (const item of finalItems) {
+    const source = item.source ?? {};
+    if (CODE_PART_KINDS.has(source.kind) && typeof source.path === 'string') codePartFiles.set(item.id, source.path);
+    if (CODE_PART_KINDS.has(source.kind)) {
+      if (typeof source.text === 'string' && source.text.trim()) {
+        findings.push({ kind: 'parameterize', item: item.id,
+          message: `文字が直書きです（パラメータ化候補）: ${item.id} — ${source.text.trim().slice(0, 40)}` });
+      }
+    }
+    if (source.kind === 'telop' && typeof source.text === 'string' && source.text.trim()) {
+      findings.push({ kind: 'parameterize', item: item.id,
+        message: `文字が直書きです（パラメータ化候補）: ${item.id} — ${source.text.trim().slice(0, 40)}` });
+    }
+    for (const key of ['src', 'path', 'baked', 'derivedFrom', 'mask', 'standin']) {
+      if (typeof source[key] !== 'string' || !source[key]) continue;
+      const bundled = await bundle(item, key, source[key]);
+      if (bundled === undefined) { delete source[key]; continue; }
+      source[key] = bundled;
+    }
+  }
+  // 2'. コード部品の html の中の題材固有の文字（パラメータ化候補として列挙するだけ。自動では書き換えない）。
+  for (const [itemId, projectPath] of codePartFiles) {
+    const text = await fs.readFile(path.join(project, projectPath), 'utf8').catch(() => '');
+    let count = 0;
+    for (const match of text.matchAll(/>([^<>\s][^<>]{1,60})</gu)) {
+      if (!/[ぁ-んァ-ヶ一-龠]/u.test(match[1])) continue;
+      findings.push({ kind: 'parameterize', item: itemId,
+        message: `部品の文字が直書きです（パラメータ化候補）: ${itemId} — ${match[1].trim()}` });
+      if (++count >= 3) break;
+    }
+  }
+
+  // 3. 生成のレシピはファイルごと同梱し、入力は依存として残す。ジョブ ID・失敗状態・採用済みは持ち越さない。
+  for (const item of finalItems) {
+    const drafts = item.slot?.drafts;
+    if (!drafts || typeof drafts !== 'object') continue;
+    for (const [route, draft] of Object.entries(drafts)) {
+      if (typeof draft?.ref !== 'string') continue;
+      let text;
+      try { text = await fs.readFile(path.join(project, draft.ref), 'utf8'); }
+      catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        findings.push({ kind: 'draft-missing', item: item.id, message: `レシピのファイルがありません: ${draft.ref}` });
+        delete drafts[route];
+        continue;
+      }
+      let recipe = null;
+      try { recipe = JSON.parse(text); } catch { /* JSON でないレシピはそのまま同梱する */ }
+      if (recipe && typeof recipe === 'object' && !Array.isArray(recipe)) {
+        const inputs = [];
+        const collectInput = (value, as) => {
+          if (typeof value === 'string') inputs.push({ ref: value, as });
+          else if (value && typeof value === 'object') {
+            const ref = value.path ?? value.src ?? value.id;
+            if (typeof ref === 'string') inputs.push({ ref, as: value.as ?? value.role ?? as });
+          }
+        };
+        for (const input of asArray(recipe.inputs)) collectInput(input, 'reference');
+        collectInput(recipe.first_frame, 'first_frame');
+        for (const key of DRAFT_UNINHERITED_FIELDS) delete recipe[key];
+        text = `${JSON.stringify(recipe, null, 2)}\n`;
+        for (const input of inputs) {
+          const targetId = pathToItem.get(input.ref) ?? (findDocItem(document, input.ref) ? input.ref : undefined);
+          const target_ = targetId ? findDocItem(document, targetId) : undefined;
+          if (!target_ || target_.source?.kind !== 'slot' || target_.id === item.id) continue;
+          const as = ['first_frame', 'last_frame', 'reference'].includes(input.as) ? input.as : 'reference';
+          item.slot.depends ??= [];
+          if (!item.slot.depends.some(dependency => dependency.slot === target_.id && dependency.as === as)) {
+            item.slot.depends.push({ slot: target_.id, as });
+          }
+        }
+      }
+      const base = path.basename(draft.ref);
+      let fileName = base;
+      for (let number = 2; usedDraftNames.has(fileName); number++) {
+        fileName = `${path.basename(base, path.extname(base))}-${number}${path.extname(base)}`;
+      }
+      usedDraftNames.add(fileName);
+      draft.ref = `template/drafts/${fileName}`;
+      draftJobs.push({ ref: draft.ref, text });
+    }
+  }
+
+  // 4. メモは by: "plan" だけ残す（by: "user" は --keep-user-notes で明示）。locked は持ち越さない。
+  const placeholders = [];
+  const slots = [];
+  const reuseNotes = [];
+  const usedPlaceholders = new Set();
+  const collectSlots = items => asArray(items).forEach(item => {
+    delete item.locked;
+    const slot = item.slot && typeof item.slot === 'object' ? item.slot : undefined;
+    if (slot && Array.isArray(slot.notes)) {
+      slot.notes = slot.notes.filter(note => note?.by === 'plan' || (keepUserNotes && note?.by === 'user'));
+      for (const note of slot.notes) reuseNotes.push({ id: String(note.id), text: String(note.text), by: note.by, slot: item.id });
+    }
+    if (item.source?.kind === 'slot') {
+      const expects = slot?.expects?.kind;
+      const kind = expects === 'audio' ? 'audio' : expects === 'image' ? 'image' : 'video';
+      const role = String(slot?.role ?? slot?.intent ?? intentOf(item));
+      let placeholder = slug(role === item.id ? item.id : role);
+      for (let number = 2; usedPlaceholders.has(placeholder); number++) placeholder = `${slug(role)}-${number}`;
+      usedPlaceholders.add(placeholder);
+      placeholders.push({ id: placeholder, role, kind,
+        durationHintSec: Math.round((item.duration ?? 0) / fps * 100) / 100 });
+      slots.push({ placeholder, item: item.id });
+    }
+    collectSlots(item.items);
+  });
+  for (const track of document.tracks) collectSlots(track.items);
+
+  const durationSec = Math.round(timelineEnd(document.tracks) / fps * 100) / 100;
+  if (!slots.length) throw new Error('仮枠が 1 つもありません（差し替える素材が無い骨組みは作れません）');
+  const settings = templateSettings(edit, document);
+  const templateSettingsSummary = { ...settings, aspect: edit.output.width < edit.output.height ? '9:16' : edit.output.width === edit.output.height ? '1:1' : '16:9', fps };
+  const book = {
+    version: 0, kind: 'akari-playbook', id, name, playbookVersion: 1, depth: 3, category,
+    tags: { form: [], length: [], technique: [], tools: [], style: [], industry: [], materials: [], scale: [] },
+    requires: { cli: `>=${packageJson.version ?? '0.0.0'}`, tools: [], skills: ['harvest-playbook'] },
+    steps: [
+      { id: 'slots', title: '仮枠を埋める', what: '仮枠の数と種類に合わせて素材を置く。frame / fit / look と依存はそのまま効く' },
+      { id: 'export', title: '書き出す', what: '完成した映像を書き出す' }
+    ],
+    settings: templateSettingsSummary,
+    placeholders,
+    license: license ?? 'CC0-1.0',
+    provenance: { fromProject: path.basename(project), recordedAt: now.toISOString(),
+      akariVersion: packageJson.version ?? '0.0.0', recordedBy: 'record-playbook --template' },
+    template: { fps: edit.output.fps, width: edit.output.width, height: edit.output.height, durationSec,
+      slots, media: [], tracks: document.tracks, settings, reuse_notes: reuseNotes }
+  };
+  // 同梱する素材のライセンスが既定（CC0）より厳しければ、テンプレート側にも同じものを書く。
+  const bundledLicenses = [...new Set([...mediaFiles.values()].map(media => media.license))];
+  if (!license) book.license = bundledLicenses.find(value => value !== 'CC0-1.0') ?? 'CC0-1.0';
+  else if (bundledLicenses.some(value => value !== 'CC0-1.0' && value !== license)) {
+    throw new Error(`素材のライセンス（${bundledLicenses.join(' / ')}）がテンプレートのライセンス（${license}）より厳しいため書き出せません`);
+  }
+  for (const media of [...mediaFiles.values()]) {
+    book.template.media.push({ path: media.output, sha256: await sha256Of(path.join(project, media.input)),
+      license: media.license, source: media.source });
+  }
+  book.template.media.sort((a, b) => a.path.localeCompare(b.path));
+  const markdown = renderTemplateMarkdown(book, findings);
+  await fs.mkdir(path.join(target, 'template', 'media'), { recursive: true });
+  try {
+    for (const job of copyJobs) await fs.copyFile(job.from, job.to, fsConstants.COPYFILE_EXCL);
+    if (draftJobs.length) {
+      await fs.mkdir(path.join(target, 'template', 'drafts'), { recursive: true });
+      for (const job of draftJobs) await writeAtomic(path.join(target, job.ref), job.text);
+    }
+    await writeAtomic(path.join(target, 'playbook.json'), `${JSON.stringify(book, null, 2)}\n`);
+    await writeAtomic(path.join(target, 'playbook.md'), markdown);
+    const files = await validateTemplateOutput(target);
+    if (!files.ok) throw new Error(`抜き出したテンプレートが不正です: ${files.errors.join('; ')}`);
+    return { dir: target, playbook: book, findings };
+  } catch (error) { await fs.rm(target, { recursive: true, force: true }); throw error; }
+}
+
 if (process.argv[1] && await fs.realpath(path.resolve(process.argv[1])).catch(() => '') === await fs.realpath(fileURLToPath(import.meta.url))) {
   const args = process.argv.slice(2);
   const project = args.shift();
   const options = {};
   for (let index = 0; index < args.length;) {
     if (args[index] === '--install') { options.install = true; index += 1; continue; }
-    if (!['--name', '--category', '--license'].includes(args[index]) || !args[index + 1]) {
+    if (['--template', '--keep-user-notes'].includes(args[index])) { options[args[index].slice(2)] = true; index += 1; continue; }
+    if (!['--name', '--category', '--license', '--id', '--out', '--license-own'].includes(args[index]) || !args[index + 1]) {
       console.error('使い方: record-playbook.mjs <project-root> --name <name> --category <category> [--license <license>] [--install]');
+      console.error('        record-playbook.mjs <project-root> --template --id <playbook-id> --name <name> --category <category> [--license <license>] [--out <playbooks-dir>] [--keep-user-notes] [--license-own <license>]');
       process.exit(2);
     }
     options[args[index].slice(2)] = args[index + 1];
@@ -458,6 +888,14 @@ if (process.argv[1] && await fs.realpath(path.resolve(process.argv[1])).catch(()
   }
   if (!project) { console.error('プロジェクトの場所が必要です'); process.exit(2); }
   try {
+    if (options.template) {
+      const result = await recordTemplate(project, { id: options.id, name: options.name, category: options.category,
+        license: options.license, out: options.out, keepUserNotes: options['keep-user-notes'] === true,
+        licenseOwn: options['license-own'] });
+      console.log(`テンプレート: ${path.join(result.dir, 'playbook.json')} / 仮枠 ${result.playbook.placeholders.length}、素材 ${result.playbook.template.media.length}、再利用メモ ${result.playbook.template.reuse_notes.length}`);
+      for (const finding of result.findings) console.log(`FINDINGS: ${finding.message}`);
+      process.exit(0);
+    }
     if (options.install && !options.name && !options.category) {
       const installed = await installExistingPlaybook(project);
       console.log(installed ? '作り方を手元の棚へ写しました' : '手元の棚には同じ版か新しい版があります');
