@@ -317,6 +317,37 @@ function embeddedContexts(html) {
 const hasSameOriginEmbeddedContext = (html) => embeddedContexts(html).sameOrigin;
 const hasOtherEmbeddedContext = (html) => embeddedContexts(html).other;
 
+// The isolated document is built from the fragment HTML itself, so a `src` script would be a
+// second fetch the clock cannot order or inline. Inline bodies are the only scripts that pass.
+function scriptInventory(html) {
+  let hasInline = false;
+  let hasSource = false;
+  for (const script of rawTextElements(html, "script")) {
+    if (quotedJsonType(html, script.start + 7, script.bodyStart - 1)) continue;
+    const openingTag = html.slice(script.start, script.bodyStart);
+    if (findAttribute(openingTag, "src", 7, openingTag.length) >= 0) hasSource = true;
+    else hasInline = true;
+  }
+  return { hasInline, hasSource };
+}
+
+function isDomIsolatedOverlay(html, names, { threeScene, hasAnchor }) {
+  if (threeScene || hasAnchor) return false;
+  if (!names.some((name) => ISOLATED_SIGNALS.has(name))) return false;
+  if (!names.every((name) => ISOLATED_CONDITIONS.has(name))) return false;
+  const scripts = scriptInventory(html);
+  if (scripts.hasSource) return false;
+  // A bare `<canvas>` has no inline script and is still safe: the canvas is static. Every
+  // script-driven fragment must have an inline body (JSON declarations are not executable).
+  return scripts.hasInline || names.includes("three-or-canvas-runtime");
+}
+
+function isolatedReason(names) {
+  if (names.includes("self-driving-clock")) return "dom-isolated-virtual-clock";
+  if (names.includes("script-runtime")) return "dom-isolated-inline-script";
+  return "dom-isolated-plain-canvas";
+}
+
 const OVERLAY_CONDITIONS = [
   ["absolute-external-url", hasAbsoluteExternalUrl, "external"],
   ["font-face-external-resource", /@font-face[\s\S]{0,2000}?src\s*:\s*url\((?!["']?data:)/iu, "external"],
@@ -350,6 +381,10 @@ OVERLAY_CONDITIONS.push(...RUNTIME_DECLARATION_CONDITIONS);
 // 予算 1.0 内だった。一方 backface-hidden は a 13.4318、GPU にだけ最大 207,679 px が現れたため、
 // 幾何は DOM 層へ通し、裏面除去だけを別条件で fail-closed に保つ。
 const DOM_LAYER_CONDITIONS = new Set(["embedded-context-same-origin", "css-3d-transform", "animation-timing", "advanced-css"]);
+// 2026-10-21 Station 3: inline script を持つ断片だけを同一オリジン iframe へ隔離し、仮想時計を
+// 差し込んで描く。`<script src>` は開かない（相対 / file: / http のどれも fail-closed のまま）。
+const ISOLATED_CONDITIONS = new Set([...DOM_LAYER_CONDITIONS, "self-driving-clock", "script-runtime", "three-or-canvas-runtime"]);
+const ISOLATED_SIGNALS = new Set(["self-driving-clock", "script-runtime", "three-or-canvas-runtime"]);
 const SAMPLED_CONDITIONS = new Set(["three-or-canvas-runtime", "animation-timing"]);
 const COMPOSITE_CONDITIONS = new Set(["three-or-canvas-runtime", "animation-timing", "css-3d-transform", "advanced-css"]);
 const THREE_RUNTIME = overlayRuntimes.find((runtime) => runtime.id === "three");
@@ -395,6 +430,8 @@ export function evaluateGpuEligibility({
       entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, result.classification, result.reason, names));
     } else if (isThreeOnlyOverlay(html, names, overlay)) {
       entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "three", "three-scene-canvas-direct", names));
+    } else if (isDomIsolatedOverlay(source, names, { threeScene, hasAnchor })) {
+      entries.push(entry("overlay", overlay.id ?? `overlay-${index}`, "dom-isolated", isolatedReason(names), names));
     } else if (names.includes("three-or-canvas-runtime")) {
       // entranceCandidate が animation を要求していたため、静止 3D + CSS が分岐から漏れていた。
       // 方式 B は断片全体を転写するため animation の有無に依存せず、U3 実測済みの
@@ -539,7 +576,12 @@ export function evaluateGpuEligibility({
       : value)
     : entries;
   const summary = { same: 0, three: 0, dom: 0, degraded: 0, unsupported: 0 };
-  for (const value of forcedEntries) summary[value.classification] = (summary[value.classification] ?? 0) + 1;
+  for (const value of forcedEntries) {
+    // `dom-isolated` is a DOM-layer classification. Keep the long-standing summary buckets stable
+    // (receipts and other tests read summary.dom) and count it there.
+    const bucket = value.classification === "dom-isolated" ? "dom" : value.classification;
+    summary[bucket] = (summary[bucket] ?? 0) + 1;
+  }
   summary.degraded = originalDegraded;
   if (forceDegraded) summary.forced = forcedEntries.filter((value) => value.forced === true).length;
   return {

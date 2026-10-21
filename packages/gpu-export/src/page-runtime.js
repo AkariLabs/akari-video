@@ -2672,6 +2672,10 @@
       this.settlePolicy = null;
       this.api = { drawElementImage: null, devicePixelRatio: window.devicePixelRatio };
       this.metrics = { timeFixMs: [], waitMs: [], drawElementMs: [], uploadMs: [], domLayerCostMs: [], frameCostMs: [] };
+      // dom-isolated: 断片ごとの iframe と仮想時計。seeks / rewinds / errors は receipt に出す。
+      this.isolated = { count: 0, seeks: 0, rewinds: 0, errors: [] };
+      this.isolatedRewinds = new Map();
+      this.isolatedWarned = new Set();
       this.preserve3dOrder = new Map(this.runs.flatMap((run) => run.entries).map((entry) => {
         const start = Number(entry.start) || 0;
         const duration = Math.max(0, Number(entry.duration) || 0);
@@ -2712,6 +2716,12 @@
         const fontStyle = document.createElement("style");
         fontStyle.textContent = "@font-face{font-family:'Noto Sans JP';src:url('/caption-font.ttf') format('truetype');font-display:block}";
         stage.appendChild(fontStyle);
+      }
+      const isolatedMounts = [];
+      const needsIsolated = this.runs.some((run) => run.entries.some((entry) => entry.isolated === true));
+      const clockScript = typeof this.config.virtualClockScript === "string" ? this.config.virtualClockScript : "";
+      if (needsIsolated && clockScript.trim() === "") {
+        throw new Error("GPU DOM layer requires a virtual clock script for dom-isolated overlays");
       }
       for (const run of this.runs) {
         const host = document.createElement("canvas");
@@ -2760,12 +2770,39 @@
           container.style.transform = "translate(var(--x, 0px), var(--y, 0px)) rotate(var(--rotate, 0deg)) scale(var(--scale-x, var(--scale, 1)), var(--scale-y, var(--scale, 1)))";
           const content = document.createElement("div");
           content.className = "scene-content";
-          content.insertAdjacentHTML("beforeend", applyTextSlotParams(entry.html, entry.params));
+          let isolatedFrame = null;
+          if (entry.isolated === true) {
+            // 仮想時計 → 断片の順に srcdoc を組む。iframe は sandbox を付けない（同一オリジンで
+            // contentWindow.__akariClock を触る）。load と fonts.ready は mount の完了条件に含める。
+            const frame = document.createElement("iframe");
+            frame.className = "akari-dom-isolated";
+            frame.setAttribute("title", `AKARI isolated overlay ${entry.id}`);
+            frame.setAttribute("scrolling", "no");
+            frame.setAttribute("allowtransparency", "true");
+            frame.style.display = "block";
+            frame.style.width = `${this.config.width}px`;
+            frame.style.height = `${this.config.height}px`;
+            frame.style.border = "0";
+            frame.style.background = "transparent";
+            const loaded = new Promise((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error(`GPU DOM isolated overlay load timed out: ${entry.id}`)), 15000);
+              frame.addEventListener("load", () => { clearTimeout(timer); resolve(); }, { once: true });
+            });
+            const reset = `<style>html,body{margin:0;padding:0;width:${this.config.width}px;height:${this.config.height}px;overflow:hidden;background:transparent}</style>`;
+            const clockMarkup = `<script>${clockScript.replace(/<\/script/giu, "<\\/script")}</script>`;
+            frame.srcdoc = `${clockMarkup}${reset}${applyTextSlotParams(entry.html, entry.params)}`;
+            content.appendChild(frame);
+            isolatedFrame = frame;
+            isolatedMounts.push({ frame, loaded, id: entry.id });
+          } else {
+            content.insertAdjacentHTML("beforeend", applyTextSlotParams(entry.html, entry.params));
+          }
           container.appendChild(content);
           root.appendChild(container);
           containers.push({
             entry,
             container,
+            ...(isolatedFrame ? { isolatedFrame } : {}),
             itemMotion: Array.isArray(declaration?.keyframes) || declaration?.motion
               || declaration?.motionSource ? declaration : null,
             ...(Array.isArray(declaration?.keyframes) ? {
@@ -2789,6 +2826,15 @@
         this.spriteCompositor.registerSprite(run.runId, host);
         if (this.settlePolicy === null) this.settlePolicy = chooseSettlePolicy(host);
       }
+      for (const { frame, loaded, id } of isolatedMounts) {
+        await loaded;
+        const isolatedDocument = frame.contentDocument;
+        if (!isolatedDocument) throw new Error(`GPU DOM isolated overlay document is inaccessible: ${id}`);
+        await isolatedDocument.fonts.ready;
+        // 最初の layout を確定させる。コマごとの seek 後にも body rect を 1 回読む（settle）。
+        void isolatedDocument.body?.getBoundingClientRect();
+      }
+      this.isolated.count = isolatedMounts.length;
       await document.fonts.ready;
       if (this.config.verifyFrames) this.verifySentinelCss();
     }
@@ -2819,6 +2865,12 @@
     }
 
     async settle(record) {
+      // iframe の中の layout は親の getComputedStyle では確定しない。body の rect を 1 回読んで
+      // 同期させてから、既存の settle（sync-layout / raf2-paint-event）へ渡す。
+      for (const { container, isolatedFrame } of record.containers) {
+        if (!isolatedFrame || !container.hasAttribute("data-akari-active")) continue;
+        try { void isolatedFrame.contentDocument?.body?.getBoundingClientRect(); } catch {}
+      }
       if (this.settlePolicy === "sync-layout") {
         const active = record.containers.find(({ container }) => container.hasAttribute("data-akari-active"));
         if (active) void getComputedStyle(active.container).backgroundColor;
@@ -2886,11 +2938,48 @@
       }
     }
 
+    recordIsolatedError(id, message) {
+      const text = `${id}: ${String(message?.stack ?? message).slice(0, 2000)}`;
+      if (this.isolated.errors.length >= 5 || this.isolated.errors.includes(text)) return;
+      this.isolated.errors.push(text);
+    }
+
+    seekIsolatedClock(entry, frame, localMs) {
+      let clock = null;
+      try { clock = frame.contentWindow?.__akariClock; } catch (error) {
+        this.recordIsolatedError(entry.id, error);
+        return;
+      }
+      if (!clock || typeof clock.seek !== "function") {
+        this.recordIsolatedError(entry.id, "virtual clock is missing");
+        return;
+      }
+      try {
+        const stats = clock.seek(localMs);
+        this.isolated.seeks += 1;
+        const previous = this.isolatedRewinds.get(String(entry.id)) ?? 0;
+        const total = Number(stats?.rewinds ?? 0);
+        if (Number.isFinite(total) && total > previous) {
+          this.isolated.rewinds += total - previous;
+          this.isolatedRewinds.set(String(entry.id), total);
+          const key = String(entry.id);
+          if (!this.isolatedWarned.has(key)) {
+            this.isolatedWarned.add(key);
+            // 巻き戻しは no-op（時計は進んだまま）。黙って別の絵を出さず receipt の warnings に残す。
+            warn(`GPU DOM isolated overlay ${entry.id}: virtual clock seek went backwards to ${Math.round(localMs)}ms; kept the current time`);
+          }
+        }
+        for (const error of stats?.errors ?? []) this.recordIsolatedError(entry.id, error);
+      } catch (error) {
+        this.recordIsolatedError(entry.id, error);
+      }
+    }
+
     async captureRun(run, seconds, frameNumber) {
       const record = this.records.get(run.runId);
       if (!record) throw new Error(`GPU DOM layer record is missing: ${run.runId}`);
       const started = performance.now();
-      for (const { entry, container, itemKeyframes, itemMotion } of record.containers) {
+      for (const { entry, container, isolatedFrame, itemKeyframes, itemMotion } of record.containers) {
         const active = activeAt(entry, seconds);
         // 時間窓の外は display: none で落とす。visibility: hidden は継承するだけなので、
         // 子孫が visibility: visible を再宣言すると打ち消される — 実制作の断片は
@@ -2903,6 +2992,14 @@
         container.style.display = active ? "" : "none";
         container.style.visibility = active ? "visible" : "hidden";
         container.toggleAttribute("data-akari-active", active);
+        // 既存の getAnimations の pause + currentTime より前に、iframe の仮想時計を進める。
+        // entry の区間外は seek しない（開始前は 0 のまま、終了後は最後の状態を保つ）。
+        if (active && isolatedFrame) {
+          const localMs = (seconds - entry.start) * 1000;
+          if (Number.isFinite(localMs) && localMs >= 0 && localMs <= entry.duration * 1000 + 1e-6) {
+            this.seekIsolatedClock(entry, isolatedFrame, localMs);
+          }
+        }
         // 活性・非活性を問わず毎コマ止めて時刻を書く。非活性を飛ばすと、時間窓の外の断片の
         // CSS アニメが壁時計で走り切り（書き出しは分単位）、fill-mode: both/forwards の姿勢に
         // 張り付いたまま窓に入ってくる = 同じ時刻でも直前に何を撮ったかで絵が変わる。
@@ -3007,6 +3104,12 @@
           breakdown: Object.fromEntries(Object.entries(this.metrics).map(([name, values]) => [name, summarize(values)])),
         },
         sentinel: this.sentinel,
+        isolated: {
+          count: this.isolated.count,
+          seeks: this.isolated.seeks,
+          rewinds: this.isolated.rewinds,
+          errors: [...this.isolated.errors],
+        },
         preserve3dOrderConflicts: [...this.preserve3dOrder.values()]
           .filter((state) => state.pairs > 0)
           .map(({ overlayId, samples, pairs, conflicts }) => ({ overlayId, samples, pairs, conflicts })),

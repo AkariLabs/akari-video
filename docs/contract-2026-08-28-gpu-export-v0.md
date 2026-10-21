@@ -333,8 +333,10 @@ vgpu の理由語彙は `vgpu-scene-canvas-direct`、`vgpu-stateful-unsupported`
 （Electron 39.8.7・sync-layout・three / 字幕 / CSS 3D との同居）では iframe の外接矩形 MAD 0.0001、
 sentinel 13 コマ一致で、クラッシュも無かった。`src` を持つ iframe（project 相対・`file://`・`http(s)://` を
 問わず）は未測なので `embedded-context` のまま fail-closed とし、`<object>` / `<embed>` も同じ扱いを続ける。
-DOM 層（`page-runtime.js`）は変更しない。Station 0 は `AKARI_FORCE_GPU=1` で製品と同じ DOM 層を通して
-一致を確認している。
+`srcdoc` 経路（`dom`）は iframe の中に断片を置くだけで、DOM 層の settle 時計（実 rAF /
+`performance.now`）は変えない。Station 0 は `AKARI_FORCE_GPU=1` で製品と同じ DOM 層を通して一致を
+確認している。2026-10-21 の Station 3 で追加した `dom-isolated` だけが、mount / captureRun に
+iframe と仮想時計の分岐を持つ（§9.1）。
 
 overlay HTML 内の project 相対資源は、書き出し（GPU・OSR）とプレビューが共有する
 `packages/render-cut/src/fragment-assets.mjs` の `embedFragmentAssets` が、ページを組む前に
@@ -346,11 +348,64 @@ overlay HTML 内の project 相対資源は、書き出し（GPU・OSR）とプ�
 `<iframe src>` と `<link rel="stylesheet" href>` の取り込みはこの票では行わない（前者は `degraded`。
 後者の相対 href は現状の条件表では検出しない）。取り込みは書き出しの入力だけに使い、`edit.json` は書き換えない。
 
+### 9.1 `dom-isolated` — 同一オリジン iframe と仮想時計（2026-10-21 追記）
+
+`dom` の許可条件に加えて、次の 3 つを **`dom-isolated`** として適格化する。描画は DOM 層のまま、
+断片ごとの同一オリジン `<iframe srcdoc>` の中で行う。
+
+- インライン `<script>` 本体を持つ `self-driving-clock` / `script-runtime` の断片。
+- `data-akari-3d-scene` を持たない素の `<canvas>`（inline script で 1 回描くもの、およびスクリプトの
+  無い静止 canvas）。宣言型 3D は従来の three 経路のまま。
+- 上記に `animation-timing` / `advanced-css` / 奥行きでない `css-3d-transform` /
+  `embedded-context-same-origin` が同居する断片。
+
+次は `dom-isolated` にしない（従来の分類のまま fail-closed）。
+
+- `<script src>` を含む断片。相対・`file://`・`http(s)://`・`data:` を問わず、iframe の中へ取り込まない。
+  Station 2 の `embedFragmentAssets` は script を対象外にしているため、判定と描画の入力が一致しない。
+- `video` / `audio`、`css-3d-backface-hidden`、奥行き transform、`object` / `embed` / `src` 付き iframe、
+  外部 URL、宣言型 3D、`data-akari-3d-anchor` 付き断片。
+- `script-runtime` / `self-driving-clock` が文字列として現れるだけで、実行されるインライン script を
+  持たない断片（コメント・JSON 宣言・CSS の content など）。
+
+描き方（`packages/gpu-export/src/page-runtime.js` の `DomLayerRuntime` と
+`packages/gpu-export/src/virtual-clock.js`）:
+
+1. `scene-content` の中に `<iframe>` を 1 つ作る。`width` / `height` は断片のフレーム（出力サイズ）に
+   合わせ、`border:0; background:transparent; allowtransparency` とし、`sandbox` は付けない
+   （同一オリジンで `contentWindow` を触る）。`srcdoc` は「仮想時計の script → 断片 HTML」の順。
+2. 仮想時計は iframe の window の `requestAnimationFrame` / `setTimeout` / `setInterval` /
+   `performance.now` / `Date.now` / `new Date()` を、断片のどの script よりも先に差し替える。
+   `window.__akariClock = { seek(ms), now(), stats() }` を公開する。`seek` は現在時刻から 1/fps 刻みで
+   単調に進み、各刻みで「期限の来たタイマー（同時刻は登録順）→ rAF コールバック(timestamp = now)」を
+   発火する。同じ時刻の再 seek は rAF を再発火させる（書き出しはコマ順に 1 回ずつ進める）。
+3. `seek` の巻き戻しは **no-op**。小さい t は `stats().rewinds` に数え、現在時刻を進めない。
+   ページ側はその増分を警告として receipt の `warnings` に残す。
+4. mount の完了条件に `iframe.onload` と `contentDocument.fonts.ready` を含める。コマごとの
+   `captureRun` は、既存の `getAnimations` の pause / currentTime より前に、活性な
+   `dom-isolated` entry だけ `seek((seconds - entry.start) * 1000)` を呼ぶ。entry の区間外は seek しない。
+   settle は既存の policy の前に `contentDocument.body.getBoundingClientRect()` を 1 回読んで
+   iframe 内の layout を確定させ、最後に `drawElementImage(root)` で container ごと写す。
+5. **決定論の責任分界**: 時計（rAF / タイマー / `Date` / `performance.now`）は製品が持つ。
+   乱数は断片の責任で、`Math.random` は差し替えない（seed を自前で持つ）。CSS アニメーションは
+   従来どおり親の `getAnimations` で固定する（iframe 内の CSS アニメーションは対象外）。
+6. receipt は `gpu.domLayer.isolated = { count, seeks, rewinds, errors[] }` を足す。`errors` は
+   仮想時計が握った例外の先頭 5 件。`count` は隔離した断片数、`seeks` は呼んだ回数。
+
+パリティの測定: 製品 OSR は断片の自走時計を仮想化しない（`render-cut/src/rasterize.mjs` は CSS
+アニメーションだけを seek する）。GPU と OSR を同じ時刻で比べるときは、同じ断片 HTML の先頭に
+「OSR のときだけ仮想時計を入れ、`__akariSyncAnimations(seconds)` で `(seconds - start)` を seek する」
+fixture 側のシムを置き、ホスト（シート自身）の rAF / タイマー / `performance.now` は実物へ委譲する。
+2026-10-21 の実測は全 240 コマを同じ順で進めた lossless PNG 同士で、4 つの自走時計の矩形 MAD は
+最大 0.000202、2 走の mp4 は全コマ画素一致だった。
+
+
 次の条件は fail-closed のまま `degraded` とし、receipt に overlay id、理由、検出条件を全件残す。
 
 - `srcdoc` を持たない `iframe`、`object`、`embed` の埋め込み context。
-- `requestAnimationFrame`、`setTimeout`、`setInterval`、`Date.now`、`performance.now` で自走する時計。
-- `video`、`audio`、canvas/宣言型 3D 以外の runtime、JSON 以外の script。
+- `requestAnimationFrame`、`setTimeout`、`setInterval`、`Date.now`、`performance.now` で自走する時計、
+  または JSON 以外の script を持つが、inline script 本体を持たない（`src` 付き等）断片。
+- `video`、`audio`、canvas/宣言型 3D 以外の runtime、および `dom-isolated` の条件を満たさない JSON 以外の script。
 - `file:///` の絶対 URL と `http(s)://` の外部 resource。project 相対の font/image/background は
   `embedFragmentAssets` が `data:` に取り込むため external にしない。`background(-image)` の `url(` 走査は
   宣言の区切り（`;` `}`）に加えて引用符とタグ境界（`"` `'` `<` `>`）で止め、`url(#id)` の同一文書内フラグメント参照は
@@ -389,7 +444,7 @@ DOM 層の OSR decode 比較は、animation 開始時刻を含む代表 5 時刻
 全画面 MAD 0.2 以下だけで判定する。`gpu.domLayer.preserve3dOrderConflicts` が非空の overlay は
 この比較の対象外とし、**警告が出ていること自体**を合格条件とする（下記の既知の限界を承知で通すため）。
 sentinel は全要求 frame 一致を必須とする。既知の限界は karaoke の word texture、
-自走時計、3D scene の DOM 入場 animation、OSR/legacy に残る `@property` animation の時刻不整合に加え、
+`dom-isolated` の外にある自走時計、3D scene の DOM 入場 animation、OSR/legacy に残る `@property` animation の時刻不整合に加え、
 `preserve-3d` の子孫が交差すると遮蔽順が DOM 順になることである。検出器は Z 順との矛盾を警告し、receipt の
 `gpu.domLayer.preserve3dOrderConflicts` に残す。`backface-visibility: hidden` は転写されないため degraded とする。
 

@@ -1,0 +1,8 @@
+<div class="vc-root" style="position:absolute;inset:0">
+<div style="box-sizing:border-box;position:absolute;left:40px;top:40px;width:560px;height:280px;overflow:hidden;background:#0b1020;border:3px solid #e2e8f0;border-radius:24px">
+  <canvas style="display:block;width:100%;height:100%"></canvas>
+  <div data-akari-3d-fallback style="position:absolute;inset:0;display:grid;place-items:center;color:#e2e8f0;font:700 26px system-ui">3D fallback</div>
+</div>
+<script type="application/json" data-akari-3d-scene>{"model":"assets/visible-cube.glb","camera":{"position":[0,0,4],"lookAt":[0,0,0],"fov":42},"environment":{"intensity":1}}</script>
+<div style="position:absolute;left:40px;top:40px;width:12px;height:12px;background:#ff0066"></div>
+</div>

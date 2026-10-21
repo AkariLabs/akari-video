@@ -14,6 +14,7 @@ import { resolveDeclaredProjectInput, resolveLutPath } from "../../render-cut/sr
 import { readRenderEdit } from "../../render-cut/src/internal-render.mjs";
 import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
 import { classifyCaptionWordMode, evaluateGpuEligibility } from "./eligibility.mjs";
+import { virtualClockScript } from "./virtual-clock.js";
 import { parseThreeEntrance } from "./three-entrance.mjs";
 import { buildMediaPlaneSummary, hasEffectiveItemAdjust, inferDuration, inlineScript, readJsonIfPresent, resolveItemAdjustLutCubeTexts, safeJson } from "../../osr-export/src/page-build-shared.mjs";
 import { GPU_BLEND_MODES, gpuBlendGlsl } from "./blend-modes.mjs";
@@ -145,6 +146,7 @@ export function buildGpuPage({
   const classifications = new Map(effectiveEligibility.entries
     .filter((entry) => entry.kind === "overlay")
     .map((entry) => [entry.id, entry.classification]));
+  const hasDomIsolated = [...classifications.values()].includes("dom-isolated");
   const overlayEligibility = new Map(effectiveEligibility.entries
     .filter((entry) => entry.kind === "overlay")
     .map((entry) => [entry.id, entry]));
@@ -257,6 +259,9 @@ export function buildGpuPage({
     adjustLutCubeTexts,
     spriteManifest,
     eligibility: effectiveEligibility,
+    // The isolated document installs this before any fragment script runs. Keep the source out of
+    // pages that have no dom-isolated overlay so existing pages keep their bytes.
+    ...(hasDomIsolated ? { virtualClockScript: virtualClockScript({ fps }) } : {}),
     messages: { preserve3dOrder: t("render.gpu.warning.preserve3dOrder"), longGop: t("render.frameEngine.warning.longGop"),
       placeholderCard: { defaultName: t("preview.previewWindow.placeholderCard.defaultName"),
         replaceHint: t("preview.previewWindow.placeholderCard.replaceHint") } },
@@ -372,7 +377,8 @@ function buildDomRuns(indexedOverlays, classifications, compositeIds = new Set()
   for (const { overlay, index } of indexedOverlays) {
     const z = Number.isInteger(overlay.z) && overlay.z >= 0 ? overlay.z : 0;
     const id = String(overlay.id);
-    if (classifications.get(id) !== "dom" && !compositeIds.has(id)) {
+    const classification = classifications.get(id);
+    if (classification !== "dom" && classification !== "dom-isolated" && !compositeIds.has(id)) {
       current = null;
       continue;
     }
@@ -392,6 +398,7 @@ function buildDomRuns(indexedOverlays, classifications, compositeIds = new Set()
       role: overlay.role ?? null,
       ...(stackZByOverlay ? { blend } : {}),
       params: overlayTextSlotParams(overlay),
+      ...(classification === "dom-isolated" ? { isolated: true } : {}),
       ...(compositeIds.has(id) ? { composite: true } : {}),
     });
   }

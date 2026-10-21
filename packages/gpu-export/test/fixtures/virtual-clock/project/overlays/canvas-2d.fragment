@@ -1,0 +1,14 @@
+<div class="vc-root" style="position:absolute;inset:0">
+<canvas id="vc-canvas-2d" width="560" height="280" style="box-sizing:border-box;position:absolute;left:1240px;top:360px;width:560px;height:280px;border-radius:24px"></canvas>
+<script>(() => {
+  const canvas = document.getElementById("vc-canvas-2d");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.fillStyle = "#0f766e"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#fde047"; ctx.beginPath();
+  ctx.arc(canvas.width / 2, 170, 92, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#ffffff"; ctx.font = "900 40px system-ui"; ctx.textAlign = "center";
+  ctx.fillText("2D canvas (static)", canvas.width / 2, 70);
+})();</script>
+<div style="position:absolute;left:1240px;top:360px;width:12px;height:12px;background:#00ffff"></div>
+</div>

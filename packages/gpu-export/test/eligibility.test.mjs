@@ -96,7 +96,7 @@ test("depth transforms in CSS animations and inline styles degrade while zero de
 test("WAAPI keyframe arguments degrade for depth but static CSS geometry keeps its old route", () => {
   const waapi = evaluate([{ id: "waapi", html: '<div>Neutral</div><script>document.querySelector("div").animate([{transform:"rotateY(30deg)"}], {duration:1000})</script>' }]);
   assert.equal(waapi.entries[0].classification, "degraded");
-  assert.equal(waapi.entries[0].reason, "css-3d-transform, script-runtime");
+  assert.equal(waapi.entries[0].reason, "css-3d-transform");
   const timingOnly = evaluate([{ id: "timing", html: '<div>Neutral</div><script>document.querySelector("div").animate([{opacity:0},{opacity:1}], {id:"rotateY(30deg)"})</script>' }]);
   assert.notEqual(timingOnly.entries[0].reason, "css-3d-transform");
   for (const declaration of ["transform:rotateX(20deg)", "transform-style:preserve-3d"]) {
@@ -186,15 +186,8 @@ test("DOM layer hard blockers fail closed with stable reasons", () => {
   const fixtures = [
     ["embedded-context", "<iframe></iframe>"],
     ["css-3d-backface-hidden", "<style>.x{perspective:10px}.y{backface-visibility:hidden}</style>"],
-    ["self-driving-clock", "<script>requestAnimationFrame(step)</script>"],
-    ["self-driving-clock", "<script>setTimeout(step, 1)</script>"],
-    ["self-driving-clock", "<script>setInterval(step, 1)</script>"],
-    ["self-driving-clock", "<script>Date.now()</script>"],
-    ["self-driving-clock", "<script>performance.now()</script>"],
     ["media-element", "<video></video>"],
     ["media-element", "<audio></audio>"],
-    ["three-or-canvas-runtime", "<canvas></canvas>"],
-    ["script-runtime", "<script>tick()</script>"],
   ];
   for (const [condition, html] of fixtures) {
     const result = evaluate([{ id: condition, html }]);
@@ -202,6 +195,47 @@ test("DOM layer hard blockers fail closed with stable reasons", () => {
     assert.ok(result.entries[0].conditions.includes(condition), html);
   }
 });
+
+test("inline self-driving clocks and plain scripts use the isolated DOM layer", () => {
+  const fixtures = [
+    ["self-driving-clock", "<script>requestAnimationFrame(step)</script>", "dom-isolated-virtual-clock"],
+    ["self-driving-clock", "<script>setTimeout(step, 1)</script>", "dom-isolated-virtual-clock"],
+    ["self-driving-clock", "<script>setInterval(step, 1)</script>", "dom-isolated-virtual-clock"],
+    ["self-driving-clock", "<script>Date.now()</script>", "dom-isolated-virtual-clock"],
+    ["self-driving-clock", "<script>performance.now()</script>", "dom-isolated-virtual-clock"],
+    ["script-runtime", "<script>tick()</script>", "dom-isolated-inline-script"],
+    ["three-or-canvas-runtime", "<canvas></canvas>", "dom-isolated-plain-canvas"],
+    ["three-or-canvas-runtime", "<canvas></canvas><script>draw()</script>", "dom-isolated-inline-script"],
+  ];
+  for (const [condition, html, reason] of fixtures) {
+    const result = evaluate([{ id: condition, html }]);
+    assert.equal(result.entries[0].classification, "dom-isolated", html);
+    assert.equal(result.entries[0].reason, reason, html);
+    assert.ok(result.entries[0].conditions.includes(condition), html);
+    assert.equal(result.eligible, true, html);
+    assert.equal(result.summary.dom, 1, html);
+  }
+  const withCss = evaluate([{ id: "clock-css", html: "<style>.x{animation:fade 1s}</style><script>requestAnimationFrame(step)</script>" }]);
+  assert.equal(withCss.entries[0].classification, "dom-isolated");
+  assert.deepEqual(withCss.entries[0].conditions, ["self-driving-clock", "script-runtime", "animation-timing"]);
+});
+
+test("script src stays fail-closed instead of entering the isolated DOM layer", () => {
+  const external = evaluate([{ id: "external-script", html: '<script src="https://example.invalid/x.js"></script>' }]);
+  assert.equal(external.entries[0].classification, "degraded");
+  assert.ok(external.entries[0].conditions.includes("absolute-external-url"));
+  for (const src of ["./x.js", "overlays/x.js", "file:///project/x.js", "data:text/javascript,void(0)"]) {
+    const result = evaluate([{ id: "script-src", html: `<script src="${src}"></script>` }]);
+    assert.equal(result.entries[0].classification, "degraded", src);
+    assert.ok(result.entries[0].conditions.includes("script-runtime"), src);
+  }
+  const jsonOnly = evaluate([{ id: "json", html: '<script type="application/json">{"a":1}</script>' }]);
+  assert.equal(jsonOnly.entries[0].classification, "same");
+  assert.deepEqual(jsonOnly.entries[0].conditions, []);
+  const inlineWithVideo = evaluate([{ id: "video-script", html: "<video></video><script>tick()</script>" }]);
+  assert.equal(inlineWithVideo.entries[0].classification, "degraded");
+});
+
 
 test("only srcdoc iframes use the DOM layer while every other embedded context stays degraded", () => {
   const sameOrigin = [
@@ -244,12 +278,11 @@ test("data URI images and fonts no longer raise external-resource conditions", (
   assert.deepEqual(result.entries[0].conditions, []);
 });
 
-test("https images, object, canvas, video and backface remain degraded", () => {
+test("https images, object, video and backface remain degraded", () => {
   const fixtures = [
     ["absolute-external-url", '<img src="https://example.invalid/x.png">'],
     ["embedded-context", '<object data="x.html"></object>'],
     ["css-3d-backface-hidden", '<style>.x{perspective:10px}.y{backface-visibility:hidden}</style>'],
-    ["three-or-canvas-runtime", "<canvas></canvas>"],
     ["media-element", "<video></video>"],
   ];
   for (const [condition, html] of fixtures) {
@@ -257,6 +290,7 @@ test("https images, object, canvas, video and backface remain degraded", () => {
     assert.equal(result.entries[0].classification, "degraded", html);
     assert.ok(result.entries[0].conditions.includes(condition), html);
   }
+  assert.equal(evaluate([{ id: "canvas", html: "<canvas></canvas>" }]).entries[0].classification, "dom-isolated");
 });
 
 test("3D mixed with another runtime condition is ineligible", () => {

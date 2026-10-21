@@ -49,10 +49,11 @@ Prefer this vocabulary over CSS standard keywords such as `ease-out`. Use standa
 - Do not leave `will-change` permanently on every element. Limit its targets and active period.
 - GPU-export eligibility (`--engine gpu` / `auto`) is a static decision on the HTML string (`packages/gpu-export/src/eligibility.mjs`; canonical `https://github.com/AkariLabs/akari-video/blob/main/docs/contract-2026-08-28-gpu-export-v0.md` §§2/9). Depth transforms in `@keyframes`, WAAPI `.animate()`, item `keyframes`, or element inline styles (`perspective()` / `rotateX` / `rotateY` / `rotate3d` / `matrix3d` / nonzero-Z `translateZ` or `translate3d` / `transform-style: preserve-3d`) become `degraded`, and `auto` chooses OSR. `translate3d(x, y, 0)` / `translateZ(0)` pass as 2D equivalents. Static 3D only in ordinary CSS rules retains its previous GPU classification. For GPU-targeted motion, use `translate(x, y)` / `scale(x, y)`. Same-document `url(#id)` references and data URIs are not external resources.
 - To show an entrance from the first frame, start the animation one frame earlier (negative delay). At 30 fps use `animation-delay: -33.333ms`. Exactly at start time, both preview and export show the CSS 0% state.
+- HTML fragments with an inline `<script>` body (self-driving clocks: `requestAnimationFrame`, `setTimeout` / `setInterval`, `Date.now`, `performance.now`, and plain `<canvas>` without a 3D declaration) use the `dom-isolated` route: the fragment runs inside a same-origin `<iframe srcdoc>` under a virtual clock that the exporter installs before any fragment script. The clock is the product's responsibility and advances one frame at a time. `Math.random` is **not** replaced — seed it yourself and make every drawn value a pure function of local time (see "Determinism check"). `<script src>` (relative, `file://`, `http(s)://`, or `data:`) keeps the fragment on OSR; do not depend on external scripts if you want GPU output.
 
 ## Determinism check
 
-Fail a fragment that includes:
+Outside the isolated DOM layer, fail a fragment that includes:
 
 - `Date.now()` / wall-clock differences
 - Accumulation from `performance.now()`

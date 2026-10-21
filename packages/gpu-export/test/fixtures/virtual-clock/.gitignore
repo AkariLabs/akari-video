@@ -1,0 +1,6 @@
+.debug-frames/
+fixture-work/
+frames/
+logs/
+# render-cut / edit-lint が project 配下へ書く生成物（.akari は repo 全体で ignore 済み）。
+project/exports/

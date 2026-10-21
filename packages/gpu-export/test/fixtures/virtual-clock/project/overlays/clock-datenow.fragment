@@ -1,0 +1,301 @@
+<div class="vc-clock-root" style="position:absolute;inset:0">
+<script>(function () {
+  if (window.__akariClock && !window.__akariOsrClockHost) return;
+  var state = window.__akariOsrClockState;
+  if (!state) {
+    state = {
+      real: {
+        raf: window.requestAnimationFrame.bind(window),
+        cancelRaf: window.cancelAnimationFrame.bind(window),
+        setTimeout: window.setTimeout.bind(window),
+        clearTimeout: window.clearTimeout.bind(window),
+        setInterval: window.setInterval.bind(window),
+        clearInterval: window.clearInterval.bind(window),
+        now: performance.now.bind(performance),
+        Date: window.Date
+      },
+      owner: null,
+      clocks: []
+    };
+    window.__akariOsrClockState = state;
+    window.__akariOsrClockHost = true;
+    var rafOwners = new Map();
+    var timeoutOwners = new Map();
+    var intervalOwners = new Map();
+    var slice = Array.prototype.slice;
+    window.requestAnimationFrame = function (callback) {
+      var owner = state.owner;
+      if (!owner) return state.real.raf(callback);
+      var key = -owner.funcs.raf(function (time) {
+        var previous = state.owner;
+        state.owner = owner;
+        try { return callback(time); } finally { state.owner = previous; }
+      });
+      rafOwners.set(key, { owner: owner, id: -key });
+      return key;
+    };
+    window.cancelAnimationFrame = function (id) {
+      if (id < 0) {
+        var record = rafOwners.get(id);
+        if (record) { record.owner.funcs.cancelRaf(record.id); rafOwners.delete(id); }
+      } else state.real.cancelRaf(id);
+    };
+    window.setTimeout = function (callback, delay) {
+      var owner = state.owner;
+      if (!owner) return state.real.setTimeout.apply(null, arguments);
+      var args = slice.call(arguments, 2);
+      var key = -owner.funcs.setTimeout(function () {
+        var previous = state.owner;
+        state.owner = owner;
+        try { return typeof callback === "function" ? callback.apply(null, args) : (0, eval)(String(callback)); }
+        finally { state.owner = previous; }
+      }, delay);
+      timeoutOwners.set(key, { owner: owner, id: -key });
+      return key;
+    };
+    window.clearTimeout = function (id) {
+      if (id < 0) {
+        var record = timeoutOwners.get(id);
+        if (record) { record.owner.funcs.clearTimeout(record.id); timeoutOwners.delete(id); }
+      } else state.real.clearTimeout(id);
+    };
+    window.setInterval = function (callback, delay) {
+      var owner = state.owner;
+      if (!owner) return state.real.setInterval.apply(null, arguments);
+      var args = slice.call(arguments, 2);
+      var key = -owner.funcs.setInterval(function () {
+        var previous = state.owner;
+        state.owner = owner;
+        try { return typeof callback === "function" ? callback.apply(null, args) : (0, eval)(String(callback)); }
+        finally { state.owner = previous; }
+      }, delay);
+      intervalOwners.set(key, { owner: owner, id: -key });
+      return key;
+    };
+    window.clearInterval = function (id) {
+      if (id < 0) {
+        var record = intervalOwners.get(id);
+        if (record) { record.owner.funcs.clearInterval(record.id); intervalOwners.delete(id); }
+      } else state.real.clearInterval(id);
+    };
+    performance.now = function () { return state.owner ? state.owner.funcs.now() : state.real.now(); };
+    var EPOCH = 1700000000000;
+    function makeRealDate(args) {
+      return new (Function.prototype.bind.apply(state.real.Date, [null].concat(args)))();
+    }
+    function ClockDate() {
+      var owner = state.owner;
+      var args = slice.call(arguments);
+      if (owner && args.length === 0) return new state.real.Date(EPOCH + owner.funcs.now());
+      return makeRealDate(args);
+    }
+    ClockDate.now = function () { return state.owner ? EPOCH + state.owner.funcs.now() : state.real.Date.now(); };
+    ClockDate.parse = state.real.Date.parse;
+    ClockDate.UTC = state.real.Date.UTC;
+    ClockDate.prototype = state.real.Date.prototype;
+    window.Date = ClockDate;
+    var sync = null;
+    Object.defineProperty(window, "__akariSyncAnimations", {
+      configurable: true,
+      get: function () { return sync; },
+      set: function (fn) {
+        // ホスト（OSR シート）の rAF / タイマーはここから実物へ戻す。
+        state.owner = null;
+        sync = function (seconds) {
+          for (var index = 0; index < state.clocks.length; index += 1) {
+            var entry = state.clocks[index];
+            // GPU の local = (seconds - entry.start) * 1000 と同じ演算順にする。
+            // ms 同士の引き算にすると 200ms 境界で 1ulp ずれ、setTimeout 連鎖が 1 コマずれる。
+            var local = (seconds - entry.startSeconds) * 1000;
+            if (local < -1e-6 || local >= entry.durationSeconds * 1000) continue;
+            if (local <= entry.last + 1e-6) continue;
+            var previous = state.owner;
+            state.owner = entry;
+            try { entry.clock.seek(local); } finally { state.owner = previous; }
+            entry.last = local;
+          }
+          return fn.apply(this, arguments);
+        };
+      }
+    });
+  }
+  var clockWindow = {
+    Date: state.real.Date,
+    performance: { now: function () {} },
+    requestAnimationFrame: state.real.raf,
+    cancelAnimationFrame: state.real.cancelRaf,
+    setTimeout: state.real.setTimeout,
+    clearTimeout: state.real.clearTimeout,
+    setInterval: state.real.setInterval,
+    clearInterval: state.real.clearInterval,
+    addEventListener: function () {},
+    eval: function (code) { return (0, eval)(code); }
+  };
+  (function installVirtualClock(targetWindow, options = {}) {
+  const fps = Number(options?.fps) > 0 ? Number(options.fps) : 30;
+  const stepMs = 1000 / fps;
+  const EPOCH = 1_700_000_000_000;
+  const ERROR_LIMIT = 20;
+  const now = 0;
+  let nowMs = now;
+  let rafSeq = 0;
+  let timerSeq = 0;
+  let rewinds = 0;
+  const rafs = new Map();
+  const timers = new Map();
+  const fired = { raf: 0, timeout: 0, interval: 0 };
+  const errors = [];
+
+  const realDate = targetWindow.Date;
+  const performanceObject = targetWindow.performance;
+
+  targetWindow.requestAnimationFrame = (callback) => {
+    const id = ++rafSeq;
+    rafs.set(id, callback);
+    return id;
+  };
+  targetWindow.cancelAnimationFrame = (id) => { rafs.delete(id); };
+
+  targetWindow.setTimeout = (callback, delay = 0, ...args) => {
+    const id = ++timerSeq;
+    timers.set(id, {
+      at: nowMs + Math.max(0, Number(delay) || 0), callback, args, interval: null, seq: id,
+    });
+    return id;
+  };
+  targetWindow.setInterval = (callback, delay = 0, ...args) => {
+    const id = ++timerSeq;
+    const interval = Math.max(1, Number(delay) || 0);
+    timers.set(id, { at: nowMs + interval, callback, args, interval, seq: id });
+    return id;
+  };
+  targetWindow.clearTimeout = (id) => { timers.delete(id); };
+  targetWindow.clearInterval = (id) => { timers.delete(id); };
+
+  const virtualNow = () => nowMs;
+  if (performanceObject) {
+    try { performanceObject.now = virtualNow; } catch {}
+    if (performanceObject.now !== virtualNow) {
+      try {
+        Object.defineProperty(performanceObject, "now", {
+          configurable: true, enumerable: true, get: () => virtualNow,
+        });
+      } catch {}
+    }
+  }
+
+  class VirtualDate extends realDate {
+    constructor(...args) {
+      if (args.length === 0) super(EPOCH + nowMs);
+      else super(...args);
+    }
+    static now() { return EPOCH + nowMs; }
+  }
+  targetWindow.Date = VirtualDate;
+
+  const recordError = (error) => {
+    if (errors.length >= ERROR_LIMIT) return;
+    errors.push(String(error?.stack ?? error));
+  };
+  // 断片の load 時に走る script の例外も receipt に残す（invoke の catch はタイマー/rAF 用）。
+  try {
+    targetWindow.addEventListener?.("error", (event) => {
+      recordError(event?.error ?? event?.message ?? "window error");
+    });
+    targetWindow.addEventListener?.("unhandledrejection", (event) => {
+      recordError(event?.reason ?? "unhandled rejection");
+    });
+  } catch {}
+
+  const invoke = (callback, args) => {
+    try {
+      if (typeof callback === "function") callback(...args);
+      else targetWindow.eval(String(callback));
+    } catch (error) {
+      recordError(error);
+    }
+  };
+
+  const runTimersDue = () => {
+    for (let guard = 0; guard < 100_000; guard += 1) {
+      let next = null;
+      for (const timer of timers.values()) {
+        if (timer.at > nowMs) continue;
+        if (!next || timer.at < next.at || (timer.at === next.at && timer.seq < next.seq)) next = timer;
+      }
+      if (!next) return;
+      if (next.interval) {
+        next.at += next.interval;
+        fired.interval += 1;
+      } else {
+        timers.delete(next.seq);
+        fired.timeout += 1;
+      }
+      invoke(next.callback, next.args);
+    }
+  };
+
+  const fireAnimationFrame = () => {
+    const batch = [...rafs.values()];
+    rafs.clear();
+    for (const callback of batch) {
+      fired.raf += 1;
+      invoke(callback, [nowMs]);
+    }
+  };
+
+  const stats = () => ({
+    now: nowMs,
+    rewinds,
+    errors: [...errors],
+    fired: { ...fired },
+    rafPending: rafs.size,
+    timersPending: timers.size,
+  });
+
+  targetWindow.__akariClock = {
+    seek(targetMs) {
+      const target = Math.max(0, Number(targetMs) || 0);
+      if (target < nowMs) {
+        rewinds += 1;
+        return stats();
+      }
+      while (nowMs + stepMs < target - 1e-6) {
+        nowMs += stepMs;
+        runTimersDue();
+        fireAnimationFrame();
+      }
+      nowMs = target;
+      runTimersDue();
+      fireAnimationFrame();
+      return stats();
+    },
+    now: virtualNow,
+    stats,
+  };
+  return targetWindow.__akariClock;
+})(clockWindow, { fps: 30 });
+  var entry = {
+    clock: clockWindow.__akariClock,
+    funcs: {
+      raf: clockWindow.requestAnimationFrame,
+      cancelRaf: clockWindow.cancelAnimationFrame,
+      setTimeout: clockWindow.setTimeout,
+      clearTimeout: clockWindow.clearTimeout,
+      setInterval: clockWindow.setInterval,
+      clearInterval: clockWindow.clearInterval,
+      now: clockWindow.performance.now,
+      Date: clockWindow.Date
+    },
+    startSeconds: 2,
+    durationSeconds: 1,
+    last: -1
+  };
+  state.clocks.push(entry);
+  // 断片の script が終わるまで owner を保つ（rAF の初回登録をこの時計へ入れる）。
+  // ホスト側は __akariSyncAnimations の setter が owner を外す。
+  state.owner = entry;
+})();</script>
+<div id="bar" data-vc-target style="position:absolute;left:160px;top:460px;height:160px;width:0;background:#22d3ee;border-radius:24px"></div><div id="label" style="position:absolute;left:0;right:0;top:160px;text-align:center;font-size:72px;font-weight:900;color:#fff">-</div>
+<script>(() => { const start = Date.now(); const startPerf = performance.now(); const bar = document.getElementById('bar'); const label = document.getElementById('label'); const loop = () => { const elapsed = Date.now() - start; const perf = performance.now() - startPerf; bar.style.width = Math.min(1600, elapsed) + 'px'; label.textContent = 'Date.now +' + elapsed + 'ms / performance.now +' + perf.toFixed(1) + 'ms / ' + new Date().toISOString(); requestAnimationFrame(loop); }; requestAnimationFrame(loop); })();</script>
+</div>

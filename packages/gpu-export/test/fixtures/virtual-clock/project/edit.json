@@ -1,0 +1,116 @@
+{
+  "version": 2,
+  "output": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30
+  },
+  "sources": [],
+  "tracks": [
+    {
+      "id": "v-three-scene",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "three-scene",
+          "at": 0,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/three-scene.fragment"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v-clock-raf",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "clock-raf",
+          "at": 0,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/clock-raf.fragment"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v-clock-timeout",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "clock-timeout",
+          "at": 30,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/clock-timeout.fragment"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v-clock-datenow",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "clock-datenow",
+          "at": 60,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/clock-datenow.fragment"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v-script-dom-rewrite",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "script-dom-rewrite",
+          "at": 90,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/script-dom-rewrite.fragment"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v-canvas-2d",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "canvas-2d",
+          "at": 120,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/canvas-2d.fragment"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v-canvas-webgl",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "canvas-webgl",
+          "at": 150,
+          "duration": 90,
+          "source": {
+            "kind": "html",
+            "path": "overlays/canvas-webgl.fragment"
+          }
+        }
+      ]
+    }
+  ]
+}
