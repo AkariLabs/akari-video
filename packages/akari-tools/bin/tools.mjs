@@ -10,6 +10,7 @@ import { whisperModelCandidates, isWhisperModelExcluded } from '../src/media/whi
 import { WHISPER_MODEL, installWhisperModel } from '../src/media/whisper-model.mjs';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { spawnSync as spawnChildProcess } from 'node:child_process';
 
 const modelPins = [
     { file: 'wespeaker_en_voxceleb_resnet34_LM.onnx', url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx', sha256: 'e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012', bytes: 26530550, license: 'CC-BY-4.0' },
@@ -279,8 +280,17 @@ export async function installVoiceEngine({ voiceHome = resolveVoiceHome(), platf
 }
 
 export async function runToolsCli(argv, { env = process.env, homeDir = homedir(), stdout = process.stdout, stderr = process.stderr,
-    fetchImpl = fetch, statfs = fs.statfs, platform = process.platform, arch = process.arch, pins = VOICE_ENGINE_PINS, whisperModel = WHISPER_MODEL } = {}) {
+    fetchImpl = fetch, statfs = fs.statfs, platform = process.platform, arch = process.arch, pins = VOICE_ENGINE_PINS, whisperModel = WHISPER_MODEL,
+    cwd = process.cwd(), spawn = spawnChildProcess } = {}) {
     const usage = toolsText('tools.whisper.cli.usage');
+    // `akari tools localize-external`（外部 URL の取り込み）は whisper / voice とは別の引数を持つ。
+    // 本体は別プロセスで走らせる: アプリ側の backend はこのファイルを静的に読み込むので、
+    // ここで i18n（top-level await）を持つモジュールを引き込まない（check:cross-package-imports）。
+    if (argv[0] === 'localize-external') {
+        const script = fileURLToPath(new URL('./localize-external.mjs', import.meta.url));
+        const result = spawn(process.execPath, [script, ...argv.slice(1)], { stdio: 'inherit', cwd });
+        return typeof result?.status === 'number' ? result.status : 1;
+    }
     if (argv.includes('--help')) { stdout.write(`${usage}\n`); return 0; }
     const [verb, subject, ...rest] = argv;
     if (!['install', 'status'].includes(verb) || !['voice', 'whisper'].includes(subject) || rest.some(value => value !== '--json')) {
