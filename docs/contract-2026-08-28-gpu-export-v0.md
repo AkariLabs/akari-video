@@ -951,8 +951,37 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
     合成器（C→G）は **0.0235 / 0.0160**。O→G は **1.1976 → 0.9061**（backface）、
     **1.5229 → 0.8772**（nested）で契約の 1.0 を満たす。css3d-static 0.9181 → 0.7510、
     video-part 0.9317 → 0.4091。焼かない 9 部品は最大 0.0012 のまま。
-  - 残る 0.88 は YUV の 1 LSB 往復と mask の CRF 6（色を可逆 444 にしても 0.8184 まで）。
+  - 5-c 時点では残る 0.88 を「YUV の 1 LSB 往復 + mask の CRF 6」と推定した。5-d の再測で
+    **mask は既に full-range**（`mask-format.mjs` の `MASK_FORMAT = "gray-h264-fullrange"` /
+    `-color_range pc` で ffprobe は `yuvj420p` / `pc`）かつ CRF 6 の alpha 誤差は 0.002 程度、
+    可逆化の利得は合成で 0.0001 以下と分かった。床の主因は **色 mp4 の 8-bit YUV 4:4:4 往復**
+    （暗い平坦色が 1–2 LSB 動く）で、mask ではない。
   - 2 倍解像度の yuv420p は、色差は消えるがリサンプリングで 1.91 / 1.88 に悪化するため不採用。
+- 2026-10-22（Station 5-d）の mask 内訳（13 コマの矩形 MAD 最大・4 部品・1920×1080 / 30fps）。
+  C444 = 現行（色 yuv444p CRF6 + mask full-range CRF6）、C′ = mask を可逆 yuv420p **limited**、
+  C″ = mask を gray/full-range CRF6（= 現行と同一）、C‴ = mask 可逆 + full-range、
+  C⁗ = 色 yuv444p CRF0 + mask 可逆 + full-range。mask の bytes は full-range CRF6 / CRF0。
+
+  | 部品 | B→C444 | B→C′ | B→C″ | B→C‴ | B→C⁗ | mask alpha MAD (CRF6 / CRF0) | mask bytes |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | css3d-backface | 0.8769 | 0.8771 | 0.8769 | 0.8768 | 0.8172 | 0.0023 / 0.0004 | 34,449 / 32,330 |
+  | css3d-nested | 0.8478 | 0.8481 | 0.8478 | 0.8478 | 0.8449 | 0.0023 / 0.0004 | 34,425 / 32,362 |
+  | css3d-static | 0.7242 | 0.7244 | 0.7242 | 0.7242 | 0.7182 | 0.0041 / 0.0004 | 41,589 / 38,412 |
+  | video-part | 0.4092 | 0.4092 | 0.4092 | 0.4092 | 0.4306 | 0 / 0 | 32,059 / 31,922 |
+
+  - **mask の可逆化は効かない**（backface 0.8769 → 0.8768、他は変化なし）。full-range は既に
+    現行と同じで、limited に落とすと alpha が 16..235 に縮み 0.9988 悪化する（採用しない）。
+  - 色だけ可逆 444 にすると backface 0.8172 / nested 0.8450 / static 0.7183 / video 0.4306。
+    0.06 程度しか下がらず、**どの組み合わせでも 0.3 に届かない**。0.3 には 10-bit 以上の色か
+    RGB 経路が必要で、本契約の所有（mask の符号化）の外。
+  - したがって **mask の符号化は変更しない**。現行の full-range CRF6 を維持し、4:2:0 入力の
+    出力バイトも不変。`packages/media-bin/test/alpha-intake.test.mjs` に mask の `color_range=pc`
+    を固定する検査だけを足した（limited への退行防止）。
+  - 2026-10-22 の実測（起点 `0628340cd`）では、Station 2-b で css3d-static / css3d-nested が
+    DOM 層へ移ったため焼かれるのは **backface / video-part の 2 件**。矩形 MAD は
+    backface **0.9061** / video-part **0.4091**（≤1.0 だが ≤0.3 ではない）、焼かない 9 部品の
+    最大は **0.2224**（static 0.1255 / nested 0.2224 は直接描画で ≤0.3）。GPU 2 走の mp4 SHA と
+    2 回の bake mov SHA は一致。
 - 4444 入力（ベイクの ProRes 4444）のときだけ、`prepareAlphaLayers` の色 mp4 を yuv444p にする
   （`packages/media-bin/src/alpha-intake.mjs` の `colorPixelFormatFor` / `ensureColor`）。
   入力が alpha webm・png 連番などの 4:2:0 のときは従来どおり yuv420p で、出力バイトも変えない。
