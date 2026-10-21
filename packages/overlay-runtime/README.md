@@ -22,8 +22,25 @@ troika ではなく opentype.js のグリフ輪郭（`ShapeGeometry`）で描く
 ## ランタイムの足し方（1 ファイル + 1 エントリ）
 
 新しい宣言型の描画は `src/<id>-runtime.js` と `runtimes.mjs` の `runtimes` 配列への
-1 エントリで追加する。書き出し、preview-server の遅延ロード、入力束縛、素材検査はこの配列を読む。
-断片は従来どおり `script[type="application/json"]` に宣言だけを置く。
+1 エントリで追加する。書き出し、preview-server の遅延ロード、入力束縛、素材検査、Eligibility は
+この配列だけを読む。断片は従来どおり `script[type="application/json"]` に宣言だけを置く。
+契約の全文は [docs/contract-2026-10-21-part-runtime-v0.md](../../docs/contract-2026-10-21-part-runtime-v0.md)。
+
+エントリは次の宣言を持つ（`id` と `declaration` 以外は必須 / 既定あり）。
+
+| フィールド | 意味 |
+|---|---|
+| `capabilities` | `{ alpha: "premultiplied", determinism: "bitwise" \| "tolerance", readback: "none", audio: "none", size: "declared-box" \| "stage", time: "continuous" \| { fps: [num, den] }, needs?: { backdrop?: boolean } }`。ホストが合成・検収の扱いを決める |
+| `accepts(html, descriptor, ctx)` | 断片を受け入れるか。`{ ok: true }` か `{ ok: false, reason }`。省略時は `validate` を包み fail-closed |
+| `classify(html, names, ctx)` | ランタイム固有の分類（3D の直描き / composite、vgpu の宣言検証など）。省略時は `degraded` |
+| `conditions` | Eligibility の条件表に載せる宣言。省略時は `declaration.attr` から `<id>-runtime` を自動生成 |
+| `ready` | `"sync"` \| `"async"`。`mount` を await するか（既存は `sync`） |
+| `host` | page-runtime が呼ぶフック名（`mount` / `frame` / `draw` / `afterMount` / `afterDomMount`）。無いランタイムは書き出しホストを持たない |
+| `scripts` / `browserGlobal` | ブラウザへ配るスクリプトと `window.akari.<browserGlobal>` |
+
+宣言を持たない HTML を描く `dom` は `declaration: "default"` のエントリとして同じ表に載る
+（`browserManifest()` では `scripts: []`、`selector` は何にも一致しない `:not(*)`）。
+テスト専用のランタイムは `withRuntimes([...runtimes, entry])` で差し込み、製品配列には残さない。
 
 1. ランタイムファイルを作る。以下のように `render(container, seconds, options)`、
    `inspect(container)`、`dispose(container)` を公開・登録する。`seconds` は断片内の局所時刻。
@@ -66,6 +83,17 @@ troika ではなく opentype.js のグリフ輪郭（`ShapeGeometry`）で描く
      id: "dummy", declaration: {attr: "data-akari-dummy-scene"},
      browserGlobal: "dummyRuntime", scripts: [{path: "src/dummy-runtime.js"}],
      usesVideoTextures: false,
+     capabilities: {
+       alpha: "premultiplied", determinism: "tolerance", readback: "none",
+       audio: "none", size: "declared-box", time: "continuous",
+     },
+     ready: "sync",
+     accepts(html, descriptor, ctx) {
+       const errors = [];
+       ctx.fail = message => errors.push(message);
+       if (descriptor?.color !== "blue") errors.push("dummy color must be blue");
+       return errors.length ? { ok: false, reason: errors[0] } : { ok: true };
+     },
      assetReferences(descriptor) {
        if (typeof descriptor?.image !== "string" || !/^[\w.-]+$/.test(descriptor.image))
          throw new TypeError("dummy image must be a relative file name");
@@ -97,8 +125,12 @@ troika ではなく opentype.js のグリフ輪郭（`ShapeGeometry`）で描く
 4. `node --test packages/overlay-runtime/test-harness/runtime-registry.test.mjs` と
    `node --test packages/overlay-runtime/test-harness/runtime-registry-browser.test.mjs` で検査する。
    後者は Chrome と puppeteer-core が必要。テスト専用の登録例は
-   `test-harness/fixtures/dummy-entry.mjs`、ランタイムは `dummy-runtime.js` にある。
+   `test-harness/fixtures/dummy-entry.mjs`（`assetReferences` つき）と
+   `test-harness/fixtures/noop-entry.mjs`（`capabilities` / `accepts` / `classify` つきの最小形）、
+   ランタイムは `dummy-runtime.js` / `noop-runtime.js` にある。
    テストはそのエントリをプロセス内（素材 CLI は `--import`）でだけ登録し、製品配列には残さない。
+   表に足すだけで Eligibility と page-builder が通ることは
+   `packages/gpu-export/test/runtime-table.test.mjs` が固定している。
 
 ブラウザの共通口は `window.akari.runtimes.register(entry)` / `list()` / `forContainer(container)`。
 既存の `threeRuntime` / `glassRuntime` グローバルも維持する。すべての描画に同じ options を渡し、

@@ -395,7 +395,7 @@ export function browserManifest() {
   const scriptOwners = new Map();
   return { registry: "/__akari/runtimes/registry.js", runtimes: runtimes.map(entry => ({
     id: entry.id,
-    selector: entry.declaration === "default" ? null : `script[type="application/json"][${entry.declaration.attr}]`,
+    selector: entry.declaration === "default" ? ":not(*)" : `script[type="application/json"][${entry.declaration.attr}]`,
     browserGlobal: entry.browserGlobal ?? null, options:entry.browserOptions,
     fragmentBaseAttribute:entry.fragmentBaseAttribute,
     scripts:(entry.scripts ?? []).map(script => {
