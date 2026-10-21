@@ -56,6 +56,59 @@ function validateFrame(frame, findings, path) {
   return undefined;
 }
 
+// 空の仮枠（source.kind: "slot"・standin の有無を問わず）を edit.tracks から再帰で集める。
+// render-cut の門と同じ語彙（edit-store の slotState）で empty / draft を数える。
+export function collectStoryboardSlots(edit) {
+  const slots = [];
+  const visit = (items, trackId) => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      if (item.source?.kind === "slot") {
+        const state = item.locked === true
+          ? "locked"
+          : (typeof item.source.standin === "string" && item.source.standin.trim().length > 0 ? "draft" : "empty");
+        if (state === "empty" || state === "draft") {
+          slots.push({
+            id: typeof item.id === "string" ? item.id : String(item.id ?? ""),
+            state,
+            kind: typeof item.slot?.expects?.kind === "string" ? item.slot.expects.kind : null,
+            track: trackId ?? null,
+          });
+        }
+      }
+      visit(item.items, trackId);
+    }
+  };
+  for (const track of Array.isArray(edit?.tracks) ? edit.tracks : []) {
+    visit(track?.items, typeof track?.id === "string" ? track.id : null);
+  }
+  return slots;
+}
+
+/**
+ * script.json の `lines[].slot` が edit.json の item id（`slot` 欄を持つ item）を指しているか。
+ * script.json を読むのは呼び手（edit-lint.mjs）。ここは渡された値だけを見る。
+ */
+export function validateScriptSlotRefs(edit, script, findings, scriptPath = "planning/script.json") {
+  if (!Array.isArray(script?.lines)) return;
+  const itemIds = new Set(collectSlotEntries(edit)
+    .filter(entry => isRecord(entry.item.slot) && typeof entry.item.id === "string")
+    .map(entry => entry.item.id));
+  for (const [index, line] of script.lines.entries()) {
+    if (!isRecord(line) || typeof line.slot !== "string" || line.slot === "") continue;
+    if (itemIds.has(line.slot)) continue;
+    addFinding(findings, {
+      severity: "warning", check: "script.slot-ref",
+      message: lintText("lint-messages.script.v1.slotRef", {
+        id: typeof line.id === "string" ? line.id : String(index),
+        slot: line.slot,
+      }),
+      path: `${scriptPath}#lines[${index}].slot`,
+    });
+  }
+}
+
 export function validateSlots(edit, findings) {
   const entries = collectSlotEntries(edit);
   if (entries.length === 0) return;

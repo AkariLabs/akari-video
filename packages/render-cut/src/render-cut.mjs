@@ -93,7 +93,7 @@ const USAGE = `Usage: render-cut <project-root> [--plan-only] [--out <path>] [--
   [--codec h264|hevc|prores422|png] [--fps <number>] [--scale-to <width>x<height>] [--engine auto|gpu|osr]
   [--gpu-preference auto|off|force] [--preview auto|off] [--progress]
   [--decoder-stall-ms <ms>] [--decoder-retries <n>]
-  [--bake-cache on|off]
+  [--bake-cache on|off] [--storyboard]
   [--no-verify-blank] [--no-audio]
   [--no-settle]
 
@@ -103,6 +103,8 @@ when explicitly passed as (or defaulted to) "standard"/"x264"; --fps defaults to
 output.fps; --progress emits stage lines, engine-originated "PROGRESS frame=<n> total=<n>" lines,
 audio-cut "PROGRESS out_time_ms=<n> total_ms=<n>" lines, then "PROGRESS done total_ms=<n>".
 --engine defaults to auto; eligible projects use gpu and ineligible projects use osr on every platform.
+--storyboard exports the placeholder cards of unfilled slots (source.kind "slot") as they are and
+records provenance.storyboard in the receipt; without it an unfilled slot refuses the export.
 --codec prores422|png also works with --engine gpu|auto: the GPU path uses the readback sink
 (prores422 -> .mov yuv422p10le + PCM, png -> frame-00001.png sequence + audio.wav); --engine osr keeps
 the OSR output. h264|hevc stay on the zero-readback WebCodecs sink.
@@ -211,6 +213,46 @@ function warningType(warning) {
     .replace(/(?<![\p{L}\p{N}_])[-+]?\d+(?:\.\d+)?(?:e[+-]?\d+)?/giu, "<value>");
 }
 
+// 空の仮枠（source.kind: "slot"・standin の有無を問わず）を edit.tracks から再帰で集める。
+// 状態の語彙は edit-store の slotState に合わせる（locked は確定なので数えない）。
+export function collectStoryboardSlots(edit) {
+  const slots = [];
+  const visit = (items, trackId) => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (item === null || typeof item !== "object") continue;
+      if (item.source?.kind === "slot") {
+        const state = item.locked === true
+          ? "locked"
+          : (typeof item.source.standin === "string" && item.source.standin.trim().length > 0 ? "draft" : "empty");
+        if (state === "empty" || state === "draft") {
+          slots.push({
+            id: typeof item.id === "string" ? item.id : String(item.id ?? ""),
+            state,
+            kind: typeof item.slot?.expects?.kind === "string" ? item.slot.expects.kind : null,
+            track: trackId ?? null,
+          });
+        }
+      }
+      visit(item.items, trackId);
+    }
+  };
+  for (const track of Array.isArray(edit?.tracks) ? edit.tracks : []) {
+    visit(track?.items, typeof track?.id === "string" ? track.id : null);
+  }
+  return slots;
+}
+
+// 門の判断だけを純関数にする（文言・warning の出し分けは呼び手が state へ渡す）。
+export function resolveStoryboardGate(slots, { storyboard = false, planOnly = false } = {}) {
+  if (!Array.isArray(slots) || slots.length === 0) return { refusal: null, warning: null };
+  const params = { count: slots.length, n: slots.length, ids: slots.map(slot => slot.id).join(", ") };
+  // --storyboard は「仮枠のまま出す」明示の同意なので、--plan-only との併用でも黙る。
+  if (storyboard === true) return { refusal: null, warning: null };
+  if (planOnly) return { refusal: null, warning: renderText('render.slot.warning.planOnly', params) };
+  return { refusal: renderText('render.slot.error.unfilled', params), warning: null };
+}
+
 async function runAudioMixStage({ options, codec, container, projectRoot, edit, capabilities, declaredInputs, inputSnapshot, captionLayout, explicitOutput, outputPath, temporaryDirectory, plan, state, reporter, emitTiming, compositePath }) {
   reporter.stageStart("audio-mix");
   const audioMixStarted = performance.now();
@@ -313,8 +355,11 @@ async function runAudioMixStage({ options, codec, container, projectRoot, edit, 
   emitTiming("audio_mix", audioMixStarted);
 }
 
-async function collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit }) {
+async function collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, storyboardSlots = [] }) {
   const lint = await validateLint(projectRoot, options.force === true);
+  // 空の仮枠の門は lint の直後。--plan-only は止めず、--storyboard のときだけ仮枠のまま通す。
+  const slotGate = resolveStoryboardGate(storyboardSlots, options);
+  if (slotGate.refusal !== null) throw new RefusalError(slotGate.refusal, 2);
   const capabilities = await measureCapabilities(
     projectRoot,
     edit,
@@ -376,6 +421,8 @@ export async function renderProject(input, options = {}, io = console) {
   const captions = captionsRoot === undefined ? undefined : toAnchorCaptions(captionsRoot);
   const normalizedEdit = parsedEdit?.version === 2 && parsedEdit.sources === undefined
     ? { ...parsedEdit, sources: [] } : parsedEdit;
+  // 門と receipt は宣言どおりの v2 tracks[] を見る（互換ビューには tracks が無い）。
+  const storyboardSlots = collectStoryboardSlots(normalizedEdit);
   const renderRead = readRenderEdit(normalizedEdit, renderTmpRoot, { captions });
   let edit = renderRead.edit;
   const internalEdit = renderRead.internal;
@@ -390,7 +437,7 @@ export async function renderProject(input, options = {}, io = console) {
     resolveEngineChoice(engineRequested, process.platform);
   }
 
-  let { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit });
+  let { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, storyboardSlots });
   // 出口（mp4 / mov / directory）に依らず、gpu / auto なら eligibility を評価する。
   // prores422（mov）と png（directory）は GPU では sink: readback で出す（契約 §13）。
   // 判定は export-gate.mjs に切り出した 1 本を通す（edit-lint の予告と同じ関数・同じ入力）。
@@ -539,6 +586,12 @@ export async function renderProject(input, options = {}, io = console) {
   applyOutputScaleToPlan(plan, edit.output, options.scaleTo);
   assertHevcPresetSupported(plan.preset);
   const state = buildInitialRenderState({ lint, inputs, plan, capabilities, projectRoot, temporaryDirectory, engineRequested, gpuEligibility: effectiveGpuEligibility, codec, gpuForceBypassed, captionLayout });
+  // --storyboard は仮枠カードを描いたまま通し、どの仮枠をそのまま出したかを receipt に残す。
+  if (options.storyboard === true) {
+    state.provenance.storyboard = { slots: storyboardSlots.map(slot => ({ ...slot })) };
+  }
+  const slotGate = resolveStoryboardGate(storyboardSlots, options);
+  if (slotGate.warning !== null) addWarning(state, slotGate.warning);
   if (engineRequested === "auto" && effectiveGpuEligibility?.eligible === false) {
     addWarning(state, `GPU export is ineligible; using OSR: ${formatGpuEligibilityFailures(effectiveGpuEligibility)}`);
   }

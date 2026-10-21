@@ -181,6 +181,8 @@
   "lint-messages.slot.v1.draftMissing": "下書きの参照先が見つかりません: {path}",
   "lint-messages.fix.note.slotExpectsKind": "名前の末尾に合わせて expects.kind を設定: {id} → {kind}",
   "lint-messages.slot.v1.unfilled": "空の仮枠が {n} 件あります（仮枠のまま書き出すビデオコンテは別票）",
+  "lint-messages.script.v1.slotRef": "script.json の行 {id} が参照する仮枠が edit.json にありません: {slot}",
+  "lint-messages.export.gate.slots": "空の仮枠 {count} 件（--storyboard が要る）",
   "lint-messages.export.gate.engine.gpu": "engine: gpu",
   "lint-messages.export.gate.engine.gpuBake": "engine: gpu（ベイク {count} 件: {ids}）",
   "lint-messages.export.gate.engine.osr": "engine: osr（理由: {reasons}）",

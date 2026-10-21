@@ -14,6 +14,12 @@ render-cut /path/to/project --engine osr
 sink (ProRes 422 HQ `.mov` with PCM audio, or a `frame-00001.png` sequence with `audio.wav`).
 `--engine osr` keeps the OSR output. h264 / hevc stay on the zero-readback WebCodecs sink.
 
+An unfilled placeholder slot (`source.kind: "slot"`) refuses the export by default (exit 2) and names the
+slot ids. `--storyboard` exports the placeholder cards as they are and records what was exported as a
+storyboard under `provenance.storyboard.slots` in the receipt. `--plan-only` only warns instead of
+refusing. Projects without unfilled slots keep byte-identical output
+(contract `docs/contract-2026-10-21-placeholder-v1.md` §7).
+
 With `--engine auto|gpu`, degraded overlay parts that can be baked are rendered by OSR into transparent
 ProRes 4444 fragments and replaced by `kind: "baked"` layers at runtime, so the GPU export continues.
 The whole export falls back to OSR only when a part uses an external URL, the OSR launcher is

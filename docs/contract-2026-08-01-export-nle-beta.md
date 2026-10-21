@@ -57,6 +57,7 @@
 | tracks[] または audio.sfx | lane -2-（track）/ role effects | audio track（sfx track 単位） | in/out 対応。tracks[] では sfx を含む audio lane 順に 0 から振り直す（空番は詰める） |
 | tracks[] または audio.bgm | 実尺までループ展開 + fade キーフレーム（⚠推定） | 同左 | 実尺不明時は全体尺 1 クリップ + warning |
 | beats / emphasis_words | クリップ上の marker（source 秒のまま） | シーケンスマーカー（timeline へ写像） | 意味層はマーカーへ退化 |
+| script.json の memo 行 | 含むクリップ上の marker（`memo:<text>` / `memo[<slot>]:<text>`） | シーケンスマーカー（`at` は timeline 秒のまま） | どのカットにも含まれない `at` は dropped |
 | captions.json | —（SRT へ） | —（SRT へ） | display_text 優先・プレーンテキスト |
 
 ### 移らない（dropped[] に全件列挙 — 黙って落とさない）
@@ -70,7 +71,8 @@ bgm item の `at > 0` は書き出し器が 0 秒始まりで配置するため�
 
 audio.bgm.ducking / audio.master（loudnorm・denoise）/ output.look（LUT）/
 sources[].chroma_key・layers[].chroma_key / direction / 字幕スタイル（style・text_style・words）/
-カット範囲外の beats・emphasis_words アンカー / tracks[] の書き出さない audio item・bgm item の at > 0
+カット範囲外の beats・emphasis_words アンカー / どのカットにも含まれない script.json の memo 行（`script:<id>`）/
+tracks[] の書き出さない audio item・bgm item の at > 0
 
 ## 5. 既知の近似（ベータの明示的トレードオフ）
 

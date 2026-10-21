@@ -36,6 +36,7 @@ export function readScript(value) {
     if (line.done !== undefined && typeof line.done !== 'boolean') return false;
     if (line.author !== undefined && !['user', 'ai', 'playbook'].includes(line.author)) return false;
     if (line.placeholder !== undefined && typeof line.placeholder !== 'string') return false;
+    if (line.slot !== undefined && (typeof line.slot !== 'string' || line.slot.length === 0)) return false;
     if (line.beat !== undefined && typeof line.beat !== 'string') return false;
     seen.add(line.id);
     return true;

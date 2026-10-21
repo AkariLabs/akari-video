@@ -29,6 +29,7 @@ import { validateCaptions } from "./lint/captions.mjs";
 import { validateAudioDuckKeys, validateBgmSfx, validateLegacyNarrationTrim, validateMusicGrid, validateNarration, validateReferences } from "./lint/audio.mjs";
 import { collectInternalAudioTrackRefs, computeCutTrackSegments, validateCutDeclaredPlacement, validateCutTrackFields, validateCutTransformFields, validateCuts, validateDurationMaximum, validateLayerTracks, validateOutputAxisDurationMax, validateSfxTracks, validateStillImageCuts, validateTimelineTracks, validateTrackTransitionOutCompatibility } from "./lint/cuts-tracks.mjs";
 import { validateOverlayBackgroundRole, validateOverlays } from "./lint/overlays.mjs";
+import { collectStoryboardSlots, validateScriptSlotRefs } from "./lint/slot.mjs";
 import { validateAudioMaster, validateEditStructure, validateEditV2, validateOutputEncoding, validateV2ItemAnchors, validateV2ObjectTreeFiles } from "./lint/edit-v2.mjs";
 import { collectAudioOnlySourceIds, projectAudioForLint, validateCaptionTrackDeclaration, validateGeometryFitCompat, validateTransitionAdjacency, validateTransitionLayerEvacuations } from "./lint/v2-projection.mjs";
 import { hasProjectAkariDirectory } from "../../asset-resolver/src/project-root.mjs";
@@ -320,6 +321,8 @@ export async function lintProject(input, options = {}) {
 
   // 書き出しの予告（契約 §6）。判定は render-cut の predictExportEngine が返した 1 オブジェクトを
   // 読み、ここでは再判定しない。CLI が loader を渡したときだけ動く（ライブラリ単体では静か）。
+  // 空の仮枠の件数だけは v2 の宣言（rawEdit.tracks）から数え、予告の 1 句に足す。
+  const storyboardSlots = isRecord(rawEdit) && rawEdit.version === 2 ? collectStoryboardSlots(rawEdit) : [];
   let exportGate = null;
   if (isRecord(rawEdit) && rawEdit.version === 2) {
     try {
@@ -331,8 +334,25 @@ export async function lintProject(input, options = {}) {
     } catch (error) {
       addSkipped(skipped, "export-gate", `export gate is unavailable: ${messageOf(error)}`);
     }
-    if (isRecord(exportGate)) validateExportGate(exportGate, findings);
-    else exportGate = null;
+    if (isRecord(exportGate)) {
+      exportGate = { ...exportGate, slots: storyboardSlots };
+      validateExportGate(exportGate, findings);
+    } else exportGate = null;
+  }
+
+  const scriptPath = join(paths.projectRoot, "planning", "script.json");
+  const scriptState = await readOptionalJson(
+    scriptPath,
+    "script.json",
+    inputOverride(options, paths.projectRoot, scriptPath),
+  );
+  if (scriptState.exists) {
+    if (scriptState.error) {
+      addSkipped(skipped, "script.json", "script.json is not valid JSON");
+    } else {
+      inputs.script_json_sha256 = sha256(scriptState.text);
+      validateScriptSlotRefs(rawEdit, scriptState.value, findings, relativePath(paths.projectRoot, scriptPath));
+    }
   }
 
   const analysisState = await readOptionalJson(

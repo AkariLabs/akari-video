@@ -27,3 +27,21 @@ test('tolerant reader skips broken lines and keeps unknown fields', () => {
   assert.equal(read.lines[1].extra, 42);
   assert.deepEqual(read.extension, { future: true });
 });
+
+test('memo and plan lines may reference a slot id', () => {
+  const value = structuredClone(sample);
+  value.lines[1].slot = 'slot-closeup';
+  value.lines[0].slot = 'slot-hook';
+  assert.equal(validateScript(value).ok, true);
+  assert.equal(readScript(value).lines.find(line => line.id === 'm-01').slot, 'slot-closeup');
+});
+
+test('non-string slot fails validation and is skipped by the tolerant reader', () => {
+  for (const slot of [123, null, '', {}]) {
+    const value = structuredClone(sample);
+    value.lines[1].slot = slot;
+    assert.equal(validateScript(value).ok, false, JSON.stringify(slot));
+  }
+  const broken = { ...sample, lines: [{ ...sample.lines[1], slot: 42 }, sample.lines[0]] };
+  assert.deepEqual(readScript(broken).lines.map(line => line.id), ['p-hook']);
+});

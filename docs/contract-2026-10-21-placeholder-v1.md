@@ -93,7 +93,7 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
 - `standin` があればその画像を箱へ cover で描く（動画 standin は通常の media 経路が別途解決する。frame-engine の仮枠経路は静止画のみ）。
 - 無ければ `intent` のカード。`frame` があればその箱の中だけに描き、外は透明。無ければ全面。
 - `internal-model` の投影は `kind: "placeholder"`。既存の plan キャンバス投影に揃える。
-- **golden 不変**（既存 fixture に slot は無い）。書き出しの門はこの票では **warning のみ**（空の仮枠が N 件）。error 化と「仮枠のまま書き出すビデオコンテ」は別票。
+- **golden 不変**（既存 fixture に slot は無い）。書き出しの門は §7（render-cut は既定で止まり、`--storyboard` で仮枠のまま出せる）。
 
 ## 5. 保存時 lint（edit-lint）
 
@@ -117,7 +117,32 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
 
 - 右パネル（仮枠の編集 UI）と「＋ 仮枠」メニュー
 - template-v0 の拡張（複数トラック・依存・ID 再配線）と harvest-playbook の骨組み抽出
-- ビデオコンテ（仮枠のまま書き出す明示モード）
-- `script.json` の memo 行から `slot` を参照する欄と export-nle の sequence marker
 - 動画 standin の仮枠経路での解決
 - `frame` の contain は「箱へ収める」まで。焦点（どこを切るか）の指定は持たない
+
+## 7. 書き出しの門と `--storyboard`
+
+- `render-cut` は lint の直後に `edit.tracks` を再帰し、`source.kind: "slot"` の葉を数える
+  （`slotState` の語彙で `empty` / `draft` の両方。standin の有無は問わない。`locked` は確定なので数えない）
+- 1 件以上なら**既定で止める**（`RefusalError`・exit 2）。メッセージは
+  「空の仮枠が N 件: ids。仮枠のまま書き出すなら `--storyboard`」（ja / en は render-cut の i18n カタログ）
+- `--plan-only` は止めずに warning を 1 件出す（門の判定は同じ関数）
+- `--storyboard` は「仮枠のまま出す」明示の同意。通常の経路で描き（仮枠カードは frame-engine /
+  gpu-export が既に描く。**新しい描画経路は作らない**）、receipt の
+  `provenance.storyboard = { slots: [{ id, state, kind, track }] }` に何を仮枠のまま出したかを残す。
+  空の仮枠が 0 件でも `--storyboard` は無害で、receipt には `{ slots: [] }` が載る
+- `--storyboard` と `--plan-only` の併用は plan のみ（receipt は書かない）。warning も出さない
+- 未充填の音の仮枠は従来どおり無音（この票では変えない）
+- 書き出し予告（edit-lint `v2.export-engine`）は info のまま「空の仮枠 N 件（`--storyboard` が要る）」を 1 句足す。verdict は変えない
+- 仮枠の無いプロジェクトの render-cut / export-nle の出力は byte 不変
+
+## 8. script.json の `slot` と NLE マーカー
+
+- `planning/script.json` の `lines[].slot`（任意・文字列）は edit.json の item id（`slot` 欄を持つ item）を指す。
+  `kind: memo` / `plan` のどちらでも持てる。`placeholder`（作り方の仮枠 id）とは別の欄
+- `validate-script` は `slot` が文字列であることだけを見る（edit.json を読まない = 存在検査はしない）
+- edit-lint は `planning/script.json` があれば `lines[].slot` の参照切れを warning `script.slot-ref` にする
+- export-nle は memo 行を sequence marker に写す。名前は `memo:<text>`、`slot` があれば
+  `memo[<slot>]:<text>`。位置は `at`（出力軸の秒）。どのカットにも含まれない時刻は `dropped[]` に同じ形（`script:<id>`）で残す
+- `planning/script.json` が無いプロジェクトの xmeml / fcpxml は byte 不変
+- shell の台本 reader（`script-lines.ts` / `daihon-script-lines.ts`）はこの票では触らない。UI は別票

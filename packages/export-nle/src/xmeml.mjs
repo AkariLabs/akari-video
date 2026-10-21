@@ -8,7 +8,7 @@ import { element, document as xmlDocument } from "./xml.mjs";
 import { xmemlRate, exactFps } from "./time.mjs";
 import { collectBaseDropped } from "./dropped.mjs";
 import { collectMediaRefs, isAudioOnlyPath, absoluteMediaPath } from "./media.mjs";
-import { cutSpeed, sourcePointToTimeline } from "./edit-model.mjs";
+import { cutSpeed, memoMarkerLabel, sourcePointToTimeline } from "./edit-model.mjs";
 import { pathToFileURL } from "node:url";
 
 const PLACEHOLDER_AUDIO_SECONDS = 3;
@@ -160,6 +160,27 @@ export function buildXmeml(model, { durations, frameDur, totalDuration }) {
       [word.emotion, word.style_hint].filter(Boolean).join(" / "),
       mappedStart,
       mappedEnd,
+      toFrame,
+    ));
+  }
+
+  // script.json のメモ行は timeline 秒なので、そのまま sequence marker の位置になる。
+  // どのカットにも載らない時刻（カット範囲外・gap）は dropped に落とす。
+  for (const memo of model.memos ?? []) {
+    const cut = cutAtTimeline(model.cuts, memo.at);
+    if (cut === null) {
+      dropped.push({
+        field: `script:${memo.id}`,
+        reason: "メモの時刻がどのカットにも含まれない",
+        hint: "カット範囲外のメモはマーカーとして書き出されない",
+      });
+      continue;
+    }
+    markers.push(sequenceMarker(
+      memoMarkerLabel(memo),
+      typeof memo.slot === "string" ? `slot: ${memo.slot}` : "",
+      memo.at,
+      null,
       toFrame,
     ));
   }
@@ -463,6 +484,11 @@ function sequenceMarker(name, comment, startSeconds, endSeconds, toFrame) {
 // (src, source 秒) アンカー → timeline 秒（xmeml はシーケンスマーカーなので単点写像だけ使う）。
 function mapAnchor(model, t, src) {
   return sourcePointToTimeline(t, model.cuts, src);
+}
+
+// timeline 秒を含むカット（無ければ null）。メモ行は出力軸の時刻を持つ。
+function cutAtTimeline(cuts, seconds) {
+  return (cuts ?? []).find((cut) => seconds >= cut.at && seconds < cut.at + cut.duration) ?? null;
 }
 
 function placeholder(path, role, warnings) {
