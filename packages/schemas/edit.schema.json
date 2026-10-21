@@ -2075,9 +2075,10 @@
       "required": ["kind"],
       "properties": {
         "kind": { "const": "slot" },
-        "standin": { "type": "string", "minLength": 1, "pattern": "\\S" }
+        "standin": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "transition_out": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/transitionOut" }] }
       },
-      "$comment": "placeholder-v1 案 A′: 空の仮枠は葉の source.kind=slot。standin は見た目用（下書き）。"
+      "$comment": "placeholder-v1 案 A′: 空の仮枠は葉の source.kind=slot。standin は見た目用（下書き）。transition_out は media の source と同じ欄名・同じ型で、仮枠の段階で決めた「次へのつなぎ」を保持する（template-v0 §2 / §8.5 の 2026-10-22 改訂）。bindSlot が素材の source へ引き継ぎ、unbindSlot が戻す。"
     },
     "cutEdgeV2": {
       "type": "object", "additionalProperties": false, "required": ["in", "out", "at"],

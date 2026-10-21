@@ -486,3 +486,25 @@ test('placeholder v1 rejects broken frame, route, unknown keys and kinds', () =>
     assert.equal(validate(value), false, JSON.stringify(change.toString()));
   }
 });
+
+test('placeholder v1 slot leaves accept transition_out with the media definition', () => {
+  const value = slotFixture();
+  value.tracks[1].items[0].source.transition_out = { type: 'dissolve', duration: 0.5 };
+  value.tracks[1].items[1].source.transition_out = null;
+  assert.equal(validate(value), true, JSON.stringify(validate.errors));
+});
+
+test('placeholder v1 slot transition_out rejects a broken transition and unknown keys', () => {
+  const cases = [
+    { type: 'dissolve', duration: 0 },
+    { type: 'dissolve', duration: -1 },
+    { duration: 0.5 },
+    { type: '', duration: 0.5 },
+    { type: 'dissolve' },
+  ];
+  for (const transition of cases) {
+    const value = slotFixture();
+    value.tracks[1].items[0].source.transition_out = transition;
+    assert.equal(validate(value), false, JSON.stringify(transition));
+  }
+});
