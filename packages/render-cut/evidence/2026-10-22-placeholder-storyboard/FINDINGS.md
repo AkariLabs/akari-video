@@ -101,6 +101,25 @@ render-cut の 5 fail は起点から既知の環境・基準線由来で、今�
 - `npm run check:cross-package-imports`: OK（28 packages / 678 files）
 - `node scripts/gen-frame-engine-bundles.mjs --check`: current
 
+### 既存 fixture の export-nle byte 不変（基点との直接比較）
+
+起点 `8345e43e9` を `git worktree` に取り出し、script.json の無い `test-project/` を同じ条件で
+書き出して sha256 を比較した（`--no-probe --format fcpxml,xmeml`）。
+
+| 出力 | 現在 | 基点 |
+|---|---|---|
+| `test-project.fcpxml` | `dc1dc632…` | `dc1dc632…`（SAME） |
+| `test-project.premiere.xml` | `8d67fb58…` | `8d67fb58…`（SAME） |
+
+`export-report.json` だけは `--out` のパスを埋めるため DIFF（差分は `written[].path` のみ）。
+XML 本体は byte 一致。
+
+CLI 経由のメモマーカーも確認した（一時的に `planning/script.json` を置いて実行、後始末済み）。
+
+- 0.5 秒（`bg-open` 内）→ fcpxml / xmeml とも `memo[slot-closeup]:図解を差し込む`
+- 3.5 秒（`bg-close` 内）→ 両方 `memo:締めの確認`
+- 2 秒（仮枠の時刻でカットが無い）→ 両方 `dropped[]` に `script:m-02`
+
 ## 3. 実装メモ
 
 ### 門（render-cut）
