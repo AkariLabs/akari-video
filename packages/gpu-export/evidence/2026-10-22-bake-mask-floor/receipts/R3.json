@@ -1,0 +1,1155 @@
+{
+  "version": 1,
+  "phase": "verified",
+  "inputs": {
+    "assets/bgm.wav": {
+      "sha256": "1de33c13854f73a26c0aa3018884ed13c70261021377e901070d15738b83a30a",
+      "bytes": 1152078
+    },
+    ".akari/render-tmp/2026-10-21T20-59-23-852Z-22648-rCCIoX/bake/css3d-backface.mov": {
+      "sha256": "06f83c3596fcd170bcf00f2031a6dd50b293e1357b11548c805ce033764d713b",
+      "bytes": 19059715
+    },
+    ".akari/render-tmp/2026-10-21T20-59-23-852Z-22648-rCCIoX/bake/video-part.mov": {
+      "sha256": "1d2d835b00487859c7fe772dc874195f7580e1676e889bb7b472c5a35b4c495f",
+      "bytes": 12095660
+    },
+    "captions.json": {
+      "sha256": "f080059bc227cc9e4d6f533655a38e7cd619424b867303353ce8a1262d4b9521",
+      "bytes": 3919
+    },
+    "akari:assets/font/noto-sans-jp/NotoSansJP-Variable.ttf": {
+      "sha256": "c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f",
+      "bytes": 9589900
+    },
+    "edit.json": {
+      "sha256": "fc798ea6c1a416e62ce03446689194d107dcdc40c1a2fbb189a27db92967742f",
+      "bytes": 4376
+    },
+    "overlays/canvas-2d.html": {
+      "sha256": "f09f6a0377329485c9adeae922d4e96815156f6083910f511f8154d66f74cd68",
+      "bytes": 837
+    },
+    "overlays/canvas-webgl.html": {
+      "sha256": "aef394f78a548113def4e4b1b76e1636ad62ec5ac495b39b2e007334ecc7ea33",
+      "bytes": 1628
+    },
+    "overlays/css-anim-sweep.html": {
+      "sha256": "76ddf5425b8b29d325c6f25f751155e06a6fe394d5c09c1ba9aafd1c79f88f5c",
+      "bytes": 649
+    },
+    "overlays/css3d-backface.html": {
+      "sha256": "9e7246c11cf23e36915c7a0b9051eef0d7b915cce32a6467b3735705755babff",
+      "bytes": 1061
+    },
+    "overlays/css3d-nested.html": {
+      "sha256": "ec5744df9b5d59b585bf966b7ae6182885d630e72a83dbc54f623ca37cab548a",
+      "bytes": 938
+    },
+    "overlays/css3d-static.html": {
+      "sha256": "84930e9f19e41f8eb1e337150c7f7882af2649a8e1d3b36c245593b0be6845b2",
+      "bytes": 597
+    },
+    "overlays/iframe-srcdoc.html": {
+      "sha256": "36465fa3085fafd606ab2e766c2eec6990a275dcdcb51eae8cda64989007ebed",
+      "bytes": 533
+    },
+    "overlays/inlined-assets.html": {
+      "sha256": "7b0cb786087af6b93fcb08911e1b6bd64c3a0292a1329e795b4ab9e65c60bf42",
+      "bytes": 654009
+    },
+    "overlays/static-sprite.html": {
+      "sha256": "92aa4c44951748dee6fab37fbc4e338d9814b6892856448f83734d2c82dae412",
+      "bytes": 394
+    },
+    "overlays/three-scene.html": {
+      "sha256": "5d2eaf108ba179b5ddbcd7652dc07b93eb83d266c5ab92c3ec0b52df97379bb9",
+      "bytes": 746
+    },
+    "assets/visible-cube.glb": {
+      "sha256": "229c866f39e0af750f4086f908e5eb3325ec69b319c83d05b5e23eefe92c78b3",
+      "bytes": 1008
+    },
+    "overlays/video-part.html": {
+      "sha256": "0358abb69f841f52abe6659b2b4b18b517594bcf2a151b63df36de38dde23ff2",
+      "bytes": 432
+    },
+    "assets/part.mp4": {
+      "sha256": "57523e983da514892b1e81328c0848669fc5cbd5b527c94fbf1ca260693c85a0",
+      "bytes": 35136
+    },
+    "assets/src.mp4": {
+      "sha256": "e3bb04a81b297dd0a6865767ca06d607d96674c7efdb4e942457ec3f8c396137",
+      "bytes": 14631095
+    }
+  },
+  "warnings": [],
+  "validation": {
+    "lint": {
+      "verdict": "pass",
+      "sha256": "c5e206fdc3e08d1cc5550fb69298a8f2be083bc6d833c7c2638ade46017cdbe4",
+      "override": null
+    },
+    "environment": {
+      "node": "v26.3.0",
+      "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers",
+      "ffprobe": "ffprobe version 8.1.1 Copyright (c) 2007-2026 the FFmpeg developers"
+    }
+  },
+  "plan": {
+    "predicted_duration_seconds": 12,
+    "duration_tolerance_seconds": 0.1,
+    "output": "exports/auto-2.mp4",
+    "preset": {
+      "video_codec": "h264",
+      "profile": "high",
+      "pixel_format": "yuv420p",
+      "color_range": "tv",
+      "audio_codec": "aac",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30
+    },
+    "rasterizer": {
+      "selected": "gpu",
+      "order": [
+        "gpu"
+      ]
+    },
+    "intermediates": [
+      ".akari/render-tmp/2026-10-21T20-59-23-852Z-22648-rCCIoX/cut-audio.mp4",
+      ".akari/render-tmp/2026-10-21T20-59-23-852Z-22648-rCCIoX/composite.mp4",
+      ".akari/render-tmp/2026-10-21T20-59-23-852Z-22648-rCCIoX/final.mp4"
+    ],
+    "commands": {
+      "cut_audio": {
+        "command": "ffmpeg",
+        "warnings": [],
+        "args": [
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-nostdin",
+          "-y",
+          "-filter_complex",
+          "anullsrc=r=48000:cl=stereo,atrim=duration=12,asetpts=PTS-STARTPTS[a0];[a0]concat=n=1:v=0:a=1[joineda]",
+          "-map",
+          "[joineda]",
+          "-vn",
+          "-c:a",
+          "aac",
+          "-ar",
+          "48000",
+          "<evidence>/fixture-work/.akari/render-tmp/2026-10-21T20-59-23-852Z-22648-rCCIoX/cut-audio.mp4"
+        ]
+      },
+      "tail_pad_audio": null,
+      "audio_mix": {
+        "operation": "ffmpeg",
+        "command": "ffmpeg",
+        "args": [
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-nostdin",
+          "-y",
+          "-i",
+          "<evidence>/fixture-work/.akari/render-tmp/2026-10-21T20-59-23-852Z-22648-rCCIoX/composite.mp4",
+          "-stream_loop",
+          "-1",
+          "-i",
+          "<evidence>/fixture-work/assets/bgm.wav",
+          "-filter_complex",
+          "[1:a]volume=0dB,atrim=duration=12[bgm];[0:a][bgm]amix=inputs=2:duration=first:normalize=0[mixed]",
+          "-map",
+          "0:v:0",
+          "-map",
+          "[mixed]",
+          "-t",
+          "12",
+          "-c:v",
+          "copy",
+          "-c:a",
+          "aac",
+          "-ar",
+          "48000",
+          "<evidence>/fixture-work/.akari/render-tmp/2026-10-21T20-59-23-852Z-22648-rCCIoX/final.mp4"
+        ],
+        "warnings": [],
+        "hasNarration": false,
+        "hasAudibleAudio": true,
+        "envelopes": [],
+        "envelope": {
+          "duck_keys": [
+            "narration",
+            "speech"
+          ],
+          "speech_intervals": 0,
+          "ducked_items": [],
+          "keyframed_items": []
+        },
+        "clip_fx": {
+          "processed_items": [],
+          "filters": {
+            "highpass": 0,
+            "afftdn": 0,
+            "anlmdn": 0,
+            "rubberband": 0
+          }
+        }
+      },
+      "verify": {
+        "command": "ffprobe",
+        "args": [
+          "-v",
+          "error",
+          "-show_streams",
+          "-show_format",
+          "-of",
+          "json",
+          "exports/auto-2.mp4"
+        ]
+      }
+    }
+  },
+  "provenance": {
+    "audio": {
+      "envelope": {
+        "duck_keys": [
+          "narration",
+          "speech"
+        ],
+        "speech_intervals": 0,
+        "ducked_items": [],
+        "keyframed_items": []
+      },
+      "clip_fx": {
+        "processed_items": [],
+        "filters": {
+          "highpass": 0,
+          "afftdn": 0,
+          "anlmdn": 0,
+          "rubberband": 0
+        }
+      }
+    },
+    "sources": [
+      {
+        "id": "src",
+        "path": "assets/src.mp4",
+        "duration_seconds": 12,
+        "has_audio": false,
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "pix_fmt": "yuv420p",
+        "color_range": null
+      }
+    ],
+    "proxy_used": false,
+    "render_tmp_dir": ".akari/render-tmp/2026-10-21T20-59-23-852Z-22648-rCCIoX",
+    "rasterizer": {
+      "planned": "gpu",
+      "adopted": "gpu",
+      "attempts": [
+        {
+          "method": "gpu",
+          "status": "adopted",
+          "reason": null
+        }
+      ]
+    },
+    "environment": {
+      "node": "v26.3.0",
+      "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers",
+      "ffprobe": "ffprobe version 8.1.1 Copyright (c) 2007-2026 the FFmpeg developers"
+    },
+    "engine_requested": "auto",
+    "engine": "gpu",
+    "sink": "webcodecs",
+    "codec": "h264",
+    "bake": [
+      {
+        "overlayId": "css3d-backface",
+        "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+        "conditions": [
+          "css-3d-transform",
+          "css-3d-backface-hidden",
+          "animation-timing"
+        ],
+        "src": ".akari/render-tmp/2026-10-21T20-59-23-852Z-22648-rCCIoX/bake/css3d-backface.mov",
+        "sha256": "06f83c3596fcd170bcf00f2031a6dd50b293e1357b11548c805ce033764d713b",
+        "bytes": 19059715,
+        "frames": 240,
+        "ms": 16486,
+        "osrLauncherTier": 2,
+        "cache": "miss",
+        "cacheKey": "73eeea5d52483455"
+      },
+      {
+        "overlayId": "video-part",
+        "reason": "media-element",
+        "conditions": [
+          "media-element"
+        ],
+        "src": ".akari/render-tmp/2026-10-21T20-59-23-852Z-22648-rCCIoX/bake/video-part.mov",
+        "sha256": "1d2d835b00487859c7fe772dc874195f7580e1676e889bb7b472c5a35b4c495f",
+        "bytes": 12095660,
+        "frames": 300,
+        "ms": 24287,
+        "osrLauncherTier": 2,
+        "cache": "miss",
+        "cacheKey": "b5172a922c10248e"
+      }
+    ],
+    "gpu": {
+      "provenance": {
+        "engine": "gpu",
+        "launcher_tier": 2,
+        "mux": "incremental-mp4",
+        "sink": "webcodecs",
+        "video_reencode": false,
+        "codec": "h264",
+        "gpu_preference": {
+          "policy": "off",
+          "exit": "gpu",
+          "applied": false,
+          "previous": null,
+          "restored": null,
+          "reason": "platform",
+          "recovered_stale": false
+        }
+      },
+      "gpu": {
+        "platform": "darwin",
+        "chromium": "142.0.7444.265",
+        "electron": "39.8.7",
+        "renderer": {
+          "vendor": "Google Inc. (Apple)",
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)"
+        },
+        "encoder_support": {
+          "prefer-hardware": true,
+          "prefer-software": true
+        },
+        "encoder": "WebCodecsH264Encoder",
+        "hardware": "prefer-hardware",
+        "uploadPath": "direct",
+        "quality": "standard",
+        "bitrate": 8000000,
+        "queueDepth": 4,
+        "queueWaits": 262,
+        "rss_peak": 994541568,
+        "readback": {
+          "webglReadbackCalls": 0,
+          "videoFrameCopyCalls": 0,
+          "canvasBlobCalls": 0,
+          "canvasDataUrlCalls": 0,
+          "canvasPixelReadCalls": 0,
+          "bitmapCreationCalls": 0
+        },
+        "sink": null,
+        "captions": [
+          {
+            "id": "c-0001-01",
+            "mode": "words-native",
+            "style": "karaoke",
+            "units": 1,
+            "words": 4,
+            "rasters": 2,
+            "bands": 2,
+            "tiles": 8
+          },
+          {
+            "id": "c-0002-01",
+            "mode": "words-native",
+            "style": "pop",
+            "units": 1,
+            "words": 7,
+            "rasters": 2,
+            "bands": 2,
+            "tiles": 11
+          },
+          {
+            "id": "c-0003-01",
+            "mode": "words-native",
+            "style": "karaoke",
+            "units": 1,
+            "words": 4,
+            "rasters": 2,
+            "bands": 2,
+            "tiles": 8
+          },
+          {
+            "id": "c-0004-01",
+            "mode": "words-native",
+            "style": "pop",
+            "units": 1,
+            "words": 3,
+            "rasters": 2,
+            "bands": 2,
+            "tiles": 7
+          },
+          {
+            "id": "c-0005-01",
+            "mode": "words-native",
+            "style": "karaoke",
+            "units": 1,
+            "words": 4,
+            "rasters": 2,
+            "bands": 2,
+            "tiles": 8
+          },
+          {
+            "id": "c-0006-01",
+            "mode": "words-native",
+            "style": "pop",
+            "units": 1,
+            "words": 2,
+            "rasters": 2,
+            "bands": 2,
+            "tiles": 6
+          }
+        ],
+        "captionLayoutMaxDeltaPx": 0,
+        "captionMeasureAttempts": {
+          "count": 12,
+          "p50": 2,
+          "max": 2
+        },
+        "captionMeasureDiffs": {
+          "totalCount": 0,
+          "shownCount": 0,
+          "truncated": false,
+          "entries": []
+        },
+        "captionRasterTotalMs": 696.5,
+        "captionRasterBatches": {
+          "batches": 1,
+          "unitsPerBatchMax": 6,
+          "bandsMax": 12
+        },
+        "captionStartup": {
+          "totalMs": 114.30000001192093,
+          "fontEncodeMs": 260.59999999403954,
+          "fontBase64Bytes": 13623773,
+          "measure": {
+            "stableCalls": 12,
+            "reusedStableCalls": 0,
+            "passes": 24,
+            "variantMeasurements": 36,
+            "totalMs": 36.30000001192093,
+            "p50": 0.9000000059604645,
+            "p95": 2.800000011920929,
+            "max": 6.5999999940395355,
+            "fontWaitMs": 1.3000000417232513,
+            "layoutMs": 3.100000113248825,
+            "rootMs": 1.9999999403953552,
+            "distinctKeys": 12,
+            "duplicatePasses": 12,
+            "degradedUnits": 0,
+            "faultInjected": false
+          },
+          "raster": {
+            "batches": 1,
+            "bands": 12,
+            "units": 6,
+            "svgBuildMs": 3.4000000059604645,
+            "svgChars": 81352,
+            "assertMs": 1.199999988079071,
+            "srcAssignMs": 39.599999994039536,
+            "decodeMs": 248.09999999403954,
+            "sheetDrawMs": 135.80000001192093,
+            "drawImageMs": 5.4000000059604645,
+            "registerMs": 0.09999999403953552,
+            "totalMs": 696.5,
+            "prefetchedBatches": 1,
+            "prefetchMs": 696.5
+          }
+        },
+        "preview": {
+          "mode": "auto",
+          "frames": 12
+        },
+        "domLayer": {
+          "runs": 7,
+          "overlays": 7,
+          "policy": "sync-layout",
+          "flags": [
+            "--enable-features=CanvasDrawElement",
+            "--disable-gpu-vsync",
+            "--disable-frame-rate-limit"
+          ],
+          "api": {
+            "drawElementImage": true,
+            "devicePixelRatio": 1,
+            "available": true,
+            "settlePolicy": "sync-layout"
+          },
+          "cost": {
+            "p50": 6.799999982118607,
+            "p95": 8.799999982118607,
+            "breakdown": {
+              "timeFixMs": {
+                "count": 2070,
+                "p50": 0,
+                "p95": 0.10000002384185791
+              },
+              "waitMs": {
+                "count": 2070,
+                "p50": 0,
+                "p95": 0.19999998807907104
+              },
+              "drawElementMs": {
+                "count": 2070,
+                "p50": 0.10000002384185791,
+                "p95": 3.2999999821186066
+              },
+              "uploadMs": {
+                "count": 2070,
+                "p50": 0,
+                "p95": 0.20000001788139343
+              },
+              "domLayerCostMs": {
+                "count": 2070,
+                "p50": 0.30000001192092896,
+                "p95": 3.4000000059604645
+              },
+              "frameCostMs": {
+                "count": 360,
+                "p50": 6.799999982118607,
+                "p95": 8.799999982118607
+              }
+            }
+          },
+          "sentinel": {
+            "checked": false,
+            "mode": "disabled",
+            "tolerance": 8,
+            "requested": 0,
+            "matched": 0,
+            "mismatchCount": 0,
+            "mismatches": []
+          },
+          "isolated": {
+            "count": 2,
+            "seeks": 600,
+            "rewinds": 0,
+            "errors": [],
+            "animation": null,
+            "inlinedScripts": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          "preserve3dOrderConflicts": [],
+          "capabilities": {
+            "drawElementImage": true,
+            "layoutAttribute": "layoutsubtree",
+            "backfaceHidden": false,
+            "video": false,
+            "requestPaint": false,
+            "settlePolicy": "sync-layout",
+            "chromium": "142.0.7444.265",
+            "electron": "39.8.7",
+            "probeMs": 565,
+            "videoState": "4:224x224"
+          }
+        },
+        "three": {
+          "overlays": [
+            {
+              "id": "three-scene",
+              "entrance": {
+                "mode": "composite"
+              }
+            }
+          ],
+          "sampling": {
+            "count": 0,
+            "p50": null,
+            "p95": null
+          },
+          "composite": {
+            "overlays": 1,
+            "domElements": 7,
+            "copy": {
+              "count": 300,
+              "p50": 0.09999999403953552,
+              "p95": 0.19999998807907104
+            },
+            "domLayerCostMs": {
+              "p50": 0.30000001192092896,
+              "p95": 3.4000000059604645
+            }
+          }
+        },
+        "viewport": {
+          "requested": {
+            "width": 1920,
+            "height": 1080
+          },
+          "measured": {
+            "width": 1920,
+            "height": 1080
+          },
+          "emulated": false,
+          "display": {
+            "width": 1680,
+            "height": 1050
+          }
+        },
+        "eligibility": [
+          {
+            "kind": "overlay",
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite",
+            "conditions": [
+              "three-or-canvas-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-static",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "css3d-nested",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "css-3d-transform"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "iframe-srcdoc",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "embedded-context-same-origin"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "canvas-2d",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script",
+            "conditions": [
+              "three-or-canvas-runtime",
+              "script-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "canvas-webgl",
+            "classification": "dom-isolated",
+            "reason": "dom-isolated-inline-script",
+            "conditions": [
+              "three-or-canvas-runtime",
+              "script-runtime"
+            ]
+          },
+          {
+            "kind": "overlay",
+            "id": "inlined-assets",
+            "classification": "same",
+            "reason": "static-html-sprite",
+            "conditions": []
+          },
+          {
+            "kind": "overlay",
+            "id": "static-sprite",
+            "classification": "same",
+            "reason": "static-html-sprite",
+            "conditions": []
+          },
+          {
+            "kind": "overlay",
+            "id": "css-anim-sweep",
+            "classification": "dom",
+            "reason": "dom-layer-draw-element",
+            "conditions": [
+              "animation-timing"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0001",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0002",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0003",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0004",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0005",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          },
+          {
+            "kind": "caption",
+            "id": "c-0006",
+            "classification": "same",
+            "reason": "words-native",
+            "conditions": [
+              "words"
+            ]
+          }
+        ],
+        "forced": null
+      },
+      "memory": {
+        "profile": "gpu",
+        "warning_bytes": 3221225472,
+        "hard_stop_bytes": 4294967296,
+        "worker_budget_bytes": 4294967296,
+        "budget_scale": 1,
+        "machine_capped": false,
+        "machine_floor": true,
+        "total_memory_bytes": 17179869184,
+        "peak_bytes": 994541568,
+        "warning_exceeded": false,
+        "hard_stop_exceeded": false
+      },
+      "output_scale": {
+        "from": [
+          1920,
+          1080
+        ],
+        "to": [
+          1920,
+          1080
+        ],
+        "mode": "none"
+      },
+      "run": ".akari/gpu-run.json",
+      "finalVerify": {
+        "matched": true,
+        "checks": {
+          "frames": true,
+          "duration": true,
+          "dimensions": true,
+          "codec": true,
+          "audioPresence": true,
+          "audioDuration": true,
+          "avTermination": true
+        },
+        "expected": {
+          "frames": 360,
+          "fps": 30,
+          "width": 1920,
+          "height": 1080,
+          "duration": 12,
+          "requireAudio": true,
+          "audioPacketSeconds": 0.021333333333333333,
+          "audioMaxDuration": 12.035333333333334
+        },
+        "measured": {
+          "programs": [],
+          "stream_groups": [],
+          "streams": [
+            {
+              "codec_name": "h264",
+              "profile": "High",
+              "codec_type": "video",
+              "width": 1920,
+              "height": 1080,
+              "pix_fmt": "yuv420p",
+              "color_range": "tv",
+              "r_frame_rate": "30/1",
+              "avg_frame_rate": "30/1",
+              "duration": "12.000000",
+              "nb_read_frames": "360"
+            },
+            {
+              "codec_name": "aac",
+              "profile": "LC",
+              "codec_type": "audio",
+              "sample_rate": "48000",
+              "r_frame_rate": "0/0",
+              "avg_frame_rate": "0/0",
+              "duration": "12.000000",
+              "nb_read_frames": "563"
+            }
+          ],
+          "format": {
+            "duration": "12.000000"
+          }
+        },
+        "decode": {
+          "ok": true,
+          "stderr": ""
+        },
+        "avTermination": {
+          "matched": true,
+          "deltaSeconds": 0,
+          "toleranceSeconds": 0.03333333333333333,
+          "videoDuration": 12,
+          "audioDuration": 12
+        }
+      },
+      "audio": {
+        "mode": "copy",
+        "source": "cut-audio.mp4",
+        "source_has_audio": true
+      },
+      "timing": {
+        "electron_ready": 493,
+        "gpu_info": 25288,
+        "page_build": 25462,
+        "window_create": 155,
+        "server_start": 168,
+        "dom_capability_probe": 567,
+        "load_url": 264,
+        "viewport_settle": 91,
+        "first_frame": 1423,
+        "encoder_flush": 31,
+        "luma_total": 142,
+        "mux_finish": 2,
+        "window_destroy": 7,
+        "child_run_json": 2,
+        "window_destroy_to_exit": 3,
+        "audio_mux": 120,
+        "final_ffprobe": 432,
+        "run_json": 1,
+        "parent_receipt": 1,
+        "audio_mix": 192,
+        "verify_probe": 32,
+        "verify_video_identity": 0,
+        "verify_blank": 2371,
+        "verify_decode": 438,
+        "verify_audio": 42,
+        "verify_leading_gap_sync": 0,
+        "verify_motion": 0,
+        "verify_total": 2893,
+        "contact_sheet": 2383,
+        "receipt": 67
+      },
+      "eligibilityBeforeBake": [
+        {
+          "kind": "overlay",
+          "id": "three-scene",
+          "classification": "three",
+          "reason": "three-scene-sampled-composite",
+          "conditions": [
+            "three-or-canvas-runtime"
+          ]
+        },
+        {
+          "kind": "overlay",
+          "id": "css3d-static",
+          "classification": "dom",
+          "reason": "dom-layer-draw-element",
+          "conditions": [
+            "css-3d-transform"
+          ]
+        },
+        {
+          "kind": "overlay",
+          "id": "css3d-nested",
+          "classification": "dom",
+          "reason": "dom-layer-draw-element",
+          "conditions": [
+            "css-3d-transform"
+          ]
+        },
+        {
+          "kind": "overlay",
+          "id": "css3d-backface",
+          "classification": "degraded",
+          "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing",
+          "conditions": [
+            "css-3d-transform",
+            "css-3d-backface-hidden",
+            "animation-timing"
+          ]
+        },
+        {
+          "kind": "overlay",
+          "id": "iframe-srcdoc",
+          "classification": "dom",
+          "reason": "dom-layer-draw-element",
+          "conditions": [
+            "embedded-context-same-origin"
+          ]
+        },
+        {
+          "kind": "overlay",
+          "id": "canvas-2d",
+          "classification": "dom-isolated",
+          "reason": "dom-isolated-inline-script",
+          "conditions": [
+            "three-or-canvas-runtime",
+            "script-runtime"
+          ]
+        },
+        {
+          "kind": "overlay",
+          "id": "canvas-webgl",
+          "classification": "dom-isolated",
+          "reason": "dom-isolated-inline-script",
+          "conditions": [
+            "three-or-canvas-runtime",
+            "script-runtime"
+          ]
+        },
+        {
+          "kind": "overlay",
+          "id": "inlined-assets",
+          "classification": "same",
+          "reason": "static-html-sprite",
+          "conditions": []
+        },
+        {
+          "kind": "overlay",
+          "id": "static-sprite",
+          "classification": "same",
+          "reason": "static-html-sprite",
+          "conditions": []
+        },
+        {
+          "kind": "overlay",
+          "id": "css-anim-sweep",
+          "classification": "dom",
+          "reason": "dom-layer-draw-element",
+          "conditions": [
+            "animation-timing"
+          ]
+        },
+        {
+          "kind": "overlay",
+          "id": "video-part",
+          "classification": "degraded",
+          "reason": "media-element",
+          "conditions": [
+            "media-element"
+          ]
+        },
+        {
+          "kind": "caption",
+          "id": "c-0001",
+          "classification": "same",
+          "reason": "words-native",
+          "conditions": [
+            "words"
+          ]
+        },
+        {
+          "kind": "caption",
+          "id": "c-0002",
+          "classification": "same",
+          "reason": "words-native",
+          "conditions": [
+            "words"
+          ]
+        },
+        {
+          "kind": "caption",
+          "id": "c-0003",
+          "classification": "same",
+          "reason": "words-native",
+          "conditions": [
+            "words"
+          ]
+        },
+        {
+          "kind": "caption",
+          "id": "c-0004",
+          "classification": "same",
+          "reason": "words-native",
+          "conditions": [
+            "words"
+          ]
+        },
+        {
+          "kind": "caption",
+          "id": "c-0005",
+          "classification": "same",
+          "reason": "words-native",
+          "conditions": [
+            "words"
+          ]
+        },
+        {
+          "kind": "caption",
+          "id": "c-0006",
+          "classification": "same",
+          "reason": "words-native",
+          "conditions": [
+            "words"
+          ]
+        }
+      ]
+    }
+  },
+  "artifacts": [
+    {
+      "path": "exports/auto-2.mp4",
+      "sha256": "e491a5c0ff64ca5383d480696220c2a4a5c6aa92b59f804b3fcc84ea3b5bbddb",
+      "ffprobe": {
+        "duration_seconds": 12,
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "video_codec": "h264",
+        "video_profile": "High",
+        "pixel_format": "yuv420p",
+        "color_range": "tv",
+        "audio_codec": "aac",
+        "frame_count": 360
+      }
+    }
+  ],
+  "verify": {
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "info",
+        "check": "verify.duration",
+        "message": "duration 12s; expected 12s ±0.1s"
+      },
+      {
+        "severity": "info",
+        "check": "verify.frame-count",
+        "message": "frame count 360; expected 360 ±3"
+      },
+      {
+        "severity": "info",
+        "check": "verify.resolution",
+        "message": "resolution 1920x1080; expected 1920x1080"
+      },
+      {
+        "severity": "info",
+        "check": "verify.fps",
+        "message": "fps 30; expected 30 ±0.08333333333333333 (1 frame of 360)"
+      },
+      {
+        "severity": "info",
+        "check": "verify.video-codec",
+        "message": "video codec h264; expected h264"
+      },
+      {
+        "severity": "info",
+        "check": "verify.video-profile",
+        "message": "video profile High; expected high"
+      },
+      {
+        "severity": "info",
+        "check": "verify.pixel-format",
+        "message": "pixel format yuv420p; expected yuv420p"
+      },
+      {
+        "severity": "info",
+        "check": "verify.color-range",
+        "message": "color range tv; expected tv"
+      },
+      {
+        "severity": "info",
+        "check": "verify.audio",
+        "message": "audio codec aac; expected aac"
+      },
+      {
+        "severity": "info",
+        "check": "verify.decode",
+        "message": "all frames decoded without error"
+      },
+      {
+        "severity": "info",
+        "check": "verify.audio-level",
+        "message": "最大音量 -20.8 dB（1 区間）"
+      }
+    ],
+    "measured": {
+      "duration_seconds": 12,
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "video_codec": "h264",
+      "video_profile": "High",
+      "pixel_format": "yuv420p",
+      "color_range": "tv",
+      "audio_codec": "aac",
+      "frame_count": 360
+    },
+    "declared": {
+      "audio_level": {
+        "declared": true,
+        "reasons": [
+          "bgm"
+        ],
+        "threshold_db": -80,
+        "intervals": [
+          {
+            "start": 0,
+            "duration": 12,
+            "mean_db": -24.1,
+            "max_db": -20.8
+          }
+        ],
+        "max_db": -20.8,
+        "verdict": "pass"
+      },
+      "motion": [],
+      "blank_frames": []
+    }
+  },
+  "contact_sheet": {
+    "path": ".akari/reports/contact-sheet.png",
+    "timestamps_seconds": [
+      0,
+      1,
+      3,
+      5,
+      5.5,
+      6,
+      6.5,
+      7,
+      8,
+      9,
+      11,
+      11.966666666666667
+    ]
+  },
+  "render_receipt": {
+    "path": ".akari/reports/render-receipts/fe04ae0b69049e6567e09c99da83e4e51ab5d5a29cb41c1adcdb9d5bbd2c6a4c.json",
+    "sha256": "fe04ae0b69049e6567e09c99da83e4e51ab5d5a29cb41c1adcdb9d5bbd2c6a4c"
+  }
+}
