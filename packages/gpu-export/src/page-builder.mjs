@@ -359,6 +359,7 @@ export function buildGpuPage({
     html,
     overlaySheetHtml,
     spriteManifest,
+    runtimeTable: runtimeDescriptors,
     edit: projectedEdit,
     eligibility: effectiveEligibility,
     inlinedScripts: normalizeInlinedScripts(inlinedScripts),
