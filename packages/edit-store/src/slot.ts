@@ -306,7 +306,7 @@ function parseAspect(value: string): number | undefined {
 
 function buildMediaSource(
     edit: EditV2, path: string, kind: 'video' | 'image' | 'audio', frameSeconds: number,
-    previousSource: { kind?: string; in?: number; out?: number } | undefined,
+    previousSource: Record<string, unknown> | undefined,
     slot: SlotV2, probe: SlotProbe | undefined, diagnostics: SlotDiagnostic[], itemId: string
 ): MediaSourceV2 | AudioMediaSourceV2 {
     const sourceId = ensureSource(edit, path);
@@ -324,17 +324,27 @@ function buildMediaSource(
         onShort: slot.on_short,
         onLong: slot.on_long
     });
+    // 旧 replaceMaterial と同じく、差し替えで意味の変わらない素材側の設定は引き継ぐ
+    // （framing・mute・gain_db・fx 等）。時間の欄は下で上書きする。
+    const carried: Record<string, unknown> = previousSource?.kind === 'media'
+        ? { ...previousSource } : { kind: 'media' };
+    for (const key of ['kind', 'src', 'in', 'out', 'freeze', 'speed']) delete carried[key];
     if (kind === 'audio') {
-        return {
-            kind: 'media', src: sourceId, in: timing.in, out: timing.out,
-            ...(timing.speed !== undefined ? { speed: timing.speed } : {})
-        };
+        for (const key of ['framing', 'transition_out', 'fx', 'mute', 'gain_db', 'chroma_key']) delete carried[key];
+    } else if (kind === 'image') {
+        for (const key of ['mute', 'pitch_semitones', 'formant']) delete carried[key];
+    } else {
+        for (const key of ['pitch_semitones', 'formant']) delete carried[key];
     }
-    return {
-        kind: 'media', src: sourceId, in: timing.in, out: timing.out,
-        ...(timing.freeze !== undefined ? { freeze: timing.freeze } : {}),
+    // frame を持つ仮枠は transform / crop が位置を決める。古い framing は残さない。
+    if (slot.frame) delete carried.framing;
+    const resolved = {
+        ...carried,
+        kind: 'media' as const, src: sourceId, in: timing.in, out: timing.out,
+        ...(kind === 'audio' ? {} : { ...(timing.freeze !== undefined ? { freeze: timing.freeze } : {}) }),
         ...(timing.speed !== undefined ? { speed: timing.speed } : {})
     };
+    return resolved as MediaSourceV2 | AudioMediaSourceV2;
 }
 
 function applyAudioDefaults(
@@ -392,7 +402,7 @@ export function bindSlot(edit: EditV2, input: BindSlotInput): BindSlotResult {
         return { edit: document, diagnostics };
     }
     const frameSeconds = item.duration / fps;
-    const previousSource = (item as { source?: { kind?: string; in?: number; out?: number } }).source;
+    const previousSource = (item as unknown as { source?: Record<string, unknown> }).source;
     const materialKind = input.material.kind === 'media'
         ? (mediaKindOfPath(path) ?? (probe.width && probe.height ? 'image' : 'video'))
         : input.material.kind;
@@ -597,8 +607,8 @@ export function replaceMaterial(doc: EditV2, options: {
 }
 
 /**
- * 既存の差し替え UI の音の扱いを保つ: 同じトラックの次の葉の手前で切る。
- * bindSlot 自身は尺を変えない（contract §2.5）。in は尊重する。
+ * 既存の差し替え UI の音の扱いを保つ: 素材の実尺と同じトラックの次の葉の手前までで切る。
+ * bindSlot 自身は尺を変えない（contract §2.5）。in は尊重し、out はその in からの残りにする。
  */
 function clampAudioToNextLeaf(edit: EditV2, itemId: string, actualDurationS: number, fps: number): void {
     const found = locateSwapItem(edit, itemId);
@@ -616,9 +626,9 @@ function clampAudioToNextLeaf(edit: EditV2, itemId: string, actualDurationS: num
     };
     visit(found.track.items as unknown as Row[], 0);
     const nextStart = Math.min(Infinity, ...starts);
-    if (!Number.isFinite(nextStart)) return;
-    const maximum = nextStart - foundAt;
-    if (!(maximum > 0) || found.item.duration <= maximum) return;
+    const actualFrames = Math.max(1, Math.floor(actualDurationS * fps));
+    const maximum = Math.min(actualFrames, nextStart - foundAt);
+    if (!(maximum > 0)) return;
     found.item.duration = maximum;
     const source = found.item.source as { in?: number; out?: number; kind?: string } | undefined;
     if (source?.kind === 'media') {

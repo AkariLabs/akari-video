@@ -240,17 +240,34 @@ function buildMediaSource(edit, path, kind, frameSeconds, previousSource, slot, 
         onShort: slot.on_short,
         onLong: slot.on_long
     });
+    // 旧 replaceMaterial と同じく、差し替えで意味の変わらない素材側の設定は引き継ぐ
+    // （framing・mute・gain_db・fx 等）。時間の欄は下で上書きする。
+    const carried = previousSource?.kind === 'media'
+        ? { ...previousSource } : { kind: 'media' };
+    for (const key of ['kind', 'src', 'in', 'out', 'freeze', 'speed'])
+        delete carried[key];
     if (kind === 'audio') {
-        return {
-            kind: 'media', src: sourceId, in: timing.in, out: timing.out,
-            ...(timing.speed !== undefined ? { speed: timing.speed } : {})
-        };
+        for (const key of ['framing', 'transition_out', 'fx', 'mute', 'gain_db', 'chroma_key'])
+            delete carried[key];
     }
-    return {
+    else if (kind === 'image') {
+        for (const key of ['mute', 'pitch_semitones', 'formant'])
+            delete carried[key];
+    }
+    else {
+        for (const key of ['pitch_semitones', 'formant'])
+            delete carried[key];
+    }
+    // frame を持つ仮枠は transform / crop が位置を決める。古い framing は残さない。
+    if (slot.frame)
+        delete carried.framing;
+    const resolved = {
+        ...carried,
         kind: 'media', src: sourceId, in: timing.in, out: timing.out,
-        ...(timing.freeze !== undefined ? { freeze: timing.freeze } : {}),
+        ...(kind === 'audio' ? {} : { ...(timing.freeze !== undefined ? { freeze: timing.freeze } : {}) }),
         ...(timing.speed !== undefined ? { speed: timing.speed } : {})
     };
+    return resolved;
 }
 function applyAudioDefaults(item, lane, defaults) {
     if (!defaults)
@@ -514,8 +531,8 @@ function replaceMaterial(doc, options) {
     return next;
 }
 /**
- * 既存の差し替え UI の音の扱いを保つ: 同じトラックの次の葉の手前で切る。
- * bindSlot 自身は尺を変えない（contract §2.5）。in は尊重する。
+ * 既存の差し替え UI の音の扱いを保つ: 素材の実尺と同じトラックの次の葉の手前までで切る。
+ * bindSlot 自身は尺を変えない（contract §2.5）。in は尊重し、out はその in からの残りにする。
  */
 function clampAudioToNextLeaf(edit, itemId, actualDurationS, fps) {
     const found = locateSwapItem(edit, itemId);
@@ -535,10 +552,9 @@ function clampAudioToNextLeaf(edit, itemId, actualDurationS, fps) {
     };
     visit(found.track.items, 0);
     const nextStart = Math.min(Infinity, ...starts);
-    if (!Number.isFinite(nextStart))
-        return;
-    const maximum = nextStart - foundAt;
-    if (!(maximum > 0) || found.item.duration <= maximum)
+    const actualFrames = Math.max(1, Math.floor(actualDurationS * fps));
+    const maximum = Math.min(actualFrames, nextStart - foundAt);
+    if (!(maximum > 0))
         return;
     found.item.duration = maximum;
     const source = found.item.source;
