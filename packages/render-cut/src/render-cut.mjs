@@ -18,11 +18,21 @@ import {
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { resolveCaptionPlan } from "./caption-resolve.mjs";
 import {
   containerForCodec,
   resolveEncodingPolicy,
 } from "./encode-preset.mjs";
+import {
+  embedOverlays,
+  evaluateExportGate,
+  isInlineHtml,
+  isRegularFile,
+  loadCaptions,
+  loadOverlays,
+  overlaySourcePath,
+  prepareExportInputs,
+  readRequired,
+} from "./export-gate.mjs";
 import { buildPlan, selectDefaultOutput } from "./plan.mjs";
 import { isImageLayerSource } from "./layers.mjs";
 import { renderReport } from "./report.mjs";
@@ -47,12 +57,8 @@ import { exportWithOsr, resolveOsrLauncher } from "../../osr-export/src/index.mj
 import { launchElectronExport } from "../../osr-export/src/runner.mjs";
 import { renderMediaReferencesPath } from "../../osr-export/src/static-server.mjs";
 import { FALLBACK_REASONS, exportWithGpu, gpuRuntimeFallbackReason } from "../../gpu-export/src/index.mjs";
-import { evaluateGpuEligibility } from "../../gpu-export/src/eligibility.mjs";
-import { embedFragmentAssets } from "./fragment-assets.mjs";
-import { preparePartBake, selectBakeCandidates } from "./part-bake.mjs";
-import { inlineFragmentScripts } from "../../gpu-export/src/inline-fragment-scripts.mjs";
+import { preparePartBake } from "./part-bake.mjs";
 import { resolveGpuLauncher, isVgpuFailure } from "../../gpu-export/src/runner.mjs";
-import { readCapabilityCache } from "../../gpu-export/src/capability-cache.mjs";
 import { buildGpuElectronArguments, launchGpuExport } from "../../gpu-export/src/runner.mjs";
 import {
   projectRendererCompatibilityEdit,
@@ -71,6 +77,9 @@ export { applyOutputScaleToPlan, assertCodecEngine, assertGpuEligibility, assert
 export { cleanupFailedRunTemporaryDirectory, cleanupStaleRunDirectories, createRunTemporaryDirectory, isProcessAlive, parseRunDirectoryOwner } from "./run-directory.mjs";
 export { VIDEO_STREAM_IDENTITY_FIELDS, fpsWithinOneFrameTolerance, hashVideoBitstream, oneFrameFpsTolerance, proveVideoStreamIdentity, resolveVideoEvidenceReuse, reusableGpuVerificationResult, verifyArtifact } from "./verify-artifact.mjs";
 export { sha256PngDirectory } from "./render-support.mjs";
+// 既存の呼び出し（テスト / akari-tools の capture）との互換のため、切り出し前と同じ名前で公開する。
+export { loadCaptions, loadOverlays };
+export { evaluateExportGate, predictExportEngine } from "./export-gate.mjs";
 
 const packageRequire = createRequire(import.meta.url);
 const {
@@ -341,23 +350,8 @@ async function collectRenderInputs({ options, codec, env, projectRoot, editText,
   const loadedOverlays = await loadOverlays(projectRoot, edit, env);
   // eligibility に渡す HTML は、描く側（gpu/osr の page-builder）と同じ embedFragmentAssets で
   // project 相対資源を data: にしてから判定する。別の取り込み規則を持たない。
-  const inlinedScripts = { count: 0, bytes: 0 };
-  const embeddedOverlays = loadedOverlays.map((overlay, index) => {
-    if (overlay?.enabled === false) return overlay;
-    const declared = edit.overlays[index];
-    // page-builder と同じ分岐: 中身直書きで htmlPath が無い断片は取り込まず、それ以外は
-    // 宣言パス（file 断片は html、inline 断片は htmlPath）を基準にする。
-    const inline = isInlineHtml(declared?.html);
-    const htmlPath = inline ? declared?.htmlPath : overlaySourcePath(declared);
-    if (inline && !htmlPath) return { ...overlay, html: overlay.html };
-    // 相対 `<script src>` も描く側と同じ関数・同じ htmlPath で本文に取り込む。
-    const inlined = inlineFragmentScripts(
-      embedFragmentAssets(overlay.html, { projectRoot, htmlPath, overlayId: overlay.id }),
-      { projectRoot, htmlPath, overlayId: overlay.id },
-    );
-    inlinedScripts.count += inlined.inlined.length;
-    inlinedScripts.bytes += inlined.inlined.reduce((sum, entry) => sum + entry.bytes, 0);
-    return { ...overlay, html: inlined.html };
+  const { embeddedOverlays, inlinedScripts } = embedOverlays({
+    projectRoot, edit, loadedOverlays,
   });
   return { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts };
 }
@@ -399,35 +393,26 @@ export async function renderProject(input, options = {}, io = console) {
   let { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit });
   // 出口（mp4 / mov / directory）に依らず、gpu / auto なら eligibility を評価する。
   // prores422（mov）と png（directory）は GPU では sink: readback で出す（契約 §13）。
-  const shouldEvaluateGpu = engineRequested === "gpu" || engineRequested === "auto";
-  // eligibility の前に launcher を解決し、前回の書き出しが残した能力キャッシュを読む
-  // （2 回目から版に追従する）。キャッシュが無い・壊れている・launcher 不明なら null =
-  // 従来どおり保守的に判定する。プローブのためだけに Electron は起動しない。
-  let gpuLauncher = null;
-  let gpuCapabilities = null;
-  if (shouldEvaluateGpu) {
-    gpuLauncher = await resolveGpuLauncher();
-    gpuCapabilities = await readCapabilityCache({ projectRoot, launcher: gpuLauncher });
-  }
-  const gpuEligibility = shouldEvaluateGpu
-    ? evaluateGpuEligibility({
-        edit: { ...edit, overlays: embeddedOverlays },
-        captions: plannedCaptions.captions,
-        defaultTextStyle: plannedCaptions.defaultTextStyle,
-        emphasisWords: plannedCaptions.emphasisWords,
-        forceDegraded: forceGpu,
-        capabilities: gpuCapabilities,
-      })
-    : null;
+  // 判定は export-gate.mjs に切り出した 1 本を通す（edit-lint の予告と同じ関数・同じ入力）。
+  const gate = await evaluateExportGate({
+    projectRoot,
+    edit,
+    plannedCaptions,
+    embeddedOverlays,
+    engine: engineRequested,
+    force: forceGpu,
+    planOnly: options.planOnly === true,
+    env,
+  });
+  let gpuLauncher = gate.launcher;
+  const gpuEligibility = gate.eligibility;
   // 契約 §14: degraded の部品だけを OSR で焼き、実行時 edit の baked レイヤーへ差し替えて
   // GPU を続行する。plan-only は焼けないので従来どおり（eligibility のまま engine を決める）。
   let effectiveGpuEligibility = gpuEligibility;
   let bakeResult = { attempted: false, bakes: [], failures: [], runtimeEditPath: null, reason: null, eligibility: gpuEligibility };
   let bakeInputs = [];
   let bakeTemporaryDirectory = null;
-  const bakeSelection = shouldEvaluateGpu && !options.planOnly
-    ? selectBakeCandidates({ eligibility: gpuEligibility, overlays: embeddedOverlays })
-    : { candidates: [], reason: null };
+  const bakeSelection = gate.bakeSelection;
   if (bakeSelection.candidates.length > 0 && !options.planOnly) {
     const progressEnabledForBake = options.progress === true;
     const tempDirectory = options.temporaryDirectory
@@ -1038,49 +1023,6 @@ async function collectInputReceipts(projectRoot, edit, editText) {
   return receipts;
 }
 
-export async function loadOverlays(projectRoot, edit, env = process.env) {
-  return Promise.all(
-    edit.overlays.map(async (overlay) => {
-      const sourcePath = overlaySourcePath(overlay);
-      const absolute = resolveDeclaredProjectInput(projectRoot, sourcePath, `overlay:${overlay.id ?? sourcePath}`, env);
-      const sourceHtml = await readRequired(absolute, sourcePath);
-      return {
-        ...overlay,
-        html: isInlineHtml(overlay.html) ? overlay.html : sourceHtml,
-      };
-    }),
-  );
-}
-
-/** 袋 id の stage 宣言を、展開後の写し（parentId = 袋 id）まで含めて解決する。 */
-export async function loadCaptions(projectRoot, edit) {
-  const captionsPath = join(projectRoot, "captions.json");
-  if (!(await isRegularFile(captionsPath))) {
-    return { overlays: [], warnings: [], layout: null, captions: [], defaultTextStyle: null, emphasisWords: [] };
-  }
-  const parsedCaptionsRoot = parseJson(await readFile(captionsPath, "utf8"), "captions.json");
-  let plan;
-  try {
-    plan = resolveCaptionPlan({ captionsRoot: parsedCaptionsRoot, edit, projectRoot, output: edit.output });
-  } catch (error) {
-    // 解決経路の入力不備（ルート形状など）は従来どおり ExecutionError として扱う。
-    // display_policy 自体の違反はカーネルが専用の code 付きで投げるので、そのまま通す。
-    if (error instanceof ExecutionError || error?.code) throw error;
-    throw new ExecutionError(error instanceof Error ? error.message : String(error));
-  }
-  if (plan.layout && plan.layout.word_book_fallbacks.length > 0) {
-    console.error(renderText('render.captions.warning.wordBookFallback', { count: plan.layout.word_book_fallbacks.length, n: plan.layout.word_book_fallbacks.length }));
-  }
-  return {
-    overlays: plan.overlays,
-    warnings: plan.warnings,
-    layout: plan.layout,
-    captions: plan.captions,
-    defaultTextStyle: plan.defaultTextStyle,
-    emphasisWords: plan.emphasisWords,
-  };
-}
-
 async function readJsonIfPresent(path) {
   try {
     if (!(await isRegularFile(path))) return undefined;
@@ -1343,20 +1285,6 @@ function addReference(map, root, label, path) {
   map.set(label, { path: resolve(root, path) });
 }
 
-function isInlineHtml(value) {
-  return typeof value === "string" && value.trimStart().startsWith("<");
-}
-
-function overlaySourcePath(overlay) {
-  if (isInlineHtml(overlay?.html)) {
-    if (typeof overlay?.htmlPath !== "string" || overlay.htmlPath === "") {
-      throw new ExecutionError("inline overlay html requires htmlPath");
-    }
-    return overlay.htmlPath;
-  }
-  return overlay?.html;
-}
-
 function audioPath(value) {
   return typeof value === "string" ? value : value?.path;
 }
@@ -1396,22 +1324,6 @@ function ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath) {
 function usedSources(edit) {
   const referencedIds = new Set(edit.cuts.map((cut) => cut.src));
   return edit.sources.filter((source) => referencedIds.has(source.id));
-}
-
-async function readRequired(path, label) {
-  try {
-    return await readFile(path, "utf8");
-  } catch (error) {
-    throw new ExecutionError(`${label} could not be read: ${messageOf(error)}`);
-  }
-}
-
-async function isRegularFile(path) {
-  try {
-    return (await stat(path)).isFile();
-  } catch {
-    return false;
-  }
 }
 
 function positive(value) {
