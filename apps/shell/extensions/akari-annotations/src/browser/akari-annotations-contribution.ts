@@ -613,12 +613,6 @@ export class AkariAnnotationsContribution implements CommandContribution, Fronte
                 return widget.addShapeAt(request);
             }
         });
-        // 「＋ 仮枠」（contract-2026-10-21-placeholder-v1.md §10）。作り方の 5 列ごとに 1 コマンド。
-        for (const entry of NEW_SLOT_COMMANDS) {
-            commands.registerCommand(entry.command, {
-                execute: (request: unknown) => this.insertSlot(entry.route, request)
-            });
-        }
         commands.registerCommand({ id: 'akari.timeline.beginMaterialSwap' }, {
             execute: async (request: MaterialSwapTarget) => {
                 await this.materialSwapOwner?.finishMaterialSwap(false);
@@ -630,6 +624,12 @@ export class AkariAnnotationsContribution implements CommandContribution, Fronte
                 return target;
             }
         });
+        // 「＋ 仮枠」（contract-2026-10-21-placeholder-v1.md §10）。作り方の 5 列ごとに 1 コマンド。
+        for (const entry of NEW_SLOT_COMMANDS) {
+            commands.registerCommand(entry.command, {
+                execute: (request: unknown) => this.insertSlot(entry.route, request)
+            });
+        }
         commands.registerCommand({ id: 'akari.timeline.isMaterialSwapActive' }, {
             execute: (target: MaterialSwapTarget) => this.materialSwapOwner?.isMaterialSwapActive(target) === true
         });

@@ -34,7 +34,7 @@ test('コマンドはモックの 5 列ぶんで、id は common/slot-creation.t
 
 test('コントリビューションが 5 コマンドを widget.insertSlotAt へ結び、メニューにサブメニューを立てる', () => {
   const source = read('../src/browser/akari-annotations-contribution.ts');
-  const registration = sourceBetween(source, 'for (const entry of NEW_SLOT_COMMANDS) {', 'commands.registerCommand({ id: \'akari.timeline.beginMaterialSwap\' }');
+  const registration = sourceBetween(source, 'for (const entry of NEW_SLOT_COMMANDS) {', 'commands.registerCommand({ id: \'akari.timeline.isMaterialSwapActive\' }');
   assert.match(registration, /commands\.registerCommand\(entry\.command, \{/u);
   assert.match(registration, /execute: \(request: unknown\) => this\.insertSlot\(entry\.route, request\)/u);
   const insertSlot = sourceBetween(source, 'protected async insertSlot(route: SlotRoute, request: unknown)', '/**\n     * 注釈パネルのタブを');
