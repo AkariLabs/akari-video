@@ -1,0 +1,3 @@
+# fixture の実体・ログは再生成できる。要点だけ runs.json / receipts / FINDINGS に残す。
+fixture-work/
+logs/
