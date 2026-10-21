@@ -1,0 +1,4 @@
+# fixture の実体・生コマ・ログは再生成できる（契約 §3）。要点だけ compare.json / runs.json / FINDINGS に残す。
+fixture-work/
+gpu-raw/
+logs/
