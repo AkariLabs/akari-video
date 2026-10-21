@@ -281,11 +281,23 @@ test("preparePartBake saves on a miss, then hits without calling the bake runner
   assert.equal(calls, 1, "a hit must not invoke the bake runner");
   assert.ok(second.bakes[0].ms >= 0);
 
-  const before = (await readdir(join(root, ".akari", "cache", "part-bake"))).length;
+  // 壊れた mov（sha 不一致）は使わず、焼き直して sidecar を更新する。
+  const cacheDirectory = join(root, ".akari", "cache", "part-bake");
+  const movName = (await readdir(cacheDirectory)).find((name) => name.endsWith(".mov"));
+  await writeFile(join(cacheDirectory, movName), "broken-mov");
+  const rebaked = await preparePartBake(common);
+  assert.equal(rebaked.bakes[0].cache, "miss", "a sha-mismatched cache must be rebaked");
+  assert.equal(calls, 2);
+  assert.notEqual(rebaked.bakes[0].sha256, second.bakes[0].sha256);
+  const recovered = await preparePartBake(common);
+  assert.equal(recovered.bakes[0].cache, "hit");
+  assert.equal(calls, 2, "the rebaked cache must hit again");
+
+  const before = (await readdir(cacheDirectory)).length;
   const off = await preparePartBake({ ...common, bakeCache: "off" });
   assert.equal(off.bakes[0].cache, "off");
-  assert.equal(calls, 2, "--bake-cache off must rebake");
-  assert.equal((await readdir(join(root, ".akari", "cache", "part-bake"))).length, before, "off must not write");
+  assert.equal(calls, 3, "--bake-cache off must rebake");
+  assert.equal((await readdir(cacheDirectory)).length, before, "off must not write");
 });
 
 test("preparePartBake does not save a cache entry when a reference cannot be resolved", async (t) => {
