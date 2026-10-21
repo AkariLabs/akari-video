@@ -1,0 +1,54 @@
+{
+  "videoDecoder": true,
+  "rows": [
+    {
+      "codec": "avc1.f40028",
+      "no-preference": true,
+      "prefer-hardware": false,
+      "prefer-software": true
+    },
+    {
+      "codec": "avc1.f4001f",
+      "no-preference": true,
+      "prefer-hardware": false,
+      "prefer-software": true
+    },
+    {
+      "codec": "avc1.f40033",
+      "no-preference": true,
+      "prefer-hardware": false,
+      "prefer-software": true
+    },
+    {
+      "codec": "avc1.640028",
+      "no-preference": true,
+      "prefer-hardware": true,
+      "prefer-software": true
+    },
+    {
+      "codec": "avc1.64001f",
+      "no-preference": true,
+      "prefer-hardware": true,
+      "prefer-software": true
+    },
+    {
+      "codec": "hvc1.4.10.L120.B0",
+      "no-preference": true,
+      "prefer-hardware": true,
+      "prefer-software": false
+    },
+    {
+      "codec": "vp09.00.10.08",
+      "no-preference": true,
+      "prefer-hardware": true,
+      "prefer-software": true
+    },
+    {
+      "codec": "av01.0.04M.08",
+      "no-preference": true,
+      "prefer-hardware": false,
+      "prefer-software": true
+    }
+  ],
+  "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.7444.265 Electron/39.8.7 Safari/537.36"
+}

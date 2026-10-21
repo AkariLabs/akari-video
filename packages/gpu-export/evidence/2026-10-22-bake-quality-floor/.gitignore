@@ -1,0 +1,5 @@
+# 測定用の中間物・fixture・生コマ・ログは再生成できる。要点は FINDINGS / compare.json / runs.json に残す。
+fixture-work/
+measure-work/
+gpu-raw/
+logs/
