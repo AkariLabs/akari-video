@@ -5044,9 +5044,12 @@ function validateSlot(value, path) {
 }
 function validateSlotSource(value, path) {
   requireRecord2(value, path);
-  requireExactKeys(value, /* @__PURE__ */ new Set(["kind", "standin"]), path);
+  requireExactKeys(value, /* @__PURE__ */ new Set(["kind", "standin", "transition_out"]), path);
   if (value.kind !== "slot") throw invalid(`${path}.kind`, "slot \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
   if (hasOwn(value, "standin")) requireText(value.standin, `${path}.standin`);
+  if (hasOwn(value, "transition_out") && value.transition_out !== null) {
+    requireRecord2(value.transition_out, `${path}.transition_out`);
+  }
 }
 function validateAudioMediaSource(value, path, sourceIds) {
   requireRecord2(value, path);
@@ -7169,11 +7172,19 @@ function buildV2VisualItem(item, fps, ref, pathOf, chromaKeyOf, legacyIndexCount
           kind: "placeholder",
           ...item.slot?.intent !== void 0 ? { intent: item.slot.intent } : {},
           ...item.source.standin !== void 0 ? { standin: item.source.standin } : {},
+          ...item.source.transition_out !== void 0 ? { transition_out: structuredClone(item.source.transition_out) } : {},
           ...item.slot?.frame !== void 0 ? { frame: { ...item.slot.frame } } : {},
           ...item.slot?.fit !== void 0 ? { fit: item.slot.fit } : {},
           ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
         },
-        declaration: { id: item.id, ...item.name ? { name: item.name } : {}, at: item.at, duration: item.duration, ...common },
+        declaration: {
+          id: item.id,
+          ...item.name ? { name: item.name } : {},
+          at: item.at,
+          duration: item.duration,
+          ...item.source.transition_out !== void 0 ? { transition_out: structuredClone(item.source.transition_out) } : {},
+          ...common
+        },
         legacy: { collection: "items", index: nextLegacyIndex(legacyIndexCounters, "items") }
       } });
     case "group":
@@ -7231,6 +7242,7 @@ function buildV2AudioItem(item, fps, ref, pathOf, legacyIndexCounters) {
         kind: "placeholder",
         ...item.slot?.intent !== void 0 ? { intent: item.slot.intent } : {},
         ...item.source.standin !== void 0 ? { standin: item.source.standin } : {},
+        ...item.source.transition_out !== void 0 ? { transition_out: structuredClone(item.source.transition_out) } : {},
         ...item.slot?.frame !== void 0 ? { frame: { ...item.slot.frame } } : {},
         ...item.slot?.fit !== void 0 ? { fit: item.slot.fit } : {},
         ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
@@ -7239,6 +7251,7 @@ function buildV2AudioItem(item, fps, ref, pathOf, legacyIndexCounters) {
         id: item.id,
         at: item.at,
         duration: item.duration,
+        ...item.source.transition_out !== void 0 ? { transition_out: structuredClone(item.source.transition_out) } : {},
         ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
       },
       legacy: { collection: "items", index: nextLegacyIndex(legacyIndexCounters, "items") }

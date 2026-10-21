@@ -114,3 +114,47 @@ test('slot card with a frame still renders the existing full-frame card when no 
   assert.equal(timeline.totalDuration, 1);
   assert.equal(at(timeline, 0.5).base[0]?.id, 'placeholder:slot');
 });
+
+test('slot transition_out plans the card → next cut boundary and evaluates it', () => {
+  const slot = (id, atFrames, duration, extra = {}) => ({
+    id, name: id, at: atFrames, duration,
+    source: { kind: 'slot', ...(extra.transition ? { transition_out: extra.transition } : {}) },
+    ...(extra.slot ? { slot: extra.slot } : {}),
+  });
+  const cards = collectPlanPlaceholderCards([{ id: 'visual', lane: 'visual', items: [
+    slot('slot-a', 0, 60, { transition: { type: 'dissolve', duration: 0.5 }, slot: { intent: 'A' } }),
+  ] }], 30);
+  assert.deepEqual(cards[0].transition_out, { type: 'dissolve', duration: 0.5 });
+  const source = { decode: async () => { throw new Error('unused'); } };
+  const sources = new Map([['clip.mp4', source]]);
+  // 次のカットは頭に 1 秒の余り（in: 1）を持つ = center の窓が素材の余りで制限されない。
+  const cuts = [{ id: 'cut-b', src: 'clip.mp4', in: 1, out: 3, at: 2 }];
+  const timeline = buildResolvedTimelinePlan(cuts, { fps: 30, placeholders: cards, placeholderText });
+  assert.equal(timeline.placeholderTransitions.length, 1);
+  const [window] = timeline.placeholderTransitions;
+  assert.deepEqual(window.successor, { kind: 'cut', index: 0 });
+  assert.equal(Math.round(window.start * 1000) / 1000, 1.75);
+  assert.equal(Math.round(window.end * 1000) / 1000, 2.25);
+  // 窓の外は従来どおり（カードだけ / 次のカットだけ）
+  assert.deepEqual(at(timeline, 1.5, sources).base.map(layer => layer.id), ['placeholder:slot-a']);
+  assert.equal(at(timeline, 2.5, sources).base[0]?.id, 'cut-0');
+  // 窓の中はカード → 次のカットを重ね、進行度を返す
+  const during = at(timeline, 2.0, sources);
+  assert.deepEqual(during.base.map(layer => layer.id), ['placeholder:slot-a', 'cut-0']);
+  assert.equal(during.transition.type, 'dissolve');
+  assert.equal(Math.round(during.transition.progress * 1000) / 1000, 0.5);
+  assert.equal(at(timeline, 1.9, sources).transition.progress < 0.5, true);
+});
+
+test('slot transition_out also joins two placeholder cards', () => {
+  const cards = collectPlanPlaceholderCards([{ id: 'visual', lane: 'visual', items: [
+    { id: 'a', name: 'A', at: 0, duration: 30, source: { kind: 'slot', transition_out: { type: 'fade', duration: 0.4 } } },
+    { id: 'b', name: 'B', at: 30, duration: 30, source: { kind: 'slot' } },
+  ] }], 30);
+  const timeline = buildResolvedTimelinePlan([], { fps: 30, placeholders: cards, placeholderText });
+  assert.equal(timeline.placeholderTransitions.length, 1);
+  assert.deepEqual(timeline.placeholderTransitions[0].successor, { kind: 'placeholder', id: 'b' });
+  const during = at(timeline, 1.0);
+  assert.deepEqual(during.base.map(layer => layer.id), ['placeholder:a', 'placeholder:b']);
+  assert.equal(during.transition.type, 'fade');
+});

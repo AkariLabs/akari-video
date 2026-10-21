@@ -23,6 +23,13 @@ export interface PlanPlaceholderCard {
   frame?: SlotFrameBox;
   /** placeholder-v1: 見た目用の下書き（project 相対パス）。 */
   standin?: string;
+  /** placeholder-v1: 仮枠の段階で決めた「次へのつなぎ」（media の source と同じ形）。 */
+  transition_out?: {
+    type?: unknown;
+    duration?: unknown;
+    align?: unknown;
+    fill?: unknown;
+  } | null;
 }
 
 export function placeholderCardMetrics(width: number, height: number) {
@@ -49,6 +56,7 @@ interface GroupNode {
   at?: number;
   duration?: number;
   source?: { kind?: string; canvas?: { origin?: string; intent?: string }; standin?: string;
+    transition_out?: PlanPlaceholderCard['transition_out'];
     slot?: { intent?: string; frame?: SlotFrameBox } };
   slot?: { intent?: string; frame?: SlotFrameBox };
   items?: GroupNode[];
@@ -77,7 +85,9 @@ export function collectPlanPlaceholderCards(
           ...(slot?.intent ? { intent: slot.intent } : {}),
           at: at / fps, duration: Number(item.duration) / fps, track: index,
           ...(isFrameBox(frame) ? { frame } : {}),
-          ...(item.source.standin ? { standin: item.source.standin } : {}) });
+          ...(item.source.standin ? { standin: item.source.standin } : {}),
+          ...(item.source.transition_out !== undefined
+            ? { transition_out: structuredClone(item.source.transition_out) } : {}) });
       }
       if (item.source?.kind === 'group' && item.source.canvas?.origin === 'plan'
         && !children.some(hasContent) && Number(item.duration) > 0) {

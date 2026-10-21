@@ -3816,9 +3816,9 @@ ${indent}`);
       Object.defineProperty(exports, "__esModule", { value: true });
       exports.TRANSITION_FILL_IDS = exports.TRANSITION_ALIGN_IDS = void 0;
       exports.isTransitionAlign = isTransitionAlign;
-      exports.readTransitionAlign = readTransitionAlign;
-      exports.readTransitionFill = readTransitionFill;
-      exports.planTrackTransitions = planTrackTransitions;
+      exports.readTransitionAlign = readTransitionAlign2;
+      exports.readTransitionFill = readTransitionFill2;
+      exports.planTrackTransitions = planTrackTransitions2;
       exports.chooseTransitionAlign = chooseTransitionAlign;
       exports.transitionPlanClipsFromCuts = transitionPlanClipsFromCuts;
       var cut_adjacency_1 = require_cut_adjacency();
@@ -3828,10 +3828,10 @@ ${indent}`);
       function isTransitionAlign(value) {
         return typeof value === "string" && exports.TRANSITION_ALIGN_IDS.includes(value);
       }
-      function readTransitionAlign(value) {
+      function readTransitionAlign2(value) {
         return isTransitionAlign(value) ? value : "center";
       }
-      function readTransitionFill(value) {
+      function readTransitionFill2(value) {
         return value === "freeze" ? "freeze" : void 0;
       }
       var EPSILON = 1e-6;
@@ -3839,7 +3839,7 @@ ${indent}`);
       var earlierShare = (align, x3) => align === "before-cut" ? x3 : align === "after-cut" ? 0 : x3 / 2;
       var laterShare = (align, x3) => align === "after-cut" ? x3 : align === "before-cut" ? 0 : x3 / 2;
       var lengthWithin = (align, a, b) => align === "before-cut" ? a : align === "after-cut" ? b : 2 * Math.min(a, b);
-      function planTrackTransitions(clips, options) {
+      function planTrackTransitions2(clips, options) {
         return planTrack(clips, options);
       }
       function planTrack(clips, options) {
@@ -4044,7 +4044,7 @@ ${indent}`);
           return void 0;
         const laterId = clips[index + 1].id;
         const boundaryOf = (plans) => plans.find((plan) => plan.earlierId === earlierId && plan.laterId === laterId);
-        const baseline = planTrackTransitions(clips, options);
+        const baseline = planTrackTransitions2(clips, options);
         let best;
         for (const align of exports.TRANSITION_ALIGN_IDS) {
           const candidateClips = clips.map((clip, clipIndex) => clipIndex === index ? {
@@ -4120,8 +4120,8 @@ ${indent}`);
             tailRoomSeconds: facts.stillImage ? Number.POSITIVE_INFINITY : typeof facts.materialDurationSeconds === "number" && Number.isFinite(facts.materialDurationSeconds) ? Math.max(0, (facts.materialDurationSeconds - cut.out) / speed) : void 0,
             ...transition && typeof transition.duration === "number" && Number.isFinite(transition.duration) && transition.duration > 0 ? { transitionOut: {
               declaredSeconds: transition.duration,
-              align: readTransitionAlign(transition.align),
-              fill: readTransitionFill(transition.fill) === "freeze"
+              align: readTransitionAlign2(transition.align),
+              fill: readTransitionFill2(transition.fill) === "freeze"
             } } : {},
             ...facts.holdBlocked ?? freezeSeconds > 0 ? { holdBlocked: true } : {}
           };
@@ -13094,11 +13094,14 @@ ${indent}`);
       }
       function validateSlotSource(value, path) {
         requireRecord(value, path);
-        requireExactKeys(value, /* @__PURE__ */ new Set(["kind", "standin"]), path);
+        requireExactKeys(value, /* @__PURE__ */ new Set(["kind", "standin", "transition_out"]), path);
         if (value.kind !== "slot")
           throw invalid(`${path}.kind`, "slot \u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
         if (hasOwn(value, "standin"))
           requireText(value.standin, `${path}.standin`);
+        if (hasOwn(value, "transition_out") && value.transition_out !== null) {
+          requireRecord(value.transition_out, `${path}.transition_out`);
+        }
       }
       function validateAudioMediaSource(value, path, sourceIds) {
         requireRecord(value, path);
@@ -15494,11 +15497,19 @@ ${indent}`);
                 kind: "placeholder",
                 ...item.slot?.intent !== void 0 ? { intent: item.slot.intent } : {},
                 ...item.source.standin !== void 0 ? { standin: item.source.standin } : {},
+                ...item.source.transition_out !== void 0 ? { transition_out: structuredClone(item.source.transition_out) } : {},
                 ...item.slot?.frame !== void 0 ? { frame: { ...item.slot.frame } } : {},
                 ...item.slot?.fit !== void 0 ? { fit: item.slot.fit } : {},
                 ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
               },
-              declaration: { id: item.id, ...item.name ? { name: item.name } : {}, at: item.at, duration: item.duration, ...common },
+              declaration: {
+                id: item.id,
+                ...item.name ? { name: item.name } : {},
+                at: item.at,
+                duration: item.duration,
+                ...item.source.transition_out !== void 0 ? { transition_out: structuredClone(item.source.transition_out) } : {},
+                ...common
+              },
               legacy: { collection: "items", index: nextLegacyIndex(legacyIndexCounters, "items") }
             } });
           case "group":
@@ -15556,6 +15567,7 @@ ${indent}`);
               kind: "placeholder",
               ...item.slot?.intent !== void 0 ? { intent: item.slot.intent } : {},
               ...item.source.standin !== void 0 ? { standin: item.source.standin } : {},
+              ...item.source.transition_out !== void 0 ? { transition_out: structuredClone(item.source.transition_out) } : {},
               ...item.slot?.frame !== void 0 ? { frame: { ...item.slot.frame } } : {},
               ...item.slot?.fit !== void 0 ? { fit: item.slot.fit } : {},
               ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
@@ -15564,6 +15576,7 @@ ${indent}`);
               id: item.id,
               at: item.at,
               duration: item.duration,
+              ...item.source.transition_out !== void 0 ? { transition_out: structuredClone(item.source.transition_out) } : {},
               ...item.slot !== void 0 ? { slot: structuredClone(item.slot) } : {}
             },
             legacy: { collection: "items", index: nextLegacyIndex(legacyIndexCounters, "items") }
@@ -17545,6 +17558,9 @@ ${indent}`);
         }
         if (slot.frame)
           delete carried.framing;
+        if (kind !== "audio" && previousSource?.kind === "slot" && Object.prototype.hasOwnProperty.call(previousSource, "transition_out")) {
+          carried.transition_out = structuredClone(previousSource.transition_out);
+        }
         const resolved = {
           ...carried,
           kind: "media",
@@ -17708,7 +17724,11 @@ ${indent}`);
         const source = item.source;
         if (source?.kind === "slot")
           return { edit: document2, diagnostics };
-        item.source = { kind: "slot" };
+        const transitionOut = source?.kind === "media" && Object.prototype.hasOwnProperty.call(source, "transition_out") ? structuredClone(source.transition_out) : void 0;
+        item.source = {
+          kind: "slot",
+          ...transitionOut !== void 0 ? { transition_out: transitionOut } : {}
+        };
         for (const key of [
           "audio",
           "gain_db",
@@ -31359,7 +31379,7 @@ ${indent}`);
     presentFrame: () => presentFrame,
     presentationFrameTiming: () => presentationFrameTiming,
     probeSourceCodec: () => probeSourceCodec,
-    projectLayerSpeechDeclarations: () => import_edit_store5.projectLayerSpeechDeclarations,
+    projectLayerSpeechDeclarations: () => import_edit_store6.projectLayerSpeechDeclarations,
     projectSpeechDeclarations: () => projectSpeechDeclarations2,
     readBoxAt: () => readBoxAt,
     readDeclaredAcceleration: () => readDeclaredAcceleration,
@@ -34600,8 +34620,8 @@ void main() {
   }
 
   // packages/frame-engine/src/timeline/plan.ts
-  var import_edit_store2 = __toESM(require_lib(), 1);
   var import_edit_store3 = __toESM(require_lib(), 1);
+  var import_edit_store4 = __toESM(require_lib(), 1);
 
   // packages/frame-engine/src/adjust/kernel.ts
   var ADJUST_CONSTANTS = Object.freeze({
@@ -35278,7 +35298,8 @@ void main() {
             duration: Number(item.duration) / fps,
             track: index,
             ...isFrameBox(frame) ? { frame } : {},
-            ...item.source.standin ? { standin: item.source.standin } : {}
+            ...item.source.standin ? { standin: item.source.standin } : {},
+            ...item.source.transition_out !== void 0 ? { transition_out: structuredClone(item.source.transition_out) } : {}
           });
         }
         if (item.source?.kind === "group" && item.source.canvas?.origin === "plan" && !children.some(hasContent) && Number(item.duration) > 0) {
@@ -35458,6 +35479,91 @@ void main() {
     return source;
   }
 
+  // packages/frame-engine/src/timeline/placeholder-transition.ts
+  var import_edit_store2 = __toESM(require_lib(), 1);
+  function positiveDuration(value) {
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
+  }
+  function successorOf(card, cards, cuts, toleranceSeconds) {
+    const cardEnd = card.at + card.duration;
+    const minimum = cardEnd - toleranceSeconds;
+    const candidates = [];
+    for (const cut of cuts) {
+      if (cut.at < minimum || cut.end <= cut.at) continue;
+      const speed = typeof cut.speed === "number" && cut.speed > 0 ? cut.speed : 1;
+      candidates.push({
+        successor: { kind: "cut", index: cut.index },
+        start: cut.at,
+        length: cut.end - cut.at,
+        headRoom: Math.max(0, cut.inSeconds / speed),
+        rank: 0
+      });
+    }
+    for (const other of cards) {
+      if (other.id === card.id || other.at < minimum || !(other.duration > 0)) continue;
+      candidates.push({
+        successor: { kind: "placeholder", id: other.id },
+        start: other.at,
+        length: other.duration,
+        headRoom: Number.POSITIVE_INFINITY,
+        rank: other.track === card.track ? 1 : 2
+      });
+    }
+    candidates.sort((left, right) => left.start - right.start || left.rank - right.rank);
+    return candidates[0];
+  }
+  function planPlaceholderTransitions(cards, cuts, fps) {
+    const resolvedFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
+    const tolerance = 0.5 / resolvedFps;
+    const windows = [];
+    for (const card of cards) {
+      const transition = card.transition_out;
+      if (!transition || typeof transition !== "object") continue;
+      const declaredSeconds = positiveDuration(transition.duration);
+      if (declaredSeconds === void 0) continue;
+      const type = typeof transition.type === "string" && transition.type.trim() ? transition.type : void 0;
+      if (!type) continue;
+      const successor = successorOf(card, cards, cuts, tolerance);
+      if (!successor) continue;
+      const earlier = {
+        id: `placeholder:${card.id}`,
+        startSeconds: card.at,
+        lengthSeconds: card.duration,
+        // カードは止め絵なので、頭も後ろも無限に余りがある（同じ絵を張り続けられる）。
+        headRoomSeconds: Number.POSITIVE_INFINITY,
+        tailRoomSeconds: Number.POSITIVE_INFINITY,
+        transitionOut: {
+          declaredSeconds,
+          align: (0, import_edit_store2.readTransitionAlign)(transition.align),
+          fill: (0, import_edit_store2.readTransitionFill)(transition.fill) === "freeze"
+        }
+      };
+      const later = {
+        id: successor.successor.kind === "cut" ? `cut:${successor.successor.index}` : `placeholder:${successor.successor.id}`,
+        startSeconds: successor.start,
+        lengthSeconds: successor.length,
+        headRoomSeconds: successor.headRoom,
+        // 次が cut のとき、その後ろの余りは分からない（0 として扱わない）。
+        tailRoomSeconds: successor.successor.kind === "cut" ? void 0 : Number.POSITIVE_INFINITY
+      };
+      const plan = (0, import_edit_store2.planTrackTransitions)([earlier, later], { fps: resolvedFps })[0];
+      if (!plan || plan.legacyOverlap || plan.state === "none") continue;
+      if (!(plan.effectiveSeconds > 0)) continue;
+      const start = plan.cutSeconds + plan.startOffsetSeconds;
+      const end = plan.cutSeconds + plan.endOffsetSeconds;
+      if (!(end - start > 1e-6)) continue;
+      windows.push({
+        start,
+        end,
+        duration: end - start,
+        type,
+        cardId: card.id,
+        successor: successor.successor
+      });
+    }
+    return windows.sort((left, right) => left.start - right.start || left.end - right.end);
+  }
+
   // packages/frame-engine/src/timeline/plan.ts
   var { evaluateItemMotion } = import_item_motion.default;
   function regionMaskSource(sources, reference) {
@@ -35622,8 +35728,8 @@ void main() {
         transitionOut: normalizeTransition(cut)
       };
     });
-    const map = (0, import_edit_store2.buildTimelineMap)(virtualCuts, { trackZ: DEFAULT_TRACK_Z, ...timelineOptions });
-    const trackSegments = (0, import_edit_store2.computeCutTrackSegments)(virtualCuts);
+    const map = (0, import_edit_store3.buildTimelineMap)(virtualCuts, { trackZ: DEFAULT_TRACK_Z, ...timelineOptions });
+    const trackSegments = (0, import_edit_store3.computeCutTrackSegments)(virtualCuts);
     const placements = cuts.map((cut, index) => {
       const segment = trackSegments[index];
       if (!segment) throw new Error(`timeline did not resolve cut ${index}`);
@@ -35654,7 +35760,7 @@ void main() {
     const maskSources = /* @__PURE__ */ new Map();
     for (const layer of visibleLayers) {
       if (layer.kind === "filter" || !layer.src || layer.mask !== void 0 || maskSources.has(layer.src)) continue;
-      if ((0, import_edit_store2.isStillImageSourcePath)(layer.src)) {
+      if ((0, import_edit_store3.isStillImageSourcePath)(layer.src)) {
         if (layer.kind === "matte") warn(`mask ignored for still image layer ${layer.id ?? layer.src}`);
         maskSources.set(layer.src, null);
         continue;
@@ -35674,6 +35780,18 @@ void main() {
     const overlaysEnd = overlays.reduce((end, overlay) => Number.isFinite(overlay.start) && Number.isFinite(overlay.duration) && overlay.duration > 0 ? Math.max(end, overlay.start + overlay.duration) : end, 0);
     const placeholders = options.placeholders ?? [];
     const placeholdersEnd = placeholders.reduce((end, card) => Math.max(end, card.at + card.duration), 0);
+    const fps = finite3(options.fps, import_edit_store3.DEFAULT_CUT_ADJACENCY_FPS) > 0 ? finite3(options.fps, import_edit_store3.DEFAULT_CUT_ADJACENCY_FPS) : import_edit_store3.DEFAULT_CUT_ADJACENCY_FPS;
+    const placeholderTransitions = planPlaceholderTransitions(
+      placeholders,
+      placements.map((placement, index) => ({
+        index,
+        at: placement.at,
+        end: placement.end,
+        inSeconds: placement.cut.in,
+        speed: placement.cut.speed
+      })),
+      fps
+    );
     return {
       map,
       trackZ: options.trackZ ?? DEFAULT_TRACK_Z,
@@ -35682,11 +35800,12 @@ void main() {
       layers: visibleLayers,
       placeholders,
       placeholderText: options.placeholderText,
+      placeholderTransitions,
       layerAdjustLuts,
       ...layerAdjustFx.some(Boolean) ? { layerAdjustFx } : {},
       maskSources,
       warn,
-      fps: finite3(options.fps, import_edit_store2.DEFAULT_CUT_ADJACENCY_FPS) > 0 ? finite3(options.fps, import_edit_store2.DEFAULT_CUT_ADJACENCY_FPS) : import_edit_store2.DEFAULT_CUT_ADJACENCY_FPS
+      fps
     };
   }
   function isLayerActiveAt(layer, timeUs, fps) {
@@ -36020,7 +36139,7 @@ void main() {
       const blend = BLENDS.has(layer.blend ?? "normal") ? layer.blend ?? "normal" : "normal";
       const adjustLut = timeline.layerAdjustLuts[index];
       const adjustFx = timeline.layerAdjustFx?.[index];
-      const useRegions = (0, import_edit_store2.isStillImageSourcePath)(layer.src) && Boolean(layer.regions?.length);
+      const useRegions = (0, import_edit_store3.isStillImageSourcePath)(layer.src) && Boolean(layer.regions?.length);
       const common = {
         id,
         visual,
@@ -36032,7 +36151,7 @@ void main() {
         ...adjustLut && useRegions ? { baseAdjustLut: adjustLut } : {},
         ...adjustFx ? { adjustFx } : {}
       };
-      if ((0, import_edit_store2.isStillImageSourcePath)(layer.src)) {
+      if ((0, import_edit_store3.isStillImageSourcePath)(layer.src)) {
         if (!("load" in source)) throw new Error(`no still image source registered for ${layer.src}`);
         const maskSource = layer.mask ? sources.get(layer.mask) : void 0;
         if (layer.mask && (!maskSource || !("load" in maskSource))) {
@@ -36091,6 +36210,18 @@ void main() {
     });
     return resolved;
   }
+  function placeholderEvaluationBase(card, timeline, output, sources) {
+    if (!timeline.placeholderText) return void 0;
+    const registered = card.standin ? sources.get(card.standin) : void 0;
+    const standin = registered && "load" in registered ? registered : void 0;
+    return {
+      kind: "image",
+      id: `placeholder:${card.id}`,
+      image: placeholderCardSource(card, output.width, output.height, timeline.placeholderText, standin),
+      sourceTimeUs: 0,
+      visual: DEFAULT_VISUAL
+    };
+  }
   function evaluationPlanFromResolvedTimeline(timeline, timeUs, sources, output) {
     const outputSeconds = timeUs / 1e6;
     const frameIndex = Number.isFinite(timeline.fps) && timeline.fps > 0 ? Math.max(0, Math.round(outputSeconds * timeline.fps)) : 0;
@@ -36110,13 +36241,43 @@ void main() {
         ],
         layers: resolvedCompositeLayers(timeline, timeUs, sources),
         transition: {
-          type: (0, import_edit_store3.isTransitionType)(window2.type) ? window2.type : "fade",
-          progress: (0, import_edit_store2.transitionProgressAt)(window2, outputSeconds)
+          type: (0, import_edit_store4.isTransitionType)(window2.type) ? window2.type : "fade",
+          progress: (0, import_edit_store3.transitionProgressAt)(window2, outputSeconds)
         },
         output
       };
     }
-    const resolved = (0, import_edit_store2.outputToSource)(timeline.map.segments, outputSeconds);
+    const cardWindow = timeline.placeholderTransitions.find(
+      (candidate) => outputSeconds >= candidate.start && outputSeconds <= candidate.end
+    );
+    if (cardWindow) {
+      const card = timeline.placeholders.find((candidate) => candidate.id === cardWindow.cardId);
+      const outgoing = card ? placeholderEvaluationBase(card, timeline, output, sources) : void 0;
+      let incoming;
+      if (cardWindow.successor.kind === "cut") {
+        const index = cardWindow.successor.index;
+        const placement = timeline.cuts[index];
+        incoming = placement ? layerFromPlacement(placement, index, outputSeconds, sources, timeline.fps) : void 0;
+      } else {
+        const nextId = cardWindow.successor.id;
+        const next = timeline.placeholders.find((candidate) => candidate.id === nextId);
+        incoming = next ? placeholderEvaluationBase(next, timeline, output, sources) : void 0;
+      }
+      if (outgoing && incoming) {
+        return {
+          timeUs,
+          frameIndex,
+          base: [outgoing, incoming],
+          layers: resolvedCompositeLayers(timeline, timeUs, sources),
+          transition: {
+            type: (0, import_edit_store4.isTransitionType)(cardWindow.type) ? cardWindow.type : "fade",
+            progress: Math.max(0, Math.min(1, (outputSeconds - cardWindow.start) / cardWindow.duration))
+          },
+          output
+        };
+      }
+    }
+    const resolved = (0, import_edit_store3.outputToSource)(timeline.map.segments, outputSeconds);
     const cutIndex = resolved.segment?.cutIndex;
     const base = resolved.segment?.kind === "src" && cutIndex != null && outputSeconds >= resolved.segment.outStart && outputSeconds <= resolved.segment.outEnd ? [layerFromPlacement(timeline.cuts[cutIndex], cutIndex, outputSeconds, sources, timeline.fps)] : [];
     const active = timeline.cuts.map((placement, index) => ({ placement, index })).filter(({ placement }) => isLayerActiveAt({ t: placement.at, duration: placement.end - placement.at }, timeUs, timeline.fps)).sort((a, b) => timeline.trackZ(a.placement.cut.track ?? 0) - timeline.trackZ(b.placement.cut.track ?? 0));
@@ -36150,16 +36311,9 @@ void main() {
     const baseLayers = keepBase ? [layerFromPlacement(bottom.placement, bottom.index, outputSeconds, sources, timeline.fps)] : [];
     if (baseLayers.length === 0 && stack.length === 0) {
       const card = timeline.placeholders.filter((candidate) => outputSeconds >= candidate.at && outputSeconds < candidate.at + candidate.duration).sort((a, b) => a.track - b.track || a.at - b.at)[0];
-      if (card && timeline.placeholderText) {
-        const registered = card.standin ? sources.get(card.standin) : void 0;
-        const standin = registered && "load" in registered ? registered : void 0;
-        baseLayers.push({
-          kind: "image",
-          id: `placeholder:${card.id}`,
-          image: placeholderCardSource(card, output.width, output.height, timeline.placeholderText, standin),
-          sourceTimeUs: 0,
-          visual: DEFAULT_VISUAL
-        });
+      if (card) {
+        const layer = placeholderEvaluationBase(card, timeline, output, sources);
+        if (layer) baseLayers.push(layer);
       }
     }
     return {
@@ -36173,7 +36327,7 @@ void main() {
   }
   function evaluationPlanFromTimelineMap(timelineMap, timeUs, sources, output) {
     const outputSeconds = timeUs / 1e6;
-    const resolved = (0, import_edit_store2.outputToSource)(timelineMap.segments, outputSeconds);
+    const resolved = (0, import_edit_store3.outputToSource)(timelineMap.segments, outputSeconds);
     const base = resolved.segment?.kind === "src" && resolved.sourceT != null && outputSeconds >= resolved.segment.outStart && outputSeconds <= resolved.segment.outEnd ? [legacyLayerFromSegment(resolved.segment, resolved.sourceT, sources)] : [];
     return { timeUs, base, layers: [], transition: { type: "hard-cut", progress: 0 }, output };
   }
@@ -42233,7 +42387,7 @@ caused by: ${cause.stack}`;
   };
 
   // packages/frame-engine/src/audio/preview-audio-supply.ts
-  var import_edit_store4 = __toESM(require_lib(), 1);
+  var import_edit_store5 = __toESM(require_lib(), 1);
   var EditStoreKernel = __toESM(require_lib(), 1);
 
   // packages/frame-engine/src/audio/pcm-window-source.ts
@@ -42403,7 +42557,7 @@ caused by: ${cause.stack}`;
   };
 
   // packages/frame-engine/src/audio/preview-audio-supply.ts
-  var import_edit_store5 = __toESM(require_lib(), 1);
+  var import_edit_store6 = __toESM(require_lib(), 1);
   var projectSpeechDeclarations2 = EditStoreKernel.projectSpeechDeclarations;
   function updatePreviewLayerMutedTracks(current, message) {
     if (message.type === "akari-preview-set-track-visibility-v2" && message.scope === "layers" && typeof message.muted === "boolean") {
@@ -42458,7 +42612,7 @@ caused by: ${cause.stack}`;
     const speech = [...options.speech ?? []];
     const sourceOrder = [...new Set(speech.map((item) => item.src))];
     const fetchImpl = options.fetchImpl ?? globalThis.fetch?.bind(globalThis);
-    const scheduleBuilder = options.scheduleBuilder ?? import_edit_store4.buildWebAudioSchedule;
+    const scheduleBuilder = options.scheduleBuilder ?? import_edit_store5.buildWebAudioSchedule;
     const warn = options.onWarning ?? ((message, reason) => console.warn(message, reason));
     const cacheLimit = finitePositive2(options.decodeCacheBytes) ? options.decodeCacheBytes : DEFAULT_DECODE_CACHE_BYTES;
     const compactThreshold = finitePositive2(options.compactDecodeThresholdBytes) ? options.compactDecodeThresholdBytes : DEFAULT_COMPACT_DECODE_THRESHOLD_BYTES;
@@ -42899,7 +43053,7 @@ caused by: ${cause.stack}`;
       at: firstUseRegular(item),
       failedAtMs: null,
       state: taskState(item.spec.sidecarState, item.fallbackWhileGenerating === true && Boolean(item.sourceUrl)),
-      muted: () => !(0, import_edit_store4.isAudioItemAudible)({ muted: trackMuted(item.kind, item.spec.track) }, item.spec),
+      muted: () => !(0, import_edit_store5.isAudioItemAudible)({ muted: trackMuted(item.kind, item.spec.track) }, item.spec),
       run: () => resolveRegular(item),
       resolved: () => regularResolved(item)
     }, validSidecar(item.spec.sidecar)?.format === "pcm-s16le");
@@ -43448,12 +43602,12 @@ caused by: ${cause.stack}`;
         sidecar: Boolean(validSidecar(item.spec.sidecar)),
         durationSec: [item.spec.durationSec, validSidecar(item.spec.sidecar)?.durationSec].find(finitePositive2) ?? timelineDurationSec
       }));
-      const scheduled = [...regularDecoded, ...mutedUnresolved].filter((item) => (0, import_edit_store4.isAudioItemAudible)(void 0, item.spec));
+      const scheduled = [...regularDecoded, ...mutedUnresolved].filter((item) => (0, import_edit_store5.isAudioItemAudible)(void 0, item.spec));
       const normalized = scheduled.map((item) => ({
         ...item.spec,
         ...item.duckKey === true ? {
           duckKey: true,
-          mute: !(0, import_edit_store4.isAudioItemAudible)({ muted: trackMuted(item.kind, item.spec.track) }, item.spec)
+          mute: !(0, import_edit_store5.isAudioItemAudible)({ muted: trackMuted(item.kind, item.spec.track) }, item.spec)
         } : {},
         id: item.id,
         durationSec: item.durationSec,
@@ -46032,7 +46186,7 @@ caused by: ${cause.stack}`;
       applySlot(state, declaration.in, Math.min(1, local / duration), em, amp, plateWidthPx, plateHeightPx);
     }
     if (declaration.loop) {
-      const period = positiveDuration(declaration.loop.durationSec ?? declaration.loop.duration_sec, 1.6);
+      const period = positiveDuration2(declaration.loop.durationSec ?? declaration.loop.duration_sec, 1.6);
       const oneShot = oneShotLoopIds.has(declaration.loop.id);
       const progress = oneShot ? Math.min(1, local / period) : local % period / period;
       applySlot(
@@ -46057,9 +46211,9 @@ caused by: ${cause.stack}`;
     return state;
   }
   function slotDuration(slot, cueDuration, fallback) {
-    return Math.min(positiveDuration(slot.durationSec ?? slot.duration_sec, fallback), Math.max(0.05, cueDuration));
+    return Math.min(positiveDuration2(slot.durationSec ?? slot.duration_sec, fallback), Math.max(0.05, cueDuration));
   }
-  function positiveDuration(value, fallback) {
+  function positiveDuration2(value, fallback) {
     return Number.isFinite(value) && Number(value) > 0 ? Number(value) : fallback;
   }
   function applySlot(state, slot, progress, emPx, amp, plateWidthPx, plateHeightPx, ease2 = slot.ease ?? "ease-out") {

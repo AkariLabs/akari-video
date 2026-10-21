@@ -26,6 +26,7 @@ import itemMotion, { type MotionItem } from '../../../overlay-runtime/src/item-m
 const { evaluateItemMotion } = itemMotion;
 import type { StillMaskStroke } from '../mask/compose-still-mask.js';
 import { placeholderCardSource, type PlanPlaceholderCard, type PlaceholderCardText } from './placeholder-card.js';
+import { planPlaceholderTransitions, type PlaceholderTransitionWindow } from './placeholder-transition.js';
 
 function regionMaskSource(sources: TimelineSourceRegistry, reference: string):
   { mask: StillImageSource } | { maskUrl: string } | undefined {
@@ -169,6 +170,11 @@ export interface ResolvedTimelinePlan {
   readonly layers: readonly FrameEngineLayer[];
   readonly placeholders: readonly PlanPlaceholderCard[];
   readonly placeholderText?: PlaceholderCardText;
+  /**
+   * 仮枠カードの `transition_out` が効く窓（カード → 次のカット / 次のカード）。
+   * `map.transitionWindows` は cut 同士だけなので、カードの境目はここに別に持つ。
+   */
+  readonly placeholderTransitions: readonly PlaceholderTransitionWindow[];
   readonly layerAdjustLuts: readonly (ParsedCubeLut | undefined)[];
   readonly layerAdjustFx?: readonly (ResolvedAdjustFx[] | undefined)[];
   readonly maskSources: ReadonlyMap<string, string | null>;
@@ -386,18 +392,26 @@ export function buildResolvedTimelinePlan(
       ? Math.max(end, overlay.start + overlay.duration) : end, 0);
   const placeholders = options.placeholders ?? [];
   const placeholdersEnd = placeholders.reduce((end, card) => Math.max(end, card.at + card.duration), 0);
+  const fps = finite(options.fps, DEFAULT_CUT_ADJACENCY_FPS) > 0
+    ? finite(options.fps, DEFAULT_CUT_ADJACENCY_FPS) : DEFAULT_CUT_ADJACENCY_FPS;
+  // 仮枠カードの transition_out は cut の transitionWindows とは別に計画する（カードは cut ではない）。
+  const placeholderTransitions = planPlaceholderTransitions(placeholders,
+    placements.map((placement, index) => ({
+      index, at: placement.at, end: placement.end,
+      inSeconds: placement.cut.in, speed: placement.cut.speed
+    })), fps);
   return {
     map, trackZ: options.trackZ ?? DEFAULT_TRACK_Z, cuts: placements,
     totalDuration: Math.max(map.totalDuration, layersEnd, overlaysEnd, placeholdersEnd),
     layers: visibleLayers,
     placeholders,
     placeholderText: options.placeholderText,
+    placeholderTransitions,
     layerAdjustLuts,
     ...(layerAdjustFx.some(Boolean) ? { layerAdjustFx } : {}),
     maskSources,
     warn,
-    fps: finite(options.fps, DEFAULT_CUT_ADJACENCY_FPS) > 0
-      ? finite(options.fps, DEFAULT_CUT_ADJACENCY_FPS) : DEFAULT_CUT_ADJACENCY_FPS
+    fps
   };
 }
 
@@ -831,6 +845,29 @@ function resolvedCompositeLayers(
   return resolved;
 }
 
+/**
+ * 仮枠カードを base 層にする（placeholder-v1 §4）。standin が still レジストリに居れば
+ * その画像を箱へ cover で描き、無ければ intent のカードを描く。メッセージ未設定の呼び手
+ * （プレビュー以外）ではカードを描かない = 従来どおり。
+ */
+function placeholderEvaluationBase(
+  card: PlanPlaceholderCard,
+  timeline: ResolvedTimelinePlan,
+  output: EvaluationPlan['output'],
+  sources: TimelineSourceRegistry
+): EvaluationPlan['base'][number] | undefined {
+  if (!timeline.placeholderText) return undefined;
+  // 動画 standin はこの経路では解決しない（contract の限界節を参照）。
+  const registered = card.standin ? sources.get(card.standin) : undefined;
+  const standin = registered && 'load' in registered
+    ? registered as { load(): Promise<import('../types.js').StillImageBitmap> } : undefined;
+  return {
+    kind: 'image', id: `placeholder:${card.id}`,
+    image: placeholderCardSource(card, output.width, output.height, timeline.placeholderText, standin),
+    sourceTimeUs: 0, visual: DEFAULT_VISUAL
+  };
+}
+
 export function evaluationPlanFromResolvedTimeline(
   timeline: ResolvedTimelinePlan,
   timeUs: TimelineTimeUs,
@@ -862,6 +899,38 @@ export function evaluationPlanFromResolvedTimeline(
       },
       output
     };
+  }
+  // 仮枠カードの transition_out（カード → 次のカット / 次のカード）。カードは cut ではないので
+  // map.transitionWindows には載らず、ここで別に評価する。宣言がある境目だけ・golden 不変。
+  const cardWindow = timeline.placeholderTransitions.find(candidate =>
+    outputSeconds >= candidate.start && outputSeconds <= candidate.end
+  );
+  if (cardWindow) {
+    const card = timeline.placeholders.find(candidate => candidate.id === cardWindow.cardId);
+    const outgoing = card ? placeholderEvaluationBase(card, timeline, output, sources) : undefined;
+    let incoming: EvaluationPlan['base'][number] | undefined;
+    if (cardWindow.successor.kind === 'cut') {
+      const index = cardWindow.successor.index;
+      const placement = timeline.cuts[index];
+      incoming = placement ? layerFromPlacement(placement, index, outputSeconds, sources, timeline.fps) : undefined;
+    } else {
+      const nextId = cardWindow.successor.id;
+      const next = timeline.placeholders.find(candidate => candidate.id === nextId);
+      incoming = next ? placeholderEvaluationBase(next, timeline, output, sources) : undefined;
+    }
+    if (outgoing && incoming) {
+      return {
+        timeUs,
+        frameIndex,
+        base: [outgoing, incoming],
+        layers: resolvedCompositeLayers(timeline, timeUs, sources),
+        transition: {
+          type: isTransitionType(cardWindow.type) ? cardWindow.type : 'fade',
+          progress: Math.max(0, Math.min(1, (outputSeconds - cardWindow.start) / cardWindow.duration))
+        },
+        output
+      };
+    }
   }
   const resolved = outputToSource(timeline.map.segments, outputSeconds);
   const cutIndex = resolved.segment?.cutIndex;
@@ -902,15 +971,9 @@ export function evaluationPlanFromResolvedTimeline(
     const card = timeline.placeholders
       .filter(candidate => outputSeconds >= candidate.at && outputSeconds < candidate.at + candidate.duration)
       .sort((a, b) => a.track - b.track || a.at - b.at)[0];
-    if (card && timeline.placeholderText) {
-      // placeholder-v1: standin が still レジストリに居ればその画像を箱へ cover で描く。
-      // 動画 standin はこの経路では解決しない（contract の限界節を参照）。
-      const registered = card.standin ? sources.get(card.standin) : undefined;
-      const standin = registered && 'load' in registered
-        ? registered as { load(): Promise<import('../types.js').StillImageBitmap> } : undefined;
-      baseLayers.push({ kind: 'image', id: `placeholder:${card.id}`,
-        image: placeholderCardSource(card, output.width, output.height, timeline.placeholderText, standin),
-      sourceTimeUs: 0, visual: DEFAULT_VISUAL });
+    if (card) {
+      const layer = placeholderEvaluationBase(card, timeline, output, sources);
+      if (layer) baseLayers.push(layer);
     }
   }
   return { timeUs, frameIndex,
