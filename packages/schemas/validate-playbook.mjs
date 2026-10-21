@@ -64,11 +64,38 @@ function checkBasicShape(value, definition, location = '') {
   return errors;
 }
 
-function checkItemShape(item, location = 'template/item.json') {
+const TEMPLATE_MEDIA_REF = /^template\/media\/[^./][^/]*$/u;
+const TEMPLATE_DRAFT_REF = /^template\/drafts\/[^./][^/]*$/u;
+const SLOT_EXPECTS_KINDS = ['video', 'image', 'audio', 'part'];
+const SLOT_DEPENDS_AS = ['first_frame', 'last_frame', 'reference'];
+
+function checkSlotShape(item, location, editSchema, errors) {
+  const slot = item?.slot;
+  if (!slot || typeof slot !== 'object' || Array.isArray(slot)) { errors.push(`${location}/slot が必要です`); return; }
+  const slotRule = editSchema.$defs.slotV2;
+  for (const key of Object.keys(slot)) if (!Object.hasOwn(slotRule?.properties ?? {}, key)) errors.push(`${location}/slot/${key} は itemV2 にありません`);
+  if (slot.expects !== undefined && !SLOT_EXPECTS_KINDS.includes(slot.expects?.kind)) errors.push(`${location}/slot/expects.kind が不正です`);
+  if (Array.isArray(slot.depends)) {
+    for (const dependency of slot.depends) {
+      if (typeof dependency?.slot !== 'string' || !dependency.slot.trim()) errors.push(`${location}/slot/depends に slot がありません`);
+      else if (!SLOT_DEPENDS_AS.includes(dependency.as)) errors.push(`${location}/slot/depends の as が不正です`);
+    }
+  }
+  const frame = slot.frame;
+  if (frame !== undefined && (!frame || typeof frame !== 'object'
+    || !['x', 'y', 'w', 'h'].every(key => Number.isFinite(frame[key]))
+    || frame.x < 0 || frame.y < 0 || frame.w <= 0 || frame.h <= 0
+    || frame.x + frame.w > 1 + 1e-9 || frame.y + frame.h > 1 + 1e-9)) {
+    errors.push(`${location}/slot/frame は 0..1 の箱である必要があります`);
+  }
+}
+
+function checkItemShape(item, location = 'template/item.json', lane = 'visual') {
   const editSchema = itemSchema();
   const sourceKind = item?.source?.kind;
-  const suffix = { media: 'Media', html: 'Html', shape: 'Shape', telop: 'Telop', filter: 'Filter',
-    group: 'Group', captions: 'Captions', caption: 'Caption' }[sourceKind];
+  const suffix = sourceKind === 'slot' ? (lane === 'audio' ? 'AudioMedia' : 'Media')
+    : { media: 'Media', html: 'Html', shape: 'Shape', telop: 'Telop', filter: 'Filter',
+      group: 'Group', captions: 'Captions', caption: 'Caption' }[sourceKind];
   if (!suffix) return [`${location} source.kind が itemV2 ではありません`];
   const rule = editSchema.$defs[`itemV2${suffix}`];
   const errors = [];
@@ -78,7 +105,8 @@ function checkItemShape(item, location = 'template/item.json') {
   for (const key of Object.keys(item)) if (!Object.hasOwn(rule.properties, key)) errors.push(`${location}/${key} は itemV2 にありません`);
   if (typeof item.id !== 'string' || !item.id.trim() || !Number.isInteger(item.at) || item.at < 0
     || !Number.isInteger(item.duration) || item.duration < 0) errors.push(`${location} の id/at/duration が不正です`);
-  const sourceRule = editSchema.$defs[`itemSource${suffix}V2`];
+  // 空の仮枠（source.kind: slot）の source は slot 専用の定義で見る。
+  const sourceRule = editSchema.$defs[sourceKind === 'slot' ? 'itemSourceSlotV2' : `itemSource${suffix}V2`];
   if (sourceRule) {
     for (const key of sourceRule.required ?? []) if (!Object.hasOwn(item.source ?? {}, key)) errors.push(`${location}/source に ${key} がありません`);
     for (const key of Object.keys(item.source ?? {})) if (!Object.hasOwn(sourceRule.properties ?? {}, key)) errors.push(`${location}/source/${key} は不正です`);
@@ -99,87 +127,171 @@ function checkItemShape(item, location = 'template/item.json') {
         || Object.keys(canvas).some(key => !['origin', 'durationMode', 'intent', 'background'].includes(key)))
         errors.push(`${location}/source/canvas は edit.schema の形ではありません`);
     }
+    if (sourceKind === 'slot') checkSlotShape(item, location, editSchema, errors);
   }
-  if (Array.isArray(item.items)) item.items.forEach((child, index) => errors.push(...checkItemShape(child, `${location}/items/${index}`)));
+  if (Array.isArray(item.items)) item.items.forEach((child, index) => errors.push(...checkItemShape(child, `${location}/items/${index}`, lane)));
   else if (item.items !== undefined) errors.push(`${location}/items は配列である必要があります`);
   return errors;
 }
 
-/** Pure fragment checks; file integrity is checked separately by validateTemplateFiles. */
-export function validateTemplateFragment(playbook, item) {
-  const errors = [];
-  const warnings = [];
-  const referenced = new Set();
-  const nodes = new Map();
-  if (!item || item.source?.kind !== 'group' || item.source.canvas?.origin !== 'user')
-    errors.push('template/item.json は canvas.origin: user の group 項目である必要があります');
-  errors.push(...checkItemShape(item));
-  const walk = node => {
-    if (!node || typeof node !== 'object') return;
-    if (nodes.has(node.id)) errors.push(`template/item.json の id が重複しています: ${node.id}`);
-    nodes.set(node.id, node);
-    const source = node.source ?? {};
-    for (const key of ['src', 'path', 'baked', 'derivedFrom']) {
-      if (typeof source[key] !== 'string') continue;
-      const ref = source[key];
-      if (!/^template\/media\/[^./][^/]*$/u.test(ref)) errors.push(`素材参照は template/media/ の相対パスだけです: ${ref}`);
-      else referenced.add(ref);
-    }
-    if (typeof node.mask === 'string') {
-      if (!/^template\/media\/[^./][^/]*$/u.test(node.mask)) errors.push(`素材参照は template/media/ の相対パスだけです: ${node.mask}`);
-      else referenced.add(node.mask);
-    }
-    if (node.keyframes && !Array.isArray(node.keyframes) && typeof node.keyframes.path === 'string')
-      errors.push(`断片の外部キーフレームはテンプレに入れられません: ${node.keyframes.path}`);
-    for (const child of node.items ?? []) walk(child);
-  };
-  if (item && typeof item === 'object') walk(item);
+function newTemplateState() {
+  return { errors: [], warnings: [], referenced: new Set(), drafts: new Set(), nodes: new Map() };
+}
+
+// 断片（group 1 つ）と template.tracks[] の両方に使う走査。message の location は
+// 元の断片では 'template/item.json' のまま（既存の出力を変えない）。
+function walkTemplateNode(node, location, state) {
+  if (!node || typeof node !== 'object') return;
+  if (state.nodes.has(node.id)) state.errors.push(`${location} の id が重複しています: ${node.id}`);
+  state.nodes.set(node.id, node);
+  const source = node.source ?? {};
+  for (const key of ['src', 'path', 'baked', 'derivedFrom', 'standin']) {
+    if (typeof source[key] !== 'string') continue;
+    const ref = source[key];
+    if (!TEMPLATE_MEDIA_REF.test(ref)) state.errors.push(`素材参照は template/media/ の相対パスだけです: ${ref}`);
+    else state.referenced.add(ref);
+  }
+  if (typeof node.mask === 'string') {
+    if (!TEMPLATE_MEDIA_REF.test(node.mask)) state.errors.push(`素材参照は template/media/ の相対パスだけです: ${node.mask}`);
+    else state.referenced.add(node.mask);
+  }
+  if (node.keyframes && !Array.isArray(node.keyframes) && typeof node.keyframes.path === 'string')
+    state.errors.push(`断片の外部キーフレームはテンプレに入れられません: ${node.keyframes.path}`);
+  for (const draft of Object.values(node.slot?.drafts ?? {})) {
+    if (typeof draft?.ref === 'string' && TEMPLATE_DRAFT_REF.test(draft.ref)) state.drafts.add(draft.ref);
+  }
+  for (const child of node.items ?? []) walkTemplateNode(child, location, state);
+}
+
+function checkTemplateMedia(playbook, state) {
   const declared = new Set();
   for (const media of playbook.template?.media ?? []) {
-    if (declared.has(media.path)) errors.push(`template.media の path が重複しています: ${media.path}`);
+    if (declared.has(media.path)) state.errors.push(`template.media の path が重複しています: ${media.path}`);
     declared.add(media.path);
-    if (media.source === 'site') errors.push(`site の素材はテンプレに入れられません: ${media.path}`);
+    if (media.source === 'site') state.errors.push(`site の素材はテンプレに入れられません: ${media.path}`);
     if (!['CC0-1.0', playbook.license].includes(media.license))
-      errors.push(`素材のライセンスがテンプレより厳しいです: ${media.path}`);
-    if (!referenced.has(media.path)) warnings.push(`使われていない素材: ${media.path}`);
+      state.errors.push(`素材のライセンスがテンプレより厳しいです: ${media.path}`);
+    if (!state.referenced.has(media.path)) state.warnings.push(`使われていない素材: ${media.path}`);
   }
-  for (const ref of referenced) if (!declared.has(ref)) errors.push(`template.media に未掲載の素材: ${ref}`);
+  for (const ref of state.referenced) if (!declared.has(ref)) state.errors.push(`template.media に未掲載の素材: ${ref}`);
+}
+
+const isPlanGroup = node => node?.source?.kind === 'group' && node.source.canvas?.origin === 'plan';
+const isSlotLeaf = node => node?.source?.kind === 'slot';
+
+function checkTemplateSlots(playbook, state) {
   const linked = new Set();
   const usedItems = new Set();
   const placeholders = new Set((playbook.placeholders ?? []).map(slot => slot.id));
+  const byId = new Map((playbook.placeholders ?? []).map(slot => [slot.id, slot]));
   for (const slot of playbook.template?.slots ?? []) {
-    if (!placeholders.has(slot.placeholder) || linked.has(slot.placeholder)) errors.push(`スロットの placeholder が不正です: ${slot.placeholder}`);
+    if (!placeholders.has(slot.placeholder) || linked.has(slot.placeholder)) state.errors.push(`スロットの placeholder が不正です: ${slot.placeholder}`);
     linked.add(slot.placeholder);
-    const target = nodes.get(slot.item);
-    if (!target || target.source?.kind !== 'group' || target.source.canvas?.origin !== 'plan' || usedItems.has(slot.item))
-      errors.push(`スロットの item は断片内の仮枠である必要があります: ${slot.item}`);
+    const target = state.nodes.get(slot.item);
+    if (!target || (!isSlotLeaf(target) && !isPlanGroup(target)) || usedItems.has(slot.item))
+      state.errors.push(`スロットの item は断片内の仮枠である必要があります: ${slot.item}`);
     usedItems.add(slot.item);
+    const expectsKind = target?.slot?.expects?.kind;
+    const declaredKind = byId.get(slot.placeholder)?.kind;
+    if (isSlotLeaf(target) && expectsKind && declaredKind && expectsKind !== declaredKind)
+      state.warnings.push(`placeholders[${slot.placeholder}].kind と slot の expects.kind が違います: ${declaredKind} / ${expectsKind}`);
   }
-  for (const id of placeholders) if (!linked.has(id)) warnings.push(`スロットに結ばれていない仮枠: ${id}`);
-  return { errors, warnings, referenced };
+  for (const id of placeholders) if (!linked.has(id)) state.warnings.push(`スロットに結ばれていない仮枠: ${id}`);
+}
+
+function checkTemplateDepends(state) {
+  for (const [id, node] of state.nodes) {
+    const depends = node?.slot?.depends;
+    if (!Array.isArray(depends)) continue;
+    for (const dependency of depends) {
+      if (typeof dependency?.slot !== 'string' || !dependency.slot.trim()) continue;
+      if (dependency.slot === id) state.errors.push(`depends が自分を指しています: ${dependency.slot}`);
+      else if (!state.nodes.has(dependency.slot)) state.errors.push(`depends の参照切れ: ${dependency.slot}`);
+    }
+  }
+}
+
+function validateTemplateStructure(playbook, { item, tracks } = {}) {
+  const state = newTemplateState();
+  if (item !== undefined) {
+    if (!item || item.source?.kind !== 'group' || item.source.canvas?.origin !== 'user')
+      state.errors.push('template/item.json は canvas.origin: user の group 項目である必要があります');
+    state.errors.push(...checkItemShape(item));
+    walkTemplateNode(item, 'template/item.json', state);
+  }
+  if (tracks !== undefined) {
+    if (!Array.isArray(tracks)) state.errors.push('template.tracks は配列である必要があります');
+    for (const [trackIndex, track] of (Array.isArray(tracks) ? tracks : []).entries()) {
+      const trackLocation = `template.tracks[${trackIndex}]`;
+      if (!track || typeof track !== 'object' || Array.isArray(track)) { state.errors.push(`${trackLocation} は object である必要があります`); continue; }
+      if (!['visual', 'audio'].includes(track.lane)) state.errors.push(`${trackLocation}.lane は visual / audio のどちらかです`);
+      if (typeof track.id !== 'string' || !track.id.trim()) state.errors.push(`${trackLocation}.id がありません`);
+      else if (state.nodes.has(track.id)) state.errors.push(`${trackLocation}.id が重複しています: ${track.id}`);
+      else state.nodes.set(track.id, { id: track.id, lane: track.lane, track: true });
+      if (!Array.isArray(track.items)) { state.errors.push(`${trackLocation}.items は配列である必要があります`); continue; }
+      for (const [itemIndex, entry] of track.items.entries()) {
+        const location = `${trackLocation}.items[${itemIndex}]`;
+        state.errors.push(...checkItemShape(entry, location, track.lane));
+        walkTemplateNode(entry, location, state);
+        const expectsKind = entry?.slot?.expects?.kind;
+        if (track.lane === 'audio' && expectsKind !== undefined && expectsKind !== 'audio')
+          state.errors.push(`${location} は audio レーンに置けません（expects.kind: ${expectsKind}）`);
+        if (track.lane === 'visual' && expectsKind === 'audio')
+          state.errors.push(`${location} は visual レーンに置けません（expects.kind: audio）`);
+      }
+    }
+  }
+  checkTemplateMedia(playbook, state);
+  checkTemplateSlots(playbook, state);
+  checkTemplateDepends(state);
+  return state;
+}
+
+/** Pure fragment checks; file integrity is checked separately by validateTemplateFiles. */
+export function validateTemplateFragment(playbook, item) {
+  const state = validateTemplateStructure(playbook, { item });
+  return { errors: state.errors, warnings: state.warnings, referenced: state.referenced };
+}
+
+/** template v0.1: template.tracks[] の検査（lane 整合・id 一意・slots[].item・depends の参照）。 */
+export function validateTemplateTracks(playbook, tracks) {
+  const state = validateTemplateStructure(playbook, { tracks });
+  return { errors: state.errors, warnings: state.warnings, referenced: state.referenced };
 }
 
 async function validateTemplateFiles(playbook, baseDir) {
   const errors = []; const warnings = [];
   if (!baseDir) return { errors: ['depth 3 の検査には baseDir が必要です'], warnings };
   const rootReal = await fs.realpath(baseDir);
+  const template = playbook.template ?? {};
+  const tracks = Array.isArray(template.tracks) ? template.tracks : undefined;
   let item;
-  try {
-    const itemFile = await fs.realpath(path.join(baseDir, 'template', 'item.json'));
-    if (!itemFile.startsWith(`${rootReal}${path.sep}`)) throw new Error('作り方の外を指しています');
-    item = JSON.parse(await fs.readFile(itemFile, 'utf8'));
+  // template v0.1: tracks があれば item.json は要らない。track の無い従来の形は item.json が正本。
+  if (tracks === undefined || template.item !== undefined) {
+    try {
+      const itemFile = await fs.realpath(path.join(baseDir, 'template', 'item.json'));
+      if (!itemFile.startsWith(`${rootReal}${path.sep}`)) throw new Error('作り方の外を指しています');
+      item = JSON.parse(await fs.readFile(itemFile, 'utf8'));
+    }
+    catch (error) { return { errors: [`template/item.json を読めません: ${error.message}`], warnings }; }
   }
-  catch (error) { return { errors: [`template/item.json を読めません: ${error.message}`], warnings }; }
-  const fragment = validateTemplateFragment(playbook, item);
-  errors.push(...fragment.errors); warnings.push(...fragment.warnings);
-  for (const media of playbook.template?.media ?? []) {
-    if (!/^template\/media\/[^./][^/]*$/u.test(media.path ?? '')) continue;
+  const structure = validateTemplateStructure(playbook, { item, tracks });
+  errors.push(...structure.errors); warnings.push(...structure.warnings);
+  for (const media of template.media ?? []) {
+    if (!TEMPLATE_MEDIA_REF.test(media.path ?? '')) continue;
     try {
       const mediaFile = await fs.realpath(path.join(baseDir, media.path));
       if (!mediaFile.startsWith(`${rootReal}${path.sep}`)) throw new Error('作り方の外を指しています');
       const actual = await sha256File(mediaFile);
       if (actual !== media.sha256) errors.push(`sha256 が一致しません: ${media.path}`);
     } catch (error) { errors.push(`素材を読めません: ${media.path}: ${error.message}`); }
+  }
+  // 生成のレシピ（slot.drafts[].ref）は template/drafts/ に同梱する。hash は要求しない（素材ではない）。
+  for (const ref of structure.drafts) {
+    try {
+      const draftFile = await fs.realpath(path.join(baseDir, ref));
+      if (!draftFile.startsWith(`${rootReal}${path.sep}`)) throw new Error('作り方の外を指しています');
+    } catch (error) { errors.push(`drafts を読めません: ${ref}: ${error.message}`); }
   }
   return { errors, warnings };
 }

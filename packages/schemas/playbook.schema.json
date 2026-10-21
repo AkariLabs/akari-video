@@ -14,7 +14,7 @@
     "depth": { "enum": [1, 2, 3] },
     "template": {
       "type": "object", "additionalProperties": false,
-      "required": ["item", "fps", "width", "height", "durationSec", "slots", "media"],
+      "required": ["fps", "width", "height", "durationSec", "slots", "media"],
       "properties": {
         "item": { "const": "template/item.json" },
         "fps": { "type": "number", "exclusiveMinimum": 0 },
@@ -31,8 +31,14 @@
             "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
             "license": { "$ref": "#/$defs/text" },
             "source": { "enum": ["builtin", "lab", "ai", "own"] }
-          } } }
-      }
+          } } },
+        "tracks": { "type": "array", "items": { "$ref": "#/$defs/templateTrack" } },
+        "settings": { "type": "object" },
+        "reuse_notes": { "type": "array", "items": { "$ref": "#/$defs/reuseNote" } }
+      },
+      "allOf": [
+        { "if": { "not": { "required": ["tracks"] } }, "then": { "required": ["item"] } }
+      ]
     },
     "category": { "enum": ["film", "short-drama", "mv", "explainer", "product", "vlog", "cm", "education", "clip", "logo"] },
     "preview": {
@@ -131,6 +137,31 @@
     "text": { "type": "string", "minLength": 1, "pattern": "\\S" },
     "id": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
     "tags": { "type": "array", "items": { "$ref": "#/$defs/text" }, "uniqueItems": true },
+    "templateTrack": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "lane", "items"],
+      "properties": {
+        "id": { "$ref": "#/$defs/text" },
+        "lane": { "enum": ["visual", "audio"] },
+        "name": { "type": "string" },
+        "muted": { "type": "boolean" },
+        "target": { "type": "boolean" },
+        "sync": { "type": "boolean" },
+        "items": { "type": "array", "items": { "type": "object" } }
+      },
+      "$comment": "template v0.1: edit.json v2 の trackV2 と同じ形。items の中身（itemV2・slot の葉）は validate-playbook.mjs が edit.schema で検査する。"
+    },
+    "reuseNote": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "text"],
+      "properties": {
+        "id": { "$ref": "#/$defs/text" },
+        "text": { "type": "string" },
+        "by": { "enum": ["plan", "user", "agent"] },
+        "slot": { "type": "string", "minLength": 1, "pattern": "\\S" }
+      },
+      "$comment": "template v0.1: 再利用メモ。slot は template の中の item id（任意）。"
+    },
     "sample": { "type": "object", "additionalProperties": false,
       "required": ["category", "id"],
       "properties": {
