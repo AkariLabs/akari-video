@@ -260,6 +260,63 @@ function hasAbsoluteExternalUrl(html) {
   return /(?:file:\/\/\/|https?:\/\/)/iu.test(withoutXmlNamespaceDeclarations(withoutImageDataUriPayloads(html)));
 }
 
+// Quoted attributes may contain '>'; a plain tag scan would cut an iframe tag with a raw srcdoc.
+// 巨大 HTML でも再帰・量指定子のバックトラックを起こさないよう、添字で線形に走査する。
+function* embeddedTags(html) {
+  let cursor = 0;
+  while (cursor < html.length) {
+    const at = html.indexOf("<", cursor);
+    if (at < 0) return;
+    if (html.startsWith("<!--", at)) {
+      const close = html.indexOf("-->", at + 4);
+      if (close < 0) return;
+      cursor = close + 3;
+      continue;
+    }
+    const nameStart = html[at + 1] === "/" ? at + 2 : at + 1;
+    if (!/[A-Za-z]/u.test(html[nameStart] ?? "")) { cursor = at + 1; continue; }
+    let quote = null;
+    let end = -1;
+    for (let index = at + 1; index < html.length; index += 1) {
+      const char = html[index];
+      if (quote) {
+        if (char === quote) quote = null;
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === ">") {
+        end = index;
+        break;
+      } else if (char === "<") {
+        break;
+      }
+    }
+    if (end < 0) return;
+    yield html.slice(at, end + 1);
+    cursor = end + 1;
+  }
+}
+
+// Station 0 (2026-10-21): only `<iframe srcdoc>` was measured to render identically to OSR
+// through the DOM layer (rect MAD 0.0001, sentinel 13/13). A `src` iframe is not inlined by
+// fragment-assets.mjs (it skips scheme / link references), so relative src, http(s) src,
+// object and embed all stay fail-closed until measured.
+function embeddedContexts(html) {
+  let sameOrigin = false;
+  let other = false;
+  for (const tag of embeddedTags(html)) {
+    if (tag[1] === "/") continue;
+    const name = /^<([a-z][\w:-]*)/iu.exec(tag)?.[1].toLowerCase();
+    if (name === "object" || name === "embed") { other = true; continue; }
+    if (name !== "iframe") continue;
+    if (attributeValue(tag, "srcdoc") !== null) { sameOrigin = true; continue; }
+    other = true;
+  }
+  return { sameOrigin, other };
+}
+
+const hasSameOriginEmbeddedContext = (html) => embeddedContexts(html).sameOrigin;
+const hasOtherEmbeddedContext = (html) => embeddedContexts(html).other;
+
 const OVERLAY_CONDITIONS = [
   ["absolute-external-url", hasAbsoluteExternalUrl, "external"],
   ["font-face-external-resource", /@font-face[\s\S]{0,2000}?src\s*:\s*url\((?!["']?data:)/iu, "external"],
@@ -268,7 +325,8 @@ const OVERLAY_CONDITIONS = [
   // インライン style から後続 SVG の fill="url(#id)" まで到達して誤検出する（issue #33）。
   // url(#…) の同一文書内フラグメント参照は外部リソースではない。
   ["background-image-external-resource", /background(?:-image)?\s*:[^;}"'<>]*url\((?!["']?(?:data:|#))/iu, "external"],
-  ["embedded-context", /<(?:iframe|object|embed)\b/iu, "dynamic"],
+  ["embedded-context-same-origin", hasSameOriginEmbeddedContext, "dynamic"],
+  ["embedded-context", hasOtherEmbeddedContext, "dynamic"],
   ["css-3d-transform", hasDepthTransform, "dynamic"],
   ["css-3d-backface-hidden", hasBackfaceHiddenWithDepthTransform, "dynamic"],
   ["self-driving-clock", /requestAnimationFrame\s*\(|setTimeout\s*\(|setInterval\s*\(|Date\.now\s*\(|performance\.now\s*\(/iu, "dynamic"],
@@ -291,7 +349,7 @@ OVERLAY_CONDITIONS.push(...RUNTIME_DECLARATION_CONDITIONS);
 // 2026-09-03 の実測では CSS 3D 幾何は e 0.5222 / f 0.2364 / h 0.1757 / d 0.5336 と
 // 予算 1.0 内だった。一方 backface-hidden は a 13.4318、GPU にだけ最大 207,679 px が現れたため、
 // 幾何は DOM 層へ通し、裏面除去だけを別条件で fail-closed に保つ。
-const DOM_LAYER_CONDITIONS = new Set(["css-3d-transform", "animation-timing", "advanced-css"]);
+const DOM_LAYER_CONDITIONS = new Set(["embedded-context-same-origin", "css-3d-transform", "animation-timing", "advanced-css"]);
 const SAMPLED_CONDITIONS = new Set(["three-or-canvas-runtime", "animation-timing"]);
 const COMPOSITE_CONDITIONS = new Set(["three-or-canvas-runtime", "animation-timing", "css-3d-transform", "advanced-css"]);
 const THREE_RUNTIME = overlayRuntimes.find((runtime) => runtime.id === "three");

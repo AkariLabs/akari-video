@@ -203,6 +203,62 @@ test("DOM layer hard blockers fail closed with stable reasons", () => {
   }
 });
 
+test("only srcdoc iframes use the DOM layer while every other embedded context stays degraded", () => {
+  const sameOrigin = [
+    '<iframe srcdoc="&lt;p&gt;hello&lt;/p&gt;"></iframe>',
+    "<iframe srcdoc='&lt;p&gt;hello&lt;/p&gt;'></iframe>",
+  ];
+  for (const html of sameOrigin) {
+    const result = evaluate([{ id: "iframe", html }]);
+    assert.equal(result.entries[0].classification, "dom", html);
+    assert.equal(result.entries[0].reason, "dom-layer-draw-element", html);
+    assert.ok(result.entries[0].conditions.includes("embedded-context-same-origin"), html);
+    assert.ok(!result.entries[0].conditions.includes("embedded-context"), html);
+  }
+  for (const html of [
+    '<iframe src="overlays/inner.html"></iframe>',
+    '<iframe src="./overlays/inner.html"></iframe>',
+    '<iframe src="file:///project/overlays/inner.html"></iframe>',
+    '<iframe src="https://example.invalid/inner.html"></iframe>',
+    '<iframe src="//example.invalid/inner.html"></iframe>',
+    '<iframe></iframe>',
+    '<object data="x.html"></object>',
+    '<embed src="x.html">',
+    '<iframe srcdoc="&lt;p&gt;ok&lt;/p&gt;"></iframe><object data="x"></object>',
+  ]) {
+    const result = evaluate([{ id: "embedded", html }]);
+    assert.equal(result.entries[0].classification, "degraded", html);
+    assert.ok(result.entries[0].conditions.includes("embedded-context"), html);
+  }
+});
+
+test("same-origin iframe with CSS animation still lands on the DOM layer", () => {
+  const result = evaluate([{ id: "iframe", html: '<style>.x{animation:fade 1s}</style><iframe srcdoc="&lt;p&gt;hello&lt;/p&gt;"></iframe>' }]);
+  assert.equal(result.entries[0].classification, "dom");
+  assert.deepEqual(result.entries[0].conditions, ["embedded-context-same-origin", "animation-timing"]);
+});
+
+test("data URI images and fonts no longer raise external-resource conditions", () => {
+  const result = evaluate([{ id: "inline", html: '<style>@font-face{font-family:X;src:url(data:font/ttf;base64,AAAA)}.x{background:url("data:image/png;base64,BBBB")}</style><img src="data:image/png;base64,CCCC"><div class="x">t</div>' }]);
+  assert.equal(result.eligible, true);
+  assert.deepEqual(result.entries[0].conditions, []);
+});
+
+test("https images, object, canvas, video and backface remain degraded", () => {
+  const fixtures = [
+    ["absolute-external-url", '<img src="https://example.invalid/x.png">'],
+    ["embedded-context", '<object data="x.html"></object>'],
+    ["css-3d-backface-hidden", '<style>.x{perspective:10px}.y{backface-visibility:hidden}</style>'],
+    ["three-or-canvas-runtime", "<canvas></canvas>"],
+    ["media-element", "<video></video>"],
+  ];
+  for (const [condition, html] of fixtures) {
+    const result = evaluate([{ id: condition, html }]);
+    assert.equal(result.entries[0].classification, "degraded", html);
+    assert.ok(result.entries[0].conditions.includes(condition), html);
+  }
+});
+
 test("3D mixed with another runtime condition is ineligible", () => {
   const html = '<script type="application/json" data-akari-3d-scene>{}</script><style>.x{transition:all 1s}</style>';
   const result = evaluate([{ id: "mixed", html }]);

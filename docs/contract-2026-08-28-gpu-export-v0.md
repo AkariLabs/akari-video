@@ -25,8 +25,8 @@
 | `degraded` | いいえ | raster 自体は可能でも live DOM と同じ時間変化を保証できない |
 | `unsupported` | いいえ | v0 の表現範囲外であり、正しい完成画を生成できない |
 
-自由 HTML は、絶対 URL、外部 font/image/background、runtime script、iframe/object/embed、canvas/video、
-CSS animation/transition/keyframes、filter/mask/clip-path 等を検出する。条件がない静的 HTML だけを
+自由 HTML は、絶対 URL、外部 font/image/background、runtime script、`srcdoc` 以外の iframe / object / embed、
+canvas/video、CSS animation/transition/keyframes、filter/mask/clip-path 等を検出する。条件がない静的 HTML だけを
 `same` とする。例外として、検出条件が `three-or-canvas-runtime` だけで、
 `<script type="application/json" data-akari-3d-scene>` 宣言を属性順にかかわらずちょうど 1 個持ち、
 それ以外の script と video を持たない宣言型 3D は `three` とする。3D の描画先である canvas は許可する。
@@ -329,13 +329,31 @@ CSS 3D は次の 3 群に分けて判定する。
 vgpu の理由語彙は `vgpu-scene-canvas-direct`、`vgpu-stateful-unsupported`、`vgpu-invalid-declaration`、`vgpu-condition:<条件をカンマ連結>`（[vgpu v0 契約](./contract-2026-09-06-vgpu-layer-v0.md)）。
 `vgpu-scene-stateful-direct` は妥当な `mode: "stateful"` 宣言を表し、状態を持つ WebGPU 効果を固定ステップ replay で canvas 直結する。
 
+`srcdoc` を持つ iframe は `embedded-context-same-origin` として `dom` 適格とする。2026-10-21 の実測
+（Electron 39.8.7・sync-layout・three / 字幕 / CSS 3D との同居）では iframe の外接矩形 MAD 0.0001、
+sentinel 13 コマ一致で、クラッシュも無かった。`src` を持つ iframe（project 相対・`file://`・`http(s)://` を
+問わず）は未測なので `embedded-context` のまま fail-closed とし、`<object>` / `<embed>` も同じ扱いを続ける。
+DOM 層（`page-runtime.js`）は変更しない。Station 0 は `AKARI_FORCE_GPU=1` で製品と同じ DOM 層を通して
+一致を確認している。
+
+overlay HTML 内の project 相対資源は、書き出し（GPU・OSR）とプレビューが共有する
+`packages/render-cut/src/fragment-assets.mjs` の `embedFragmentAssets` が、ページを組む前に
+`data:` URI（動画・音声は `/media/…`）へ置き換える。GPU の eligibility も、描く側と同じ関数・同じ
+`htmlPath` で取り込んだ HTML を判定するため、「判定した HTML」と「描いた HTML」は一致する。これにより
+`@font-face`・`img`・`background(-image)` などの相対参照は `*-external-resource` 条件を立てない。
+一方、`file:///` の絶対パスと `http(s)://` は `embedFragmentAssets` の対象外（`scanReferences` は
+スキーム付き URL を飛ばす）なので、従来どおり `absolute-external-url` で external のまま fail-closed とする。
+`<iframe src>` と `<link rel="stylesheet" href>` の取り込みはこの票では行わない（前者は `degraded`。
+後者の相対 href は現状の条件表では検出しない）。取り込みは書き出しの入力だけに使い、`edit.json` は書き換えない。
+
 次の条件は fail-closed のまま `degraded` とし、receipt に overlay id、理由、検出条件を全件残す。
 
-- `iframe`、`object`、`embed` の埋め込み context。
+- `srcdoc` を持たない `iframe`、`object`、`embed` の埋め込み context。
 - `requestAnimationFrame`、`setTimeout`、`setInterval`、`Date.now`、`performance.now` で自走する時計。
 - `video`、`audio`、canvas/宣言型 3D 以外の runtime、JSON 以外の script。
-- 絶対 URL と外部 font/image/background resource。`background(-image)` の `url(` 走査は宣言の区切り
-  （`;` `}`）に加えて引用符とタグ境界（`"` `'` `<` `>`）で止め、`url(#id)` の同一文書内フラグメント参照は
+- `file:///` の絶対 URL と `http(s)://` の外部 resource。project 相対の font/image/background は
+  `embedFragmentAssets` が `data:` に取り込むため external にしない。`background(-image)` の `url(` 走査は
+  宣言の区切り（`;` `}`）に加えて引用符とタグ境界（`"` `'` `<` `>`）で止め、`url(#id)` の同一文書内フラグメント参照は
   外部扱いしない（2026-08-31・issue #33。それまでは末尾に `;` の無いインライン style から後続 SVG の
   `fill="url(#id)"` まで走査が届いて誤検出していた）。
 - `drawElementImage` が利用できない実行環境、または device pixel ratio が 1 でない環境。

@@ -47,6 +47,7 @@ import { launchElectronExport } from "../../osr-export/src/runner.mjs";
 import { renderMediaReferencesPath } from "../../osr-export/src/static-server.mjs";
 import { FALLBACK_REASONS, exportWithGpu, gpuRuntimeFallbackReason } from "../../gpu-export/src/index.mjs";
 import { evaluateGpuEligibility } from "../../gpu-export/src/eligibility.mjs";
+import { embedFragmentAssets } from "./fragment-assets.mjs";
 import { resolveGpuLauncher, isVgpuFailure } from "../../gpu-export/src/runner.mjs";
 import { buildGpuElectronArguments, launchGpuExport } from "../../gpu-export/src/runner.mjs";
 import {
@@ -326,7 +327,21 @@ async function collectRenderInputs({ options, codec, env, projectRoot, editText,
     ? await persistCaptionLayout(projectRoot, plannedCaptions.layout, capabilities)
     : null;
   const loadedOverlays = await loadOverlays(projectRoot, edit, env);
-  return { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays };
+  // eligibility に渡す HTML は、描く側（gpu/osr の page-builder）と同じ embedFragmentAssets で
+  // project 相対資源を data: にしてから判定する。別の取り込み規則を持たない。
+  const embeddedOverlays = loadedOverlays.map((overlay, index) => {
+    if (overlay?.enabled === false) return overlay;
+    const declared = edit.overlays[index];
+    // page-builder と同じ分岐: 中身直書きで htmlPath が無い断片は取り込まず、それ以外は
+    // 宣言パス（file 断片は html、inline 断片は htmlPath）を基準にする。
+    const inline = isInlineHtml(declared?.html);
+    const htmlPath = inline ? declared?.htmlPath : overlaySourcePath(declared);
+    const html = inline && !htmlPath
+      ? overlay.html
+      : embedFragmentAssets(overlay.html, { projectRoot, htmlPath, overlayId: overlay.id });
+    return { ...overlay, html };
+  });
+  return { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays };
 }
 
 export async function renderProject(input, options = {}, io = console) {
@@ -363,11 +378,11 @@ export async function renderProject(input, options = {}, io = console) {
     resolveEngineChoice(engineRequested, process.platform);
   }
 
-  const { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit });
+  const { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit });
   const shouldEvaluateGpu = container.ext === "mp4" && (engineRequested === "gpu" || engineRequested === "auto");
   const gpuEligibility = shouldEvaluateGpu
     ? evaluateGpuEligibility({
-        edit: { ...edit, overlays: loadedOverlays },
+        edit: { ...edit, overlays: embeddedOverlays },
         captions: plannedCaptions.captions,
         defaultTextStyle: plannedCaptions.defaultTextStyle,
         emphasisWords: plannedCaptions.emphasisWords,
