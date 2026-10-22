@@ -34,13 +34,19 @@ troika ではなく opentype.js のグリフ輪郭（`ShapeGeometry`）で描く
 | `accepts(html, descriptor, ctx)` | 断片を受け入れるか。`{ ok: true }` か `{ ok: false, reason }`。省略時は `validate` を包み fail-closed |
 | `classify(html, names, ctx)` | ランタイム固有の分類（3D の直描き / composite、vgpu の宣言検証など）。省略時は `degraded` |
 | `conditions` | Eligibility の条件表に載せる宣言。省略時は `declaration.attr` から `<id>-runtime` を自動生成 |
-| `ready` | `"sync"` \| `"async"`。`mount` を await するか（既存は `sync`） |
+| `ready` | `"sync"` \| `"async"`。`mount` の後にホストが `inspect(container).status` の `"ready"` を待つか。**内部で非同期の準備（glTF・texture・フォント等）をするランタイムは `"async"`**、`mount` の中で待ち切って同期的に描けるものは `"sync"`（既定も `"sync"`。3D は `"async"`） |
 | `host` | page-runtime が呼ぶフック名（`mount` / `frame` / `draw` / `afterMount` / `afterDomMount`）。無いランタイムは書き出しホストを持たない |
 | `scripts` / `browserGlobal` | ブラウザへ配るスクリプトと `window.akari.<browserGlobal>` |
 
 宣言を持たない HTML を描く `dom` は `declaration: "default"` のエントリとして同じ表に載る
 （`browserManifest()` では `scripts: []`、`selector` は何にも一致しない `:not(*)`）。
 テスト専用のランタイムは `withRuntimes([...runtimes, entry])` で差し込み、製品配列には残さない。
+
+`ready` の選び方: `mount`（= 最初の `render(container, 0)`）が返った時点で画素が確定しているなら
+`"sync"`。デコーダ・画像・フォント・glTF を内部で待ち、`inspect().status` が `"loading"` から
+`"ready"` に変わるなら `"async"` にする。ホストは async の間だけ全 record の inspect を poll し、
+`"error"` はその場で fail-closed、`"ready"` にならなければ 30 秒（`AKARI_RUNTIME_READY_TIMEOUT_MS`）で
+失敗する。`inspect` を持たないエントリを async にすると待たずに警告だけを残す。
 
 1. ランタイムファイルを作る。以下のように `render(container, seconds, options)`、
    `inspect(container)`、`dispose(container)` を公開・登録する。`seconds` は断片内の局所時刻。

@@ -204,7 +204,9 @@ export const runtimes = [
   {
     id: "three", declaration: { attr: "data-akari-3d-scene" }, browserGlobal: "threeRuntime",
     capabilities: capabilities({ determinism: "tolerance", size: "declared-box", time: "continuous" }),
-    ready: "sync",
+    // 3D は mount（render(container, 0)）の後、scene の glTF / texture / フォントが
+    // 揃って inspect().status が "ready" になるまで待つ（契約 §3 規律 4）。
+    ready: "async",
     host: { mount: "mountThree", frame: "frameThree", draw: "drawThree", afterMount: "afterMountThree", afterDomMount: "afterDomMountThree" },
     conditions: {
       eligibility: [{ name: "three-or-canvas-runtime", test: /data-akari-3d-scene|<canvas\b/iu, kind: "dynamic", rank: 11 }],
@@ -397,6 +399,8 @@ export function runtimeTable() {
     declarationAttr: entry.declaration === "default" ? null : entry.declaration.attr,
     capabilities: entry.capabilities,
     ready: entry.ready ?? "sync",
+    // ホストが async の待ちで runtime 実体を引くための名前（page-runtime はここだけを見る）。
+    browserGlobal: entry.browserGlobal ?? null,
     hooks: entry.host ?? null,
   }));
 }
@@ -433,6 +437,9 @@ export function browserManifest() {
     id: entry.id,
     selector: entry.declaration === "default" ? ":not(*)" : `script[type="application/json"][${entry.declaration.attr}]`,
     browserGlobal: entry.browserGlobal ?? null, options:entry.browserOptions,
+    // プレビューのホストも書き出しと同じ判断材料で待つ（契約 §2）。
+    ready: entry.ready ?? "sync",
+    capabilities: entry.capabilities,
     fragmentBaseAttribute:entry.fragmentBaseAttribute,
     scripts:(entry.scripts ?? []).map(script => {
       const url = `/${basename(script.path)}`;
