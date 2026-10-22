@@ -1,6 +1,7 @@
 import { ENCODER_CHOICES, QUALITY_LEVELS } from "./encode-preset.mjs";
 import { renderText } from './i18n.mjs';
 import { RefusalError } from "./errors.mjs";
+import { parseBakeCacheMaxBytes } from "./part-bake-cache.mjs";
 
 export const RETIRED_ENGINE = "legacy";
 const ENGINE_CHOICES = ["auto", "gpu", "osr"];
@@ -39,6 +40,9 @@ export function parseArguments(argv, env = process.env) {
     settle: true,
     // 不適格部品のベイク結果を project 内キャッシュから引く（既定 on）。off は読み書きしない。
     bakeCache: "on",
+    // ベイクキャッシュの容量上限（バイト）。未指定は env AKARI_BAKE_CACHE_MAX_BYTES → 既定 2 GiB。
+    // 0 は無制限。
+    bakeCacheMax: undefined,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -98,6 +102,10 @@ export function parseArguments(argv, env = process.env) {
       if (index + 1 >= argv.length) throw new Error("--bake-cache requires a value");
       options.bakeCache = parseBakeCacheValue(argv[++index]);
     } else if (argument.startsWith("--bake-cache=")) options.bakeCache = parseBakeCacheValue(argument.slice(13));
+    else if (argument === "--bake-cache-max") {
+      if (index + 1 >= argv.length) throw new Error("--bake-cache-max requires a value");
+      options.bakeCacheMax = parseBakeCacheMaxBytes(argv[++index]);
+    } else if (argument.startsWith("--bake-cache-max=")) options.bakeCacheMax = parseBakeCacheMaxBytes(argument.slice(17));
     else if (argument.startsWith("-")) throw new Error(`Unknown option: ${argument}`);
     else if (options.projectRoot === null) options.projectRoot = argument;
     else throw new Error("Only one project root may be provided");

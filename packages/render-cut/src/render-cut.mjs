@@ -96,7 +96,7 @@ const USAGE = `Usage: render-cut <project-root> [--plan-only] [--out <path>] [--
   [--codec h264|hevc|prores422|png] [--fps <number>] [--scale-to <width>x<height>] [--engine auto|gpu|osr]
   [--gpu-preference auto|off|force] [--preview auto|off] [--progress]
   [--decoder-stall-ms <ms>] [--decoder-retries <n>]
-  [--bake-cache on|off] [--storyboard]
+  [--bake-cache on|off] [--bake-cache-max <size>] [--storyboard]
   [--no-verify-blank] [--no-audio]
   [--no-settle]
 
@@ -114,7 +114,10 @@ the OSR output. h264|hevc stay on the zero-readback WebCodecs sink.
 --bake-cache defaults to on: a baked part is reused only when the derived edit, fragment HTML,
 referenced project files, Electron build and window/size all hash to the same key
 (<project>/.akari/cache/part-bake/). off neither reads nor writes the cache. The directory is
-safe to delete at any time (contract §14.6).
+safe to delete at any time (contract §14.6). The cache is capped at 2 GiB by default; the oldest
+entries (by sidecar lastUsedAt, falling back to createdAt) are removed until it fits, never the
+keys written or hit by the current run. --bake-cache-max accepts 2G / 512M / 0 (0 = no limit) and
+overrides AKARI_BAKE_CACHE_MAX_BYTES.
 --gpu-preference (Windows hybrid GPU only) controls the temporary per-app GPU setting written for the
 export child process: auto (gpu engine only, skipped when the user pinned a preference), off,
 or force (gpu and osr engines). Omitting it defers to AKARI_EXPORT_GPU_PREFERENCE, then saved consent, then off. Other
@@ -509,6 +512,7 @@ export async function renderProject(input, options = {}, io = console) {
         temporaryDirectory: tempDirectory,
         fps: edit.output.fps,
         bakeCache: options.bakeCache ?? "on",
+        bakeCacheMaxBytes: options.bakeCacheMax,
         env,
         resolveLauncher: candidate => resolveOsrLauncher(candidate),
         onProgress: (event) => {
@@ -519,6 +523,10 @@ export async function renderProject(input, options = {}, io = console) {
         },
       });
       effectiveGpuEligibility = bakeResult.eligibility ?? gpuEligibility;
+      if (progressEnabledForBake && bakeResult.bakeCache && bakeResult.bakeCache.removed > 0) {
+        io.log(`PROGRESS stage=bake status=pruned removed=${bakeResult.bakeCache.removed}`
+          + ` before=${bakeResult.bakeCache.before} after=${bakeResult.bakeCache.after}`);
+      }
       if (bakeResult.bakes.length > 0) {
         bakeInputs = enumerateBakeRenderInputs(projectRoot, bakeResult.bakes, { env });
         declaredInputs.push(...bakeInputs);
@@ -619,6 +627,16 @@ export async function renderProject(input, options = {}, io = console) {
   if (bakeResult.bakes.length > 0) {
     state.provenance.bake = bakeReceiptRecords(bakeResult.bakes);
   }
+  if (bakeResult.bakeCache) {
+    // 上限と間引きの結果（契約 §14.6）。removed は今回消したキー数。
+    state.provenance.bakeCache = {
+      maxBytes: bakeResult.bakeCache.maxBytes,
+      before: bakeResult.bakeCache.before,
+      after: bakeResult.bakeCache.after,
+      removed: bakeResult.bakeCache.removed,
+    };
+  }
+  for (const warning of bakeResult.cacheWarnings ?? []) addWarning(state, warning);
   if (bakeResult.failures.length > 0) {
     state.provenance.bake_failures = bakeResult.failures.map((failure) => ({
       overlayId: failure.overlayId ?? null,

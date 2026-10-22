@@ -72,3 +72,12 @@ test("parseArguments accepts --bake-cache on|off and defaults to on", () => {
   assert.throws(() => parseArguments(["/project", "--bake-cache", "never"]), /--bake-cache must be on\|off, got: never/u);
   assert.throws(() => parseArguments(["/project", "--bake-cache"]), /--bake-cache requires a value/u);
 });
+
+test("parseArguments accepts --bake-cache-max sizes and leaves it undefined when omitted", () => {
+  assert.equal(parseArguments(["/project"]).bakeCacheMax, undefined);
+  assert.equal(parseArguments(["/project", "--bake-cache-max", "2G"]).bakeCacheMax, 2 * 1024 ** 3);
+  assert.equal(parseArguments(["/project", "--bake-cache-max=512M"]).bakeCacheMax, 512 * 1024 ** 2);
+  assert.equal(parseArguments(["/project", "--bake-cache-max", "0"]).bakeCacheMax, 0);
+  assert.throws(() => parseArguments(["/project", "--bake-cache-max", "-1"]), /--bake-cache-max must be a non-negative size/u);
+  assert.throws(() => parseArguments(["/project", "--bake-cache-max"]), /--bake-cache-max requires a value/u);
+});

@@ -6,8 +6,12 @@
 // fail-safe: 参照を 1 つでも解決できない・project root の外・読めないなら `bakeCacheKey` は
 // null を返す。呼び出し側はそれをミスとして焼き、キャッシュへ保存しない（壊れた入力で
 // 古い mov を当てない）。壊れたキャッシュ（mov 欠落・sha 不一致・コマ数不一致）もミス。
+//
+// 容量上限と LRU（Station 5-e）: 書き込みの後に `pruneBakeCache` が `lastUsedAt ?? createdAt`
+// の古い順に、合計が上限以下になるまで消す。ヒットは sidecar の `lastUsedAt` を更新する。
+// sidecar は version 1 のまま（`lastUsedAt` が無ければ `createdAt` を使う）。
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { readElectronVersion } from "../../gpu-export/src/capability-cache.mjs";
@@ -20,9 +24,181 @@ export const BAKE_CACHE_VERSION = 1;
 export const BAKE_SIDECAR_VERSION = 1;
 export const BAKE_CACHE_CHOICES = Object.freeze(["on", "off"]);
 export const BAKE_CACHE_DIRECTORY = join(".akari", "cache", "part-bake");
+// 既定の容量上限（2 GiB）。0 は無制限。
+export const BAKE_CACHE_DEFAULT_MAX_BYTES = 2 * 1024 ** 3;
+export const BAKE_CACHE_MAX_ENV = "AKARI_BAKE_CACHE_MAX_BYTES";
 
 const SCHEME = /^[a-z][a-z\d+.-]*:/iu;
 const SKIPPED_REFERENCE = /^(?:data:|blob:|https?:|\/\/|#)/iu;
+
+// キャッシュ 1 キーが持つファイル（同じ key の mov と alpha 取り込みの color / mask は
+// 一緒に消す）。長い接尾辞から順に見る。
+const CACHE_FILE_SUFFIXES = Object.freeze([".color.mp4", ".mask.mp4", ".mov", ".json"]);
+const SIZE_MULTIPLIERS = Object.freeze({
+  "": 1,
+  b: 1,
+  k: 1024,
+  kb: 1024,
+  kib: 1024,
+  m: 1024 ** 2,
+  mb: 1024 ** 2,
+  mib: 1024 ** 2,
+  g: 1024 ** 3,
+  gb: 1024 ** 3,
+  gib: 1024 ** 3,
+  t: 1024 ** 4,
+  tb: 1024 ** 4,
+  tib: 1024 ** 4,
+});
+
+/**
+ * `2G` / `512M` / `1048576` / `0`（無制限）をバイト数へ。不正なら例外。
+ * 単位は 1024 進（GiB / MiB / KiB）。小数は許すが、結果は整数へ丸める。
+ * @returns {number}
+ */
+export function parseBakeCacheMaxBytes(value) {
+  const text = String(value ?? "").trim();
+  const match = /^(\d+(?:\.\d+)?)\s*([a-z]*)$/iu.exec(text);
+  const multiplier = match ? SIZE_MULTIPLIERS[match[2].toLowerCase()] : undefined;
+  const amount = match ? Number(match[1]) : Number.NaN;
+  if (multiplier === undefined || !Number.isFinite(amount) || amount < 0) {
+    throw new Error(`--bake-cache-max must be a non-negative size such as 2G, 512M, or 0, got: ${value}`);
+  }
+  const bytes = Math.round(amount * multiplier);
+  if (!Number.isSafeInteger(bytes)) {
+    throw new Error(`--bake-cache-max is too large, got: ${value}`);
+  }
+  return bytes;
+}
+
+/**
+ * 上限の決め方: CLI（option）> env `AKARI_BAKE_CACHE_MAX_BYTES` > 既定 2 GiB。
+ * env が不正なときは既定へ落とす（起動を止めない）。
+ * @returns {number}
+ */
+export function resolveBakeCacheMaxBytes({ option = undefined, env = process.env } = {}) {
+  if (option !== undefined && option !== null) return Number(option);
+  const raw = env?.[BAKE_CACHE_MAX_ENV];
+  if (raw === undefined || raw === null || String(raw).trim() === "") return BAKE_CACHE_DEFAULT_MAX_BYTES;
+  try {
+    return parseBakeCacheMaxBytes(raw);
+  } catch {
+    return BAKE_CACHE_DEFAULT_MAX_BYTES;
+  }
+}
+
+function cacheKeyForName(name) {
+  for (const suffix of CACHE_FILE_SUFFIXES) {
+    if (name.endsWith(suffix)) {
+      const key = name.slice(0, -suffix.length);
+      if (key !== "") return key;
+    }
+  }
+  return null;
+}
+
+async function scanCacheFiles(directory) {
+  let names;
+  try {
+    names = await readdir(directory);
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw error;
+  }
+  const entries = [];
+  for (const name of names) {
+    const key = cacheKeyForName(name);
+    if (key === null) continue;
+    const path = join(directory, name);
+    let info;
+    try {
+      info = await stat(path);
+    } catch {
+      continue;
+    }
+    if (!info.isFile()) continue;
+    entries.push({ key, name, path, bytes: info.size });
+  }
+  return entries;
+}
+
+// sidecar から「最後に使った時刻」を読む。壊れた json・key 不一致・時刻なしは最古扱い
+// （Number.NEGATIVE_INFINITY）。sidecar version は見ない（v1 に lastUsedAt を足しただけ）。
+async function readCacheTimestamp(directory, key) {
+  let sidecar;
+  try {
+    sidecar = JSON.parse(await readFile(join(directory, `${key}.json`), "utf8"));
+  } catch {
+    return { value: Number.NEGATIVE_INFINITY, text: null, valid: false };
+  }
+  if (!sidecar || typeof sidecar !== "object" || Array.isArray(sidecar) || sidecar.key !== key) {
+    return { value: Number.NEGATIVE_INFINITY, text: null, valid: false };
+  }
+  const text = typeof sidecar.lastUsedAt === "string" && sidecar.lastUsedAt !== ""
+    ? sidecar.lastUsedAt
+    : (typeof sidecar.createdAt === "string" && sidecar.createdAt !== "" ? sidecar.createdAt : null);
+  const value = text === null ? Number.NaN : Date.parse(text);
+  if (!Number.isFinite(value)) return { value: Number.NEGATIVE_INFINITY, text, valid: true };
+  return { value, text, valid: true };
+}
+
+/**
+ * キャッシュを容量上限まで LRU で間引く（純関数。I/O は fs だけ）。
+ * `lastUsedAt ?? createdAt` の古い順に、合計が `maxBytes` 以下になるまで `<key>.mov` /
+ * `<key>.json` / `<key>.color.mp4` / `<key>.mask.mp4` を消す。`keep` の key は消さない。
+ * sidecar の無い孤児 mov・壊れた json は最古として先に消す。`maxBytes: 0` は無制限。
+ * 削除の失敗（EACCES 等）は `onWarning` に渡して続行する。
+ * @returns {Promise<{ before: number, after: number, removed: Array<{ key: string, bytes: number, lastUsedAt: string | null }> }>}
+ */
+export async function pruneBakeCache({ projectRoot, maxBytes = BAKE_CACHE_DEFAULT_MAX_BYTES, keep = new Set(), onWarning = null } = {}) {
+  if (typeof projectRoot !== "string" || projectRoot === "") {
+    return { before: 0, after: 0, removed: [] };
+  }
+  const directory = bakeCacheDirectory(projectRoot);
+  const files = await scanCacheFiles(directory);
+  const before = files.reduce((sum, file) => sum + file.bytes, 0);
+  if (!(Number(maxBytes) > 0) || before <= Number(maxBytes)) {
+    return { before, after: before, removed: [] };
+  }
+  const keepKeys = keep instanceof Set ? keep : new Set(keep ?? []);
+  const grouped = new Map();
+  for (const file of files) {
+    if (!grouped.has(file.key)) grouped.set(file.key, []);
+    grouped.get(file.key).push(file);
+  }
+  const entries = [];
+  for (const [key, keyFiles] of grouped) {
+    if (keepKeys.has(key)) continue;
+    const timestamp = await readCacheTimestamp(directory, key);
+    entries.push({ key, files: keyFiles, order: timestamp.value, lastUsedAt: timestamp.text });
+  }
+  // 古い順。同時刻は key で決める（走査順に依らない）。
+  entries.sort((left, right) => (left.order - right.order) || left.key.localeCompare(right.key, "en"));
+  const removed = [];
+  let total = before;
+  for (const entry of entries) {
+    if (total <= Number(maxBytes)) break;
+    let removedBytes = 0;
+    let removedAny = false;
+    for (const file of entry.files) {
+      try {
+        await rm(file.path, { force: true });
+        removedBytes += file.bytes;
+        removedAny = true;
+      } catch (error) {
+        if (typeof onWarning === "function") onWarning(`bake cache prune could not remove ${file.name}: ${error?.message ?? error}`);
+      }
+    }
+    if (removedAny) {
+      total -= removedBytes;
+      removed.push({ key: entry.key, bytes: removedBytes, lastUsedAt: entry.lastUsedAt });
+    }
+  }
+  // 失敗した削除も含めた「実際に残った量」を返す。
+  const remaining = await scanCacheFiles(directory);
+  const after = remaining.reduce((sum, file) => sum + file.bytes, 0);
+  return { before, after, removed };
+}
 
 export function bakeCacheDirectory(projectRoot) {
   return join(resolve(projectRoot), BAKE_CACHE_DIRECTORY);
@@ -221,7 +397,8 @@ export async function bakeCacheKey({
 /**
  * ヒット条件: mov と sidecar があり、sidecar の sha256 が mov の実 hash と一致し、
  * frames が今回のコマ数と一致する。どれか欠ければ null（ミス）。
- * @returns {Promise<null | { key: string, movPath: string, relativeMov: string, sha256: string, bytes: number, frames: number, overlayId: unknown, createdAt: unknown, electron: unknown }>}
+ * ヒットしたら sidecar の `lastUsedAt` を atomic に更新する（失敗してもヒットは返す）。
+ * @returns {Promise<null | { key: string, movPath: string, relativeMov: string, sha256: string, bytes: number, frames: number, overlayId: unknown, createdAt: unknown, lastUsedAt: string, electron: unknown }>}
  */
 export async function readBakeCache({ projectRoot, key, totalFrames } = {}) {
   if (typeof projectRoot !== "string" || projectRoot === "" || typeof key !== "string" || key === "") return null;
@@ -251,6 +428,16 @@ export async function readBakeCache({ projectRoot, key, totalFrames } = {}) {
   }
   if (!info.isFile()) return null;
   if (Number.isFinite(sidecar.bytes) && sidecar.bytes !== info.size) return null;
+  // ヒットで「最後に使った時刻」を進める。更新に失敗してもヒットは成立させる
+  // （次回の LRU が少し古く見えるだけ）。
+  const lastUsedAt = new Date().toISOString();
+  const sidecarTemporary = `${paths.sidecarPath}.${process.pid}.tmp`;
+  try {
+    await writeFile(sidecarTemporary, `${JSON.stringify({ ...sidecar, lastUsedAt }, null, 2)}\n`, "utf8");
+    await rename(sidecarTemporary, paths.sidecarPath);
+  } catch {
+    await rm(sidecarTemporary, { force: true }).catch(() => {});
+  }
   return {
     key,
     movPath: paths.movPath,
@@ -260,6 +447,7 @@ export async function readBakeCache({ projectRoot, key, totalFrames } = {}) {
     frames: sidecar.frames,
     overlayId: sidecar.overlayId ?? null,
     createdAt: sidecar.createdAt ?? null,
+    lastUsedAt,
     electron: sidecar.electron ?? null,
   };
 }
@@ -289,6 +477,7 @@ export async function writeBakeCache({
     await rm(movTemporary, { force: true }).catch(() => {});
     throw error;
   }
+  const createdAt = new Date().toISOString();
   const sidecar = {
     version: BAKE_SIDECAR_VERSION,
     key,
@@ -297,7 +486,8 @@ export async function writeBakeCache({
     bytes,
     frames: finiteNumber(frames),
     electron: String(electron ?? "unknown"),
-    createdAt: new Date().toISOString(),
+    createdAt,
+    lastUsedAt: createdAt,
   };
   const sidecarTemporary = `${paths.sidecarPath}.${process.pid}.tmp`;
   try {

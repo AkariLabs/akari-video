@@ -5,12 +5,17 @@ import test from "node:test";
 
 import { preparePartBake } from "../src/part-bake.mjs";
 import {
+  BAKE_CACHE_DEFAULT_MAX_BYTES,
   BAKE_CACHE_DIRECTORY,
   BAKE_CACHE_VERSION,
+  bakeCacheDirectory,
   bakeCacheKey,
   bakeCachePaths,
   collectBakeReferenceHashes,
+  parseBakeCacheMaxBytes,
+  pruneBakeCache,
   readBakeCache,
+  resolveBakeCacheMaxBytes,
   shortBakeCacheKey,
   writeBakeCache,
 } from "../src/part-bake-cache.mjs";
@@ -189,7 +194,10 @@ test("cache hit requires a matching sidecar sha and frame count", async (t) => {
   assert.equal(hit.frames, 30);
 
   assert.equal(await readBakeCache({ projectRoot: root, key, totalFrames: 31 }), null, "frame mismatch");
-  assert.deepEqual(await readBakeCache({ projectRoot: root, key, totalFrames: 30 }), hit);
+  // 2 回目のヒットは lastUsedAt だけが進む（それ以外の観測値は同じ）。
+  const again = await readBakeCache({ projectRoot: root, key, totalFrames: 30 });
+  assert.deepEqual({ ...again, lastUsedAt: null }, { ...hit, lastUsedAt: null });
+  assert.ok(Date.parse(again.lastUsedAt) >= Date.parse(hit.lastUsedAt));
 
   const paths = bakeCachePaths(root, key);
   assert.equal(await readFile(paths.sidecarPath, "utf8").then((text) => JSON.parse(text).version), 1);
@@ -328,4 +336,270 @@ test("preparePartBake does not save a cache entry when a reference cannot be res
   assert.equal(result.bakes[0].cacheKey, null);
   assert.equal(calls, 1);
   await assert.rejects(stat(join(root, ".akari", "cache", "part-bake")), /ENOENT/u);
+});
+
+// ---- 容量上限と LRU（Station 5-e） ----
+
+const KEY_A = "a".repeat(64);
+const KEY_B = "b".repeat(64);
+const KEY_C = "c".repeat(64);
+
+function sidecarFor(key, { createdAt, lastUsedAt } = {}) {
+  return {
+    version: 1,
+    key,
+    overlayId: key.slice(0, 2),
+    sha256: "0".repeat(64),
+    bytes: 100,
+    frames: 30,
+    electron: "39.8.7",
+    createdAt,
+    ...(lastUsedAt === undefined ? {} : { lastUsedAt }),
+  };
+}
+
+async function seedEntry(root, key, {
+  createdAt = new Date().toISOString(),
+  lastUsedAt = undefined,
+  movBytes = 100,
+  color = false,
+  mask = false,
+  sidecar = true,
+  sidecarText = null,
+} = {}) {
+  const paths = bakeCachePaths(root, key);
+  await mkdir(paths.directory, { recursive: true });
+  if (movBytes > 0) await writeFile(paths.movPath, "m".repeat(movBytes));
+  if (color) await writeFile(join(paths.directory, `${key}.color.mp4`), "c".repeat(25));
+  if (mask) await writeFile(join(paths.directory, `${key}.mask.mp4`), "k".repeat(15));
+  if (sidecar) {
+    const text = sidecarText ?? JSON.stringify(sidecarFor(key, { createdAt, lastUsedAt }));
+    await writeFile(paths.sidecarPath, `${text}\n`);
+  }
+  return paths;
+}
+
+async function cacheFileNames(root) {
+  return (await readdir(bakeCacheDirectory(root))).sort();
+}
+
+test("parseBakeCacheMaxBytes accepts binary suffixes, plain bytes, and 0", () => {
+  assert.equal(parseBakeCacheMaxBytes("2G"), 2 * 1024 ** 3);
+  assert.equal(parseBakeCacheMaxBytes("512M"), 512 * 1024 ** 2);
+  assert.equal(parseBakeCacheMaxBytes("1GiB"), 1024 ** 3);
+  assert.equal(parseBakeCacheMaxBytes("1048576"), 1048576);
+  assert.equal(parseBakeCacheMaxBytes("0"), 0);
+  assert.equal(BAKE_CACHE_DEFAULT_MAX_BYTES, 2 * 1024 ** 3);
+  for (const value of ["", "-1", "2X", "many", "1.2.3G"]) {
+    assert.throws(() => parseBakeCacheMaxBytes(value), /--bake-cache-max must be a non-negative size/u);
+  }
+});
+
+test("resolveBakeCacheMaxBytes prefers CLI over env over the 2 GiB default", () => {
+  assert.equal(resolveBakeCacheMaxBytes({ option: undefined, env: {} }), BAKE_CACHE_DEFAULT_MAX_BYTES);
+  assert.equal(resolveBakeCacheMaxBytes({ option: undefined, env: { AKARI_BAKE_CACHE_MAX_BYTES: "512M" } }), 512 * 1024 ** 2);
+  assert.equal(resolveBakeCacheMaxBytes({ option: 0, env: { AKARI_BAKE_CACHE_MAX_BYTES: "512M" } }), 0);
+  // 不正な env は既定へ落とす（起動を止めない）。
+  assert.equal(resolveBakeCacheMaxBytes({ option: undefined, env: { AKARI_BAKE_CACHE_MAX_BYTES: "lots" } }), BAKE_CACHE_DEFAULT_MAX_BYTES);
+});
+
+test("pruneBakeCache removes oldest entries until under the limit", async (t) => {
+  const root = await scratchProject(t);
+  await seedEntry(root, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z" });
+  await seedEntry(root, KEY_B, { createdAt: "2026-01-02T00:00:00.000Z" });
+  await seedEntry(root, KEY_C, { createdAt: "2026-01-03T00:00:00.000Z" });
+  const before = (await cacheFileNames(root)).length;
+  assert.equal(before, 6);
+
+  const total = (await Promise.all([KEY_A, KEY_B, KEY_C].map(async (key) => {
+    const paths = bakeCachePaths(root, key);
+    return (await stat(paths.movPath)).size + (await stat(paths.sidecarPath)).size;
+  }))).reduce((sum, bytes) => sum + bytes, 0);
+  const result = await pruneBakeCache({ projectRoot: root, maxBytes: total - 1, keep: new Set() });
+  assert.equal(result.removed.length, 1, "only enough entries are removed to fit");
+  assert.equal(result.removed[0].key, KEY_A, "the oldest createdAt goes first");
+  assert.equal(result.removed[0].lastUsedAt, "2026-01-01T00:00:00.000Z");
+  assert.ok(result.removed[0].bytes > 0);
+  assert.ok(result.after <= total - 1);
+  assert.ok(result.after < result.before);
+  assert.equal(await stat(bakeCachePaths(root, KEY_A).movPath).catch(() => null), null);
+  assert.ok(await stat(bakeCachePaths(root, KEY_B).movPath));
+  assert.ok(await stat(bakeCachePaths(root, KEY_C).movPath));
+});
+
+test("pruneBakeCache never removes a key in keep, even when it is the oldest", async (t) => {
+  const root = await scratchProject(t);
+  await seedEntry(root, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z" });
+  await seedEntry(root, KEY_B, { createdAt: "2026-01-02T00:00:00.000Z" });
+  const before = (await cacheFileNames(root)).length;
+  const result = await pruneBakeCache({ projectRoot: root, maxBytes: 1, keep: new Set([KEY_A]) });
+  assert.equal(result.removed.length, 1);
+  assert.equal(result.removed[0].key, KEY_B);
+  assert.ok(await stat(bakeCachePaths(root, KEY_A).movPath), "the kept (oldest) entry stays");
+  assert.equal(await stat(bakeCachePaths(root, KEY_B).movPath).catch(() => null), null);
+  assert.equal((await cacheFileNames(root)).length, before - 2);
+});
+
+test("pruneBakeCache removes orphan movs and broken sidecars first", async (t) => {
+  const root = await scratchProject(t);
+  await seedEntry(root, KEY_A, { createdAt: "2026-01-03T00:00:00.000Z" }); // 正常・最新
+  await seedEntry(root, KEY_B, { createdAt: "2026-01-02T00:00:00.000Z", sidecarText: "{not json" }); // 壊れた json
+  await seedEntry(root, KEY_C, { createdAt: "2026-01-01T00:00:00.000Z", sidecar: false }); // 孤児 mov
+  const validBytes = (await stat(bakeCachePaths(root, KEY_A).movPath)).size
+    + (await stat(bakeCachePaths(root, KEY_A).sidecarPath)).size;
+  const result = await pruneBakeCache({ projectRoot: root, maxBytes: validBytes, keep: new Set([KEY_A]) });
+  assert.deepEqual(result.removed.map((entry) => entry.key).sort(), [KEY_B, KEY_C].sort());
+  assert.equal(result.removed.find((entry) => entry.key === KEY_C).lastUsedAt, null);
+  assert.ok(await stat(bakeCachePaths(root, KEY_A).movPath));
+  assert.equal(await stat(bakeCachePaths(root, KEY_B).sidecarPath).catch(() => null), null);
+  assert.equal(await stat(bakeCachePaths(root, KEY_C).movPath).catch(() => null), null);
+});
+
+test("pruneBakeCache removes color and mask mp4 of the same key together", async (t) => {
+  const root = await scratchProject(t);
+  await seedEntry(root, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z", color: true, mask: true });
+  const paths = bakeCachePaths(root, KEY_A);
+  const result = await pruneBakeCache({ projectRoot: root, maxBytes: 1, keep: new Set() });
+  assert.equal(result.removed.length, 1);
+  for (const path of [paths.movPath, paths.sidecarPath, join(paths.directory, `${KEY_A}.color.mp4`), join(paths.directory, `${KEY_A}.mask.mp4`)]) {
+    assert.equal(await stat(path).catch(() => null), null, `${path} must be removed`);
+  }
+  assert.equal(result.after, 0);
+});
+
+test("pruneBakeCache with maxBytes 0 is unlimited and removes nothing", async (t) => {
+  const root = await scratchProject(t);
+  await seedEntry(root, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z" });
+  await seedEntry(root, KEY_B, { createdAt: "2026-01-02T00:00:00.000Z" });
+  const names = await cacheFileNames(root);
+  const result = await pruneBakeCache({ projectRoot: root, maxBytes: 0 });
+  assert.deepEqual(result.removed, []);
+  assert.equal(result.before, result.after);
+  assert.deepEqual(await cacheFileNames(root), names);
+});
+
+test("a hit advances lastUsedAt and a v1 sidecar without it still hits", async (t) => {
+  const root = await scratchProject(t);
+  const key = (await bakeCacheKey(keyInputs(root))).key;
+  const source = join(root, "bake", "o1.mov");
+  await mkdir(join(root, "bake"), { recursive: true });
+  await writeFile(source, "mov-bytes");
+  await writeBakeCache({ projectRoot: root, key, overlayId: "o1", sourcePath: source, frames: 30, electron: "39.8.7" });
+  const paths = bakeCachePaths(root, key);
+  const written = JSON.parse(await readFile(paths.sidecarPath, "utf8"));
+  assert.equal(written.version, 1, "the sidecar version stays 1");
+  assert.equal(written.lastUsedAt, written.createdAt, "a fresh write sets lastUsedAt = createdAt");
+
+  // v1（lastUsedAt 無し）へ戻しても読める。
+  const { lastUsedAt: _ignored, ...v1 } = written;
+  v1.createdAt = "2026-01-01T00:00:00.000Z";
+  await writeFile(paths.sidecarPath, `${JSON.stringify(v1)}\n`);
+  const hit = await readBakeCache({ projectRoot: root, key, totalFrames: 30 });
+  assert.ok(hit, "a sidecar without lastUsedAt still hits");
+  assert.ok(Date.parse(hit.lastUsedAt) > Date.parse(v1.createdAt), "the hit moves lastUsedAt forward");
+  const updated = JSON.parse(await readFile(paths.sidecarPath, "utf8"));
+  assert.equal(updated.lastUsedAt, hit.lastUsedAt);
+  assert.equal(updated.createdAt, v1.createdAt, "createdAt is preserved");
+  assert.deepEqual((await readdir(paths.directory)).filter((name) => name.endsWith(".tmp")), []);
+});
+
+test("pruneBakeCache falls back to createdAt for entries that predate lastUsedAt", async (t) => {
+  const root = await scratchProject(t);
+  await seedEntry(root, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z" });
+  await seedEntry(root, KEY_B, { createdAt: "2026-01-02T00:00:00.000Z" });
+  const result = await pruneBakeCache({ projectRoot: root, maxBytes: 1, keep: new Set([KEY_B]) });
+  assert.deepEqual(result.removed.map((entry) => entry.key), [KEY_A]);
+});
+
+test("preparePartBake prunes stale entries after the bake stage and keeps this run's keys", async (t) => {
+  const { root, edit, overlay, temporaryDirectory } = await prepareContext(t);
+  // 前回の別キー（同じ overlay の古い入力）を 1 件仕込む。
+  const stale = "e".repeat(64);
+  await seedEntry(root, stale, { createdAt: "2026-01-01T00:00:00.000Z" });
+  let calls = 0;
+  const result = await preparePartBake({
+    engineRequested: "auto",
+    eligibility: degradedEligibility(),
+    eligibilityEdit: edit,
+    overlays: [overlay],
+    parsedEdit: edit,
+    normalizedEdit: edit,
+    projectRoot: root,
+    temporaryDirectory,
+    fps: 30,
+    // 1 バイト上限: 古い stale は消え、今回焼いた key は残る（上限より大きくても消さない）。
+    bakeCacheMaxBytes: 1,
+    env: {},
+    resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
+    bakeRunner: async ({ out }) => {
+      calls += 1;
+      await writeFile(out, "fake-mov-for-prune");
+      return { receipt: { provenance: { launcher_tier: 2 } } };
+    },
+  });
+  assert.equal(result.reason, null);
+  assert.equal(calls, 1);
+  assert.ok(result.bakeCache, "the prune result is reported for the receipt");
+  assert.equal(result.bakeCache.maxBytes, 1);
+  assert.equal(result.bakeCache.removed, 1);
+  assert.ok(result.bakeCache.before > result.bakeCache.after);
+  const names = await readdir(bakeCacheDirectory(root));
+  assert.equal(names.some((name) => name.startsWith(stale)), false, "the stale entry is removed");
+  const currentKey = result.bakes[0].cacheKey; // receipt の短縮キー（先頭 16 桁）
+  assert.equal(names.some((name) => name.startsWith(currentKey)), true, "this run's key survives");
+  assert.deepEqual(result.cacheWarnings, []);
+});
+
+test("preparePartBake does not prune with --bake-cache off", async (t) => {
+  const { root, edit, overlay, temporaryDirectory } = await prepareContext(t);
+  const stale = "f".repeat(64);
+  await seedEntry(root, stale, { createdAt: "2026-01-01T00:00:00.000Z" });
+  const result = await preparePartBake({
+    engineRequested: "auto",
+    eligibility: degradedEligibility(),
+    eligibilityEdit: edit,
+    overlays: [overlay],
+    parsedEdit: edit,
+    normalizedEdit: edit,
+    projectRoot: root,
+    temporaryDirectory,
+    fps: 30,
+    bakeCache: "off",
+    bakeCacheMaxBytes: 1,
+    env: {},
+    resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
+    bakeRunner: async ({ out }) => {
+      await writeFile(out, "fake-mov-off");
+      return { receipt: { provenance: { launcher_tier: 2 } } };
+    },
+  });
+  assert.equal(result.reason, null);
+  assert.equal(result.bakeCache, null, "off must not report a prune");
+  assert.ok(await stat(join(bakeCacheDirectory(root), `${stale}.mov`)));
+});
+
+test("preparePartBake takes the cap from AKARI_BAKE_CACHE_MAX_BYTES when the flag is absent", async (t) => {
+  const { root, edit, overlay, temporaryDirectory } = await prepareContext(t);
+  const stale = "1".repeat(64);
+  await seedEntry(root, stale, { createdAt: "2026-01-01T00:00:00.000Z" });
+  const result = await preparePartBake({
+    engineRequested: "auto",
+    eligibility: degradedEligibility(),
+    eligibilityEdit: edit,
+    overlays: [overlay],
+    parsedEdit: edit,
+    normalizedEdit: edit,
+    projectRoot: root,
+    temporaryDirectory,
+    fps: 30,
+    env: { AKARI_BAKE_CACHE_MAX_BYTES: "1" },
+    resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
+    bakeRunner: async ({ out }) => {
+      await writeFile(out, "fake-mov-env");
+      return { receipt: { provenance: { launcher_tier: 2 } } };
+    },
+  });
+  assert.equal(result.reason, null);
+  assert.equal(result.bakeCache.maxBytes, 1);
+  assert.equal(result.bakeCache.removed, 1);
 });

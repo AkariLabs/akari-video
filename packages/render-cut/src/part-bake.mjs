@@ -11,7 +11,9 @@ import { exportWithOsr } from "../../osr-export/src/index.mjs";
 import { messageOf } from "./errors.mjs";
 import {
   bakeCacheKey,
+  pruneBakeCache,
   readBakeCache,
+  resolveBakeCacheMaxBytes,
   shortBakeCacheKey,
   writeBakeCache,
 } from "./part-bake-cache.mjs";
@@ -183,6 +185,8 @@ export async function preparePartBake({
   temporaryDirectory,
   fps,
   bakeCache = "on",
+  // 容量上限（バイト）。未指定なら env AKARI_BAKE_CACHE_MAX_BYTES → 既定 2 GiB。
+  bakeCacheMaxBytes = undefined,
   env = process.env,
   resolveLauncher,
   launcher = null,
@@ -220,6 +224,8 @@ export async function preparePartBake({
   const cacheMode = bakeCache === "off" ? "off" : "on";
   const bakes = [];
   const failures = [];
+  // 今回書いた / 今回ヒットした key。上限の間引きで消さない（契約 §14.6）。
+  const usedCacheKeys = new Set();
   for (const { entry, overlay } of selection.candidates) {
     const durationFrames = framesForWindow(overlay.duration, fps);
     const startFrames = Math.max(0, Math.round(Number(overlay.start ?? 0) * fps));
@@ -261,6 +267,7 @@ export async function preparePartBake({
       cacheHit = null;
     }
     if (cacheHit !== null) {
+      if (cacheMode === "on" && cacheKey !== null) usedCacheKeys.add(cacheKey);
       // ヒットの ms は「引いて検証した時間」。焼き時間ではない。
       const ms = Math.max(0, Math.round(performance.now() - cacheStarted));
       bakes.push({
@@ -311,6 +318,7 @@ export async function preparePartBake({
       const sha256 = await sha256File(movPath);
       const bytes = (await stat(movPath)).size;
       if (cacheMode === "on" && cacheKey !== null) {
+        usedCacheKeys.add(cacheKey);
         // 保存の失敗は焼き自体を失敗にしない（次回ミスになるだけ）。
         try {
           await writeBakeCache({
@@ -358,6 +366,24 @@ export async function preparePartBake({
       eligibility,
     };
   }
+  // bake 段の最後（全部品の write / hit が済んだ後）に 1 回だけ間引く。off では読まない・
+  // 消さない。失敗しても焼きは成立させる（警告だけ残す）。
+  let bakeCacheResult = null;
+  const bakeCacheWarnings = [];
+  if (cacheMode === "on") {
+    const maxBytes = resolveBakeCacheMaxBytes({ option: bakeCacheMaxBytes, env });
+    try {
+      const pruned = await pruneBakeCache({
+        projectRoot,
+        maxBytes,
+        keep: usedCacheKeys,
+        onWarning: (warning) => bakeCacheWarnings.push(warning),
+      });
+      bakeCacheResult = { maxBytes, before: pruned.before, after: pruned.after, removed: pruned.removed.length };
+    } catch (error) {
+      bakeCacheWarnings.push(`bake cache prune failed: ${messageOf(error)}`);
+    }
+  }
   const runtime = buildBakedRuntimeEdit({
     edit: baseRuntimeEdit ?? normalizedEdit,
     bakes,
@@ -380,6 +406,8 @@ export async function preparePartBake({
       bakes: [],
       eligibility: after,
       before: eligibility,
+      bakeCache: bakeCacheResult,
+      cacheWarnings: bakeCacheWarnings,
     };
   }
   return {
@@ -392,5 +420,7 @@ export async function preparePartBake({
     runtimeEditPath,
     eligibility: after,
     before: eligibility,
+    bakeCache: bakeCacheResult,
+    cacheWarnings: bakeCacheWarnings,
   };
 }
