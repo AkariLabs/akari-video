@@ -1,7 +1,7 @@
 import { readRenderEdit } from '../../render-cut/src/internal-render.mjs';
 import { applyColorIntakeToEdit } from '../../media-bin/src/color-intake.mjs';
 import { describeFragmentAssetHint, extractFragmentAssetReferences, extractAbsoluteFragmentAssetReferences, rewriteFragmentAssetUrls } from '../../render-cut/src/fragment-assets.mjs';
-import { resolveDeclaredProjectInput } from '../../render-cut/src/render-inputs.mjs';
+import { createDeclaredMediaResolver, resolveDeclaredProjectInput } from '../../render-cut/src/render-inputs.mjs';
 import { PREVIEW_AUDIO_SUMMARY_DERIVED_FIELDS } from './preview-audio-summary.mjs';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -75,9 +75,12 @@ function projectSourceChromaKey(raw, projectRoot) {
  * 適用する。`sources[].path` は派生物（タグ付きサイドカー / H.264 proxy）へ差し替わるが、
  * 保存済みの edit.json と元ファイルは変えない。失敗時は元のパスを残し warning を返す。
  */
-export async function applyPreviewColorIntake(edit, { projectRoot, ffmpeg, ffprobe } = {}) {
+export async function applyPreviewColorIntake(edit, { projectRoot, ffmpeg, ffprobe, env } = {}) {
   return applyColorIntakeToEdit(edit, {
     projectRoot,
+    // 実体の解決は書き出し（render-cut）と同じ関数・同じ順。ライブラリ参照は project の外の
+    // 実体を読み、派生物は project の `.akari/cache/media/` に置く（ライブラリ root に書かない）。
+    resolveInput: createDeclaredMediaResolver(projectRoot, { env: env ?? process.env }),
     // 元の `sources[].path` は変えず、`proxy` に派生物を入れる（timeline の clips[].src は
     // 原本 path のままなので、path を変えると frame-engine が原本へ戻してしまう）。
     target: "proxy",
