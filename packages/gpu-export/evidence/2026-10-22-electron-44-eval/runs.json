@@ -1,0 +1,458 @@
+{
+  "generatedAt": "2026-10-22T07:09:37.592Z",
+  "environment": {
+    "platform": "darwin arm64",
+    "node": "v26.3.0",
+    "electronMain": "39.8.7",
+    "electronWt44": "44.4.5",
+    "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers",
+    "cpus": 3,
+    "loadAtStart": [
+      10.23,
+      12.89,
+      15.31
+    ],
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 12,
+    "frames": 360,
+    "fixtureEditSha256": "446c48e0e836b5512262bf0c3f7db02308923274042a18ee124b01e6b2336b1a"
+  },
+  "runs": [
+    {
+      "id": "R1",
+      "label": "① 39 の OSR 可逆コマ（--engine osr --codec png・比較の基準）",
+      "electron": "39.8.7",
+      "repo": "<public>",
+      "startedAt": "2026-10-22T07:03:22.462Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/project --engine osr --codec png --out <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/project/exports/osr-frames",
+      "commandSeconds": 25.2,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R1.log",
+      "stdoutTail": [
+        "PROGRESS timing name=encoder_flush ms=77",
+        "PROGRESS timing name=osr_ffprobe ms=135",
+        "PROGRESS timing name=window_destroy ms=28",
+        "PROGRESS timing name=child_run_json ms=5",
+        "PROGRESS timing name=window_destroy_to_exit ms=7",
+        "PROGRESS exit code=0",
+        "PASS: exports/osr-frames"
+      ],
+      "receipt": {
+        "engine": "osr",
+        "engineRequested": "osr",
+        "gpuForced": false,
+        "verifyVerdict": "pass",
+        "bake": [],
+        "bakeIds": [],
+        "bakeFailures": null,
+        "capabilities": null,
+        "domLayerRuns": null,
+        "sentinel": null,
+        "degradedAfterBake": null,
+        "eligibilityBeforeBake": [],
+        "declaredInputs": [],
+        "planFrames": null
+      },
+      "electronVersionReported": null,
+      "durationSeconds": 25.3,
+      "load": {
+        "before": 8.04,
+        "waitedSeconds": 0,
+        "gateSatisfied": true
+      }
+    },
+    {
+      "id": "R2",
+      "label": "② 44 の --engine auto --bake-cache off（能力キャッシュ cold・1 走目）",
+      "electron": "44.4.5",
+      "repo": "<wt-44>",
+      "startedAt": "2026-10-22T07:03:47.792Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <wt-44>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/project --engine auto --bake-cache off --out <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/project/exports/auto-44-1.mp4",
+      "commandSeconds": 113.6,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R2.log",
+      "stdoutTail": [
+        "PROGRESS timing name=encoder_flush ms=88",
+        "PROGRESS timing name=osr_ffprobe ms=2595",
+        "PROGRESS timing name=window_destroy ms=7",
+        "PROGRESS timing name=child_run_json ms=3",
+        "PROGRESS timing name=window_destroy_to_exit ms=5",
+        "PROGRESS exit code=0",
+        "[OpenH264] this = 0x0x11401854590, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.",
+        "PROGRESS exit code=0",
+        "PASS: exports/auto-44-1.mp4"
+      ],
+      "receipt": {
+        "engine": "gpu",
+        "engineRequested": "auto",
+        "gpuForced": false,
+        "verifyVerdict": "pass",
+        "bake": [
+          {
+            "overlayId": "css3d-backface",
+            "frames": 240,
+            "bytes": 19059715,
+            "ms": 20529,
+            "sha256": "06f83c3596fcd170bcf00f2031a6dd50b293e1357b11548c805ce033764d713b",
+            "src": ".akari/render-tmp/2026-10-22T07-03-48-933Z-51367-7gtIQ0/bake/css3d-backface.mov"
+          },
+          {
+            "overlayId": "video-part",
+            "frames": 300,
+            "bytes": 12095660,
+            "ms": 22882,
+            "sha256": "1d2d835b00487859c7fe772dc874195f7580e1676e889bb7b472c5a35b4c495f",
+            "src": ".akari/render-tmp/2026-10-22T07-03-48-933Z-51367-7gtIQ0/bake/video-part.mov"
+          }
+        ],
+        "bakeIds": [
+          "css3d-backface",
+          "video-part"
+        ],
+        "bakeFailures": null,
+        "capabilities": {
+          "drawElementImage": true,
+          "layoutAttribute": "layoutsubtree",
+          "backfaceHidden": false,
+          "video": true,
+          "requestPaint": true,
+          "settlePolicy": "raf2-paint-event",
+          "chromium": "152.0.7977.130",
+          "electron": "44.4.5",
+          "probeMs": 438,
+          "videoState": "4:224x224"
+        },
+        "domLayerRuns": 7,
+        "sentinel": {
+          "checked": false,
+          "mode": "disabled",
+          "tolerance": 8,
+          "requested": 0,
+          "matched": 0,
+          "mismatchCount": 0,
+          "mismatches": []
+        },
+        "degradedAfterBake": 0,
+        "eligibilityBeforeBake": [
+          {
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite"
+          },
+          {
+            "id": "css3d-backface",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing"
+          },
+          {
+            "id": "video-part",
+            "classification": "degraded",
+            "reason": "media-element"
+          }
+        ],
+        "declaredInputs": [
+          {
+            "role": "bake:css3d-backface",
+            "sha256": "06f83c3596fcd170bcf00f2031a6dd50b293e1357b11548c805ce033764d713b",
+            "path": ".akari/render-tmp/2026-10-22T07-03-48-933Z-51367-7gtIQ0/bake/css3d-backface.mov"
+          },
+          {
+            "role": "bake:video-part",
+            "sha256": "1d2d835b00487859c7fe772dc874195f7580e1676e889bb7b472c5a35b4c495f",
+            "path": ".akari/render-tmp/2026-10-22T07-03-48-933Z-51367-7gtIQ0/bake/video-part.mov"
+          }
+        ],
+        "planFrames": null
+      },
+      "electronVersionReported": "44.4.5",
+      "durationSeconds": 113.6,
+      "load": {
+        "before": 9.87,
+        "waitedSeconds": 0,
+        "gateSatisfied": true
+      }
+    },
+    {
+      "id": "R3",
+      "label": "③ 44 の --engine auto --bake-cache off（能力キャッシュ warm・2 走目）",
+      "electron": "44.4.5",
+      "repo": "<wt-44>",
+      "startedAt": "2026-10-22T07:05:41.489Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <wt-44>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/project --engine auto --bake-cache off --out <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/project/exports/auto-44-2.mp4",
+      "commandSeconds": 77.2,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R3.log",
+      "stdoutTail": [
+        "PROGRESS timing name=encoder_flush ms=94",
+        "PROGRESS timing name=osr_ffprobe ms=2433",
+        "PROGRESS timing name=window_destroy ms=11",
+        "PROGRESS timing name=child_run_json ms=5",
+        "PROGRESS timing name=window_destroy_to_exit ms=7",
+        "PROGRESS exit code=0",
+        "[OpenH264] this = 0x0x1040a9c7680, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.",
+        "PROGRESS exit code=0",
+        "PASS: exports/auto-44-2.mp4"
+      ],
+      "receipt": {
+        "engine": "gpu",
+        "engineRequested": "auto",
+        "gpuForced": false,
+        "verifyVerdict": "pass",
+        "bake": [
+          {
+            "overlayId": "css3d-backface",
+            "frames": 240,
+            "bytes": 19059715,
+            "ms": 15910,
+            "sha256": "06f83c3596fcd170bcf00f2031a6dd50b293e1357b11548c805ce033764d713b",
+            "src": ".akari/render-tmp/2026-10-22T07-05-42-364Z-55137-BwwVi5/bake/css3d-backface.mov"
+          }
+        ],
+        "bakeIds": [
+          "css3d-backface"
+        ],
+        "bakeFailures": null,
+        "capabilities": {
+          "drawElementImage": true,
+          "layoutAttribute": "layoutsubtree",
+          "backfaceHidden": false,
+          "video": true,
+          "requestPaint": true,
+          "settlePolicy": "raf2-paint-event",
+          "chromium": "152.0.7977.130",
+          "electron": "44.4.5",
+          "probeMs": 421,
+          "videoState": "4:224x224"
+        },
+        "domLayerRuns": 8,
+        "sentinel": {
+          "checked": false,
+          "mode": "disabled",
+          "tolerance": 8,
+          "requested": 0,
+          "matched": 0,
+          "mismatchCount": 0,
+          "mismatches": []
+        },
+        "degradedAfterBake": 0,
+        "eligibilityBeforeBake": [
+          {
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite"
+          },
+          {
+            "id": "css3d-backface",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing"
+          }
+        ],
+        "declaredInputs": [
+          {
+            "role": "bake:css3d-backface",
+            "sha256": "06f83c3596fcd170bcf00f2031a6dd50b293e1357b11548c805ce033764d713b",
+            "path": ".akari/render-tmp/2026-10-22T07-05-42-364Z-55137-BwwVi5/bake/css3d-backface.mov"
+          }
+        ],
+        "planFrames": null
+      },
+      "electronVersionReported": "44.4.5",
+      "durationSeconds": 77.3,
+      "load": {
+        "before": 6.96,
+        "waitedSeconds": 0,
+        "gateSatisfied": true
+      }
+    },
+    {
+      "id": "R4",
+      "label": "④ 44 の capture 13 コマ（③ と同じ判定で焼く/capture する）",
+      "electron": "44.4.5",
+      "repo": "<wt-44>",
+      "startedAt": "2026-10-22T07:07:04.163Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/scripts/capture-baked-frames.mjs --repo <wt-44> --project <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/project --out <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/gpu-raw/frames --frames 0,30,60,90,120,150,180,210,240,270,300,330,359 --duration 12 --capabilities-cache",
+      "commandSeconds": 37.1,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R4.log",
+      "stdoutTail": [
+        "PROGRESS timing name=encoder_flush ms=102",
+        "PROGRESS timing name=osr_ffprobe ms=2473",
+        "PROGRESS timing name=window_destroy ms=5",
+        "PROGRESS timing name=child_run_json ms=3",
+        "PROGRESS timing name=window_destroy_to_exit ms=4",
+        "PROGRESS exit code=0",
+        "PROGRESS bake overlay=css3d-backface phase=end ms=15929",
+        "bakes: [{\"overlayId\":\"css3d-backface\",\"frames\":240,\"sha256\":\"06f83c3596fc\"}]",
+        "runtime eligibility: {\"same\":8,\"three\":1,\"dom\":7,\"degraded\":0,\"unsupported\":0}",
+        "PROGRESS exit code=0",
+        "{\"operation\":\"capture\",\"status\":\"completed\",\"frames\":null,\"verify\":true,\"bakes\":1,\"bakeReason\":null,\"runtimeEligibility\":{\"same\":8,\"three\":1,\"dom\":7,\"degraded\":0,\"unsupported\":0}}"
+      ],
+      "receipt": null,
+      "electronVersionReported": null,
+      "durationSeconds": 37.1,
+      "load": {
+        "before": 7.46,
+        "waitedSeconds": 0,
+        "gateSatisfied": true
+      }
+    },
+    {
+      "id": "R5",
+      "label": "⑤ 44 の --engine auto --bake-cache off（warm・3 走目 = ③ との mp4 SHA 一致の確認）",
+      "electron": "44.4.5",
+      "repo": "<wt-44>",
+      "startedAt": "2026-10-22T07:08:11.756Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <wt-44>/packages/render-cut/bin/render-cut.mjs <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/project --engine auto --bake-cache off --out <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/project/exports/auto-44-3.mp4",
+      "commandSeconds": 85.7,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R5.log",
+      "stdoutTail": [
+        "PROGRESS timing name=encoder_flush ms=107",
+        "PROGRESS timing name=osr_ffprobe ms=2465",
+        "PROGRESS timing name=window_destroy ms=11",
+        "PROGRESS timing name=child_run_json ms=6",
+        "PROGRESS timing name=window_destroy_to_exit ms=8",
+        "PROGRESS exit code=0",
+        "[OpenH264] this = 0x0x11c0189c090, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.",
+        "PROGRESS exit code=0",
+        "PASS: exports/auto-44-3.mp4"
+      ],
+      "receipt": {
+        "engine": "gpu",
+        "engineRequested": "auto",
+        "gpuForced": false,
+        "verifyVerdict": "pass",
+        "bake": [
+          {
+            "overlayId": "css3d-backface",
+            "frames": 240,
+            "bytes": 19059715,
+            "ms": 21824,
+            "sha256": "06f83c3596fcd170bcf00f2031a6dd50b293e1357b11548c805ce033764d713b",
+            "src": ".akari/render-tmp/2026-10-22T07-08-14-333Z-60032-TzG8kr/bake/css3d-backface.mov"
+          }
+        ],
+        "bakeIds": [
+          "css3d-backface"
+        ],
+        "bakeFailures": null,
+        "capabilities": {
+          "drawElementImage": true,
+          "layoutAttribute": "layoutsubtree",
+          "backfaceHidden": false,
+          "video": true,
+          "requestPaint": true,
+          "settlePolicy": "raf2-paint-event",
+          "chromium": "152.0.7977.130",
+          "electron": "44.4.5",
+          "probeMs": 521,
+          "videoState": "4:224x224"
+        },
+        "domLayerRuns": 8,
+        "sentinel": {
+          "checked": false,
+          "mode": "disabled",
+          "tolerance": 8,
+          "requested": 0,
+          "matched": 0,
+          "mismatchCount": 0,
+          "mismatches": []
+        },
+        "degradedAfterBake": 0,
+        "eligibilityBeforeBake": [
+          {
+            "id": "three-scene",
+            "classification": "three",
+            "reason": "three-scene-sampled-composite"
+          },
+          {
+            "id": "css3d-backface",
+            "classification": "degraded",
+            "reason": "css-3d-transform, css-3d-backface-hidden, animation-timing"
+          }
+        ],
+        "declaredInputs": [
+          {
+            "role": "bake:css3d-backface",
+            "sha256": "06f83c3596fcd170bcf00f2031a6dd50b293e1357b11548c805ce033764d713b",
+            "path": ".akari/render-tmp/2026-10-22T07-08-14-333Z-60032-TzG8kr/bake/css3d-backface.mov"
+          }
+        ],
+        "planFrames": null
+      },
+      "electronVersionReported": "44.4.5",
+      "durationSeconds": 85.8,
+      "load": {
+        "before": 8.09,
+        "waitedSeconds": 0,
+        "gateSatisfied": true
+      }
+    },
+    {
+      "id": "R7",
+      "label": "⑦ 44 の capture 13 コマ（--force で degraded を DOM 層へ回した構成・capture API の force）",
+      "electron": "44.4.5",
+      "repo": "<wt-44>",
+      "startedAt": "2026-10-22T07:06:58.797Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/scripts/capture-baked-frames.mjs --repo <wt-44> --project <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/project --out <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/gpu-raw/frames-forced --frames 0,30,60,90,120,150,180,210,240,270,300,330,359 --duration 12 --capabilities-cache --force",
+      "commandSeconds": 5.3,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R7.log",
+      "stdoutTail": [
+        "PROGRESS eligibility=[\"three-scene:three\"]",
+        "PROGRESS capabilities={\"drawElementImage\":true,\"layoutAttribute\":\"layoutsubtree\",\"backfaceHidden\":false,\"video\":true,\"requestPaint\":true,\"settlePolicy\":\"raf2-paint-event\",\"chromium\":\"152.0.7977.130\",\"electron\":\"44.4.5\",\"probeMs\":421}",
+        "PROGRESS bake=none reason=\"no degraded overlays\"",
+        "bakes: []",
+        "runtime eligibility: {\"same\":8,\"three\":1,\"dom\":7,\"degraded\":1,\"unsupported\":0}",
+        "PROGRESS exit code=0",
+        "{\"operation\":\"capture\",\"status\":\"completed\",\"frames\":null,\"verify\":true,\"bakes\":0,\"bakeReason\":\"no degraded overlays\",\"runtimeEligibility\":{\"same\":8,\"three\":1,\"dom\":7,\"degraded\":1,\"unsupported\":0}}"
+      ],
+      "receipt": null,
+      "electronVersionReported": null,
+      "durationSeconds": 5.3,
+      "load": {
+        "before": 6.98,
+        "waitedSeconds": 0,
+        "gateSatisfied": true
+      }
+    },
+    {
+      "id": "R8",
+      "label": "⑧ 39 の capture 13 コマ（--force・44 の DOM 層との対照）",
+      "electron": "39.8.7",
+      "repo": "<public>",
+      "startedAt": "2026-10-22T07:07:41.321Z",
+      "command": "caffeinate -i /opt/homebrew/Cellar/node/26.3.0/bin/node <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/scripts/capture-baked-frames.mjs --repo <public> --project <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/project --out <public>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/gpu-raw/frames-39-forced --frames 0,30,60,90,120,150,180,210,240,270,300,330,359 --duration 12 --force",
+      "commandSeconds": 5.2,
+      "exitCode": 0,
+      "signal": null,
+      "log": "logs/R8.log",
+      "stdoutTail": [
+        "PROGRESS eligibility=[\"three-scene:three\"]",
+        "PROGRESS capabilities=null",
+        "PROGRESS bake=none reason=\"no degraded overlays\"",
+        "bakes: []",
+        "runtime eligibility: {\"same\":8,\"three\":1,\"dom\":6,\"degraded\":2,\"unsupported\":0}",
+        "sysctlbyname for kern.hv_vmm_present failed with status -1",
+        "PROGRESS exit code=0",
+        "{\"operation\":\"capture\",\"status\":\"completed\",\"frames\":null,\"verify\":true,\"bakes\":0,\"bakeReason\":\"no degraded overlays\",\"runtimeEligibility\":{\"same\":8,\"three\":1,\"dom\":6,\"degraded\":2,\"unsupported\":0}}"
+      ],
+      "receipt": null,
+      "electronVersionReported": null,
+      "durationSeconds": 5.2,
+      "load": {
+        "before": 8.29,
+        "waitedSeconds": 0,
+        "gateSatisfied": true
+      }
+    }
+  ]
+}

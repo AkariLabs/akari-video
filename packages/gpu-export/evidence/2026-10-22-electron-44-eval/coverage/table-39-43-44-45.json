@@ -1,0 +1,1212 @@
+{
+  "generatedAt": "2026-10-22T07:03:09.936Z",
+  "source": "lab/osr-exit-coverage（27 ケース・t=1.2 s・drawElementImage vs OSR paint）",
+  "versions": {
+    "39.8.7": {
+      "electron": "electron-39.8.7 (product build-main)",
+      "api": {
+        "drawElementImage": "function",
+        "requestPaint": "undefined",
+        "devicePixelRatio": 1,
+        "gpuRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.7444.265 Electron/39.8.7 Safari/537.36"
+      },
+      "environment": {
+        "platform": "darwin",
+        "arch": "arm64",
+        "node": "v26.3.0",
+        "cpus": 8,
+        "totalMemGiB": 16,
+        "hardware": {
+          "model": "MacBookAir10,1",
+          "chip": "Apple M1",
+          "memory": "16 GB"
+        },
+        "flags": {
+          "common": [
+            "--enable-features=CanvasDrawElement",
+            "--force-device-scale-factor=1",
+            "--force-color-profile=srgb",
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows"
+          ],
+          "draw": [
+            "--disable-gpu-vsync",
+            "--disable-frame-rate-limit"
+          ]
+        }
+      },
+      "updatedAt": "2026-10-22T06:51:26.435Z",
+      "caseCount": 27,
+      "caseOrderMatches39": true
+    },
+    "43.1.1": {
+      "electron": "electron-43.1.1 (lab node_modules)",
+      "api": {
+        "drawElementImage": "function",
+        "requestPaint": "function",
+        "devicePixelRatio": 1,
+        "gpuRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.7871.114 Electron/43.1.1 Safari/537.36"
+      },
+      "environment": {
+        "platform": "darwin",
+        "arch": "arm64",
+        "node": "v26.3.0",
+        "cpus": 8,
+        "totalMemGiB": 16,
+        "hardware": {
+          "model": "MacBookAir10,1",
+          "chip": "Apple M1",
+          "memory": "16 GB"
+        },
+        "flags": {
+          "common": [
+            "--enable-features=CanvasDrawElement",
+            "--force-device-scale-factor=1",
+            "--force-color-profile=srgb",
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows"
+          ],
+          "draw": [
+            "--disable-gpu-vsync",
+            "--disable-frame-rate-limit"
+          ]
+        }
+      },
+      "updatedAt": "2026-10-20T21:43:15.451Z",
+      "caseCount": 27,
+      "caseOrderMatches39": false
+    },
+    "44.4.5": {
+      "electron": "electron-44.4.5 (evaluate fixture-work)",
+      "api": {
+        "drawElementImage": "function",
+        "requestPaint": "function",
+        "devicePixelRatio": 1,
+        "gpuRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.130 Electron/44.4.5 Safari/537.36"
+      },
+      "environment": {
+        "platform": "darwin",
+        "arch": "arm64",
+        "node": "v26.3.0",
+        "cpus": 8,
+        "totalMemGiB": 16,
+        "hardware": {
+          "model": "MacBookAir10,1",
+          "chip": "Apple M1",
+          "memory": "16 GB"
+        },
+        "flags": {
+          "common": [
+            "--enable-features=CanvasDrawElement",
+            "--force-device-scale-factor=1",
+            "--force-color-profile=srgb",
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows"
+          ],
+          "draw": [
+            "--disable-gpu-vsync",
+            "--disable-frame-rate-limit"
+          ]
+        }
+      },
+      "updatedAt": "2026-10-22T06:51:30.017Z",
+      "caseCount": 27,
+      "caseOrderMatches39": false
+    },
+    "45.0.0": {
+      "electron": "electron-45.0.0 (evaluate fixture-work)",
+      "api": {
+        "drawElementImage": "function",
+        "requestPaint": "function",
+        "devicePixelRatio": 1,
+        "gpuRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.48 Electron/45.0.0 Safari/537.36"
+      },
+      "environment": {
+        "platform": "darwin",
+        "arch": "arm64",
+        "node": "v26.3.0",
+        "cpus": 8,
+        "totalMemGiB": 16,
+        "hardware": {
+          "model": "MacBookAir10,1",
+          "chip": "Apple M1",
+          "memory": "16 GB"
+        },
+        "flags": {
+          "common": [
+            "--enable-features=CanvasDrawElement",
+            "--force-device-scale-factor=1",
+            "--force-color-profile=srgb",
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows"
+          ],
+          "draw": [
+            "--disable-gpu-vsync",
+            "--disable-frame-rate-limit"
+          ]
+        }
+      },
+      "updatedAt": "2026-10-21T20:06:46.786Z",
+      "caseCount": 27,
+      "caseOrderMatches39": false
+    }
+  },
+  "counts": {
+    "39.8.7": {
+      "degraded": 3,
+      "same": 23,
+      "broken": 1
+    },
+    "43.1.1": {
+      "same": 20,
+      "broken": 3,
+      "degraded": 4
+    },
+    "44.4.5": {
+      "degraded": 4,
+      "broken": 1,
+      "same": 22
+    },
+    "45.0.0": {
+      "same": 17,
+      "degraded": 4,
+      "broken": 6
+    }
+  },
+  "rows": [
+    {
+      "id": "clock-raf-real",
+      "group": "clock",
+      "electron39": {
+        "verdict": "degraded",
+        "madFull": 1.29,
+        "madRegion": 16.995,
+        "regionDiffRatio": 0.2081,
+        "crossProcessShaEqual": false,
+        "note": "MAD 1.29 / ケース領域差 20.8%"
+      },
+      "electron43": {
+        "verdict": "degraded",
+        "madFull": 0.378,
+        "madRegion": 5.551,
+        "regionDiffRatio": 0.0763,
+        "crossProcessShaEqual": false,
+        "note": "MAD 0.378 / ケース領域差 7.6%"
+      },
+      "electron44": {
+        "verdict": "degraded",
+        "madFull": 0.377,
+        "madRegion": 6.139,
+        "regionDiffRatio": 0.0836,
+        "crossProcessShaEqual": false,
+        "note": "MAD 0.377 / ケース領域差 8.4%"
+      },
+      "electron45": {
+        "verdict": "degraded",
+        "madFull": 0.603,
+        "madRegion": 8.322,
+        "regionDiffRatio": 0.1079,
+        "crossProcessShaEqual": false,
+        "note": "MAD 0.603 / ケース領域差 10.8%"
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "video-seek-drawimage",
+      "group": "media",
+      "electron39": {
+        "verdict": "degraded",
+        "madFull": 1.621,
+        "madRegion": 6.341,
+        "regionDiffRatio": 0.1828,
+        "crossProcessShaEqual": true,
+        "note": "MAD 1.621 / ケース領域差 18.3%"
+      },
+      "electron43": {
+        "verdict": "degraded",
+        "madFull": 1.621,
+        "madRegion": 6.341,
+        "regionDiffRatio": 0.1828,
+        "crossProcessShaEqual": true,
+        "note": "MAD 1.621 / ケース領域差 18.3%"
+      },
+      "electron44": {
+        "verdict": "degraded",
+        "madFull": 1.621,
+        "madRegion": 6.341,
+        "regionDiffRatio": 0.1828,
+        "crossProcessShaEqual": true,
+        "note": "MAD 1.621 / ケース領域差 18.3%"
+      },
+      "electron45": {
+        "verdict": "degraded",
+        "madFull": 1.621,
+        "madRegion": 6.341,
+        "regionDiffRatio": 0.1828,
+        "crossProcessShaEqual": true,
+        "note": "MAD 1.621 / ケース領域差 18.3%"
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "settle-sync-layout-stale",
+      "group": "settle",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.048,
+        "madRegion": 0.062,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "broken",
+        "madFull": 8.721,
+        "madRegion": 87.086,
+        "regionDiffRatio": 0.9922,
+        "crossProcessShaEqual": true,
+        "note": "ケース領域の 99.2% が差 >8"
+      },
+      "electron44": {
+        "verdict": "broken",
+        "madFull": 8.721,
+        "madRegion": 87.086,
+        "regionDiffRatio": 0.9922,
+        "crossProcessShaEqual": true,
+        "note": "ケース領域の 99.2% が差 >8"
+      },
+      "electron45": {
+        "verdict": "broken",
+        "madFull": 8.721,
+        "madRegion": 87.086,
+        "regionDiffRatio": 0.9922,
+        "crossProcessShaEqual": true,
+        "note": "ケース領域の 99.2% が差 >8"
+      },
+      "changed44": "same -> broken",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "settle-raf2-control",
+      "group": "settle",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.048,
+        "madRegion": 0.062,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.048,
+        "madRegion": 0.062,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.048,
+        "madRegion": 0.062,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.048,
+        "madRegion": 0.062,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "css3d-static-rotatey",
+      "group": "css-3d",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.093,
+        "madRegion": 0.129,
+        "regionDiffRatio": 0.0092,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.093,
+        "madRegion": 0.129,
+        "regionDiffRatio": 0.0092,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.093,
+        "madRegion": 0.129,
+        "regionDiffRatio": 0.0092,
+        "crossProcessShaEqual": false,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.093,
+        "madRegion": 0.129,
+        "regionDiffRatio": 0.0092,
+        "crossProcessShaEqual": false,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "css3d-preserve3d-nested",
+      "group": "css-3d",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.077,
+        "madRegion": 0.149,
+        "regionDiffRatio": 0.0083,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.077,
+        "madRegion": 0.149,
+        "regionDiffRatio": 0.0083,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.077,
+        "madRegion": 0.149,
+        "regionDiffRatio": 0.0083,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.077,
+        "madRegion": 0.149,
+        "regionDiffRatio": 0.0083,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "css3d-backface-flip-back",
+      "group": "css-3d",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.039,
+        "madRegion": 0.005,
+        "regionDiffRatio": 0.0005,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "broken",
+        "madFull": 9.249,
+        "madRegion": 0.031,
+        "regionDiffRatio": 0.0031,
+        "crossProcessShaEqual": true,
+        "note": "draw 側でセンチネル/背景マークが消失（sentinel=true bgMark=false）"
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.039,
+        "madRegion": 0.005,
+        "regionDiffRatio": 0.0005,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.039,
+        "madRegion": 0.005,
+        "regionDiffRatio": 0.0005,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "css3d-backface-flip-partial",
+      "group": "css-3d",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.068,
+        "madRegion": 0.116,
+        "regionDiffRatio": 0.0073,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "broken",
+        "madFull": 9.478,
+        "madRegion": 2.228,
+        "regionDiffRatio": 0.2314,
+        "crossProcessShaEqual": true,
+        "note": "draw 側でセンチネル/背景マークが消失（sentinel=true bgMark=false）"
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.068,
+        "madRegion": 0.116,
+        "regionDiffRatio": 0.0073,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.068,
+        "madRegion": 0.116,
+        "regionDiffRatio": 0.0073,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "css3d-keyframes-seek",
+      "group": "css-3d",
+      "electron39": {
+        "verdict": "degraded",
+        "madFull": 0.149,
+        "madRegion": 0.356,
+        "regionDiffRatio": 0.0214,
+        "crossProcessShaEqual": true,
+        "note": "MAD 0.149 / ケース領域差 2.1%"
+      },
+      "electron43": {
+        "verdict": "degraded",
+        "madFull": 0.149,
+        "madRegion": 0.356,
+        "regionDiffRatio": 0.0214,
+        "crossProcessShaEqual": true,
+        "note": "MAD 0.149 / ケース領域差 2.1%"
+      },
+      "electron44": {
+        "verdict": "degraded",
+        "madFull": 0.149,
+        "madRegion": 0.356,
+        "regionDiffRatio": 0.0215,
+        "crossProcessShaEqual": false,
+        "note": "MAD 0.149 / ケース領域差 2.1%"
+      },
+      "electron45": {
+        "verdict": "degraded",
+        "madFull": 0.149,
+        "madRegion": 0.356,
+        "regionDiffRatio": 0.0215,
+        "crossProcessShaEqual": false,
+        "note": "MAD 0.149 / ケース領域差 2.1%"
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "video-seek",
+      "group": "media",
+      "electron39": {
+        "verdict": "broken",
+        "madFull": 22.279,
+        "madRegion": 88.976,
+        "regionDiffRatio": 0.9564,
+        "crossProcessShaEqual": true,
+        "note": "ケース領域の 95.6% が差 >8"
+      },
+      "electron43": {
+        "verdict": "degraded",
+        "madFull": 0.553,
+        "madRegion": 2.069,
+        "regionDiffRatio": 0.1218,
+        "crossProcessShaEqual": true,
+        "note": "MAD 0.553 / ケース領域差 12.2%"
+      },
+      "electron44": {
+        "verdict": "degraded",
+        "madFull": 0.441,
+        "madRegion": 1.622,
+        "regionDiffRatio": 0.1347,
+        "crossProcessShaEqual": true,
+        "note": "MAD 0.441 / ケース領域差 13.5%"
+      },
+      "electron45": {
+        "verdict": "degraded",
+        "madFull": 0.441,
+        "madRegion": 1.622,
+        "regionDiffRatio": 0.1347,
+        "crossProcessShaEqual": true,
+        "note": "MAD 0.441 / ケース領域差 13.5%"
+      },
+      "changed44": "broken -> degraded",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "canvas-2d-static",
+      "group": "canvas",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "broken",
+        "madFull": 7.792,
+        "madRegion": 50.231,
+        "regionDiffRatio": 0.9345,
+        "crossProcessShaEqual": true,
+        "note": "ケース領域の 93.5% が差 >8"
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same -> broken"
+    },
+    {
+      "id": "canvas-webgl-static",
+      "group": "canvas",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "broken",
+        "madFull": 16.083,
+        "madRegion": 103.955,
+        "regionDiffRatio": 0.9702,
+        "crossProcessShaEqual": true,
+        "note": "ケース領域の 97.0% が差 >8"
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same -> broken"
+    },
+    {
+      "id": "canvas-webgl-static-nopreserve",
+      "group": "canvas",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "broken",
+        "madFull": 16.083,
+        "madRegion": 103.955,
+        "regionDiffRatio": 0.9702,
+        "crossProcessShaEqual": true,
+        "note": "ケース領域の 97.0% が差 >8"
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same -> broken"
+    },
+    {
+      "id": "canvas-2d-raf-virtual",
+      "group": "canvas",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "broken",
+        "madFull": 7.258,
+        "madRegion": 46.769,
+        "regionDiffRatio": 0.9345,
+        "crossProcessShaEqual": true,
+        "note": "ケース領域の 93.5% が差 >8"
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same -> broken"
+    },
+    {
+      "id": "canvas-webgl-raf-virtual",
+      "group": "canvas",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.041,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "broken",
+        "madFull": 16.244,
+        "madRegion": 104.999,
+        "regionDiffRatio": 0.9702,
+        "crossProcessShaEqual": true,
+        "note": "ケース領域の 97.0% が差 >8"
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same -> broken"
+    },
+    {
+      "id": "iframe-srcdoc",
+      "group": "iframe",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "iframe-file",
+      "group": "iframe",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "clock-raf-virtual",
+      "group": "clock",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.048,
+        "madRegion": 0.023,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.048,
+        "madRegion": 0.023,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.048,
+        "madRegion": 0.023,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.048,
+        "madRegion": 0.023,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "clock-timeout-virtual",
+      "group": "clock",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.044,
+        "madRegion": 0.019,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.044,
+        "madRegion": 0.019,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.044,
+        "madRegion": 0.019,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.044,
+        "madRegion": 0.019,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "clock-datenow-virtual",
+      "group": "clock",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.043,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.043,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.043,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.043,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "script-dom-rewrite-virtual",
+      "group": "script",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.049,
+        "madRegion": 0.084,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.049,
+        "madRegion": 0.084,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.049,
+        "madRegion": 0.084,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.049,
+        "madRegion": 0.084,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "external-image-http",
+      "group": "external",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "external-image-http-cors",
+      "group": "external",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "external-image-inlined",
+      "group": "external",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.036,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "external-font-http",
+      "group": "external",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "external-font-inlined",
+      "group": "external",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    },
+    {
+      "id": "external-font-file",
+      "group": "external",
+      "electron39": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron43": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron44": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "electron45": {
+        "verdict": "same",
+        "madFull": 0.031,
+        "madRegion": 0,
+        "regionDiffRatio": 0,
+        "crossProcessShaEqual": true,
+        "note": ""
+      },
+      "changed44": "same-verdict",
+      "changed44vs45": "same-verdict"
+    }
+  ]
+}

@@ -1,0 +1,283 @@
+{
+  "generatedAt": "2026-10-22T07:15:05.130248+00:00",
+  "worktrees": {
+    "electron39": "<public>（node_modules/electron = 39.8.7）",
+    "electron44": "<evidence>/fixture-work/wt-44（同 SHA・node_modules/electron だけ 44.4.5）"
+  },
+  "suites": [
+    {
+      "name": "frame-engine",
+      "note": "build + test:unit + test:seek + test:golden",
+      "electron39": {
+        "exitCode": 1,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 69.9,
+        "electron": "39.8.7",
+        "summary": {
+          "tests": 709,
+          "suites": 0,
+          "pass": 705,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 4,
+          "todo": 0,
+          "duration_ms": 12955.534167
+        },
+        "failures": []
+      },
+      "electron44": {
+        "exitCode": 1,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 77.7,
+        "electron": "44.4.5",
+        "summary": {
+          "tests": 709,
+          "suites": 0,
+          "pass": 705,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 4,
+          "todo": 0,
+          "duration_ms": 13032.792458
+        },
+        "failures": []
+      }
+    },
+    {
+      "name": "gpu-export",
+      "note": "Electron 3 本を含む全体（npm test）",
+      "electron39": {
+        "exitCode": 0,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 24.8,
+        "electron": "39.8.7",
+        "summary": {
+          "tests": 744,
+          "suites": 0,
+          "pass": 742,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 2,
+          "todo": 0,
+          "duration_ms": 24415.402458
+        },
+        "failures": []
+      },
+      "electron44": {
+        "exitCode": 1,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 53.6,
+        "electron": "44.4.5",
+        "summary": {
+          "tests": 744,
+          "suites": 0,
+          "pass": 740,
+          "fail": 2,
+          "cancelled": 0,
+          "skipped": 2,
+          "todo": 0,
+          "duration_ms": 53051.638
+        },
+        "failures": [
+          "Electron 39 probe receipt reports the DOM layer capabilities and keeps the default path clean",
+          "tier 1 GPU arguments carry --akari-main before --render",
+          "failing tests:"
+        ]
+      }
+    },
+    {
+      "name": "gpu-export-zero-readback",
+      "note": "src に読み戻し API が無いことの検査",
+      "electron39": {
+        "exitCode": 0,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 0.3,
+        "electron": "39.8.7",
+        "summary": null,
+        "failures": []
+      },
+      "electron44": {
+        "exitCode": 0,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 0.4,
+        "electron": "44.4.5",
+        "summary": null,
+        "failures": []
+      }
+    },
+    {
+      "name": "osr-export",
+      "note": "OSR ランタイム全体",
+      "electron39": {
+        "exitCode": 0,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 7.3,
+        "electron": "39.8.7",
+        "summary": {
+          "tests": 280,
+          "suites": 0,
+          "pass": 280,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0,
+          "duration_ms": 7049.186292
+        },
+        "failures": []
+      },
+      "electron44": {
+        "exitCode": 0,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 6.8,
+        "electron": "44.4.5",
+        "summary": {
+          "tests": 280,
+          "suites": 0,
+          "pass": 280,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0,
+          "duration_ms": 6491.579542
+        },
+        "failures": []
+      }
+    },
+    {
+      "name": "preview-server",
+      "note": "browser 系を含む npm test",
+      "electron39": {
+        "exitCode": 1,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 111.3,
+        "electron": "39.8.7",
+        "summary": {
+          "tests": 437,
+          "suites": 0,
+          "pass": 432,
+          "fail": 3,
+          "cancelled": 1,
+          "skipped": 1,
+          "todo": 0,
+          "duration_ms": 103572.713041
+        },
+        "failures": [
+          "Web UI and render-cut agree for placed and spoken captions in both routes",
+          "watch targets contain the fragment and declared 3D assets only",
+          "3D fragment and referenced assets notify changed paths; preview retries and shows errors only when enabled",
+          "実 Web UI は transition_out だけを保存し、汚染キーを浄化して 5 種を往復する",
+          "failing tests:"
+        ]
+      },
+      "electron44": {
+        "exitCode": 1,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 110.4,
+        "electron": "44.4.5",
+        "summary": {
+          "tests": 437,
+          "suites": 0,
+          "pass": 434,
+          "fail": 2,
+          "cancelled": 0,
+          "skipped": 1,
+          "todo": 0,
+          "duration_ms": 102503.605542
+        },
+        "failures": [
+          "Web UI and render-cut agree for placed and spoken captions in both routes",
+          "watch targets contain the fragment and declared 3D assets only",
+          "failing tests:"
+        ]
+      }
+    },
+    {
+      "name": "render-cut-part-bake",
+      "note": "part-bake / part-bake-cache / export-gate の 3 ファイル",
+      "electron39": {
+        "exitCode": 0,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 8.2,
+        "electron": "39.8.7",
+        "summary": {
+          "tests": 33,
+          "suites": 0,
+          "pass": 33,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0,
+          "duration_ms": 8148.876291
+        },
+        "failures": []
+      },
+      "electron44": {
+        "exitCode": 0,
+        "signal": null,
+        "timedOut": false,
+        "seconds": 7.7,
+        "electron": "44.4.5",
+        "summary": {
+          "tests": 33,
+          "suites": 0,
+          "pass": 33,
+          "fail": 0,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0,
+          "duration_ms": 7644.302208
+        },
+        "failures": []
+      }
+    }
+  ],
+  "classifications": [
+    {
+      "test": "Electron 39 probe receipt reports the DOM layer capabilities and keeps the default path clean",
+      "suite": "gpu-export",
+      "cause": "API/能力差（期待値が 39 固定）",
+      "evidence": "44 の実測は video: true / requestPaint: true / settlePolicy: raf2-paint-event。test/dom-capability-electron.test.mjs は 39 の false / sync-layout を直書きしている。"
+    },
+    {
+      "test": "tier 1 GPU arguments carry --akari-main before --render",
+      "suite": "gpu-export",
+      "cause": "環境（実行パス）・44 と無関係",
+      "evidence": "主 worktree で同じテストは PASS、wt-44（パスに packages/ を含む）で FAIL。44 の値は packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/wt-44/packages/gpu-export/src/electron-main.mjs。Electron 版を切り替えても同じ。"
+    },
+    {
+      "test": "frame-engine npm test（test:golden）",
+      "suite": "frame-engine",
+      "cause": "39/44 共通の基準線（新規ではない）",
+      "evidence": "39 は decode submission failed for sample 5 + VideoDecoder close の InvalidStateError、44 は Decoding error。どちらも test/golden/run.mjs:59 で exit 1。"
+    },
+    {
+      "test": "Web UI and render-cut agree for placed and spoken captions in both routes",
+      "suite": "preview-server",
+      "cause": "39/44 共通（新規ではない）",
+      "evidence": "両方 FAIL。"
+    },
+    {
+      "test": "watch targets contain the fragment and declared 3D assets only",
+      "suite": "preview-server",
+      "cause": "39/44 共通（新規ではない）",
+      "evidence": "両方 FAIL（watch 対象の重複）。"
+    },
+    {
+      "test": "3D fragment and referenced assets notify changed paths; preview retries and shows errors only when enabled",
+      "suite": "preview-server",
+      "cause": "負荷の揺れ（39 の走だけ FAIL、44 は PASS）",
+      "evidence": "Station 9 でも同じテストが並列時に落ち、単独実行で PASS した。"
+    }
+  ]
+}

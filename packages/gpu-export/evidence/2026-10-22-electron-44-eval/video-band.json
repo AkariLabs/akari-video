@@ -1,0 +1,106 @@
+{
+  "generatedAt": "2026-10-22T07:20:17.427Z",
+  "part": "video-part",
+  "region": {
+    "x": 1810,
+    "y": 40,
+    "width": 100,
+    "height": 280
+  },
+  "scanRow": 180,
+  "method": "findBandStart（帯色に近い最初の x。OSR は色変換後 (81,195,249)、44 DOM は (54,188,248)、39 DOM は固定 (0,231,255)）",
+  "interpretation": "44 の DOM 層は OSR と同じ位置に帯が出ており、コマが進んでいる。39 の DOM 層は常に左端の固定色で、帯が動かない。",
+  "rows": [
+    {
+      "frame": 0,
+      "osr39": null,
+      "capture44warm": null,
+      "dom44forced": null,
+      "dom39control": 0
+    },
+    {
+      "frame": 30,
+      "osr39": null,
+      "capture44warm": null,
+      "dom44forced": null,
+      "dom39control": 0
+    },
+    {
+      "frame": 60,
+      "osr39": null,
+      "capture44warm": null,
+      "dom44forced": null,
+      "dom39control": 0
+    },
+    {
+      "frame": 90,
+      "osr39": null,
+      "capture44warm": null,
+      "dom44forced": null,
+      "dom39control": 0
+    },
+    {
+      "frame": 120,
+      "osr39": null,
+      "capture44warm": null,
+      "dom44forced": null,
+      "dom39control": 0
+    },
+    {
+      "frame": 150,
+      "osr39": 0,
+      "capture44warm": 0,
+      "dom44forced": 0,
+      "dom39control": 0
+    },
+    {
+      "frame": 180,
+      "osr39": 0,
+      "capture44warm": 0,
+      "dom44forced": 0,
+      "dom39control": 0
+    },
+    {
+      "frame": 210,
+      "osr39": 35,
+      "capture44warm": 35,
+      "dom44forced": 35,
+      "dom39control": 0
+    },
+    {
+      "frame": 240,
+      "osr39": 82,
+      "capture44warm": 82,
+      "dom44forced": 82,
+      "dom39control": 0
+    },
+    {
+      "frame": 270,
+      "osr39": null,
+      "capture44warm": null,
+      "dom44forced": null,
+      "dom39control": 0
+    },
+    {
+      "frame": 300,
+      "osr39": null,
+      "capture44warm": null,
+      "dom44forced": null,
+      "dom39control": 0
+    },
+    {
+      "frame": 330,
+      "osr39": null,
+      "capture44warm": null,
+      "dom44forced": null,
+      "dom39control": 0
+    },
+    {
+      "frame": 359,
+      "osr39": null,
+      "capture44warm": null,
+      "dom44forced": null,
+      "dom39control": 0
+    }
+  ]
+}
