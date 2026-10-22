@@ -20876,6 +20876,10 @@ export class AkariAnnotationsWidget extends BaseWidget {
         } finally { this.gapCommitting = false; }
     }
 
+    /**
+     * 仮枠ツール（F）で描いた範囲に、「＋ 仮枠」と同じ仮枠の葉（contract-2026-10-21-placeholder-v1.md §1.1・§10）を置く。
+     * 映像の段は作り方「未定」（`expects` なし）、音の段は `expects.kind: "audio"`。PNG の素材は作らない。
+     */
     protected async commitEmptyFrame(
         target: string | FrameDrawDestination, range: FrameDrawRange, fps: number, clearPending?: () => void
     ): Promise<void> {
@@ -20885,13 +20889,8 @@ export class AkariAnnotationsWidget extends BaseWidget {
             ? { lane: (this.editDocument?.tracks as Array<{ id: string; lane: 'visual' | 'audio' }> | undefined)
                 ?.find(track => track.id === target)?.lane ?? 'visual', trackId: target } : target;
         try {
-            const request = { projectRootUri: location.root.toString(), durationSeconds: range.duration / fps };
-            const image = destination.lane === 'audio'
-                ? await this.annotationsService.createEmptyAudioFrame(request)
-                : await this.annotationsService.createEmptyGenerationFrame(request);
-            if (this.location?.editUri.toString() !== location.editUri.toString()) return;
-            let itemId: string;
-            await this.commitEditMutation(t('annotations.timeline.text.placeAnEmptyFrame'), doc => {
+            let itemId: string | undefined;
+            await this.commitEditMutation(t('annotations.slotPanel.text.placePlaceholder'), doc => {
                 if (this.location?.editUri.toString() !== location.editUri.toString()) throw new Error(t('annotations.timeline.text.theProjectHasChanged'));
                 if ((doc.output as { fps: number })?.fps !== fps) throw new Error(t('annotations.timeline.text.theFrameRateHasChanged'));
                 let next = doc;
@@ -20911,42 +20910,31 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 if ((track.items ?? []).some(item => item.at < range.at + range.duration && item.at + item.duration > range.at)) {
                     throw new Error(t('annotations.timeline.text.thereIsAnotherClipWhereYouWillPlace'));
                 }
-                const sources = [...(next.sources as Array<Record<string, unknown>> ?? [])];
-                const ids = new Set([...sources.map(source => source.id), ...indexEditV2Items(next).keys()]);
-                let serial = 1;
-                while (ids.has(`frame-${serial}`) || ids.has(`frame-src-${serial}`)) serial++;
-                itemId = `frame-${serial}`;
-                const sourceId = `frame-src-${serial}`;
-                sources.push({ id: sourceId, path: image.relativePath });
-                const transform = emptyFrameTransform(next.tracks as Array<any>, trackId, range.at, range.duration);
-                return insertV2Item({ ...next, sources }, trackId, {
-                    id: itemId, name: destination.lane === 'audio' ? t('annotations.timeline.text.emptyFrameSound') : t('annotations.timeline.text.emptyFrame'),
-                    ...(destination.lane === 'audio' ? { role: 'narration' } : {}),
-                    at: range.at, duration: range.duration,
-                    ...(transform ? { transform } : {}),
-                    source: { kind: 'media', src: sourceId, in: 0, out: range.duration / fps }
+                // 旧「空の枠」の半分サイズ・中央（emptyFrameTransform）は、仮枠の frame（0..1 の箱）へ写す。
+                const placement = destination.lane === 'visual'
+                    ? emptyFrameTransform(next.tracks as Array<any>, trackId, range.at, range.duration) : undefined;
+                const frame = placement
+                    ? { x: 0.5 + placement.x - placement.scale / 2, y: 0.5 + placement.y - placement.scale / 2,
+                        w: placement.scale, h: placement.scale } : undefined;
+                itemId = nextSlotItemId(next);
+                const item = buildSlotItem({
+                    route: 'undecided', id: itemId, at: range.at, duration: range.duration,
+                    ...(destination.lane === 'audio' ? { expectsKind: 'audio' as const } : {}),
+                    ...(frame ? { frame } : {}),
+                    name: t('annotations.slotPanel.text.itemName')
                 });
+                return insertV2Item(next, trackId, item as any);
             });
             if (clearPending) {
                 this.renderStrip();
                 clearPending();
             }
-            if (destination.lane === 'audio') this.applySelection({ kind: 'audio', id: itemId });
-            else {
-                const index = this.cutItemIds.indexOf(itemId);
-                const row = this.timelineTreeRows.find(candidate => candidate.id === itemId);
-                if (index >= 0) this.applySelection({ kind: 'cut', index });
-                else if (row) this.applySelection(this.selectionForTreeRow(row));
-            }
-            // Drawing a frame explicitly requests its inspector; passive selection sync only attaches it.
-            await this.commands.executeCommand(OPEN_AKARI_INSPECTOR_ID);
-            this.playheadT = range.at / fps;
-            this.playhead.style.left = `${this.percent(this.playheadT)}%`;
-            await this.requestSeek(this.playheadT, { domain: 'output' });
-            this.showNotice(t('annotations.timeline.text.iPlacedAnEmptyFrame'));
+            // 「＋ 仮枠」と同じく選び直して右パネルを開く。
+            if (itemId) await this.focusTimelineItem(itemId, { seek: true, reveal: true, pulse: true });
+            this.showNotice(t('annotations.slotPanel.text.placePlaceholder'));
         } catch (error) {
             clearPending?.();
-            this.showNotice(t('annotations.timeline.text.cannotPlaceEmptyFrame', { reason: this.errorMessage(error) }));
+            this.showNotice(t('annotations.slotPanel.text.cannotPlacePlaceholderReason', { reason: this.errorMessage(error) }));
         } finally {
             clearPending?.();
         }

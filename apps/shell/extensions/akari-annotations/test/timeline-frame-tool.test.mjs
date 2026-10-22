@@ -6,6 +6,7 @@ import test from 'node:test';
 import { insertItem, indexEditV2Items } from '../lib/common/edit-v2-mutations.js';
 import { initialTabFor, tabsForKind } from '../lib/browser/inspector/tab-model.js';
 import { emptyFrameTransform } from '../lib/browser/inspector/frame-geometry.js';
+import { buildSlotItem, nextSlotItemId } from '../lib/common/slot-creation.js';
 import { captionEditFocusWithinMarkedWidget } from '../lib/common/caption-edit-focus.js';
 import * as webviewKeydownSourceModule from '../lib/browser/webview-keydown-source.js';
 
@@ -45,8 +46,8 @@ for (const changes of [{ key: 'c', metaKey: true }, { key: 'v', ctrlKey: true },
   });
 }
 const commitStart = source.indexOf('    async commitEmptyFrame(');
-const CommitWidget = new Function('edit_v2_mutations_1', 'akari_annotations_commands_2', 'frame_geometry_1', `return class { ${source.slice(commitStart, source.indexOf('    onStripPointerDown(', commitStart))} }`)
-  ({ insertItem, indexEditV2Items }, { OPEN_AKARI_INSPECTOR_ID: 'akari.inspector.open' }, { emptyFrameTransform });
+const CommitWidget = new Function('edit_v2_mutations_1', 'akari_annotations_commands_2', 'frame_geometry_1', 'slot_creation_1', `return class { ${source.slice(commitStart, source.indexOf('    onStripPointerDown(', commitStart))} }`)
+  ({ insertItem, indexEditV2Items }, { OPEN_AKARI_INSPECTOR_ID: 'akari.inspector.open' }, { emptyFrameTransform }, { buildSlotItem, nextSlotItemId });
 function commitFixture(service, tracks = [{ id: 'v', lane: 'visual', items: [] }]) {
   let doc = { version: 2, output: { fps: 30 }, sources: [], tracks };
   const before = JSON.stringify(doc), history = [], notices = [], commands = [];
@@ -55,6 +56,7 @@ function commitFixture(service, tracks = [{ id: 'v', lane: 'visual', items: [] }
     location: { root: uri, editUri: uri }, annotationsService: service,
     showNotice(message) { notices.push(message); },
     commands: { async executeCommand(id, options) { commands.push({ id, options, selection: widget.selection }); } },
+    focusCalls: [], async focusTimelineItem(id, options) { this.focusCalls.push({ id, options }); return true; },
     cutItemIds: [], timelineTreeRows: [], errorMessage: e => e.message,
     playhead: { style: {} }, percent: seconds => seconds * 10, requestSeek: async () => {},
     applySelection(selection) { this.selection = selection; },
@@ -65,52 +67,72 @@ function commitFixture(service, tracks = [{ id: 'v', lane: 'visual', items: [] }
   });
   return { widget, before, history, notices, commands, get doc() { return doc; } };
 }
-test('PNG failure leaves edit and undo stack unchanged', async () => {
-  const f = commitFixture({ createEmptyGenerationFrame: async () => { throw new Error('PNG failed'); } });
+test('drawn range and track become a slot leaf with no PNG source or RPC', async () => {
+  const service = new Proxy({}, { get(_t, name) { throw new Error(`unexpected service call: ${String(name)}`); } });
+  const f = commitFixture(service);
   await f.widget.commitEmptyFrame('v', { at: 30, duration: 75 }, 30);
-  assert.equal(JSON.stringify(f.doc), f.before);
-  assert.equal(f.history.length, 0);
-  assert.deepEqual(f.notices, ['空の枠を置けません: PNG failed']);
-  assert.equal(f.commands.length, 0);
-});
-test('PNG resolves before a single mutation; undo removes item and source together', async () => {
-  let finish;
-  const f = commitFixture({ createEmptyGenerationFrame: () => new Promise(resolve => { finish = resolve; }) });
-  const pending = f.widget.commitEmptyFrame('v', { at: 30, duration: 75 }, 30);
-  assert.equal(JSON.stringify(f.doc), f.before);
-  finish({ relativePath: 'assets/generated/frame.png' }); await pending;
   assert.equal(f.history.length, 1);
-  assert.equal(f.doc.sources.length, 1);
-  assert.deepEqual(f.doc.tracks[0].items[0].source, { kind: 'media', src: 'frame-src-1', in: 0, out: 2.5 });
-  assert.equal(f.doc.tracks[0].items[0].duration, 75);
-  assert.deepEqual(f.widget.selection, { kind: 'cut', index: 0 });
+  assert.equal(f.history[0].label, '仮枠を置く');
+  assert.deepEqual(f.doc.sources, []);
+  assert.deepEqual(f.doc.tracks[0].items, [{ id: 'slot-1', name: '仮枠', at: 30, duration: 75,
+    source: { kind: 'slot' }, slot: { route: 'undecided' } }]);
+  assert.equal(f.doc.tracks[0].items[0].slot.expects, undefined);
   f.history[0].undo(); assert.equal(JSON.stringify(f.doc), f.before);
 });
-test('successful frame selects the item before revealing inspector without attachOnly or explicit tab', async () => {
-  const f = commitFixture({ createEmptyGenerationFrame: async () => ({ relativePath: 'assets/generated/frame.png' }) });
-  await f.widget.commitEmptyFrame('v', { at: 30, duration: 75 }, 30);
-  assert.deepEqual(f.commands, [{ id: 'akari.inspector.open', options: undefined, selection: { kind: 'cut', index: 0 } }]);
-  assert.deepEqual(f.notices, ['空の枠を置きました。']);
-});
-test('successful frame moves the playhead to its frame-accurate start', async () => {
-  const f = commitFixture({ createEmptyGenerationFrame: async () => ({ relativePath: 'assets/generated/frame.png' }) });
-  f.widget.playhead = { style: {} };
-  f.widget.percent = seconds => seconds * 10;
-  f.widget.requestSeek = async (seconds, options) => { f.seeks = [...(f.seeks ?? []), { seconds, options }]; };
+test('placed slot is selected like the plus menu and the playhead seeks to its start', async () => {
+  const f = commitFixture({});
   await f.widget.commitEmptyFrame('v', { at: 37, duration: 30 }, 30);
-  assert.equal(f.widget.playheadT, 37 / 30);
-  assert.equal(f.widget.playhead.style.left, `${(37 / 30) * 10}%`);
-  assert.deepEqual(f.seeks, [{ seconds: 37 / 30, options: { domain: 'output' } }]);
-  assert.deepEqual(f.widget.selection, { kind: 'cut', index: 0 });
+  assert.deepEqual(f.widget.focusCalls, [{ id: 'slot-1', options: { seek: true, reveal: true, pulse: true } }]);
+  assert.deepEqual(f.notices, ['仮枠を置く']);
 });
-test('new frame above occupied video carries half-scale centered transform in edit v2', async () => {
-  const f = commitFixture({ createEmptyGenerationFrame: async () => ({ relativePath: 'assets/generated/frame.png' }) }, [
+test('frame placed above occupied video maps the half-size centered box to slot.frame', async () => {
+  const f = commitFixture({}, [
     { id: 'v', lane: 'visual', items: [{ id: 'base', at: 0, duration: 90 }] },
     { id: 'v2', lane: 'visual', items: [] }
   ]);
   await f.widget.commitEmptyFrame('v2', { at: 30, duration: 30 }, 30);
-  assert.deepEqual(f.doc.tracks[1].items[0].transform, { x: 0, y: 0, scale: 0.5 });
+  const item = f.doc.tracks[1].items[0];
+  assert.deepEqual(item.slot.frame, { x: 0.25, y: 0.25, w: 0.5, h: 0.5 });
+  assert.equal(item.transform, undefined);
   assert.equal(f.history.length, 1);
+});
+test('audio track gets an audio placeholder (expects.kind audio) at the drawn range', async () => {
+  const f = commitFixture({}, [{ id: 'a1', lane: 'audio', items: [] }]);
+  f.widget.editDocument = f.doc;
+  await f.widget.commitEmptyFrame('a1', { at: 60, duration: 45 }, 30);
+  const item = f.doc.tracks[0].items[0];
+  assert.deepEqual(item.slot, { route: 'undecided', expects: { kind: 'audio' } });
+  assert.deepEqual([item.at, item.duration, item.source], [60, 45, { kind: 'slot' }]);
+  assert.equal(item.slot.frame, undefined);
+});
+test('guards still reject: overlap, locked track, changed fps, and changed project', async () => {
+  const overlap = commitFixture({}, [{ id: 'v', lane: 'visual', items: [{ id: 'c', at: 0, duration: 60 }] }]);
+  await overlap.widget.commitEmptyFrame('v', { at: 30, duration: 75 }, 30);
+  assert.equal(overlap.doc.tracks[0].items.length, 1);
+  assert.match(overlap.notices[0], /仮枠を置けませんでした/);
+  const locked = commitFixture({}, [{ id: 'v', lane: 'visual', locked: true, items: [] }]);
+  await locked.widget.commitEmptyFrame('v', { at: 30, duration: 75 }, 30);
+  assert.equal(locked.doc.tracks[0].items.length, 0);
+  assert.match(locked.notices[0], /仮枠を置けませんでした/);
+  const fps = commitFixture({});
+  await fps.widget.commitEmptyFrame('v', { at: 30, duration: 75 }, 24);
+  assert.equal(fps.doc.tracks[0].items.length, 0);
+  const moved = commitFixture({});
+  const mutate = moved.widget.commitEditMutation;
+  moved.widget.commitEditMutation = function (label, fn) {
+    this.location = { ...this.location, editUri: { toString: () => 'file:///other' } };
+    return mutate.call(this, label, fn);
+  };
+  await moved.widget.commitEmptyFrame('v', { at: 30, duration: 75 }, 30);
+  assert.equal(moved.doc.tracks[0].items.length, 0);
+  assert.equal(moved.widget.focusCalls.length, 0);
+});
+test('a new track that no longer matches the arrangement is rejected', async () => {
+  const f = commitFixture({}, [{ id: 'v', lane: 'visual', items: [] }]);
+  f.widget.editDocument = f.doc;
+  await f.widget.commitEmptyFrame({ lane: 'visual', insertIndex: 5 }, { at: 0, duration: 30 }, 30);
+  assert.equal(JSON.stringify(f.doc), f.before);
+  assert.match(f.notices[0], /仮枠を置けませんでした/);
 });
 test('planned empty frame opens home ahead of a saved video tab', () => {
   assert.equal(initialTabFor({ kind: 'cut', tabs: tabsForKind('cut', { src: 'frame.png', generationAvailable: true }),

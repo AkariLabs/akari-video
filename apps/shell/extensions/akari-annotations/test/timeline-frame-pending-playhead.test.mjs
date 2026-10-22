@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import * as frameDraw from '../lib/common/timeline-frame-draw.js';
 import { insertTrack, insertItem, indexEditV2Items } from '../lib/common/edit-v2-mutations.js';
 import { emptyFrameTransform } from '../lib/browser/inspector/frame-geometry.js';
+import { buildSlotItem, nextSlotItemId } from '../lib/common/slot-creation.js';
 import { pluralCountForDisplay } from '../lib/common/plural-display-count.js';
 
 setAnnotationLanguage('ja');
@@ -38,7 +39,7 @@ class FakeElement {
 
 const Widget = new Function('Element', 'document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame',
   'timeline_frame_draw_1', 'timeline_snap_1', 'SNAP_THRESHOLD_PX', 'edit_v2_mutations_1',
-  'frame_geometry_1', 'akari_annotations_commands_2', 'plural_display_count_1', `return class {
+  'frame_geometry_1', 'akari_annotations_commands_2', 'plural_display_count_1', 'slot_creation_1', `return class {
     ${section('onPlayheadHandlePointerDown', 'panViewBy')}
     ${section('beginFrameDraw', 'gapSnapshot')}
     ${section('async commitEmptyFrame', 'frameToolSelectionTarget')}
@@ -47,7 +48,7 @@ const Widget = new Function('Element', 'document', 'window', 'requestAnimationFr
   callback => { const id = ++frameId; frames.set(id, callback); return id; }, id => frames.delete(id),
   frameDraw, { snapThresholdSecondsFor: () => 0 }, 8,
   { insertTrack, insertItem, indexEditV2Items }, { emptyFrameTransform },
-  { OPEN_AKARI_INSPECTOR_ID: 'akari.inspector.open' }, { pluralCountForDisplay });
+  { OPEN_AKARI_INSPECTOR_ID: 'akari.inspector.open' }, { pluralCountForDisplay }, { buildSlotItem, nextSlotItemId });
 
 function fixture(service = {}) {
   const uri = { toString: () => 'file:///project' };
@@ -70,7 +71,9 @@ function fixture(service = {}) {
     commands: { async executeCommand() {} }, requestSeek: async () => {}, outputToSource: t => t,
     applySelection(selection) { this.selection = selection; },
     showNotice(message) { notices.push(message); }, errorMessage: error => error.message,
+    async focusTimelineItem(id, options) { (this.focused ??= []).push({ id, options }); return true; },
     async commitEditMutation(_label, mutate) {
+      await this.gate?.();
       this.editDocument = mutate(this.editDocument);
       this.cutItemIds = this.editDocument.tracks[0].items.map(item => item.id);
     },
@@ -89,9 +92,8 @@ const event = (target, clientX, pointerId = 1) => ({ target, clientX, clientY: 7
   preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { this.stopped = true; } });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test('frame mode grabs the line through a clip, scrubs, and never creates a frame', () => {
-  let rpc = 0;
-  const f = fixture({ createEmptyGenerationFrame() { rpc++; } });
+test('frame mode grabs the line through a clip, scrubs, and never places a frame', () => {
+  const f = fixture();
   const clip = new FakeElement(); clip.occupied = true;
   f.widget.onStripPointerDown(event(clip, 44));
   assert.equal(f.widget.playheadHandle.capture, 1);
@@ -101,7 +103,7 @@ test('frame mode grabs the line through a clip, scrubs, and never creates a fram
   f.widget.playheadHandle.listeners.get('pointerup')(event(clip, 70));
   assert.equal(f.widget.selectedSourceT, 7);
   assert.equal(f.draws, 0);
-  assert.equal(rpc, 0);
+  assert.equal(f.widget.editDocument.tracks[0].items.length, 0);
 });
 
 test('frame mode starts drawing five pixels away from the line', () => {
@@ -122,47 +124,52 @@ test('select mode leaves a clip on the line to its selection handler', () => {
   assert.equal(f.draws, 0);
 });
 
-test('pending frame appears before RPC and stays until a real frame is rendered', async () => {
+test('pending frame appears before the edit lands and stays until a real frame is rendered', async () => {
   let resolveRpc;
-  const f = fixture({ createEmptyGenerationFrame: () => new Promise(resolve => { resolveRpc = resolve; }) });
+  const f = fixture();
+  f.widget.gate = () => new Promise(resolve => { resolveRpc = resolve; });
   const empty = new FakeElement();
   f.widget.beginFrameDraw(event(empty, 10));
   f.strip.listeners.get('pointerup')(event(empty, 50));
   const pending = f.stripContent.children.find(child => child.dataset.akariFramePending === 'true');
   assert.ok(pending);
   assert.match(pending.className, /akari-annotations-frame-pending/);
-  assert.equal(pending.textContent, '空の枠 · 作成中');
+  assert.equal(pending.textContent, '仮枠 · 作成中');
   assert.equal(pending.style.left, '10%');
   assert.equal(pending.style.top, '50px');
   assert.equal(pending.style.width, '40%');
   assert.equal(f.stripContent.children.includes(f.real), false);
-  resolveRpc({ relativePath: 'assets/generated/frame.png' });
+  resolveRpc();
   await tick();
   assert.equal(f.stripContent.children.includes(pending), false);
   assert.equal(f.stripContent.children.includes(f.real), true);
-  assert.deepEqual(f.notices, ['空の枠を置きました。']);
+  assert.deepEqual(f.notices, ['仮枠を置く']);
+  assert.deepEqual(f.widget.focused, [{ id: 'slot-1', options: { seek: true, reveal: true, pulse: true } }]);
+  assert.deepEqual(f.widget.editDocument.tracks[0].items[0].source, { kind: 'slot' });
+  assert.deepEqual([f.widget.editDocument.tracks[0].items[0].at, f.widget.editDocument.tracks[0].items[0].duration], [30, 120]);
 });
 
-test('failed RPC removes the pending frame and shows its reason', async () => {
+test('a failed edit removes the pending frame and shows its reason', async () => {
   let rejectRpc;
-  const f = fixture({ createEmptyGenerationFrame: () => new Promise((_resolve, reject) => { rejectRpc = reject; }) });
+  const f = fixture();
+  f.widget.gate = () => new Promise((_resolve, reject) => { rejectRpc = reject; });
   const empty = new FakeElement();
   f.widget.beginFrameDraw(event(empty, 10));
   f.strip.listeners.get('pointerup')(event(empty, 50));
   assert.equal(f.stripContent.children.some(child => child.dataset.akariFramePending === 'true'), true);
-  rejectRpc(new Error('PNG failed'));
+  rejectRpc(new Error('edit failed'));
   await tick();
   assert.equal(f.stripContent.children.some(child => child.dataset.akariFramePending === 'true'), false);
-  assert.deepEqual(f.notices, ['空の枠を置けません: PNG failed']);
+  assert.deepEqual(f.notices, ['仮枠を置けませんでした: edit failed']);
 });
 
 test('new visual and audio rows show pending frames in their new bands', () => {
   for (const [clientY, text, top, height] of [
-    [30, '空の枠 · 作成中', '0px', '50px'],
-    [110, '空の枠（音） · 作成中', '90px', '52px']
+    [30, '仮枠 · 作成中', '0px', '50px'],
+    [110, '仮枠（音） · 作成中', '90px', '52px']
   ]) {
-    const f = fixture({ createEmptyGenerationFrame: () => new Promise(() => {}),
-      createEmptyAudioFrame: () => new Promise(() => {}) });
+    const f = fixture();
+    f.widget.gate = () => new Promise(() => {});
     const empty = new FakeElement();
     const down = { ...event(empty, 10), clientY };
     const up = { ...event(empty, 50), clientY };
@@ -177,25 +184,27 @@ test('new visual and audio rows show pending frames in their new bands', () => {
   }
 });
 
-test('overlapping RPCs keep separate pending frames until their own result', async () => {
+test('overlapping commits keep separate pending frames until their own result', async () => {
   const resolves = [];
-  const f = fixture({ createEmptyGenerationFrame: () => new Promise(resolve => resolves.push(resolve)) });
+  const f = fixture();
+  f.widget.gate = () => new Promise(resolve => resolves.push(resolve));
   const empty = new FakeElement();
   f.widget.beginFrameDraw(event(empty, 10, 1));
   f.strip.listeners.get('pointerup')(event(empty, 30, 1));
   f.widget.beginFrameDraw(event(empty, 60, 2));
   f.strip.listeners.get('pointerup')(event(empty, 90, 2));
   assert.equal(f.stripContent.children.filter(child => child.dataset.akariFramePending === 'true').length, 2);
-  resolves[0]({ relativePath: 'assets/generated/first.png' });
+  resolves[0]();
   await tick();
   assert.equal(f.stripContent.children.filter(child => child.dataset.akariFramePending === 'true').length, 1);
-  resolves[1]({ relativePath: 'assets/generated/second.png' });
+  resolves[1]();
   await tick();
   assert.equal(f.stripContent.children.filter(child => child.dataset.akariFramePending === 'true').length, 0);
 });
 
 test('pending frame follows layout changes and clears when the project changes', () => {
-  const f = fixture({ createEmptyGenerationFrame: () => new Promise(() => {}) });
+  const f = fixture();
+  f.widget.gate = () => new Promise(() => {});
   const empty = new FakeElement();
   f.widget.beginFrameDraw(event(empty, 10));
   f.strip.listeners.get('pointerup')(event(empty, 50));
@@ -213,7 +222,8 @@ test('pending frame follows layout changes and clears when the project changes',
 });
 
 test('disposing the widget clears a pending frame', () => {
-  const f = fixture({ createEmptyGenerationFrame: () => new Promise(() => {}) });
+  const f = fixture();
+  f.widget.gate = () => new Promise(() => {});
   const empty = new FakeElement();
   f.widget.beginFrameDraw(event(empty, 10));
   f.strip.listeners.get('pointerup')(event(empty, 50));

@@ -5,6 +5,7 @@ import { readCompiledSource } from './helpers/widget-source.mjs';
 import test from 'node:test';
 import { insertTrack, insertItem, indexEditV2Items } from '../lib/common/edit-v2-mutations.js';
 import { emptyFrameTransform } from '../lib/browser/inspector/frame-geometry.js';
+import { buildSlotItem, nextSlotItemId } from '../lib/common/slot-creation.js';
 
 setAnnotationLanguage('ja');
 globalThis.t = annotationT;
@@ -15,9 +16,9 @@ test.after(() => { setAnnotationLanguage(undefined); delete globalThis.t; delete
 const source = readCompiledSource('widget').text;
 const start = source.indexOf('    async commitEmptyFrame(');
 const end = source.indexOf('    onStripPointerDown(', start);
-const Widget = new Function('edit_v2_mutations_1', 'akari_annotations_commands_2', 'frame_geometry_1',
+const Widget = new Function('edit_v2_mutations_1', 'akari_annotations_commands_2', 'frame_geometry_1', 'slot_creation_1',
   `return class { ${source.slice(start, end)} }`)(
-  { insertTrack, insertItem, indexEditV2Items }, { OPEN_AKARI_INSPECTOR_ID: 'akari.inspector.open' }, { emptyFrameTransform });
+  { insertTrack, insertItem, indexEditV2Items }, { OPEN_AKARI_INSPECTOR_ID: 'akari.inspector.open' }, { emptyFrameTransform }, { buildSlotItem, nextSlotItemId });
 
 function fixture(service) {
   let doc = { version: 2, output: { fps: 30 }, sources: [], tracks: [
@@ -28,6 +29,7 @@ function fixture(service) {
   const widget = Object.assign(new Widget(), {
     location: { root: uri, editUri: uri }, editDocument: doc, annotationsService: service,
     isTrackLocked: () => false, showNotice() {}, errorMessage: e => e.message,
+    focusTimelineItem: async function (id, options) { (this.focused ??= []).push({ id, options }); return true; },
     commands: { async executeCommand() {} }, cutItemIds: [], timelineTreeRows: [],
     applySelection(value) { this.selection = value; },
     async commitEditMutation(label, mutate) {
@@ -38,25 +40,16 @@ function fixture(service) {
   return { widget, before, history, get doc() { return doc; } };
 }
 
-test('audio RPC failure does not change edit or undo history', async () => {
-  const f = fixture({ createEmptyAudioFrame: async () => { throw new Error('ffmpeg failed'); } });
-  await f.widget.commitEmptyFrame({ lane: 'audio', insertIndex: 0 }, { at: 60, duration: 75 }, 30);
-  assert.equal(JSON.stringify(f.doc), f.before); assert.equal(f.history.length, 0);
-});
-
-for (const [lane, index, path] of [
-  ['visual', 2, 'assets/generated/frame.png'],
-  ['audio', 0, 'assets/generated/frame-audio.wav']
-]) test(`${lane} new track, source and frame disappear with one undo`, async () => {
-  const result = { relativePath: path, sha256: 'a'.repeat(64), durationSeconds: 2.5 };
-  const f = fixture({ createEmptyGenerationFrame: async () => result, createEmptyAudioFrame: async () => result });
+for (const [lane, index] of [['visual', 2], ['audio', 0]]) test(`${lane} new track and slot leaf disappear with one undo`, async () => {
+  const f = fixture({});
   await f.widget.commitEmptyFrame({ lane, insertIndex: index }, { at: 60, duration: 75 }, 30);
   assert.equal(f.history.length, 1); assert.equal(f.doc.tracks.length, 3);
   assert.equal(f.doc.tracks[index].lane, lane); assert.equal(f.doc.tracks[index].items.length, 1);
-  assert.equal(f.doc.sources.length, 1);
-  if (lane === 'audio') {
-    assert.equal(f.doc.tracks[index].items[0].role, 'narration');
-    assert.deepEqual(f.widget.selection, { kind: 'audio', id: f.doc.tracks[index].items[0].id });
-  }
+  assert.equal(f.doc.sources.length, 0);
+  const item = f.doc.tracks[index].items[0];
+  assert.deepEqual(item.source, { kind: 'slot' });
+  assert.deepEqual([item.at, item.duration], [60, 75]);
+  assert.deepEqual(item.slot, lane === 'audio' ? { route: 'undecided', expects: { kind: 'audio' } } : { route: 'undecided' });
+  assert.deepEqual(f.widget.focused, [{ id: item.id, options: { seek: true, reveal: true, pulse: true } }]);
   f.history[0].undo(); assert.equal(JSON.stringify(f.doc), f.before);
 });

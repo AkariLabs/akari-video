@@ -101,6 +101,8 @@ export interface BuildSlotItemOptions {
     /** 画面に出す名前（呼び手が t() で作る）。 */
     readonly name?: string;
     readonly intent?: string;
+    /** 出力座標 0..1 の箱（§1.1 の `slot.frame`）。仮枠ツール（F）が描いた位置を写すときだけ渡す。 */
+    readonly frame?: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
 }
 
 /** 空の仮枠 1 枚。`standin` は置かず、`expects` は列から決まった種類だけを書く。 */
@@ -117,7 +119,8 @@ export function buildSlotItem(options: BuildSlotItemOptions): Record<string, unk
         slot: {
             route: options.route,
             ...(expectsKind ? { expects: { kind: expectsKind } } : {}),
-            ...(intent ? { intent } : {})
+            ...(intent ? { intent } : {}),
+            ...(options.frame ? { frame: { ...options.frame } } : {})
         }
     };
 }
