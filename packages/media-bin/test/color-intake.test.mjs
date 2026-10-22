@@ -1,0 +1,326 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import {
+  applyColorIntakeToEdit,
+  browserProxyPathFor,
+  classifyVideoColor,
+  ensureBrowserProxy,
+  ensureColorIntake,
+  ensureTaggedSidecar,
+  isColorDerivativeFresh,
+  nalPayloadSha256,
+  probeVideoColor,
+  taggedSidecarPathFor,
+} from "../src/color-intake.mjs";
+
+function commandExists(command) {
+  const result = spawnSync(command, ["-version"], { stdio: "ignore" });
+  return result.status === 0;
+}
+
+const hasFfmpeg = commandExists("ffmpeg") && commandExists("ffprobe");
+
+function sha256File(file) {
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+function runFfmpeg(args) {
+  const result = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args], {
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+}
+
+async function makeFixture(root, name, codec) {
+  const out = join(root, name);
+  if (codec === "untagged") {
+    runFfmpeg([
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+      "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+      "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", out,
+    ]);
+  } else if (codec === "tagged") {
+    runFfmpeg([
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+      "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+      "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+      "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+      out,
+    ]);
+  } else if (codec === "prores") {
+    runFfmpeg([
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+      "-an", "-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le",
+      "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+      out,
+    ]);
+  } else {
+    throw new Error(`unknown fixture codec: ${codec}`);
+  }
+  return out;
+}
+
+test("classifyVideoColor: 0-c の S1〜S5 の probe を分類する", () => {
+  const cases = [
+    {
+      label: "S1 BT.601 limited (tagged)",
+      stream: { codec_name: "h264", pix_fmt: "yuv420p", color_space: "smpte170m", color_transfer: "smpte170m", color_primaries: "smpte170m", color_range: "tv" },
+      expected: { tagged: true, browserDecodable: true, reason: "tagged" },
+    },
+    {
+      label: "S2 BT.709 limited (tagged)",
+      stream: { codec_name: "h264", pix_fmt: "yuv420p", color_space: "bt709", color_transfer: "bt709", color_primaries: "bt709", color_range: "tv" },
+      expected: { tagged: true, browserDecodable: true, reason: "tagged" },
+    },
+    {
+      label: "S3 untagged",
+      stream: { codec_name: "h264", pix_fmt: "yuv420p" },
+      expected: { tagged: false, browserDecodable: true, reason: "untagged" },
+    },
+    {
+      label: "S4 BT.709 full",
+      stream: { codec_name: "h264", pix_fmt: "yuvj420p", color_space: "bt709", color_transfer: "bt709", color_primaries: "bt709", color_range: "pc" },
+      expected: { tagged: true, browserDecodable: true, reason: "tagged" },
+    },
+    {
+      label: "S5 ProRes 422",
+      stream: { codec_name: "prores", pix_fmt: "yuv422p10le", color_space: "bt709", color_transfer: "bt709", color_primaries: "bt709", color_range: "tv" },
+      expected: { tagged: true, browserDecodable: false, reason: "browser-undecodable" },
+    },
+    {
+      label: "HEVC 10bit",
+      stream: { codec_name: "hevc", pix_fmt: "yuv420p10le", color_space: "bt709", color_transfer: "bt709", color_primaries: "bt709", color_range: "tv" },
+      expected: { tagged: true, browserDecodable: false, reason: "browser-undecodable" },
+    },
+  ];
+  for (const entry of cases) {
+    const classified = classifyVideoColor({ streams: [entry.stream] });
+    assert.equal(classified.tagged, entry.expected.tagged, entry.label);
+    assert.equal(classified.browserDecodable, entry.expected.browserDecodable, entry.label);
+    assert.equal(classified.reason, entry.expected.reason, entry.label);
+  }
+  const fromStream = classifyVideoColor({ codec_name: "h264", pix_fmt: "yuv420p" });
+  assert.equal(fromStream.reason, "untagged");
+  assert.equal(classifyVideoColor({ streams: [] }).reason, "no-video-stream");
+});
+
+test("classifyVideoColor: 10bit H.264 / 444 はブラウザで復号できない扱いにする", () => {
+  for (const pixFmt of ["yuv420p10le", "yuv444p", "yuv422p10le"]) {
+    assert.equal(classifyVideoColor({ codec_name: "h264", pix_fmt: pixFmt }).browserDecodable, false, pixFmt);
+  }
+});
+
+test("tagged / proxy のサイドカー名は入力ごとに決まり、cacheDir を共有しても衝突しない", () => {
+  const cacheDir = "/tmp/akari-color-cache";
+  const a = taggedSidecarPathFor("/tmp/a/clip.mp4", cacheDir);
+  const b = taggedSidecarPathFor("/tmp/b/clip.mp4", cacheDir);
+  assert.notEqual(a, b);
+  assert.match(a, /^\/tmp\/akari-color-cache\/clip\.[0-9a-f]{12}\.tagged\.mp4$/u);
+  assert.match(browserProxyPathFor("/tmp/a/clip.mov", cacheDir), /clip\.[0-9a-f]{12}\.color-proxy\.mp4$/u);
+});
+
+test("ensureTaggedSidecar: VUI だけを変え、画の NAL と元ファイルは不変", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-tagged-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = await makeFixture(root, "untagged.mp4", "untagged");
+  const before = sha256File(input);
+  const cacheDir = join(root, ".akari", "cache", "media");
+  const result = await ensureTaggedSidecar(input, { cacheDir });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.applied, true);
+  assert.equal(await stat(result.outputPath).then(info => info.isFile()), true);
+  const output = await probeVideoColor(result.outputPath);
+  assert.equal(output.codec_name, "h264");
+  assert.equal(output.pix_fmt, "yuv420p");
+  assert.equal(output.color_space, "bt709");
+  assert.equal(output.color_primaries, "bt709");
+  assert.equal(output.color_transfer, "bt709");
+  assert.equal(output.color_range, "tv");
+  assert.equal(output.width, 160);
+  assert.equal(output.height, 90);
+  assert.equal(nalPayloadSha256(input), nalPayloadSha256(result.outputPath));
+  assert.equal(sha256File(input), before, "元ファイルを書き換えない");
+
+  const second = await ensureTaggedSidecar(input, { cacheDir });
+  assert.equal(second.ok, true, second.reason);
+  assert.equal(second.applied, false);
+  assert.equal(second.reason, "cached");
+  assert.equal(isColorDerivativeFresh({
+    input,
+    output: taggedSidecarPathFor(input, cacheDir),
+  }), true);
+});
+
+test("ensureTaggedSidecar: 既にタグ付き / H.264 以外は何もしない", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-tagged-skip-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cacheDir = join(root, ".akari", "cache", "media");
+  const tagged = await makeFixture(root, "tagged.mp4", "tagged");
+  const taggedResult = await ensureTaggedSidecar(tagged, { cacheDir });
+  assert.equal(taggedResult.ok, true, taggedResult.reason);
+  assert.equal(taggedResult.applied, false);
+  assert.equal(taggedResult.reason, "already-tagged");
+  assert.equal(await stat(taggedResult.outputPath).catch(() => null), null);
+
+  const prores = await makeFixture(root, "prores.mov", "prores");
+  const proresResult = await ensureTaggedSidecar(prores, { cacheDir });
+  assert.equal(proresResult.ok, true, proresResult.reason);
+  assert.equal(proresResult.applied, false);
+  assert.equal(proresResult.reason, "not-h264");
+});
+
+test("ensureBrowserProxy: ProRes から H.264 yuv420p BT.709 limited を作る", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-proxy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = await makeFixture(root, "prores.mov", "prores");
+  const before = sha256File(input);
+  const cacheDir = join(root, ".akari", "cache", "media");
+  const result = await ensureBrowserProxy(input, { cacheDir });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.applied, true);
+  const output = await probeVideoColor(result.outputPath);
+  assert.equal(output.codec_name, "h264");
+  assert.equal(output.pix_fmt, "yuv420p");
+  assert.equal(output.color_space, "bt709");
+  assert.equal(output.color_range, "tv");
+  assert.equal(output.width, 160);
+  assert.equal(output.height, 90);
+  assert.equal(sha256File(input), before, "元ファイルを書き換えない");
+
+  const second = await ensureBrowserProxy(input, { cacheDir });
+  assert.equal(second.applied, false);
+  assert.equal(second.reason, "cached");
+
+  const decode = spawnSync("ffmpeg", ["-v", "error", "-i", result.outputPath, "-frames:v", "1", "-f", "null", "-"], { encoding: "utf8" });
+  assert.equal(decode.status, 0, decode.stderr);
+});
+
+test("ensureColorIntake: タグなし H.264 は tagged、ProRes は proxy を選ぶ", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-intake-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cacheDir = join(root, ".akari", "cache", "media");
+  const untagged = await makeFixture(root, "untagged.mp4", "untagged");
+  const tagged = await makeFixture(root, "tagged.mp4", "tagged");
+  const prores = await makeFixture(root, "prores.mov", "prores");
+  assert.equal((await ensureColorIntake(untagged, { cacheDir })).action, "tagged");
+  assert.equal((await ensureColorIntake(prores, { cacheDir })).action, "proxy");
+  const noop = await ensureColorIntake(tagged, { cacheDir });
+  assert.equal(noop.action, "none");
+  assert.equal(noop.applied, false);
+});
+
+test("applyColorIntakeToEdit: sources[].path を差し替え、既存 proxy と画像は触らない", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-edit-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "assets"), { recursive: true });
+  await makeFixture(root, join("assets", "untagged.mp4"), "untagged");
+  await makeFixture(root, join("assets", "tagged.mp4"), "tagged");
+  await makeFixture(root, join("assets", "prores.mov"), "prores");
+  await writeFile(join(root, "assets", "still.png"), "not really a png");
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [
+      { id: "u", path: "assets/untagged.mp4" },
+      { id: "t", path: "assets/tagged.mp4" },
+      { id: "p", path: "assets/prores.mov" },
+      { id: "declared", path: "assets/tagged.mp4", proxy: "assets/tagged.mp4" },
+      { id: "still", path: "assets/still.png" },
+    ],
+    tracks: [],
+  };
+  const result = await applyColorIntakeToEdit(edit, { projectRoot: root });
+  const byId = new Map(result.results.map(entry => [entry.id, entry]));
+  assert.equal(byId.get("u").action, "tagged");
+  assert.equal(byId.get("p").action, "proxy");
+  assert.equal(byId.get("t").action, "none");
+  assert.equal(byId.get("declared").reason, "declared-proxy");
+  assert.equal(byId.get("still").reason, "still-image");
+  const sources = new Map(result.edit.sources.map(source => [source.id, source]));
+  assert.match(sources.get("u").path, /^\.akari\/cache\/media\/untagged\.[0-9a-f]{12}\.tagged\.mp4$/u);
+  assert.match(sources.get("p").path, /^\.akari\/cache\/media\/prores\.[0-9a-f]{12}\.color-proxy\.mp4$/u);
+  assert.equal(sources.get("t").path, "assets/tagged.mp4");
+  assert.equal(sources.get("declared").path, "assets/tagged.mp4");
+  assert.equal(sources.get("declared").proxy, "assets/tagged.mp4");
+  assert.equal(edit.sources[0].path, "assets/untagged.mp4", "元の edit は変更しない");
+  assert.deepEqual(byId.get("u").role, "media-tagged:u");
+  assert.deepEqual(byId.get("p").role, "proxy:p");
+});
+
+test("applyColorIntakeToEdit: 失敗しても元のパスを残して warning にする", async () => {
+  const result = await applyColorIntakeToEdit({
+    version: 2,
+    output: { width: 64, height: 64, fps: 30 },
+    sources: [{ id: "broken", path: "missing.mp4" }],
+    tracks: [],
+  }, {
+    projectRoot: "/tmp/akari-color-missing",
+    ensure: async () => ({ ok: false, applied: false, skipped: false, reason: "boom", input: "/tmp/akari-color-missing/missing.mp4", outputPath: "/tmp/akari-color-missing/missing.mp4" }),
+  });
+  assert.equal(result.edit.sources[0].path, "missing.mp4");
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /boom/u);
+});
+
+test("ensureColorIntake: 実体が無い / 音声だけ は no-op（warning を出さない）", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-noop-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cacheDir = join(root, ".akari", "cache", "media");
+  const missing = await ensureColorIntake(join(root, "missing.mp4"), { cacheDir });
+  assert.equal(missing.ok, true);
+  assert.equal(missing.action, "none");
+  assert.equal(missing.reason, "missing-input");
+
+  const audio = join(root, "tone.wav");
+  runFfmpeg(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1", "-c:a", "pcm_s16le", audio]);
+  const noVideo = await ensureColorIntake(audio, { cacheDir });
+  assert.equal(noVideo.ok, true);
+  assert.equal(noVideo.action, "none");
+  assert.equal(noVideo.reason, "no-video-stream");
+});
+
+test("applyColorIntakeToEdit: target=proxy は path を変えず proxy に派生物を入れる", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-proxy-target-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "assets"), { recursive: true });
+  await makeFixture(root, join("assets", "untagged.mp4"), "untagged");
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [{ id: "u", path: "assets/untagged.mp4" }],
+    tracks: [],
+  };
+  const result = await applyColorIntakeToEdit(edit, { projectRoot: root, target: "proxy" });
+  assert.equal(result.edit.sources[0].path, "assets/untagged.mp4");
+  assert.match(result.edit.sources[0].proxy, /^\.akari\/cache\/media\/untagged\.[0-9a-f]{12}\.tagged\.mp4$/u);
+  assert.equal(edit.sources[0].proxy, undefined);
+});
