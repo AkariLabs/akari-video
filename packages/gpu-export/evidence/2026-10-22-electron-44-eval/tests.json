@@ -253,7 +253,7 @@
       "test": "tier 1 GPU arguments carry --akari-main before --render",
       "suite": "gpu-export",
       "cause": "環境（実行パス）・44 と無関係",
-      "evidence": "主 worktree で同じテストは PASS、wt-44（パスに packages/ を含む）で FAIL。44 の値は packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/wt-44/packages/gpu-export/src/electron-main.mjs。Electron 版を切り替えても同じ。"
+      "evidence": "主 worktree で同じテストは PASS、wt-44（パスに packages/ を含む）で FAIL。44 の値は packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/wt-44/packages/gpu-export/src/electron-main.mjs。args 組み立ての純粋関数の話で、Electron の版に依存しない。"
     },
     {
       "test": "frame-engine npm test（test:golden）",

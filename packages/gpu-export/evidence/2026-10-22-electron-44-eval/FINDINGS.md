@@ -109,7 +109,7 @@ Electron **44.4.5**（Chromium **152.0.7977.130**・ABI 149）で、能力プロ
 | テスト | 原因の分類 | 根拠 |
 |---|---|---|
 | gpu-export: `Electron 39 probe receipt reports the DOM layer capabilities and keeps the default path clean` | **API/能力差（期待値が 39 固定）** | `test/dom-capability-electron.test.mjs` が `video: false` / `requestPaint: false` / `settlePolicy: "sync-layout"` を直書き。44 の実測は true / true / `raf2-paint-event`（§1）。能力値の差で、描画の退行ではない。 |
-| gpu-export: `tier 1 GPU arguments carry --akari-main before --render` | **環境（実行パス）・44 と無関係** | 同じテストが主 worktree（パスに `packages/` を含まない）で PASS、wt-44 で FAIL。実際の値は `packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/wt-44/packages/gpu-export/src/electron-main.mjs` で、`packageRelativeMain` が最初の `packages/` を拾うため。39 に差し替えた同じ worktree でも同じ。 |
+| gpu-export: `tier 1 GPU arguments carry --akari-main before --render` | **環境（実行パス）・44 と無関係** | 同じテストが主 worktree（パスに `packages/` を含まない）で PASS、wt-44 で FAIL。実際の値は `packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/wt-44/packages/gpu-export/src/electron-main.mjs` で、`packageRelativeMain` が最初の `packages/` を拾うため。この assert は args 組み立ての純粋関数の話で、Electron の版に依存しない。 |
 
 ### 39 と 44 の両方で落ちるもの（基準線・44 のせいではない）
 
