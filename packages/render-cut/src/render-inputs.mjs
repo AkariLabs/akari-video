@@ -342,6 +342,49 @@ function addProjectInput(inputs, root, role, value, { text = null, env = process
   return entry;
 }
 
+/**
+ * 色の取り込み（media-bin `color-intake`）が作った派生物 / 元ファイルを、宣言済み入力と同じ
+ * 束縛規則（プロジェクト内・realpath・ライブラリ fallback）で列挙する。
+ * receipt に role `media-tagged:<id>` / `proxy:<id>` として載せるために使う。
+ */
+export function enumerateExplicitRenderInputs(projectRoot, entries, { env = process.env } = {}) {
+  const root = realpathSync(resolve(projectRoot));
+  const inputs = [];
+  for (const entry of entries ?? []) {
+    if (typeof entry?.role !== "string" || entry.role === ""
+      || typeof entry?.path !== "string" || entry.path === "") {
+      throw new RenderInputError("explicit render input requires role and path");
+    }
+    addProjectInput(inputs, root, entry.role, entry.path, { env });
+  }
+  return inputs.sort(
+    (left, right) => left.role.localeCompare(right.role, "en")
+      || left.path.localeCompare(right.path, "en"),
+  );
+}
+
+// 色の取り込みで差し替えた素材は、描く側が消費する派生物（role `media-tagged:<id>` /
+// `proxy:<id>`）と、元ファイル（role `source:<id>`）の両方を receipt に載せる。
+// タグ付き素材・既存 proxy・画像は結果に role を持たないので、宣言済み入力は一切変わらない。
+export function applyColorIntakeDeclaredInputs(declaredInputs, colorIntake, { projectRoot, env = process.env } = {}) {
+  const colorInputs = [];
+  for (const result of colorIntake?.results ?? []) {
+    if (!result?.role || typeof result.outputPath !== "string" || result.outputPath === "") continue;
+    const index = declaredInputs.findIndex(input => input.role === `source:${result.id}`);
+    if (index === -1) continue;
+    declaredInputs[index] = { ...declaredInputs[index], role: result.role };
+    colorInputs.push({
+      role: `source:${result.id}`,
+      path: result.originalPath ?? result.input,
+    });
+  }
+  if (colorInputs.length > 0) {
+    declaredInputs.push(...enumerateExplicitRenderInputs(projectRoot, colorInputs, { env }));
+    declaredInputs.sort((a, b) => a.role.localeCompare(b.role, "en") || a.path.localeCompare(b.path, "en"));
+  }
+  return declaredInputs;
+}
+
 function addOptionalProjectInput(inputs, root, role, value, env = process.env) {
   if (typeof value !== "string" || value.trim() === "") return null;
   const lexical = isAbsolute(value) ? resolve(value) : resolve(root, value);

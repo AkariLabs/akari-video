@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { applyColorIntakeToEdit } from "../../media-bin/src/color-intake.mjs";
+import {
+  applyColorIntakeDeclaredInputs,
+  writeColorIntakeRuntimeEdit,
+} from "../src/render-cut.mjs";
+import { enumerateDeclaredRenderInputs } from "../src/render-inputs.mjs";
+
+function commandExists(command) {
+  const result = spawnSync(command, ["-version"], { stdio: "ignore" });
+  return result.status === 0;
+}
+
+const hasFfmpeg = commandExists("ffmpeg") && commandExists("ffprobe");
+
+function runFfmpeg(args) {
+  const result = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args], {
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+}
+
+async function makeProject({ untagged = false, tagged = false } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "akari-render-color-intake-"));
+  await mkdir(join(root, "assets"), { recursive: true });
+  if (untagged) {
+    runFfmpeg([
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+      "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+      join(root, "assets", "untagged.mp4"),
+    ]);
+  }
+  if (tagged) {
+    runFfmpeg([
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+      "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+      "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+      "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+      join(root, "assets", "tagged.mp4"),
+    ]);
+  }
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [
+      ...(untagged ? [{ id: "u", path: "assets/untagged.mp4" }] : []),
+      ...(tagged ? [{ id: "t", path: "assets/tagged.mp4" }] : []),
+    ],
+    tracks: [{
+      id: "v1",
+      lane: "visual",
+      items: (untagged ? ["u"] : tagged ? ["t"] : []).map((id, index) => ({
+        id: `cut-${index + 1}`,
+        at: 0,
+        duration: 30,
+        source: { kind: "media", src: id, in: 0, out: 1 },
+      })),
+    }],
+  };
+  await writeFile(join(root, "edit.json"), `${JSON.stringify(edit, null, 2)}\n`, "utf8");
+  return { root, edit };
+}
+
+test("prepare: 色の取り込みは sources[].path を差し替え、receipt 用の role を付ける", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const { root, edit } = await makeProject({ untagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const originalText = await readFile(join(root, "edit.json"), "utf8");
+  const intake = await applyColorIntakeToEdit(edit, { projectRoot: root });
+  const substituted = intake.edit.sources[0].path;
+  assert.match(substituted, /^\.akari\/cache\/media\/untagged\.[0-9a-f]{12}\.tagged\.mp4$/u);
+  assert.equal(intake.results[0].role, "media-tagged:u");
+  assert.equal(intake.results[0].action, "tagged");
+  assert.equal(intake.warnings.length, 0);
+  // 元の edit.json は書き換えない。
+  assert.equal(await readFile(join(root, "edit.json"), "utf8"), originalText);
+
+  // renderProject が渡すのは cut へ射影した互換ビューなので、テストも同じ形にする。
+  const inputEdit = {
+    ...intake.edit,
+    cuts: [{ id: "cut-1", src: "u", in: 0, out: 1 }],
+  };
+  const declaredInputs = await enumerateDeclaredRenderInputs({ projectRoot: root, edit: inputEdit });
+  assert.deepEqual(declaredInputs.map(input => input.role), ["edit", "source:u"]);
+  applyColorIntakeDeclaredInputs(declaredInputs, intake, { projectRoot: root });
+  assert.deepEqual(declaredInputs.map(input => input.role), ["edit", "media-tagged:u", "source:u"]);
+  const derived = declaredInputs.find(input => input.role === "media-tagged:u");
+  const original = declaredInputs.find(input => input.role === "source:u");
+  assert.equal(derived.path, substituted);
+  assert.equal(original.path, "assets/untagged.mp4");
+  assert.equal(original.sha256, undefined, "snapshot 前は hash を持たない");
+  assert.equal(original.absolute_path.endsWith("assets/untagged.mp4"), true);
+});
+
+test("prepare: 既にタグ付きの素材は宣言済み入力も receipt も変えない（byte 不変）", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const { root, edit } = await makeProject({ tagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const intake = await applyColorIntakeToEdit(edit, { projectRoot: root });
+  assert.equal(intake.edit.sources[0].path, "assets/tagged.mp4");
+  assert.equal(intake.results[0].action, "none");
+  assert.equal(intake.results[0].role, null);
+  const inputEdit = {
+    ...intake.edit,
+    cuts: [{ id: "cut-1", src: "t", in: 0, out: 1 }],
+  };
+  const declaredInputs = await enumerateDeclaredRenderInputs({ projectRoot: root, edit: inputEdit });
+  const before = JSON.stringify(declaredInputs);
+  applyColorIntakeDeclaredInputs(declaredInputs, intake, { projectRoot: root });
+  assert.equal(JSON.stringify(declaredInputs), before);
+});
+
+test("prepare: 実行時 edit は差し替え後のパスを持ち、プロジェクトの edit.json は元のまま", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const { root, edit } = await makeProject({ untagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const originalText = await readFile(join(root, "edit.json"), "utf8");
+  const intake = await applyColorIntakeToEdit(edit, { projectRoot: root });
+  const runtimeDirectory = join(root, ".akari", "render-tmp", "test-run");
+  await mkdir(runtimeDirectory, { recursive: true });
+  const runtimePath = await writeColorIntakeRuntimeEdit(intake.edit, runtimeDirectory);
+  const runtimeEdit = JSON.parse(await readFile(runtimePath, "utf8"));
+  assert.match(runtimeEdit.sources[0].path, /\.tagged\.mp4$/u);
+  assert.equal(runtimeEdit.tracks.length, 1);
+  assert.equal(await readFile(join(root, "edit.json"), "utf8"), originalText);
+  // 元ファイルと派生物は別実体で、元ファイルの sha256 は変わらない。
+  const originalBytes = await readFile(join(root, "assets", "untagged.mp4"));
+  const derivedBytes = await readFile(join(root, substitutedPath(runtimeEdit)));
+  assert.notEqual(originalBytes.length, 0);
+  assert.notDeepEqual(originalBytes, derivedBytes);
+});
+
+function substitutedPath(edit) {
+  return edit.sources[0].path.split("/").join("/");
+}

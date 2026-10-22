@@ -39,6 +39,7 @@ import { renderReport } from "./report.mjs";
 import { createProgressReporter } from "./progress.mjs";
 import {
   buildRenderMediaReferences,
+  applyColorIntakeDeclaredInputs,
   enumerateBakeRenderInputs,
   enumerateDeclaredRenderInputs,
   hashDeclaredRenderInputs,
@@ -52,6 +53,7 @@ import { runSyncCapturingStderrTail } from "./audio-capture.mjs";
 import { countAudioItems, prepareAudioMixExecution } from "./audio-command.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
 import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
+import { applyColorIntakeToEdit } from "../../media-bin/src/color-intake.mjs";
 import { resolveCanonicalCaptionFontAsset } from "./caption-font.mjs";
 import { exportWithOsr, resolveOsrLauncher } from "../../osr-export/src/index.mjs";
 import { launchElectronExport } from "../../osr-export/src/runner.mjs";
@@ -79,6 +81,7 @@ export { VIDEO_STREAM_IDENTITY_FIELDS, fpsWithinOneFrameTolerance, hashVideoBits
 export { sha256PngDirectory } from "./render-support.mjs";
 // 既存の呼び出し（テスト / akari-tools の capture）との互換のため、切り出し前と同じ名前で公開する。
 export { loadCaptions, loadOverlays };
+export { applyColorIntakeDeclaredInputs } from "./render-inputs.mjs";
 export { evaluateExportGate, predictExportEngine } from "./export-gate.mjs";
 
 const packageRequire = createRequire(import.meta.url);
@@ -355,7 +358,7 @@ async function runAudioMixStage({ options, codec, container, projectRoot, edit, 
   emitTiming("audio_mix", audioMixStarted);
 }
 
-async function collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, storyboardSlots = [] }) {
+async function collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, storyboardSlots = [], colorIntake = null }) {
   const lint = await validateLint(projectRoot, options.force === true);
   // 空の仮枠の門は lint の直後。--plan-only は止めず、--storyboard のときだけ仮枠のまま通す。
   const slotGate = resolveStoryboardGate(storyboardSlots, options);
@@ -380,6 +383,7 @@ async function collectRenderInputs({ options, codec, env, projectRoot, editText,
   const declaredInputs = await collectDeclaredRenderInputs({
     projectRoot, edit, editText, captionFontAsset, internalEdit, env,
   });
+  applyColorIntakeDeclaredInputs(declaredInputs, colorIntake, { projectRoot, env });
   const inputSnapshot = await hashDeclaredRenderInputs(declaredInputs, { useConsumedText: true });
   const inputs = Object.fromEntries(
     inputSnapshot.map((input) => [input.path, {
@@ -421,9 +425,23 @@ export async function renderProject(input, options = {}, io = console) {
   const captions = captionsRoot === undefined ? undefined : toAnchorCaptions(captionsRoot);
   const normalizedEdit = parsedEdit?.version === 2 && parsedEdit.sources === undefined
     ? { ...parsedEdit, sources: [] } : parsedEdit;
+  // 取り込み時の色の揃え方（media-bin `color-intake`）。元の edit.json は書き換えず、
+  // 描く側へ渡す写しの `sources[].path` だけを派生物へ差し替える。
+  // `--plan-only` は prepare 段を実行しないので、派生物も作らない（計画の観察だけ）。
+  const colorIntake = options.planOnly === true
+    ? { edit: normalizedEdit, results: [], warnings: [] }
+    : await applyColorIntakeToEdit(normalizedEdit, {
+      projectRoot,
+      ...(env.FFMPEG ? { ffmpeg: env.FFMPEG } : {}),
+      ...(env.FFPROBE ? { ffprobe: env.FFPROBE } : {}),
+      logger: warning => {
+        if (typeof io?.log === "function") io.log(`[color-intake] ${warning}`);
+      },
+    });
+  const renderEdit = colorIntake.edit;
   // 門と receipt は宣言どおりの v2 tracks[] を見る（互換ビューには tracks が無い）。
-  const storyboardSlots = collectStoryboardSlots(normalizedEdit);
-  const renderRead = readRenderEdit(normalizedEdit, renderTmpRoot, { captions });
+  const storyboardSlots = collectStoryboardSlots(renderEdit);
+  const renderRead = readRenderEdit(renderEdit, renderTmpRoot, { captions });
   let edit = renderRead.edit;
   const internalEdit = renderRead.internal;
   validateEditShape(edit, internalEdit);
@@ -437,7 +455,7 @@ export async function renderProject(input, options = {}, io = console) {
     resolveEngineChoice(engineRequested, process.platform);
   }
 
-  let { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, storyboardSlots });
+  let { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, storyboardSlots, colorIntake });
   // 出口（mp4 / mov / directory）に依らず、gpu / auto なら eligibility を評価する。
   // prores422（mov）と png（directory）は GPU では sink: readback で出す（契約 §13）。
   // 判定は export-gate.mjs に切り出した 1 本を通す（edit-lint の予告と同じ関数・同じ入力）。
@@ -608,14 +626,32 @@ export async function renderProject(input, options = {}, io = console) {
     }));
   }
   for (const warning of plannedCaptions.warnings) addWarning(state, warning);
+  for (const warning of colorIntake.warnings) addWarning(state, warning);
+  const colorApplied = (colorIntake.results ?? []).filter(result => result?.role);
+  if (colorApplied.length > 0) {
+    state.provenance.color_intake = colorApplied.map(result => ({
+      id: result.id,
+      action: result.action,
+      role: result.role,
+      source: relativeOrAbsolute(projectRoot, result.input),
+      path: relativeOrAbsolute(projectRoot, result.outputPath),
+      input_sha256: result.inputSha256 ?? null,
+    }));
+  }
 
   const statePath = join(projectRoot, ".akari", "render.json");
   const reportPath = join(projectRoot, ".akari", "reports", "render-report.html");
   if (options.writeState !== false) await writeState(state, statePath, reportPath, projectRoot);
   if (options.planOnly) return state;
 
-  const runtimeEditPath = await prepareOverlayOnlyRuntimeEdit({
-    parsedEdit, normalizedEdit, projectRoot, temporaryDirectory,
+  // 色の取り込みでパスを差し替えたときは、その写しを子プロセスの edit として渡す
+  // （プロジェクト直下の edit.json は変えない）。overlay-only の派生 edit とは同時に起きない
+  // （overlay-only は sources が空のときだけ）。
+  const colorRuntimeEditPath = colorApplied.length > 0
+    ? await writeColorIntakeRuntimeEdit(renderEdit, temporaryDirectory)
+    : null;
+  const runtimeEditPath = colorRuntimeEditPath ?? await prepareOverlayOnlyRuntimeEdit({
+    parsedEdit, normalizedEdit: renderEdit, projectRoot, temporaryDirectory,
     frames: Math.round(plan.predicted_duration_seconds * plan.preset.fps),
   });
   const bakeRuntimeEditPath = bakeResult.runtimeEditPath ?? null;
@@ -681,6 +717,11 @@ export async function renderProject(input, options = {}, io = console) {
     }
 
     reporter.stageStart("prepare");
+    if (progressEnabled && colorApplied.length > 0) {
+      const tagged = colorApplied.filter(result => result.action === "tagged").length;
+      const proxied = colorApplied.filter(result => result.action === "proxy").length;
+      io.log(`PROGRESS stage=prepare color-intake tagged=${tagged} proxy=${proxied}`);
+    }
     reporter.stageEnd("prepare");
     const audioSourcePath = await runCutAudioStage({ state, plan, capabilities, projectRoot, temporaryDirectory, progressEnabled, reporter });
     const compositePath = join(temporaryDirectory, container.kind === "directory" ? "composite" : `composite.${container.ext}`);
@@ -786,7 +827,7 @@ export async function renderProject(input, options = {}, io = console) {
       await runContactSheetStage({ edit, loadedOverlays, captionOverlays, plan, projectRoot, capabilities, outputPath, temporaryDirectory, state, emitTiming });
     }
     if (verification.verdict === "pass" && codec !== "png") {
-      await runReceiptStage({ editPath, outputPath, projectRoot, edit, internalEdit, captionFontAsset, env, state, plan, verification, capabilities, captionLayout, options, emitTiming, declaredInputs, inputSnapshot, bakeInputs });
+      await runReceiptStage({ editPath, outputPath, projectRoot, edit, internalEdit, captionFontAsset, env, state, plan, verification, capabilities, captionLayout, options, emitTiming, declaredInputs, inputSnapshot, bakeInputs, colorIntake });
     }
     if (state.audio_qc?.verdict === "MEASUREMENT_ERROR") {
       throw new RefusalError("audio QC decoded artifact measurement failed");
@@ -873,6 +914,14 @@ export async function prepareOverlayOnlyRuntimeEdit(args) {
   if (!runtimeEdit) return null;
   const path = join(args.temporaryDirectory, "overlay-only-edit.json");
   await writeFile(path, `${JSON.stringify(runtimeEdit)}\n`, "utf8");
+  return path;
+}
+
+// 色の取り込みで `sources[].path` を派生物へ差し替えた写しを、子プロセス用の edit として
+// 実行ディレクトリへ書く（元の edit.json は触らない）。
+export async function writeColorIntakeRuntimeEdit(edit, temporaryDirectory) {
+  const path = join(temporaryDirectory, "color-intake-edit.json");
+  await writeFile(path, `${JSON.stringify(edit)}\n`, "utf8");
   return path;
 }
 

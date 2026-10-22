@@ -5,7 +5,7 @@ import { buildEngineProvenance } from "./cli-arguments.mjs";
 import { deriveContactSheetTimestamps, renderContactSheet } from "./contact-sheet.mjs";
 import { messageOf } from "./errors.mjs";
 import { runChecked, runCheckedWithProgress } from "./rasterize.mjs";
-import { enumerateDeclaredRenderInputs, hashDeclaredRenderInputs } from "./render-inputs.mjs";
+import { applyColorIntakeDeclaredInputs, enumerateDeclaredRenderInputs, hashDeclaredRenderInputs } from "./render-inputs.mjs";
 import { createImmutableRenderReceipt } from "./render-receipt.mjs";
 import { addWarning, additionalBgmInputs, isNonEmptyString, relativeOrAbsolute, sha256File, sha256PngDirectory } from "./render-support.mjs";
 import { prescanBlankFramesWithProgress, resolveVideoEvidenceReuse, verifyArtifact } from "./verify-artifact.mjs";
@@ -194,7 +194,7 @@ export async function runContactSheetStage({ edit, loadedOverlays, captionOverla
   emitTiming("contact_sheet", contactSheetStarted);
 }
 
-export async function runReceiptStage({ editPath, outputPath, projectRoot, edit, internalEdit, captionFontAsset, env, state, plan, verification, capabilities, captionLayout, options, emitTiming, declaredInputs, inputSnapshot, bakeInputs = [] }) {
+export async function runReceiptStage({ editPath, outputPath, projectRoot, edit, internalEdit, captionFontAsset, env, state, plan, verification, capabilities, captionLayout, options, emitTiming, declaredInputs, inputSnapshot, bakeInputs = [], colorIntake = null }) {
   let receiptDeclaredInputs = declaredInputs;
   let receiptInputSnapshot = inputSnapshot;
   await appendRenderedSourceToEdit({ editPath, outputPath, projectRoot, state });
@@ -205,6 +205,7 @@ export async function runReceiptStage({ editPath, outputPath, projectRoot, edit,
   receiptDeclaredInputs.push(...await additionalBgmInputs({
     projectRoot, edit, editText: receiptEditText, internalEdit, env,
   }));
+  applyColorIntakeDeclaredInputs(receiptDeclaredInputs, colorIntake, { projectRoot, env });
   // ベイク mov は edit.json の宣言には現れない（実行時 edit だけが参照する）。
   // 焼き直しはしないが、レンダが消費した実体として role `bake:<id>` を receipt に残す。
   receiptDeclaredInputs.push(...bakeInputs);
