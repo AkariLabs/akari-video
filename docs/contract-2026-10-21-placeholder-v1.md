@@ -233,6 +233,7 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
 - `filled` / `locked`（埋まった / 確定）は**実線**。`locked` は不透明度を下げる
 - 既存の plan キャンバスの点線（プレビューの仮枠 overlay）は従来どおりで、この票では変えない
 - 素材を仮枠へ落とす・差し替える操作は既存どおり `bindSlot` を通る（§2。この票では変えない）
+- **最上位の葉も木行として描く**: トラック直下の仮枠（内部 `placeholder`）は互換ビューの cuts / layers / overlays のどこにも入らないため、グループの子と同じく木行（`akari-timeline-tree-item`）として描き、クリックで選択して右パネルを開く。最上位の media / html / captions は従来どおり互換ビュー経路のまま（二重に描かない）
 
 ### 10.4 テスト（headless）
 

@@ -74,7 +74,7 @@ export function buildTimelineTreeRows(
         for (const child of state.children) visitAll(child, trackId, depth + 1, item.id);
     };
     const visitHeader = (item: InternalItem, trackId: string, depth: number, inheritedParentId?: string): void => {
-        if (depth === 0 && item.source.kind !== 'group') return;
+        if (depth === 0 && !isTopLevelTreeRow(item.source.kind)) return;
         const state = append(item, trackId, depth, inheritedParentId);
         if (state.collapsed || item.source.kind !== 'group') return;
         for (const child of state.children) visitHeader(child, trackId, depth + 1, item.id);
@@ -88,6 +88,15 @@ export function buildTimelineTreeRows(
     return rows;
 }
 
+/**
+ * 最上位で木行を持つ種別。グループに加え、仮枠（placeholder の葉）は互換ビューの
+ * cuts / layers / overlays のどこにも入らないため、木行として描く。
+ * 最上位の media / html / captions は従来どおり互換ビュー経路で描く（二重描画にしない）。
+ */
+function isTopLevelTreeRow(sourceKind: string): boolean {
+    return sourceKind === 'group' || sourceKind === 'placeholder';
+}
+
 export function rowsByTrack(rows: readonly TimelineTreeRow[]): Map<string, TimelineTreeRow[]> {
     const result = new Map<string, TimelineTreeRow[]>();
     for (const row of rows) result.set(row.trackId, [...(result.get(row.trackId) ?? []), row]);
@@ -98,7 +107,7 @@ export function rowsByTrack(rows: readonly TimelineTreeRow[]): Map<string, Timel
 export function visibleTimelineTreeRows(rows: readonly TimelineTreeRow[]): TimelineTreeRow[] {
     const byId = new Map(rows.map(row => [row.id, row]));
     return rows.filter(row => {
-        if (row.depth === 0) return row.sourceKind === 'group';
+        if (row.depth === 0) return isTopLevelTreeRow(row.sourceKind);
         let parent = row.parentId ? byId.get(row.parentId) : undefined;
         while (parent) {
             if (parent.sourceKind !== 'group') return false;
