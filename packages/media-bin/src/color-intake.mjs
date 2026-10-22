@@ -665,7 +665,8 @@ export async function ensureColorIntake(inputPath, options = {}) {
     classification: null,
     elapsedMs: 0,
   });
-  // 宣言だけされて実体が無い（ライブラリ参照・これから作る素材）ものは、この段では触らない。
+  // 宣言だけで実体が無い（未取得のライブラリ参照・これから作る素材）ものは、この段では触らない。
+  // ライブラリ参照でも実体が解決できたものは、呼び出し側がその絶対パスを渡してくる。
   // 実体の不在は呼び出し側の解決（または既存のエラー）が扱う。
   if (!fs.existsSync(input)) return noop("missing-input");
   let classification;
@@ -722,6 +723,24 @@ export function colorIntakeRole(result) {
  * 写しを返す。元の edit は変更しない。既に `proxy` を宣言している素材には触れない
  * （既存 proxy の経路を byte 不変に保つ）。
  *
+ * 素材ライブラリの参照（`sources[].path` が project 内に実体を持たず、`scope: "library"` で
+ * 解決されるもの）も同じ関数を通す。`resolveInput(id, source)` を渡すと、呼び出し側が
+ * 宣言済み入力と同じ束縛規則で解決した実体（`{ absolute, scope, libraryRoot }`）を渡せる。
+ * **ライブラリ側は読むだけで、派生物は常に project の `cacheDir` に置く。**
+ * `resolveInput` を省略したときは従来どおり project 相対の宣言パスを使う（結果は byte 不変）。
+ *
+ * @param {{
+ *   projectRoot?: string,
+ *   cacheDir?: string,
+ *   ffmpeg?: string,
+ *   ffprobe?: string,
+ *   force?: boolean,
+ *   ensure?: Function,
+ *   isStillImage?: (value: string) => boolean,
+ *   logger?: ((message: string) => void) | null,
+ *   target?: "path" | "proxy",
+ *   resolveInput?: ((id: string, source: object) => ({absolute: string, scope?: string, libraryRoot?: string|null}|null)) | null,
+ * }} [options]
  * @returns {Promise<{edit:object, results:Array<object>, warnings:string[]}>}
  */
 export async function applyColorIntakeToEdit(edit, {
@@ -734,6 +753,7 @@ export async function applyColorIntakeToEdit(edit, {
   isStillImage = defaultIsStillImage,
   logger = null,
   target = "path",
+  resolveInput = null,
 } = {}) {
   const copy = structuredClone(edit);
   const root = path.resolve(projectRoot);
@@ -748,15 +768,33 @@ export async function applyColorIntakeToEdit(edit, {
   for (const source of sources) {
     if (!source || typeof source.path !== "string" || source.path === "") continue;
     const id = typeof source.id === "string" && source.id !== "" ? source.id : "default";
+    // 実体の解決。ライブラリ参照は project の外に実体があるので、宣言パスではなく
+    // 解決済みの絶対パスを probe / intake へ渡す。解決できなければ従来どおり宣言パスを見る
+    // （不在なら `missing-input` の no-op で、エラーは実体解決の側が扱う）。
+    const resolved = typeof resolveInput === "function" ? resolveInput(id, source) : null;
+    const libraryScope = resolved?.scope === "library";
+    const libraryRoot = libraryScope && typeof resolved.libraryRoot === "string"
+      ? path.resolve(resolved.libraryRoot)
+      : null;
+    const input = typeof resolved?.absolute === "string" && resolved.absolute !== ""
+      ? path.resolve(resolved.absolute)
+      : resolveProjectPath(root, source.path);
+    // ライブラリ参照の宣言パスは project の外を指すので、project 相対へ潰さず宣言のまま残す
+    // （receipt の `source:<id>` がこのパスを同じ規則で実体へ解決する）。
+    const declaredPath = libraryScope
+      ? source.path.replaceAll("\\", "/")
+      : path.relative(root, input).split(path.sep).join("/");
+    const scopeFields = libraryScope
+      ? { scope: "library", ...(libraryRoot ? { libraryRoot } : {}) }
+      : {};
     if (typeof source.proxy === "string" && source.proxy !== "") {
-      results.push({ id, action: "none", applied: false, skipped: true, input: resolveProjectPath(root, source.path), originalPath: source.path, outputPath: resolveProjectPath(root, source.path), reason: "declared-proxy", role: null });
+      results.push({ id, action: "none", applied: false, skipped: true, input, originalPath: declaredPath, outputPath: input, reason: "declared-proxy", role: null, ...scopeFields });
       continue;
     }
     if (isStillImage(source.path)) {
-      results.push({ id, action: "none", applied: false, skipped: true, input: resolveProjectPath(root, source.path), originalPath: source.path, outputPath: resolveProjectPath(root, source.path), reason: "still-image", role: null });
+      results.push({ id, action: "none", applied: false, skipped: true, input, originalPath: declaredPath, outputPath: input, reason: "still-image", role: null, ...scopeFields });
       continue;
     }
-    const input = resolveProjectPath(root, source.path);
     const result = await ensure(input, {
       cacheDir: resolvedCacheDir,
       ...(ffmpeg ? { ffmpeg } : {}),
@@ -766,8 +804,9 @@ export async function applyColorIntakeToEdit(edit, {
     const record = {
       ...result,
       id,
-      originalPath: path.relative(root, input).split(path.sep).join("/"),
+      originalPath: declaredPath,
       role: colorIntakeRole({ ...result, id }),
+      ...scopeFields,
     };
     results.push(record);
     if (record.ok !== true) {
