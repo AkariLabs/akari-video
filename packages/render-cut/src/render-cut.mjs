@@ -40,6 +40,7 @@ import { createProgressReporter } from "./progress.mjs";
 import {
   buildRenderMediaReferences,
   applyColorIntakeDeclaredInputs,
+  createDeclaredMediaResolver,
   enumerateBakeRenderInputs,
   enumerateDeclaredRenderInputs,
   hashDeclaredRenderInputs,
@@ -435,6 +436,8 @@ export async function renderProject(input, options = {}, io = console) {
     ? { edit: normalizedEdit, results: [], warnings: [] }
     : await applyColorIntakeToEdit(normalizedEdit, {
       projectRoot,
+      // 宣言済み入力と同じ規則で実体を解決してから分類する（ライブラリ参照は project の外）。
+      resolveInput: createDeclaredMediaResolver(projectRoot, { env }),
       ...(env.FFMPEG ? { ffmpeg: env.FFMPEG } : {}),
       ...(env.FFPROBE ? { ffprobe: env.FFPROBE } : {}),
       logger: warning => {
@@ -654,6 +657,11 @@ export async function renderProject(input, options = {}, io = console) {
       source: relativeOrAbsolute(projectRoot, result.input),
       path: relativeOrAbsolute(projectRoot, result.outputPath),
       input_sha256: result.inputSha256 ?? null,
+      // ライブラリ参照は実体が project の外にある。receipt だけが scope と読み取り root を持つ。
+      ...(result.scope === "library" ? {
+        scope: "library",
+        library_root: result.libraryRoot ?? null,
+      } : {}),
     }));
   }
 

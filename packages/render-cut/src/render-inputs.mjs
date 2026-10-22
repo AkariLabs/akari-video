@@ -318,6 +318,31 @@ function resolveDeclaredProjectInputBinding(projectRoot, value, label, env) {
   return { absolute: actual, lexical, libraryRoot: null, scope: "project" };
 }
 
+/**
+ * 色の取り込み（media-bin `color-intake`）が使う「実体の解決」の口。
+ * 宣言済み入力と同じ束縛規則（project 内の実体 → ライブラリ fallback）で 1 本だけ解決し、
+ * 見つからなければ `null`（呼び出し側は従来の宣言パスのまま no-op にできる）。
+ * ライブラリの実体は読むだけで、派生物は project の `.akari/cache/media/` に置く。
+ */
+export function resolveDeclaredMediaEntity(projectRoot, value, { env = process.env } = {}) {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  try {
+    const binding = resolveDeclaredProjectInputBinding(projectRoot, value, "color-intake input", env);
+    return {
+      absolute: binding.absolute,
+      scope: binding.scope,
+      libraryRoot: binding.libraryRoot ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** `applyColorIntakeToEdit` の `resolveInput(id, source)` を作る（render-cut / preview 共通）。 */
+export function createDeclaredMediaResolver(projectRoot, { env = process.env } = {}) {
+  return (_id, source) => resolveDeclaredMediaEntity(projectRoot, source?.path, { env });
+}
+
 export function resolveLutPath(projectRoot, lutRef) {
   if (!lutRef.includes("/") && !lutRef.includes("\\")) {
     return join(PRESETS_LUTS_ROOT, lutRef, `${lutRef}.cube`);
