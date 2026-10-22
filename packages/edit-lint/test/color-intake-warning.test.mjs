@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const cliPath = join(packageRoot, "bin", "edit-lint.mjs");
+
+function commandExists(command) {
+  const result = spawnSync(command, ["-version"], { stdio: "ignore" });
+  return result.status === 0;
+}
+
+const hasMediaTools = commandExists("ffmpeg") && commandExists("ffprobe");
+
+function runFfmpeg(args) {
+  const result = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args], {
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+}
+
+async function makeProject({ includeProxy = false } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "edit-lint-color-intake-"));
+  await mkdir(join(root, "assets"), { recursive: true });
+  runFfmpeg([
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+    "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    join(root, "assets", "untagged.mp4"),
+  ]);
+  runFfmpeg([
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+    "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+    "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+    join(root, "assets", "tagged.mp4"),
+  ]);
+  runFfmpeg([
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+    "-an", "-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le",
+    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+    join(root, "assets", "prores.mov"),
+  ]);
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [
+      { id: "untagged", path: "assets/untagged.mp4" },
+      { id: "tagged", path: "assets/tagged.mp4" },
+      { id: "prores", path: "assets/prores.mov" },
+      ...(includeProxy ? [{ id: "declared", path: "assets/untagged.mp4", proxy: "assets/tagged.mp4" }] : []),
+    ],
+    tracks: [{
+      id: "v1",
+      lane: "visual",
+      items: [
+        { id: "cut-1", at: 0, duration: 30, source: { kind: "media", src: "untagged", in: 0, out: 1 } },
+        { id: "cut-2", at: 30, duration: 30, source: { kind: "media", src: "tagged", in: 0, out: 1 } },
+        { id: "cut-3", at: 60, duration: 30, source: { kind: "media", src: "prores", in: 0, out: 1 } },
+      ],
+    }],
+  };
+  await writeFile(join(root, "edit.json"), `${JSON.stringify(edit, null, 2)}\n`, "utf8");
+  return root;
+}
+
+function run(project) {
+  return spawnSync(process.execPath, [cliPath, project, "--json", "--media", "--ffprobe", "ffprobe"], {
+    encoding: "utf8",
+  });
+}
+
+test("lint: タグなし H.264 は media.color-untagged、ProRes は media.browser-undecodable", {
+  skip: !hasMediaTools && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const project = await makeProject();
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const executed = run(project);
+  assert.equal(executed.status, 0, executed.stderr || executed.stdout);
+  const findings = JSON.parse(executed.stdout).findings;
+  const untagged = findings.filter(finding => finding.check === "media.color-untagged");
+  assert.equal(untagged.length, 1);
+  assert.equal(untagged[0].severity, "warning");
+  assert.equal(untagged[0].path, "edit.json#sources[0].path");
+  assert.match(untagged[0].message, /BT\.709/u);
+  const undecodable = findings.filter(finding => finding.check === "media.browser-undecodable");
+  assert.equal(undecodable.length, 1);
+  assert.equal(undecodable[0].severity, "warning");
+  assert.equal(undecodable[0].path, "edit.json#sources[2].path");
+  assert.match(undecodable[0].message, /proxy/u);
+  // 既にタグ付きの素材には出さない。
+  assert.equal(findings.some(finding => finding.path === "edit.json#sources[1].path"
+    && finding.check.startsWith("media.color")), false);
+});
+
+test("lint: 既存 proxy を宣言した素材は色の warning を重ねない", {
+  skip: !hasMediaTools && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const project = await makeProject({ includeProxy: true });
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const executed = run(project);
+  assert.equal(executed.status, 0, executed.stderr || executed.stdout);
+  const findings = JSON.parse(executed.stdout).findings;
+  assert.equal(findings.some(finding => finding.path === "edit.json#sources[3].path"
+    && finding.check.startsWith("media.color")), false);
+  assert.equal(findings.filter(finding => finding.check === "media.color-untagged").length, 1);
+});

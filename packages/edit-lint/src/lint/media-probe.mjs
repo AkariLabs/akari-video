@@ -18,10 +18,11 @@ export function probeMediaAudio(sourcePath, configuredCommand) {
     [
       "-v",
       "error",
-      "-select_streams",
-      "a:0",
+      // 音声の有無と実尺に加え、映像の色タグ / 形式も同じ 1 回で読む（取り込み時の色の
+      // warning が ffprobe を二重に呼ばないため）。
       "-show_entries",
-      "format=duration:stream=index,duration",
+      "format=duration:stream=index,codec_type,codec_name,pix_fmt,width,height,duration,"
+        + "r_frame_rate,avg_frame_rate,color_space,color_transfer,color_primaries,color_range",
       "-of",
       "json",
       sourcePath,
@@ -60,15 +61,22 @@ export function probeMediaAudio(sourcePath, configuredCommand) {
   const container = isPositiveNumber(containerDurationValue)
     ? { containerDuration: containerDurationValue }
     : { containerDuration: null };
-  const stream = Array.isArray(parsed?.streams) ? parsed.streams[0] : undefined;
+  const streams = Array.isArray(parsed?.streams) ? parsed.streams : [];
+  const videoStream = streams.find((entry) => entry?.codec_type === "video") ?? null;
+  const video = videoStream === null ? null : { ...videoStream, codec_type: "video" };
+  // 既存のスタブ / 古い ffprobe 出力は codec_type を返さない（streams[0] が音声）。
+  const untyped = streams.every((entry) => entry?.codec_type === undefined);
+  const stream = streams.find((entry) => entry?.codec_type === "audio")
+    ?? (untyped ? streams[0] ?? null : null);
   if (!stream) {
-    return { hasAudio: false, reason: "source has no audio stream", ...container };
+    return { hasAudio: false, reason: "source has no audio stream", video, ...container };
   }
   const duration = Number(stream.duration);
   return {
     hasAudio: true,
     duration: isPositiveNumber(duration) ? duration : null,
     reason: isPositiveNumber(duration) ? null : "audio stream duration is unavailable",
+    video,
     ...container,
   };
 }

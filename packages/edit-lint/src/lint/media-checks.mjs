@@ -3,6 +3,7 @@ import { lintText } from '../i18n.mjs';
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { resolveFfmpeg, resolveFfprobe } from "../../../media-bin/src/index.mjs";
+import { classifyVideoColor, probeVideoColor } from "../../../media-bin/src/color-intake.mjs";
 import { EPSILON, addFinding, addSkipped, effectiveSourceOut, formatDb, formatNumber, isFiniteNumber, isNonEmptyString, isPositiveNumber, isRecord, messageOf, relativePath, resolveReference } from "./shared.mjs";
 import { parseSilenceIntervals, parseVolumeLevels, probeMediaAudio, probeProxyGop, probeVideoDimensions, runCommand } from "./media-probe.mjs";
 
@@ -99,6 +100,14 @@ export function runReferencedMediaChecks(rawEdit, projectedEdit, findings, skipp
       paths,
       options,
       captionBinding.sourceId === sourceId ? captionBinding.captions : undefined,
+    );
+    const sourceIndex = declaredSources.indexOf(source);
+    addColorIntakeFindings(
+      sourceId,
+      source,
+      sourceIndex >= 0 ? `edit.json#sources[${sourceIndex}].path` : "edit.json#source.path",
+      probe,
+      findings,
     );
   }
 
@@ -728,5 +737,49 @@ export async function validateProxyGops(rawEdit, findings, paths, options) {
     } catch {
       // Cache persistence must never change the lint verdict or exit code.
     }
+  }
+}
+
+const STILL_IMAGE_PATTERN = /\.(?:png|jpe?g|webp|bmp|gif|avif)(?:$|[?#])/iu;
+
+/**
+ * 取り込み時の色の揃え方を、描く前に lint で知らせる（task 2026-10-22-intake-color-tag）。
+ *
+ * - `media.color-untagged`: タグなし H.264。Chromium は BT.601、ffmpeg は BT.709 と解釈する。
+ * - `media.color.browserUndecodable`: WebCodecs が復号できない形式（ProRes / DNxHR / HEVC 等）。
+ *
+ * どちらも warning。描く側（render-cut / preview）が intake で派生物を作るので、素材そのものを
+ * 直させる門にはしない。既に `proxy` を宣言している素材は既存 proxy 検査の担当なので触れない。
+ * 映像の probe は `probeMediaAudio` が音声と同じ 1 回で返す（ffprobe を二重に呼ばない）。
+ */
+function addColorIntakeFindings(sourceId, source, declarationPath, probe, findings) {
+  if (isNonEmptyString(source?.proxy)) return;
+  if (STILL_IMAGE_PATTERN.test(String(source?.path ?? ""))) return;
+  const classification = classifyVideoColor(probe?.video);
+  if (classification.reason === "no-video-stream") return;
+  const label = isNonEmptyString(source?.id) ? source.id : sourceId;
+  if (classification.reason === "untagged" && classification.codec === "h264") {
+    addFinding(findings, {
+      severity: "warning",
+      check: "media.color-untagged",
+      message: lintText("lint-messages.media.color.untagged", {
+        sourceId: label,
+        codec: classification.codec,
+        pixFmt: classification.pixFmt ?? "unknown",
+      }),
+      path: declarationPath,
+    });
+  }
+  if (classification.reason === "browser-undecodable") {
+    addFinding(findings, {
+      severity: "warning",
+      check: "media.browser-undecodable",
+      message: lintText("lint-messages.media.color.browserUndecodable", {
+        sourceId: label,
+        codec: classification.codec ?? "unknown",
+        pixFmt: classification.pixFmt ?? "unknown",
+      }),
+      path: declarationPath,
+    });
   }
 }
