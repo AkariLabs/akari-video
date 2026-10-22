@@ -1060,8 +1060,9 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 （Station 5 で bake mov が同じ入力なら byte 一致することを実測済み）。
 
 - 置き場: `<projectRoot>/.akari/cache/part-bake/<key>.mov` と `<key>.json`（sidecar
-  `{ version: 1, key, overlayId, sha256, bytes, frames, electron, createdAt }`）。
-  **このディレクトリはいつ消してよい**（上限・LRU は後続。消しても次回ミスとして焼き直すだけ）。
+  `{ version: 1, key, overlayId, sha256, bytes, frames, electron, createdAt, lastUsedAt }`）。
+  sidecar の version は 1 のまま。`lastUsedAt` が無い v1 は `createdAt` を「最後に使った時刻」に
+  使う。**このディレクトリはいつ消してよい**（消しても次回ミスとして焼き直すだけ）。
 - キー（`packages/render-cut/src/part-bake-cache.mjs` の `bakeCacheKey`）は次を正規化した JSON の sha256:
   - `BAKE_CACHE_VERSION`（焼き器・派生 edit の作り方を変えたら上げる。現在 1）
   - 派生 edit（`buildBakeDerivedEdit` の戻り値。overlay の html 参照・transform・vars・keyframes・
@@ -1081,10 +1082,24 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   （`sha256File`）、`frames` が今回の `totalFrames` と一致すること。どれか欠ければミス
   （壊れた mov は使わない）。
 - 保存は焼けた mov を `copyFile` → `rename` の atomic 作法で入れる（sidecar も同じ）。
+  `writeBakeCache` は `lastUsedAt = createdAt` を書く。
 - ヒットの `src` は `.akari/cache/part-bake/<key>.mov` を project 相対のまま実行時 edit の
   `baked` に使う（temp へコピーしない）。`enumerateBakeRenderInputs` が project 内として束縛する。
+  ヒットは sidecar の `lastUsedAt` を atomic に更新する（失敗してもヒットは成立させる）。
+- 容量上限と LRU（Station 5-e）: bake 段の最後（全部品の write / hit が済んだ後）に
+  `pruneBakeCache({ projectRoot, maxBytes, keep })` を 1 回呼ぶ。ディレクトリ内の `<key>.json` を
+  読み、`lastUsedAt ?? createdAt` の古い順に、合計が `maxBytes` 以下になるまで `<key>.mov` /
+  `<key>.json` / `<key>.color.mp4` / `<key>.mask.mp4` を消す。`keep`（今回書いた / 今回ヒットした
+  key）は消さない。sidecar の無い孤児 mov・壊れた json は「最古」として先に消す。合計が上限を
+  超えていても keep だけになったら止める。削除の失敗（EACCES 等）は警告にして続行する。
+  `maxBytes: 0` は無制限（何も消さない）。既定は 2 GiB。
+- 上限の決め方: `--bake-cache-max <size>`（`2G` / `512M` / `0`。1024 進）> env
+  `AKARI_BAKE_CACHE_MAX_BYTES`（バイト数。同上の size 表記も可）> 既定 2 GiB。`--bake-cache off`
+  のときは間引かない。receipt は `provenance.bakeCache = { maxBytes, before, after, removed }`
+  （`removed` は消したキー数）。
 - 進捗: ヒットは `PROGRESS stage=bake overlay=<id> status=cache-hit`（ミスは従来の start / end）。
-- フラグ: `--bake-cache <on|off>`（既定 on）。`off` は読みも書きもしない。環境変数は足さない。
+  間引いたときだけ `PROGRESS stage=bake status=pruned removed=<n> before=<bytes> after=<bytes>`。
+- フラグ: `--bake-cache <on|off>`（既定 on）。`off` は読みも書きも間引きもしない。
 
 ## 15. 能力プローブと版追従（2026-10-21 追加・Station 6）
 

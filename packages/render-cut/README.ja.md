@@ -27,8 +27,15 @@ render-cut /path/to/project --engine osr
 焼き結果は `<project>/.akari/cache/part-bake/` に内容アドレスで保存します。断片 HTML・参照する
 project 内ファイル・派生 edit・Electron の版・窓と出力サイズが同じ 2 回目以降は、焼き直さずに
 既存の `.mov` を使います。`provenance.bake[].cache` は `hit` / `miss` / `off` で、`--bake-cache off`
-は読み書きの両方を止めます。**このディレクトリはいつ消しても構いません**（次回はミスとして
+は読み書きと間引きの両方を止めます。**このディレクトリはいつ消しても構いません**（次回はミスとして
 焼き直すだけです）。参照を解決できない断片はキャッシュしません。契約 §14.6 を参照してください。
+
+容量上限は既定 2 GiB です。bake 段の後に sidecar の `lastUsedAt`（無ければ `createdAt`）の
+古い順で、合計が上限以下になるまで消します。今回書いた / 今回ヒットした key は消さず、
+1 つの key の `.mov` / `.json` / `.color.mp4` / `.mask.mp4` は一緒に消します。sidecar の無い
+孤児 mov と壊れた sidecar は最古として扱います。`--bake-cache-max` は `2G` / `512M` / `0`
+（無制限）を受け、`AKARI_BAKE_CACHE_MAX_BYTES` より優先します。receipt には
+`provenance.bakeCache = { maxBytes, before, after, removed }` を残します。
 
 パッケージのバイナリから実行することもできます。
 

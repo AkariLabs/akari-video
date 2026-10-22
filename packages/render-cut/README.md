@@ -29,9 +29,16 @@ movie under the declared input role `bake:<overlayId>`. See contract §14.
 Bake results are content-addressed in `<project>/.akari/cache/part-bake/`: a second export with the
 same fragment HTML, referenced project files, derived edit, Electron build and window/size reuses the
 existing `.mov` instead of baking again. `provenance.bake[].cache` is `hit`, `miss`, or `off`, and
-`--bake-cache off` disables both reads and writes. **The cache directory can be deleted at any
+`--bake-cache off` disables reads, writes, and pruning. **The cache directory can be deleted at any
 time**; the next export simply bakes again. A fragment whose references cannot be resolved is never
 cached. See contract §14.6.
+
+The cache is capped at 2 GiB by default. After the bake stage, entries are removed oldest-first by
+the sidecar's `lastUsedAt` (falling back to `createdAt`) until the total fits; keys written or hit by
+the current run are never removed, and an entry's `.mov`, `.json`, `.color.mp4`, and `.mask.mp4` go
+together. Orphan movies and broken sidecars count as the oldest. `--bake-cache-max` accepts `2G`,
+`512M`, or `0` (no limit), overriding `AKARI_BAKE_CACHE_MAX_BYTES`. The receipt records the result as
+`provenance.bakeCache = { maxBytes, before, after, removed }`.
 
 You can also run it through the package binary:
 
