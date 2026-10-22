@@ -776,7 +776,9 @@ export async function applyColorIntakeToEdit(edit, {
     const libraryRoot = libraryScope && typeof resolved.libraryRoot === "string"
       ? path.resolve(resolved.libraryRoot)
       : null;
-    const input = typeof resolved?.absolute === "string" && resolved.absolute !== ""
+    // project 内の素材は従来どおり宣言パスから解決する（realpath の有無で結果を動かさない・byte 不変）。
+    // ライブラリ参照だけが解決済みの絶対パス（project の外）を使う。
+    const input = libraryScope && typeof resolved?.absolute === "string" && resolved.absolute !== ""
       ? path.resolve(resolved.absolute)
       : resolveProjectPath(root, source.path);
     // ライブラリ参照の宣言パスは project の外を指すので、project 相対へ潰さず宣言のまま残す
