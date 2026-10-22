@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { MiniWSServer } from './mini-ws.mjs';
 import { editToTimeline } from './edit-to-timeline.mjs';
-import { applyPreviewProjection, previewReadError, projectPreviewEdit } from './preview-edit.mjs';
+import { applyPreviewColorIntake, applyPreviewProjection, previewReadError, projectPreviewEdit } from './preview-edit.mjs';
 // 書き込み前の lint ゲートと atomic 書き込みは shell と同じ共有カーネル（packages/edit-store）。
 // lint 実行系が見つからない場合は fail-open（オーナー裁定 2026-08-02 — shell と同一挙動に統一）。
 import {
@@ -436,14 +436,28 @@ let latestPreviewAudioSummary = null;
 async function readFrameEnginePreviewEdit(filePath) {
   const read = readPreviewEdit(filePath);
   if (read.error) return read;
-  const prepared = await prepareAlphaLayers(read.data, { projectRoot });
+  // 取り込み時の色の揃え方（media-bin `color-intake`）。タグなし H.264 は BT.709 limited の
+  // サイドカーへ、ブラウザが復号できない形式は H.264 proxy へ `sources[].path` を差し替える。
+  // 元の edit.json / 元ファイルは書き換えない。失敗しても元のパスで続ける（warning のみ）。
+  const colorIntake = await applyPreviewColorIntake(read.data, {
+    projectRoot,
+    ...(ffmpegPath ? { ffmpeg: ffmpegPath } : {}),
+    ...(ffprobePath ? { ffprobe: ffprobePath } : {}),
+  });
+  for (const warning of colorIntake.warnings) console.warn('[preview] ' + warning);
+  const colorEdit = colorIntake.edit;
+  const prepared = await prepareAlphaLayers(colorEdit, { projectRoot });
   const audioSummary = prepareFrameEngineAudioSummary(read.data, {
     projectRoot, cacheDir: previewAudioCacheDir, ffmpeg: ffmpegPath,
     requestSidecar: requestPreviewAudioSidecar,
     warn: warning => console.warn('[preview] ' + warning),
   });
   latestPreviewAudioSummary = audioSummary;
-  const speechWarnings = [...audioSummary.warnings, ...(read.data.frameEngine?.warnings ?? [])];
+  const speechWarnings = [
+    ...audioSummary.warnings,
+    ...(read.data.frameEngine?.warnings ?? []),
+    ...colorIntake.warnings,
+  ];
   prepared.warnings.push(...speechWarnings);
   const intake = {};
   const skipped = [];
@@ -461,7 +475,7 @@ async function readFrameEnginePreviewEdit(filePath) {
   const hasFrameEngineIntake = prepared.layerResults.some(result => result?.candidate);
   return {
     data: {
-      ...read.data,
+      ...colorEdit,
       audio: audioSummary.audio,
       ...(hasFrameEngineIntake ? {
         frameEngine: { intake, skipped, warnings: prepared.warnings },

@@ -1,4 +1,5 @@
 import { readRenderEdit } from '../../render-cut/src/internal-render.mjs';
+import { applyColorIntakeToEdit } from '../../media-bin/src/color-intake.mjs';
 import { describeFragmentAssetHint, extractFragmentAssetReferences, extractAbsoluteFragmentAssetReferences, rewriteFragmentAssetUrls } from '../../render-cut/src/fragment-assets.mjs';
 import { resolveDeclaredProjectInput } from '../../render-cut/src/render-inputs.mjs';
 import { PREVIEW_AUDIO_SUMMARY_DERIVED_FIELDS } from './preview-audio-summary.mjs';
@@ -67,6 +68,22 @@ function projectSourceChromaKey(raw, projectRoot) {
     mode: 'source',
     background,
   };
+}
+
+/**
+ * プレビューの frame-engine へ渡す edit に、取り込み時の色の揃え方（media-bin `color-intake`）を
+ * 適用する。`sources[].path` は派生物（タグ付きサイドカー / H.264 proxy）へ差し替わるが、
+ * 保存済みの edit.json と元ファイルは変えない。失敗時は元のパスを残し warning を返す。
+ */
+export async function applyPreviewColorIntake(edit, { projectRoot, ffmpeg, ffprobe } = {}) {
+  return applyColorIntakeToEdit(edit, {
+    projectRoot,
+    // 元の `sources[].path` は変えず、`proxy` に派生物を入れる（timeline の clips[].src は
+    // 原本 path のままなので、path を変えると frame-engine が原本へ戻してしまう）。
+    target: "proxy",
+    ...(ffmpeg ? { ffmpeg } : {}),
+    ...(ffprobe ? { ffprobe } : {}),
+  });
 }
 
 /** renderer と同じ front door で v2 を読み、WebUI が消費する互換ビューへ射影する。 */
