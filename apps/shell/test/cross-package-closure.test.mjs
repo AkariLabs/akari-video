@@ -139,6 +139,53 @@ test('package.json の main が必要なディレクトリは止める', async (
   } finally { await f.close(); }
 });
 
+test('route の語彙など文字列リテラルの中の import を import 文と読み違えない', async () => {
+  const f = await fixture({
+    'entry/src/index.mjs': "import '../../store/index.js';",
+    'store/index.js': [
+      "const routes = ['shoot', 'import', 'author', 'generate', 'external', 'undecided'];",
+      "exports.kind = 'import';",
+      "const label = 'import' + 'ed';",
+      '// import',
+      "const snippet = `import 'left-pad'`;",
+      'function isRoute(value) { return [\'shoot\', \'import\', \'author\'].includes(value); }'
+    ].join('\n')
+  });
+  try {
+    const result = await f.trace();
+    assert.deepEqual(result.unresolved, []);
+    assert.deepEqual(result.files.sort(), [
+      path.join(f.packagesRoot, 'entry/src/index.mjs'),
+      path.join(f.packagesRoot, 'store/index.js')
+    ].sort());
+  } finally { await f.close(); }
+});
+
+test('おとりの文字列があっても正規の import と require は拾う', async () => {
+  const f = await fixture({
+    'entry/src/index.mjs': "import '../../store/index.js';",
+    'store/index.js': [
+      "const routes = ['shoot', 'import', 'author', 'generate', 'external', 'undecided'];",
+      "exports.kind = 'import';",
+      '// import',
+      "const snippet = `import 'left-pad'`;",
+      "import './a.js';",
+      "import('./b.js');",
+      'require("./c.js");'
+    ].join('\n'),
+    'store/a.js': 'export default 1;',
+    'store/b.js': 'export default 2;',
+    'store/c.js': 'module.exports = 3;'
+  });
+  try {
+    const result = await f.trace();
+    assert.deepEqual(result.unresolved, []);
+    for (const name of ['a.js', 'b.js', 'c.js']) {
+      assert.ok(result.files.includes(path.join(f.packagesRoot, 'store', name)), name);
+    }
+  } finally { await f.close(); }
+});
+
 test('optional-import と宣言した裸の指定子だけを許し、宣言の無いものは bare のまま', async () => {
   const f = await fixture({
     'entry/src/index.mjs': "import value from '../../schemas/validate.mjs';",

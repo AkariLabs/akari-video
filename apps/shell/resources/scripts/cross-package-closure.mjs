@@ -10,6 +10,9 @@ import path from 'node:path';
 // 辿って写したファイルの裸の指定子は、配布物の lib/packages/ から解決できる
 // 保証がないので止める。正規表現はコメントや文字列中の参照も拾うが、
 // 実在しない場合は解決できない参照として報告し、黙って捨てない。
+// ただし import 単独形は、直前が引用符・識別子文字・`.` のときは拾わない —
+// `['shoot', 'import', 'author']` のような文字列リテラルの語を import 文と読み違えると、
+// その後ろの `, ` を指定子として裸の import と報告してしまうため。
 const builtins = new Set(builtinModules.map(name => name.replace(/^node:/, '')));
 const extensions = ['.js', '.mjs', '.cjs', '.json'];
 
@@ -19,7 +22,7 @@ function specifiers(source) {
   const found = [];
   const patterns = [
     /\b(?:import|export)(?=\s|[{*])\s*[^'"`;]*?\bfrom\s*(['"`])([^'"`\r\n]+)\1/g,
-    /\bimport\s*(['"])([^'"\r\n]+)\1/g,
+    /(?<![\w$.'"`])\bimport\s*(['"])([^'"\r\n]+)\1/g,
     /\b(?:require|import)\s*\(\s*(['"`])([^'"`\r\n]+)\1\s*\)/g
   ];
   for (const pattern of patterns) {
