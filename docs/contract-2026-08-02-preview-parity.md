@@ -199,6 +199,22 @@ BT.709 と解釈し、`direct` でも 6.0 ずれる。ProRes 422 は WebCodecs �
 したがって intake の正規化（BT.709 limited + タグ）を前提とし、frame-engine 側の色変換は
 変えない。プレビューの色一致は「同じ intake 済み素材を `direct` で読む」条件で判定する。
 
+### 2.12 取り込み時の色の揃え方（2026-10-22 追加・Station 10-b）
+
+元ファイルは書き換えない。描く前に `media-bin` の `color-intake` が `.akari/cache/media/` へ派生物を作り、
+`render-cut` の prepare と `preview-server` の frame-engine 読み込みが `sources[].path` をそこへ差し替える。
+
+- **タグなし H.264** → `h264_metadata`（`colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0`）を
+  `-c copy` で当てた `<name>.<hash>.tagged.mp4`。画の NAL は変えず VUI だけを書く（SPS/PPS を除いた NAL の
+  sha256 一致で確認する）。
+- **ブラウザが復号できない形式**（ProRes / DNxHR / HEVC 10bit 等）→ 既存 proxy レシピ（GOP 1 秒）で
+  H.264 yuv420p BT.709 limited の `<name>.<hash>.color-proxy.mp4`。
+- どちらも mtime + 入力 sha256 でキャッシュし、temp → rename の atomic write。**元ファイルは一切変更しない**。
+- 既にタグ付きの素材・既に `proxy` を宣言した素材・画像は対象外（既存の経路と出力は byte 不変）。
+- `edit-lint` は描く前に `media.color-untagged` / `media.color.browserUndecodable` を warning で知らせる。
+- receipt / render.json には消費した派生物を role `media-tagged:<id>` / `proxy:<id>`、元ファイルを
+  `source:<id>` として残す（`provenance.color_intake`）。
+
 ## 3. 適合状況
 
 凡例: ✅ = 本契約の経路、🟡 = 契約された近似または実機残課題、— = その境界の責務ではない。

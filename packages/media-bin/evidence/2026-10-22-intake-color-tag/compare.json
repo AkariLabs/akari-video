@@ -1,0 +1,2029 @@
+{
+  "layout": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 4,
+    "timeSeconds": 1,
+    "frame": 30,
+    "patches": [
+      {
+        "id": "p0-white",
+        "rgb": [
+          235,
+          235,
+          235
+        ],
+        "x": 120,
+        "y": 120,
+        "sampleX": 292,
+        "sampleY": 292
+      },
+      {
+        "id": "p1-black",
+        "rgb": [
+          16,
+          16,
+          16
+        ],
+        "x": 540,
+        "y": 120,
+        "sampleX": 712,
+        "sampleY": 292
+      },
+      {
+        "id": "p2-red",
+        "rgb": [
+          220,
+          60,
+          60
+        ],
+        "x": 960,
+        "y": 120,
+        "sampleX": 1132,
+        "sampleY": 292
+      },
+      {
+        "id": "p3-green",
+        "rgb": [
+          60,
+          200,
+          80
+        ],
+        "x": 1380,
+        "y": 120,
+        "sampleX": 1552,
+        "sampleY": 292
+      },
+      {
+        "id": "p4-blue",
+        "rgb": [
+          60,
+          90,
+          220
+        ],
+        "x": 120,
+        "y": 600,
+        "sampleX": 292,
+        "sampleY": 772
+      },
+      {
+        "id": "p5-cyan",
+        "rgb": [
+          60,
+          200,
+          220
+        ],
+        "x": 540,
+        "y": 600,
+        "sampleX": 712,
+        "sampleY": 772
+      },
+      {
+        "id": "p6-magenta",
+        "rgb": [
+          220,
+          60,
+          200
+        ],
+        "x": 960,
+        "y": 600,
+        "sampleX": 1132,
+        "sampleY": 772
+      },
+      {
+        "id": "p7-yellow",
+        "rgb": [
+          220,
+          200,
+          60
+        ],
+        "x": 1380,
+        "y": 600,
+        "sampleX": 1552,
+        "sampleY": 772
+      }
+    ]
+  },
+  "assets": {
+    "S3": {
+      "reference": {
+        "original": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            220,
+            60,
+            60
+          ],
+          "p3-green": [
+            59,
+            200,
+            79
+          ],
+          "p4-blue": [
+            59,
+            87,
+            219
+          ],
+          "p5-cyan": [
+            60,
+            200,
+            221
+          ],
+          "p6-magenta": [
+            219,
+            59,
+            200
+          ],
+          "p7-yellow": [
+            220,
+            199,
+            60
+          ]
+        },
+        "intake": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            233,
+            76,
+            57
+          ],
+          "p3-green": [
+            49,
+            179,
+            76
+          ],
+          "p4-blue": [
+            55,
+            92,
+            225
+          ],
+          "p5-cyan": [
+            48,
+            188,
+            224
+          ],
+          "p6-magenta": [
+            231,
+            83,
+            203
+          ],
+          "p7-yellow": [
+            224,
+            193,
+            54
+          ]
+        },
+        "master": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            220,
+            60,
+            60
+          ],
+          "p3-green": [
+            59,
+            200,
+            79
+          ],
+          "p4-blue": [
+            60,
+            88,
+            220
+          ],
+          "p5-cyan": [
+            60,
+            200,
+            221
+          ],
+          "p6-magenta": [
+            219,
+            59,
+            200
+          ],
+          "p7-yellow": [
+            220,
+            199,
+            60
+          ]
+        }
+      },
+      "routes": {
+        "osr": {
+          "file": "<worktree>/packages/media-bin/evidence/2026-10-22-intake-color-tag/out/S3-osr2/frame-00031.png",
+          "vsIntake": {
+            "meanAbsDiff": 0.25,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  233,
+                  76,
+                  57
+                ],
+                "actual": [
+                  234,
+                  76,
+                  58
+                ],
+                "meanAbsDiff": 0.667
+              },
+              "p3-green": {
+                "expected": [
+                  49,
+                  179,
+                  76
+                ],
+                "actual": [
+                  49,
+                  179,
+                  77
+                ],
+                "meanAbsDiff": 0.333
+              },
+              "p4-blue": {
+                "expected": [
+                  55,
+                  92,
+                  225
+                ],
+                "actual": [
+                  55,
+                  93,
+                  225
+                ],
+                "meanAbsDiff": 0.333
+              },
+              "p5-cyan": {
+                "expected": [
+                  48,
+                  188,
+                  224
+                ],
+                "actual": [
+                  48,
+                  188,
+                  224
+                ],
+                "meanAbsDiff": 0
+              },
+              "p6-magenta": {
+                "expected": [
+                  231,
+                  83,
+                  203
+                ],
+                "actual": [
+                  231,
+                  83,
+                  204
+                ],
+                "meanAbsDiff": 0.333
+              },
+              "p7-yellow": {
+                "expected": [
+                  224,
+                  193,
+                  54
+                ],
+                "actual": [
+                  224,
+                  193,
+                  55
+                ],
+                "meanAbsDiff": 0.333
+              }
+            }
+          },
+          "vsOriginal": {
+            "meanAbsDiff": 6.792,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  234,
+                  76,
+                  58
+                ],
+                "meanAbsDiff": 10.667
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  49,
+                  179,
+                  77
+                ],
+                "meanAbsDiff": 11
+              },
+              "p4-blue": {
+                "expected": [
+                  59,
+                  87,
+                  219
+                ],
+                "actual": [
+                  55,
+                  93,
+                  225
+                ],
+                "meanAbsDiff": 5.333
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  48,
+                  188,
+                  224
+                ],
+                "meanAbsDiff": 9
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  231,
+                  83,
+                  204
+                ],
+                "meanAbsDiff": 13.333
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  224,
+                  193,
+                  55
+                ],
+                "meanAbsDiff": 5
+              }
+            }
+          },
+          "vsMaster": {
+            "meanAbsDiff": 6.75,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  234,
+                  76,
+                  58
+                ],
+                "meanAbsDiff": 10.667
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  49,
+                  179,
+                  77
+                ],
+                "meanAbsDiff": 11
+              },
+              "p4-blue": {
+                "expected": [
+                  60,
+                  88,
+                  220
+                ],
+                "actual": [
+                  55,
+                  93,
+                  225
+                ],
+                "meanAbsDiff": 5
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  48,
+                  188,
+                  224
+                ],
+                "meanAbsDiff": 9
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  231,
+                  83,
+                  204
+                ],
+                "meanAbsDiff": 13.333
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  224,
+                  193,
+                  55
+                ],
+                "meanAbsDiff": 5
+              }
+            }
+          }
+        },
+        "auto-gpu": {
+          "file": "<worktree>/packages/media-bin/evidence/2026-10-22-intake-color-tag/out/S3-auto-frame31.png",
+          "vsIntake": {
+            "meanAbsDiff": 0.458,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  233,
+                  76,
+                  57
+                ],
+                "actual": [
+                  233,
+                  76,
+                  55
+                ],
+                "meanAbsDiff": 0.667
+              },
+              "p3-green": {
+                "expected": [
+                  49,
+                  179,
+                  76
+                ],
+                "actual": [
+                  47,
+                  179,
+                  76
+                ],
+                "meanAbsDiff": 0.667
+              },
+              "p4-blue": {
+                "expected": [
+                  55,
+                  92,
+                  225
+                ],
+                "actual": [
+                  53,
+                  93,
+                  225
+                ],
+                "meanAbsDiff": 1
+              },
+              "p5-cyan": {
+                "expected": [
+                  48,
+                  188,
+                  224
+                ],
+                "actual": [
+                  48,
+                  188,
+                  222
+                ],
+                "meanAbsDiff": 0.667
+              },
+              "p6-magenta": {
+                "expected": [
+                  231,
+                  83,
+                  203
+                ],
+                "actual": [
+                  231,
+                  83,
+                  203
+                ],
+                "meanAbsDiff": 0
+              },
+              "p7-yellow": {
+                "expected": [
+                  224,
+                  193,
+                  54
+                ],
+                "actual": [
+                  222,
+                  193,
+                  54
+                ],
+                "meanAbsDiff": 0.667
+              }
+            }
+          },
+          "vsOriginal": {
+            "meanAbsDiff": 6.917,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  233,
+                  76,
+                  55
+                ],
+                "meanAbsDiff": 11.333
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  47,
+                  179,
+                  76
+                ],
+                "meanAbsDiff": 12
+              },
+              "p4-blue": {
+                "expected": [
+                  59,
+                  87,
+                  219
+                ],
+                "actual": [
+                  53,
+                  93,
+                  225
+                ],
+                "meanAbsDiff": 6
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  48,
+                  188,
+                  222
+                ],
+                "meanAbsDiff": 8.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  231,
+                  83,
+                  203
+                ],
+                "meanAbsDiff": 13
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  222,
+                  193,
+                  54
+                ],
+                "meanAbsDiff": 4.667
+              }
+            }
+          },
+          "vsMaster": {
+            "meanAbsDiff": 6.875,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  233,
+                  76,
+                  55
+                ],
+                "meanAbsDiff": 11.333
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  47,
+                  179,
+                  76
+                ],
+                "meanAbsDiff": 12
+              },
+              "p4-blue": {
+                "expected": [
+                  60,
+                  88,
+                  220
+                ],
+                "actual": [
+                  53,
+                  93,
+                  225
+                ],
+                "meanAbsDiff": 5.667
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  48,
+                  188,
+                  222
+                ],
+                "meanAbsDiff": 8.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  231,
+                  83,
+                  203
+                ],
+                "meanAbsDiff": 13
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  222,
+                  193,
+                  54
+                ],
+                "meanAbsDiff": 4.667
+              }
+            }
+          }
+        },
+        "preview": {
+          "file": "<worktree>/packages/media-bin/evidence/2026-10-22-intake-color-tag/out/S3-preview-frame31.png",
+          "vsIntake": {
+            "meanAbsDiff": 1.333,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  233,
+                  76,
+                  57
+                ],
+                "actual": [
+                  234,
+                  76,
+                  60
+                ],
+                "meanAbsDiff": 1.333
+              },
+              "p3-green": {
+                "expected": [
+                  49,
+                  179,
+                  76
+                ],
+                "actual": [
+                  49,
+                  179,
+                  80
+                ],
+                "meanAbsDiff": 1.333
+              },
+              "p4-blue": {
+                "expected": [
+                  55,
+                  92,
+                  225
+                ],
+                "actual": [
+                  55,
+                  92,
+                  218
+                ],
+                "meanAbsDiff": 2.333
+              },
+              "p5-cyan": {
+                "expected": [
+                  48,
+                  188,
+                  224
+                ],
+                "actual": [
+                  47,
+                  188,
+                  221
+                ],
+                "meanAbsDiff": 1.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  231,
+                  83,
+                  203
+                ],
+                "actual": [
+                  231,
+                  83,
+                  199
+                ],
+                "meanAbsDiff": 1.333
+              },
+              "p7-yellow": {
+                "expected": [
+                  224,
+                  193,
+                  54
+                ],
+                "actual": [
+                  224,
+                  194,
+                  62
+                ],
+                "meanAbsDiff": 3
+              }
+            }
+          },
+          "vsOriginal": {
+            "meanAbsDiff": 6.042,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  234,
+                  76,
+                  60
+                ],
+                "meanAbsDiff": 10
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  49,
+                  179,
+                  80
+                ],
+                "meanAbsDiff": 10.667
+              },
+              "p4-blue": {
+                "expected": [
+                  59,
+                  87,
+                  219
+                ],
+                "actual": [
+                  55,
+                  92,
+                  218
+                ],
+                "meanAbsDiff": 3.333
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  47,
+                  188,
+                  221
+                ],
+                "meanAbsDiff": 8.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  231,
+                  83,
+                  199
+                ],
+                "meanAbsDiff": 12.333
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  224,
+                  194,
+                  62
+                ],
+                "meanAbsDiff": 3.667
+              }
+            }
+          },
+          "vsMaster": {
+            "meanAbsDiff": 6.083,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  234,
+                  76,
+                  60
+                ],
+                "meanAbsDiff": 10
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  49,
+                  179,
+                  80
+                ],
+                "meanAbsDiff": 10.667
+              },
+              "p4-blue": {
+                "expected": [
+                  60,
+                  88,
+                  220
+                ],
+                "actual": [
+                  55,
+                  92,
+                  218
+                ],
+                "meanAbsDiff": 3.667
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  47,
+                  188,
+                  221
+                ],
+                "meanAbsDiff": 8.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  231,
+                  83,
+                  199
+                ],
+                "meanAbsDiff": 12.333
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  224,
+                  194,
+                  62
+                ],
+                "meanAbsDiff": 3.667
+              }
+            }
+          }
+        }
+      }
+    },
+    "S5": {
+      "reference": {
+        "original": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            220,
+            60,
+            60
+          ],
+          "p3-green": [
+            59,
+            200,
+            79
+          ],
+          "p4-blue": [
+            60,
+            88,
+            220
+          ],
+          "p5-cyan": [
+            60,
+            200,
+            221
+          ],
+          "p6-magenta": [
+            219,
+            59,
+            200
+          ],
+          "p7-yellow": [
+            220,
+            199,
+            60
+          ]
+        },
+        "intake": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            219,
+            60,
+            60
+          ],
+          "p3-green": [
+            58,
+            199,
+            78
+          ],
+          "p4-blue": [
+            61,
+            87,
+            220
+          ],
+          "p5-cyan": [
+            61,
+            200,
+            221
+          ],
+          "p6-magenta": [
+            220,
+            59,
+            201
+          ],
+          "p7-yellow": [
+            220,
+            198,
+            60
+          ]
+        },
+        "master": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            220,
+            60,
+            60
+          ],
+          "p3-green": [
+            59,
+            200,
+            79
+          ],
+          "p4-blue": [
+            60,
+            88,
+            220
+          ],
+          "p5-cyan": [
+            60,
+            200,
+            221
+          ],
+          "p6-magenta": [
+            219,
+            59,
+            200
+          ],
+          "p7-yellow": [
+            220,
+            199,
+            60
+          ]
+        }
+      },
+      "routes": {
+        "auto-gpu": {
+          "file": "<worktree>/packages/media-bin/evidence/2026-10-22-intake-color-tag/out/S5-auto-frame31.png",
+          "vsIntake": {
+            "meanAbsDiff": 0.542,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  219,
+                  60,
+                  60
+                ],
+                "actual": [
+                  219,
+                  60,
+                  62
+                ],
+                "meanAbsDiff": 0.667
+              },
+              "p3-green": {
+                "expected": [
+                  58,
+                  199,
+                  78
+                ],
+                "actual": [
+                  58,
+                  199,
+                  78
+                ],
+                "meanAbsDiff": 0
+              },
+              "p4-blue": {
+                "expected": [
+                  61,
+                  87,
+                  220
+                ],
+                "actual": [
+                  63,
+                  87,
+                  222
+                ],
+                "meanAbsDiff": 1.333
+              },
+              "p5-cyan": {
+                "expected": [
+                  61,
+                  200,
+                  221
+                ],
+                "actual": [
+                  61,
+                  200,
+                  221
+                ],
+                "meanAbsDiff": 0
+              },
+              "p6-magenta": {
+                "expected": [
+                  220,
+                  59,
+                  201
+                ],
+                "actual": [
+                  222,
+                  58,
+                  199
+                ],
+                "meanAbsDiff": 1.667
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  198,
+                  60
+                ],
+                "actual": [
+                  220,
+                  198,
+                  62
+                ],
+                "meanAbsDiff": 0.667
+              }
+            }
+          },
+          "vsOriginal": {
+            "meanAbsDiff": 0.875,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  219,
+                  60,
+                  62
+                ],
+                "meanAbsDiff": 1
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  58,
+                  199,
+                  78
+                ],
+                "meanAbsDiff": 1
+              },
+              "p4-blue": {
+                "expected": [
+                  60,
+                  88,
+                  220
+                ],
+                "actual": [
+                  63,
+                  87,
+                  222
+                ],
+                "meanAbsDiff": 2
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  61,
+                  200,
+                  221
+                ],
+                "meanAbsDiff": 0.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  222,
+                  58,
+                  199
+                ],
+                "meanAbsDiff": 1.667
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  220,
+                  198,
+                  62
+                ],
+                "meanAbsDiff": 1
+              }
+            }
+          },
+          "vsMaster": {
+            "meanAbsDiff": 0.875,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  219,
+                  60,
+                  62
+                ],
+                "meanAbsDiff": 1
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  58,
+                  199,
+                  78
+                ],
+                "meanAbsDiff": 1
+              },
+              "p4-blue": {
+                "expected": [
+                  60,
+                  88,
+                  220
+                ],
+                "actual": [
+                  63,
+                  87,
+                  222
+                ],
+                "meanAbsDiff": 2
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  61,
+                  200,
+                  221
+                ],
+                "meanAbsDiff": 0.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  222,
+                  58,
+                  199
+                ],
+                "meanAbsDiff": 1.667
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  220,
+                  198,
+                  62
+                ],
+                "meanAbsDiff": 1
+              }
+            }
+          }
+        },
+        "preview": {
+          "file": "<worktree>/packages/media-bin/evidence/2026-10-22-intake-color-tag/out/S5-preview-frame31.png",
+          "vsIntake": {
+            "meanAbsDiff": 1.333,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  219,
+                  60,
+                  60
+                ],
+                "actual": [
+                  220,
+                  61,
+                  62
+                ],
+                "meanAbsDiff": 1.333
+              },
+              "p3-green": {
+                "expected": [
+                  58,
+                  199,
+                  78
+                ],
+                "actual": [
+                  58,
+                  199,
+                  83
+                ],
+                "meanAbsDiff": 1.667
+              },
+              "p4-blue": {
+                "expected": [
+                  61,
+                  87,
+                  220
+                ],
+                "actual": [
+                  61,
+                  88,
+                  214
+                ],
+                "meanAbsDiff": 2.333
+              },
+              "p5-cyan": {
+                "expected": [
+                  61,
+                  200,
+                  221
+                ],
+                "actual": [
+                  61,
+                  200,
+                  218
+                ],
+                "meanAbsDiff": 1
+              },
+              "p6-magenta": {
+                "expected": [
+                  220,
+                  59,
+                  201
+                ],
+                "actual": [
+                  220,
+                  59,
+                  196
+                ],
+                "meanAbsDiff": 1.667
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  198,
+                  60
+                ],
+                "actual": [
+                  220,
+                  199,
+                  67
+                ],
+                "meanAbsDiff": 2.667
+              }
+            }
+          },
+          "vsOriginal": {
+            "meanAbsDiff": 1.333,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  220,
+                  61,
+                  62
+                ],
+                "meanAbsDiff": 1
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  58,
+                  199,
+                  83
+                ],
+                "meanAbsDiff": 2
+              },
+              "p4-blue": {
+                "expected": [
+                  60,
+                  88,
+                  220
+                ],
+                "actual": [
+                  61,
+                  88,
+                  214
+                ],
+                "meanAbsDiff": 2.333
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  61,
+                  200,
+                  218
+                ],
+                "meanAbsDiff": 1.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  220,
+                  59,
+                  196
+                ],
+                "meanAbsDiff": 1.667
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  220,
+                  199,
+                  67
+                ],
+                "meanAbsDiff": 2.333
+              }
+            }
+          },
+          "vsMaster": {
+            "meanAbsDiff": 1.333,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  220,
+                  61,
+                  62
+                ],
+                "meanAbsDiff": 1
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  58,
+                  199,
+                  83
+                ],
+                "meanAbsDiff": 2
+              },
+              "p4-blue": {
+                "expected": [
+                  60,
+                  88,
+                  220
+                ],
+                "actual": [
+                  61,
+                  88,
+                  214
+                ],
+                "meanAbsDiff": 2.333
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  61,
+                  200,
+                  218
+                ],
+                "meanAbsDiff": 1.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  220,
+                  59,
+                  196
+                ],
+                "meanAbsDiff": 1.667
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  220,
+                  199,
+                  67
+                ],
+                "meanAbsDiff": 2.333
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "notes": {
+    "metric": "パッチ中心 16x16 の平均 RGB の |ΔR|+|ΔG|+|ΔB| / 3 を 8 パッチで平均（0-c と同じ）",
+    "origin": "original-untagged = 素材そのものの ffmpeg decode（タグなし S3 は ffmpeg が BT.601 として読む）",
+    "intake": "intake-ffmpeg = 取り込み後の派生物（タグ付きサイドカー / proxy）の ffmpeg decode"
+  }
+}

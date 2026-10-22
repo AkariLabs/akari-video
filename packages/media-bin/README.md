@@ -12,6 +12,21 @@ Resolves the `ffmpeg` / `ffprobe` / `whisper-cli` binaries for every AKARI Video
 - Concurrent requests that resolve to the same sidecar path share one promise (one ffmpeg); once the file exists it is reused (`skipped: true`).
 - At most 2 ffmpeg transcodes and 4 ffprobe calls run per process (`PREVIEW_AUDIO_CONCURRENCY`), and a transcode is killed after 30 min, a probe after 60 s (`PREVIEW_AUDIO_TIMEOUT_MS`). Override per call with `concurrency: { ffmpeg, ffprobe }` and `timeoutMs: { ffmpeg, ffprobe }` (used by tests).
 
+## Video color intake (`src/color-intake.mjs`)
+
+`applyColorIntakeToEdit` / `ensureColorIntake` keep the original file untouched and prepare the media the renderer
+draws, under `<project>/.akari/cache/media/`:
+
+- **Untagged H.264** gets a BT.709 limited tagged sidecar (`<name>.<hash>.tagged.mp4`) written with the
+  `h264_metadata` bitstream filter (`-c copy`). Picture NALs are unchanged; only the VUI is written
+  (`nalPayloadSha256` ignores SPS/PPS so tests can prove it).
+- **Formats WebCodecs cannot decode** (ProRes, DNxHR, HEVC 10-bit, ...) get an H.264 yuv420p BT.709 limited
+  proxy (`<name>.<hash>.color-proxy.mp4`) built with the existing proxy recipe (GOP 1 second).
+- Both are cached by mtime + input sha256, written atomically (temp → rename), and never modify the input.
+  Tagged sources, sources that already declare a `proxy`, and still images are left alone.
+- `classifyVideoColor(probe)` is pure and returns `{ tagged, matrix, primaries, trc, range, browserDecodable, reason }`.
+  `ensureTaggedSidecar`, `ensureBrowserProxy`, and `ensureColorIntake` are the async entry points.
+
 ## Tests
 
 ```sh

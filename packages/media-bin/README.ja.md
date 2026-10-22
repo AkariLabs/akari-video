@@ -12,6 +12,21 @@ AKARI Video の各パッケージが使う `ffmpeg` / `ffprobe` / `whisper-cli` 
 - 同じサイドカーパスに解決される同時要求は 1 本の promise（ffmpeg 1 回）に合流し、ファイルができた後は再利用します（`skipped: true`）。
 - 1 プロセスあたり ffmpeg の変換は 2 本、ffprobe は 4 本まで（`PREVIEW_AUDIO_CONCURRENCY`）。変換は 30 分、probe は 60 秒で kill します（`PREVIEW_AUDIO_TIMEOUT_MS`）。呼び出しごとに `concurrency: { ffmpeg, ffprobe }` / `timeoutMs: { ffmpeg, ffprobe }` で上書きできます（テストで使用）。
 
+## video 素材の色の取り込み（`src/color-intake.mjs`）
+
+`applyColorIntakeToEdit` / `ensureColorIntake` は元ファイルを変えず、描く側が読む素材を
+`<project>/.akari/cache/media/` に用意します。
+
+- **タグなし H.264** → `h264_metadata` のビットストリームフィルタ（`-c copy`）で BT.709 limited の VUI を
+  書いたタグ付きサイドカー（`<name>.<hash>.tagged.mp4`）。画の NAL は変えず、VUI だけを書きます
+  （`nalPayloadSha256` は SPS/PPS を除くので、テストで VUI だけの変更を証明できます）。
+- **ブラウザが復号できない形式**（ProRes / DNxHR / HEVC 10bit 等）→ 既存 proxy レシピ（GOP 1 秒）で
+  H.264 yuv420p BT.709 limited の proxy（`<name>.<hash>.color-proxy.mp4`）。
+- どちらも mtime + 入力 sha256 でキャッシュし、temp → rename の atomic write。元ファイルは変更しません。
+  既にタグ付きの素材・既に `proxy` を宣言した素材・画像は対象外です。
+- `classifyVideoColor(probe)` は純関数で `{ tagged, matrix, primaries, trc, range, browserDecodable, reason }` を返します。
+  `ensureTaggedSidecar` / `ensureBrowserProxy` / `ensureColorIntake` が非同期の入口です。
+
 ## テスト
 
 ```sh
