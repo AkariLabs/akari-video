@@ -48,12 +48,14 @@ test('ordinary cut selection still publishes its stable cut identity', () => {
 });
 
 test('cutItemIds construction only accepts the cuts projection, never evacuated layers', () => {
-    const source = readSourceFile('widget').text;
-    const assignment = source.match(/if \(item\.legacy\.collection === 'cuts'\) \{\s*this\.cutItemIds\[item\.legacy\.index\] = item\.id;\s*\}/);
-    assert.ok(assignment);
-    const ids = [];
-    const assign = new Function('item', assignment[0]);
-    assign.call({ cutItemIds: ids }, { id: 'lower-cut', legacy: { collection: 'cuts', index: 0 } });
-    assign.call({ cutItemIds: ids }, { id: 'upper-v2-id', legacy: { collection: 'layers', index: 0 } });
-    assert.deepEqual(ids, ['lower-cut']);
+    const start = compiled.indexOf('    cutItemIdsFor(');
+    assert.ok(start >= 0);
+    const body = compiled.slice(start);
+    const builder = new Function(`return class {${body.slice(0, body.indexOf('\n    }') + 6)}}`)();
+    const media = { kind: 'media' };
+    const internal = { tracks: [{ items: [
+        { id: 'lower-cut', source: media, legacy: { collection: 'cuts', index: 0 } },
+        { id: 'upper-v2-id', source: media, legacy: { collection: 'layers', index: 0 } }
+    ] }] };
+    assert.deepEqual(new builder().cutItemIdsFor(internal, { cuts: [{}] }), ['lower-cut']);
 });

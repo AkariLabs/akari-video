@@ -9455,6 +9455,30 @@ export class AkariAnnotationsWidget extends BaseWidget {
     protected editMutationTail: Promise<unknown> = Promise.resolve();
     protected immediateItemRevision = 0;
 
+    /**
+     * 互換ビュー view.cuts と 1:1 の密な item id 列。cuts の通し番号（legacy.index）は
+     * group の子 media も消費するが、子は互換ビューに出ない（flattenGroupDescendants が
+     * layers へ写す）ため、番号を配列の添字にすると穴が空く。互換ビューと同じ
+     * 「宣言順（legacy.index 昇順）」で並べ直して、cuts[] の並びだけを添字にする。
+     * group の子は internal.tracks[].items の直下に現れないので、ここで自然に外れる。
+     */
+    protected cutItemIdsFor(internal: InternalEdit, view: { cuts: readonly unknown[] }): string[] {
+        const candidates: Array<{ index: number; id: string }> = [];
+        for (const track of internal.tracks) for (const item of track.items) {
+            if (item.source.kind === 'media' && item.legacy.collection === 'cuts') {
+                candidates.push({ index: item.legacy.index, id: item.id });
+            }
+        }
+        candidates.sort((left, right) => left.index - right.index);
+        if (candidates.length !== view.cuts.length) {
+            // 対応が崩れたクリップは描かずに済ませる（strip 全体を止めない）。番号の出所は
+            // edit-store なので、ここでは view.cuts より後ろの添字を埋めない。
+            console.warn('[akari-annotations] cut item ids do not match the compatibility view',
+                { candidates: candidates.length, cuts: view.cuts.length });
+        }
+        return candidates.map(entry => entry.id);
+    }
+
     /** The currently loaded edit is enough to draw a removal or z-order change. Keep cached
      * media URIs, sidecars and HTML parts until the ordinary post-save reload. Base cut
      * removal (which changes output time) stays on the full reload path. */
@@ -9468,10 +9492,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
         this.editDocument = document;
         this.itemLocations = indexEditV2Items(document);
         this.timelineTreeTracks = internal.tracks;
-        this.cutItemIds = [];
-        for (const track of internal.tracks) for (const item of track.items) {
-            if (item.legacy.collection === 'cuts') this.cutItemIds[item.legacy.index] = item.id;
-        }
+        this.cutItemIds = this.cutItemIdsFor(internal, view);
         this.compatibilityCuts = view.cuts as Array<EditCut & { transition_out?: unknown }>;
         this.cuts = this.compatibilityCuts.map(cut => ({ ...cut,
             ...(cut.transitionOut === undefined && cut.transition_out && typeof cut.transition_out === 'object'
@@ -9641,11 +9662,10 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 const layerCauses = new Map((document.version === 2
                     ? findCrossTrackLayerEvacuations(document) : [])
                     .map(cause => [cause.itemId, cause] as const));
+                const view = projectLegacyEdit(internal);
+                this.cutItemIds = this.cutItemIdsFor(internal, view);
                 for (const track of internal.tracks) {
                     for (const item of track.items) {
-                        if (item.legacy.collection === 'cuts') {
-                            this.cutItemIds[item.legacy.index] = item.id;
-                        }
                         const transition = item.declaration.transition_out;
                         if (item.legacy.collection === 'layers' && transition
                             && typeof transition === 'object' && !Array.isArray(transition)) {
@@ -9662,7 +9682,6 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 // The playback projection omits muted audio tracks. Timeline items must remain editable.
                 const speechView = projectLegacyEdit({ ...internal, tracks: internal.tracks.map(track =>
                     track.lane === 'audio' ? { ...track, muted: false } : track) });
-                const view = projectLegacyEdit(internal);
                 this.compatibilityCuts = view.cuts as Array<EditCut & { transition_out?: unknown }>;
                 // projectLegacyEdit の lint 互換ビューは transition_out を snake_case で運ぶ。
                 // タイムライン表示モデルだけ既存 EditCut.transitionOut へ正規化する。
@@ -13394,11 +13413,17 @@ export class AkariAnnotationsWidget extends BaseWidget {
      * 控えめなニュートラル丸、設定済みはアクセント色 + 種別頭文字。クリックでポップオーバー編集。
      */
     protected transitionBoundaryInputs() {
-        return this.segments.map(segment => ({
-            ...segment, itemId: this.cutItemIds[segment.index],
-            locked: this.isTrackLocked(this.trackIdOfItem(this.cutItemId(segment.index))),
-            trackOrderValid: this.unsupportedTransitionTrack(segment.index) === undefined
-        }));
+        return this.segments.flatMap(segment => {
+            // 互換ビューと対応の取れないクリップは境界を描かない。ここで throw すると
+            // renderStrip 全体（タイムラインと「＋ 仮枠」の結果）が落ちる。
+            const itemId = this.cutItemIds[segment.index];
+            if (!itemId) return [];
+            return [{
+                ...segment, itemId,
+                locked: this.isTrackLocked(this.trackIdOfItem(itemId)),
+                trackOrderValid: this.unsupportedTransitionTrack(segment.index) === undefined
+            }];
+        });
     }
 
     protected transitionBoundaryCandidates() {

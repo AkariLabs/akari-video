@@ -1,0 +1,144 @@
+{
+  "version": 2,
+  "output": { "width": 1920, "height": 1080, "fps": 30 },
+  "sources": [
+    { "id": "bg-dusk", "path": "sources/bg-dusk.mp4" },
+    { "id": "frame-1", "path": "sources/frame-1.mp4" },
+    { "id": "frame-2", "path": "sources/frame-2.mp4" },
+    { "id": "photo-01", "path": "sources/photo-01.jpg" },
+    { "id": "photo-02", "path": "sources/photo-02.jpg" },
+    { "id": "photo-03", "path": "sources/photo-03.jpg" },
+    { "id": "photo-04", "path": "sources/photo-04.jpg" },
+    { "id": "photo-05", "path": "sources/photo-05.jpg" },
+    { "id": "photo-06", "path": "sources/photo-06.jpg" },
+    { "id": "photo-07", "path": "sources/photo-07.jpg" },
+    { "id": "photo-08", "path": "sources/photo-08.jpg" },
+    { "id": "photo-09", "path": "sources/photo-09.jpg" },
+    { "id": "photo-10", "path": "sources/photo-10.jpg" },
+    { "id": "photo-11", "path": "sources/photo-11.jpg" },
+    { "id": "music-bed", "path": "audio/music-bed.mp3" },
+    { "id": "voice-01", "path": "audio/voice-01.wav" },
+    { "id": "impact-01", "path": "audio/impact-01.wav" }
+  ],
+  "tracks": [
+    {
+      "id": "v-photos",
+      "lane": "visual",
+      "name": "Photos",
+      "items": [
+        { "id": "bg-dusk", "at": 0, "duration": 60, "source": { "kind": "media", "src": "bg-dusk", "in": 0, "out": 2 } },
+        {
+          "id": "g-1",
+          "at": 60,
+          "duration": 120,
+          "source": { "kind": "group" },
+          "items": [
+            { "id": "photo-01", "at": 0, "duration": 10, "source": { "kind": "media", "src": "photo-01", "in": 0, "out": 0.333333 } },
+            { "id": "photo-02", "at": 10, "duration": 10, "source": { "kind": "media", "src": "photo-02", "in": 0, "out": 0.333333 } },
+            { "id": "photo-03", "at": 20, "duration": 10, "source": { "kind": "media", "src": "photo-03", "in": 0, "out": 0.333333 } },
+            { "id": "photo-04", "at": 30, "duration": 10, "source": { "kind": "media", "src": "photo-04", "in": 0, "out": 0.333333 } },
+            { "id": "photo-05", "at": 40, "duration": 10, "source": { "kind": "media", "src": "photo-05", "in": 0, "out": 0.333333 } },
+            { "id": "photo-06", "at": 50, "duration": 10, "source": { "kind": "media", "src": "photo-06", "in": 0, "out": 0.333333 } },
+            { "id": "photo-07", "at": 60, "duration": 10, "source": { "kind": "media", "src": "photo-07", "in": 0, "out": 0.333333 } },
+            { "id": "photo-08", "at": 70, "duration": 10, "source": { "kind": "media", "src": "photo-08", "in": 0, "out": 0.333333 } },
+            { "id": "photo-09", "at": 80, "duration": 10, "source": { "kind": "media", "src": "photo-09", "in": 0, "out": 0.333333 } },
+            { "id": "photo-10", "at": 90, "duration": 10, "source": { "kind": "media", "src": "photo-10", "in": 0, "out": 0.333333 } },
+            { "id": "photo-11", "at": 100, "duration": 10, "source": { "kind": "media", "src": "photo-11", "in": 0, "out": 0.333333 } }
+          ]
+        },
+        { "id": "frame-1", "at": 180, "duration": 60, "source": { "kind": "media", "src": "frame-1", "in": 0, "out": 2 } },
+        { "id": "frame-2", "at": 240, "duration": 60, "source": { "kind": "media", "src": "frame-2", "in": 0, "out": 2 } }
+      ]
+    },
+    {
+      "id": "v-overlays-lower",
+      "lane": "visual",
+      "name": "Overlays",
+      "items": [
+        { "id": "o-01", "at": 0, "duration": 30, "source": { "kind": "html", "path": "overlays/title-01.html" } },
+        { "id": "o-02", "at": 45, "duration": 30, "source": { "kind": "html", "path": "overlays/title-02.html" } },
+        { "id": "o-03", "at": 90, "duration": 30, "source": { "kind": "html", "path": "overlays/lower-third-01.html" } }
+      ]
+    },
+    {
+      "id": "v-overlays-upper",
+      "lane": "visual",
+      "name": "Overlays upper",
+      "items": [
+        { "id": "o-04", "at": 150, "duration": 30, "source": { "kind": "html", "path": "overlays/lower-third-02.html" } },
+        { "id": "o-05", "at": 210, "duration": 30, "source": { "kind": "html", "path": "overlays/stat-card-01.html" } },
+        { "id": "o-06", "at": 270, "duration": 30, "source": { "kind": "html", "path": "overlays/stat-card-02.html" } }
+      ]
+    },
+    {
+      "id": "c-captions",
+      "lane": "visual",
+      "name": "Captions",
+      "content": { "from": "captions.json" }
+    },
+    {
+      "id": "v-telop",
+      "lane": "visual",
+      "name": "Telop",
+      "items": [
+        { "id": "t-01", "at": 30, "duration": 45, "source": { "kind": "telop", "preset": "lower-third" } }
+      ]
+    },
+    {
+      "id": "a-bgm",
+      "lane": "audio",
+      "name": "BGM",
+      "items": [
+        { "id": "a-bgm-01", "at": 0, "duration": 300, "role": "bgm", "source": { "kind": "media", "src": "music-bed", "in": 0, "out": 10 } }
+      ]
+    },
+    {
+      "id": "a-narration",
+      "lane": "audio",
+      "name": "Narration",
+      "items": [
+        { "id": "a-voice-01", "at": 30, "duration": 120, "role": "narration", "source": { "kind": "media", "src": "voice-01", "in": 0, "out": 4 } }
+      ]
+    },
+    {
+      "id": "a-sfx-01",
+      "lane": "audio",
+      "name": "SFX 1",
+      "items": [
+        { "id": "a-sfx-01", "at": 15, "duration": 15, "role": "sfx", "source": { "kind": "media", "src": "impact-01", "in": 0, "out": 0.5 } }
+      ]
+    },
+    {
+      "id": "a-sfx-02",
+      "lane": "audio",
+      "name": "SFX 2",
+      "items": [
+        { "id": "a-sfx-02", "at": 75, "duration": 15, "role": "sfx", "source": { "kind": "media", "src": "impact-01", "in": 0.5, "out": 1 } }
+      ]
+    },
+    {
+      "id": "a-sfx-03",
+      "lane": "audio",
+      "name": "SFX 3",
+      "items": [
+        { "id": "a-sfx-03", "at": 135, "duration": 15, "role": "sfx", "source": { "kind": "media", "src": "impact-01", "in": 1, "out": 1.5 } }
+      ]
+    },
+    {
+      "id": "a-sfx-04",
+      "lane": "audio",
+      "name": "SFX 4",
+      "items": [
+        { "id": "a-sfx-04", "at": 195, "duration": 15, "role": "sfx", "source": { "kind": "media", "src": "impact-01", "in": 1.5, "out": 2 } }
+      ]
+    },
+    {
+      "id": "a-sfx-05",
+      "lane": "audio",
+      "name": "SFX 5",
+      "items": [
+        { "id": "a-sfx-05", "at": 255, "duration": 15, "role": "sfx", "source": { "kind": "media", "src": "impact-01", "in": 2, "out": 2.5 } }
+      ]
+    }
+  ]
+}
