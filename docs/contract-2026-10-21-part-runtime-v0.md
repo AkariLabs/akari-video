@@ -37,7 +37,7 @@ interface RuntimeEntry {
     time: "continuous" | { fps: [num, den] };  // どの t でも描けるか、素材の fps しか持たないか
     needs: { backdrop?: boolean };             // glass のように下の絵を入力に要るか
   };
-  ready: "sync" | "async";                     // mount の完了を await するか
+  ready: "sync" | "async";                     // mount の後に inspect().status の ready を待つか
   conditions?: {
     eligibility?: { name: string; test: RegExp; kind: "external" | "dynamic"; rank?: number }[];
     layer?: string[];                          // DOM 層が許す条件
@@ -71,8 +71,17 @@ interface RuntimeEntry {
 - **`dom` は `declaration: "default"`**。断片から宣言を読まず、ブラウザへスクリプトも配らない
   （`browserManifest()` では `scripts: []`、`selector` は何にも一致しない `:not(*)`）。
 - **`runtimeTable()`** がホストへ渡す JSON（関数を含まない）。`hooks` は文字列名で、page-runtime 側の
-  実装表を引く。テスト専用のランタイムは `withRuntimes([...runtimes, entry])` で差し込み、
-  製品の配列には残さない。
+  実装表を引く。`ready` と `browserGlobal` も載り、ホストはランタイム実体を `window.akari.<browserGlobal>`
+  から引いて `inspect(container)` を待つ。テスト専用のランタイムは `withRuntimes([...runtimes, entry])` で差し込み、
+  製品の配列には残さない。`browserManifest()`（preview-server の `GET /runtimes.json`）も `ready` と
+  `capabilities` を返し、プレビューは書き出しと同じ判断材料で待つ。
+- **`ready` はホストの待ち方を決める**。`"sync"` は mount（最初の `render(container, 0)`）の後すぐ描く。
+  `"async"` は mount の後、そのランタイムの**各 record** の `inspect(container).status` が `"ready"` に
+  なるまで待ってから最初の `seek` / 描画へ進む（page-runtime の `waitForRuntimeReady` 1 本）。
+  `"error"` は即 throw（three は従来どおり `threeError` の marker を run.json へ復元）、
+  ready にならないときは **timeout で失敗**する（既定 30 秒・`AKARI_RUNTIME_READY_TIMEOUT_MS` で上書き・
+  エラー文に runtime id と overlay id）。`inspect` を持たないランタイムを async にしたときは待たず、
+  run.json の warnings に 1 行残す。固定回数の rAF 待ちを待ち方にしない。
 
 ## 3. 規律（ランタイムが守る約束）
 
@@ -83,7 +92,10 @@ interface RuntimeEntry {
 3. **中身は手元に閉じる**: 書き出し中にネットへ出ない。外部 URL・外部フォントは `accepts` が拒み、
    ホストが取り込む。
 4. **準備が済んでから描く**: `mount` が resolve するまで `seek` しない。フォント・画像・デコーダ・
-   glTF の ready を内部で待つ。固定回数の rAF 待ちを契約にしない。
+   glTF の ready を内部で待つ。固定回数の rAF 待ちを契約にしない。内部で待つランタイムは表の
+   `ready: "async"` を名乗り、ホストは `inspect().status === "ready"` を待つ（§2）。**three は async**
+   （glTF・texture・text フォントを mount 後に読む）。`dom` と `vgpu` は mount の中で wait を終える
+   `"sync"` のまま。
 5. **読み戻しゼロ**: `getImageData` / `readPixels` / `toDataURL` / `VideoFrame.copyTo` を使わない。
    ホストの trap で検出する（[gpu-export 契約](./contract-2026-08-28-gpu-export-v0.md) §4）。
 6. **音を出さない**: `<audio>` / AudioContext を作らない。音は共通の音の計画へ置く。
@@ -191,3 +203,6 @@ AI 生成は非決定・有償なので自動では焼き直さない。手順�
 4. 実装の検収は、既存の golden / sha256 を**更新せずに**通すこと。表の追加だけで
    既存ランタイムの出力が 1 バイトでも変わったら、挙動が変わったとして扱う。
 5. テスト専用のエントリは `withRuntimes([...runtimes, entry])` で差し込む。製品配列には残さない。
+   非同期 ready の実例は `test-harness/fixtures/noop-async-entry.mjs` + `noop-async-runtime.js`
+   （`ready: "async"`・400 ms 後に ready になり、ready 後だけ箱を塗る。`ready: "sync"` に偽装すると
+   待ちが効いていることが空のコマで分かる）。

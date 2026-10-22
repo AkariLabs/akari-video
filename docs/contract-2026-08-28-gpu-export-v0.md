@@ -30,6 +30,9 @@ CPU 色変換、映像の再エンコードは行わない。読み戻し出口�
 （[部品ランタイム契約](./contract-2026-10-21-part-runtime-v0.md) §6）。ランタイム固有の正規表現と
 `three` / `vgpu` / `dom` の条件集合は表だけに書き、Eligibility に分岐を足さない。新しいランタイムは
 表に 1 エントリ足すと、条件・`accepts`・`classify` がそのまま門に載る。
+**非同期 ready も表が正本**: page-runtime は mount の後、`ready: "async"` のランタイムだけ
+`inspect(container).status === "ready"` を待ってから最初の seek へ進む（`"error"` は即失敗・
+未 ready は 30 秒 / `AKARI_RUNTIME_READY_TIMEOUT_MS` で timeout。three が唯一の async）。
 
 自由 HTML は、絶対 URL、外部 font/image/background、runtime script、`srcdoc` 以外の iframe / object / embed、
 canvas/video、CSS animation/transition/keyframes、filter/mask/clip-path 等を検出する。条件がない静的 HTML だけを
@@ -136,6 +139,9 @@ GPU 出口は overlay sheet の `__akariSeek` を使用しない。毎コマの 
 visibility 更新を 3D canvas の texture 更新へ持ち込まないためである。sheet の
 `__akariReady` は起動時に 1 回だけ待ち、各 scene が ready でない場合は overlay id と状態を示して
 fail-closed にする。active 区間は最終 compositor の draw へ積むかどうかで決める。
+**2026-10-22 追記（Station 4-d）**: GPU の 3D ready 待ちは `waitForRuntimeReady` 1 本へ寄せ、
+overlay sheet の ready と合わせて表の `ready: "async"` から導出する（待ち時間は run.json の
+`runtimeReady.<runtime id>` に情報として残す）。専用の `waitForThreeReady` は持たない。
 
 **2026-09-04 改訂（issue #53）**: video seek 待ちだけは例外とし、sheet が公開する `__akariSeekVideos(seconds)`
 （`__akariSeek` から切り出した video 部分・OSR と同一実装）を毎コマ、3D 描画の前に呼ぶ。3D 断片の動画テクスチャは
