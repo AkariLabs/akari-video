@@ -1,0 +1,1066 @@
+{
+  "generatedAt": "2026-10-22T06:16:09.259Z",
+  "device": {
+    "electron": "39.8.7",
+    "node": "v26.3.0",
+    "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers",
+    "loadAverage1m": "{ 3.06 8.92 12.04 }",
+    "libraryRootMode": "555"
+  },
+  "library": {
+    "unchanged": true,
+    "beforeFiles": [
+      "video/",
+      "video/intro/",
+      "video/intro/S3.mp4 8cb950a94ab9558cb128faed42c530e53598082fe40c0ddf3365071cf2ee1aa1",
+      "video/intro/S5.mov 86c3e7a964b54f2aff451770718e44a8e5b9d562f17cf902179178ddd4126414"
+    ],
+    "afterFiles": [
+      "video/",
+      "video/intro/",
+      "video/intro/S3.mp4 8cb950a94ab9558cb128faed42c530e53598082fe40c0ddf3365071cf2ee1aa1",
+      "video/intro/S5.mov 86c3e7a964b54f2aff451770718e44a8e5b9d562f17cf902179178ddd4126414"
+    ]
+  },
+  "originals": {
+    "S3": {
+      "path": "library/video/intro/S3.mp4",
+      "before": {
+        "path": "<fixture-work>/library/video/intro/S3.mp4",
+        "bytes": 21562,
+        "sha256": "8cb950a94ab9558cb128faed42c530e53598082fe40c0ddf3365071cf2ee1aa1"
+      },
+      "after": {
+        "bytes": 21562,
+        "sha256": "8cb950a94ab9558cb128faed42c530e53598082fe40c0ddf3365071cf2ee1aa1"
+      },
+      "unchanged": true
+    },
+    "S5": {
+      "path": "library/video/intro/S5.mov",
+      "before": {
+        "path": "<fixture-work>/library/video/intro/S5.mov",
+        "bytes": 5327694,
+        "sha256": "86c3e7a964b54f2aff451770718e44a8e5b9d562f17cf902179178ddd4126414"
+      },
+      "after": {
+        "bytes": 5327694,
+        "sha256": "86c3e7a964b54f2aff451770718e44a8e5b9d562f17cf902179178ddd4126414"
+      },
+      "unchanged": true
+    }
+  },
+  "assets": {
+    "S3": {
+      "declaredPath": "assets/video/intro/S3.mp4",
+      "intake": {
+        "action": "tagged",
+        "role": "media-tagged:main",
+        "path": ".akari/cache/media/S3.36aaa8752471.tagged.mp4",
+        "input_sha256": "8cb950a94ab9558cb128faed42c530e53598082fe40c0ddf3365071cf2ee1aa1",
+        "scope": "library",
+        "library_root": "<fixture-work>/library",
+        "libraryRootMatches": true
+      },
+      "receipt": {
+        "file": "<fixture-work>/project/S3/.akari/reports/render-receipts/2db5601c9220bec15654a5ff569644d8b64288c0590efaef787c941e95d59369.json",
+        "color_intake_scope": "library",
+        "color_intake_library_root": "<fixture-work>/library",
+        "source_scope": "library",
+        "source_sha256": "8cb950a94ab9558cb128faed42c530e53598082fe40c0ddf3365071cf2ee1aa1",
+        "engine": "gpu",
+        "verify": {
+          "verdict": "pass"
+        },
+        "output_ffprobe": {
+          "duration_seconds": 4,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "video_codec": "h264",
+          "video_profile": "High",
+          "pixel_format": "yuv420p",
+          "color_range": "tv",
+          "audio_codec": "aac",
+          "frame_count": 120
+        }
+      },
+      "reference": {
+        "original": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            220,
+            60,
+            60
+          ],
+          "p3-green": [
+            59,
+            200,
+            79
+          ],
+          "p4-blue": [
+            59,
+            87,
+            219
+          ],
+          "p5-cyan": [
+            60,
+            200,
+            221
+          ],
+          "p6-magenta": [
+            219,
+            59,
+            200
+          ],
+          "p7-yellow": [
+            220,
+            199,
+            60
+          ]
+        },
+        "intake": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            233,
+            76,
+            57
+          ],
+          "p3-green": [
+            49,
+            179,
+            76
+          ],
+          "p4-blue": [
+            55,
+            92,
+            225
+          ],
+          "p5-cyan": [
+            48,
+            188,
+            224
+          ],
+          "p6-magenta": [
+            231,
+            83,
+            203
+          ],
+          "p7-yellow": [
+            224,
+            193,
+            54
+          ]
+        },
+        "master": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            220,
+            60,
+            60
+          ],
+          "p3-green": [
+            59,
+            200,
+            79
+          ],
+          "p4-blue": [
+            60,
+            88,
+            220
+          ],
+          "p5-cyan": [
+            60,
+            200,
+            221
+          ],
+          "p6-magenta": [
+            219,
+            59,
+            200
+          ],
+          "p7-yellow": [
+            220,
+            199,
+            60
+          ]
+        }
+      },
+      "routes": {
+        "auto": {
+          "file": "png/S3-auto-frame31.png",
+          "vsIntake": {
+            "meanAbsDiff": 0.458,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  233,
+                  76,
+                  57
+                ],
+                "actual": [
+                  233,
+                  76,
+                  55
+                ],
+                "meanAbsDiff": 0.667
+              },
+              "p3-green": {
+                "expected": [
+                  49,
+                  179,
+                  76
+                ],
+                "actual": [
+                  47,
+                  179,
+                  76
+                ],
+                "meanAbsDiff": 0.667
+              },
+              "p4-blue": {
+                "expected": [
+                  55,
+                  92,
+                  225
+                ],
+                "actual": [
+                  53,
+                  93,
+                  225
+                ],
+                "meanAbsDiff": 1
+              },
+              "p5-cyan": {
+                "expected": [
+                  48,
+                  188,
+                  224
+                ],
+                "actual": [
+                  48,
+                  188,
+                  222
+                ],
+                "meanAbsDiff": 0.667
+              },
+              "p6-magenta": {
+                "expected": [
+                  231,
+                  83,
+                  203
+                ],
+                "actual": [
+                  231,
+                  83,
+                  203
+                ],
+                "meanAbsDiff": 0
+              },
+              "p7-yellow": {
+                "expected": [
+                  224,
+                  193,
+                  54
+                ],
+                "actual": [
+                  222,
+                  193,
+                  54
+                ],
+                "meanAbsDiff": 0.667
+              }
+            }
+          },
+          "vsOriginal": {
+            "meanAbsDiff": 6.917,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  233,
+                  76,
+                  55
+                ],
+                "meanAbsDiff": 11.333
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  47,
+                  179,
+                  76
+                ],
+                "meanAbsDiff": 12
+              },
+              "p4-blue": {
+                "expected": [
+                  59,
+                  87,
+                  219
+                ],
+                "actual": [
+                  53,
+                  93,
+                  225
+                ],
+                "meanAbsDiff": 6
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  48,
+                  188,
+                  222
+                ],
+                "meanAbsDiff": 8.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  231,
+                  83,
+                  203
+                ],
+                "meanAbsDiff": 13
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  222,
+                  193,
+                  54
+                ],
+                "meanAbsDiff": 4.667
+              }
+            }
+          },
+          "vsMaster": {
+            "meanAbsDiff": 6.875,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  233,
+                  76,
+                  55
+                ],
+                "meanAbsDiff": 11.333
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  47,
+                  179,
+                  76
+                ],
+                "meanAbsDiff": 12
+              },
+              "p4-blue": {
+                "expected": [
+                  60,
+                  88,
+                  220
+                ],
+                "actual": [
+                  53,
+                  93,
+                  225
+                ],
+                "meanAbsDiff": 5.667
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  48,
+                  188,
+                  222
+                ],
+                "meanAbsDiff": 8.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  231,
+                  83,
+                  203
+                ],
+                "meanAbsDiff": 13
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  222,
+                  193,
+                  54
+                ],
+                "meanAbsDiff": 4.667
+              }
+            }
+          }
+        }
+      },
+      "pngBytes": 13325
+    },
+    "S5": {
+      "declaredPath": "assets/video/intro/S5.mov",
+      "intake": {
+        "action": "proxy",
+        "role": "proxy:main",
+        "path": ".akari/cache/media/S5.ff46e8841c09.color-proxy.mp4",
+        "input_sha256": "86c3e7a964b54f2aff451770718e44a8e5b9d562f17cf902179178ddd4126414",
+        "scope": "library",
+        "library_root": "<fixture-work>/library",
+        "libraryRootMatches": true
+      },
+      "receipt": {
+        "file": "<fixture-work>/project/S5/.akari/reports/render-receipts/65b100cd9561c58a85c508e65f695c3ea7e4d7f2504f982196cb0f258b342e69.json",
+        "color_intake_scope": "library",
+        "color_intake_library_root": "<fixture-work>/library",
+        "source_scope": "library",
+        "source_sha256": "86c3e7a964b54f2aff451770718e44a8e5b9d562f17cf902179178ddd4126414",
+        "engine": "gpu",
+        "verify": {
+          "verdict": "pass"
+        },
+        "output_ffprobe": {
+          "duration_seconds": 4,
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "video_codec": "h264",
+          "video_profile": "High",
+          "pixel_format": "yuv420p",
+          "color_range": "tv",
+          "audio_codec": "aac",
+          "frame_count": 120
+        }
+      },
+      "reference": {
+        "original": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            220,
+            60,
+            60
+          ],
+          "p3-green": [
+            59,
+            200,
+            79
+          ],
+          "p4-blue": [
+            60,
+            88,
+            220
+          ],
+          "p5-cyan": [
+            60,
+            200,
+            221
+          ],
+          "p6-magenta": [
+            219,
+            59,
+            200
+          ],
+          "p7-yellow": [
+            220,
+            199,
+            60
+          ]
+        },
+        "intake": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            219,
+            60,
+            60
+          ],
+          "p3-green": [
+            58,
+            199,
+            78
+          ],
+          "p4-blue": [
+            61,
+            87,
+            220
+          ],
+          "p5-cyan": [
+            61,
+            200,
+            221
+          ],
+          "p6-magenta": [
+            220,
+            59,
+            201
+          ],
+          "p7-yellow": [
+            220,
+            198,
+            60
+          ]
+        },
+        "master": {
+          "p0-white": [
+            235,
+            235,
+            235
+          ],
+          "p1-black": [
+            16,
+            16,
+            16
+          ],
+          "p2-red": [
+            220,
+            60,
+            60
+          ],
+          "p3-green": [
+            59,
+            200,
+            79
+          ],
+          "p4-blue": [
+            60,
+            88,
+            220
+          ],
+          "p5-cyan": [
+            60,
+            200,
+            221
+          ],
+          "p6-magenta": [
+            219,
+            59,
+            200
+          ],
+          "p7-yellow": [
+            220,
+            199,
+            60
+          ]
+        }
+      },
+      "routes": {
+        "auto": {
+          "file": "png/S5-auto-frame31.png",
+          "vsIntake": {
+            "meanAbsDiff": 0.542,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  219,
+                  60,
+                  60
+                ],
+                "actual": [
+                  219,
+                  60,
+                  62
+                ],
+                "meanAbsDiff": 0.667
+              },
+              "p3-green": {
+                "expected": [
+                  58,
+                  199,
+                  78
+                ],
+                "actual": [
+                  58,
+                  199,
+                  78
+                ],
+                "meanAbsDiff": 0
+              },
+              "p4-blue": {
+                "expected": [
+                  61,
+                  87,
+                  220
+                ],
+                "actual": [
+                  63,
+                  87,
+                  222
+                ],
+                "meanAbsDiff": 1.333
+              },
+              "p5-cyan": {
+                "expected": [
+                  61,
+                  200,
+                  221
+                ],
+                "actual": [
+                  61,
+                  200,
+                  221
+                ],
+                "meanAbsDiff": 0
+              },
+              "p6-magenta": {
+                "expected": [
+                  220,
+                  59,
+                  201
+                ],
+                "actual": [
+                  222,
+                  58,
+                  199
+                ],
+                "meanAbsDiff": 1.667
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  198,
+                  60
+                ],
+                "actual": [
+                  220,
+                  198,
+                  62
+                ],
+                "meanAbsDiff": 0.667
+              }
+            }
+          },
+          "vsOriginal": {
+            "meanAbsDiff": 0.875,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  219,
+                  60,
+                  62
+                ],
+                "meanAbsDiff": 1
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  58,
+                  199,
+                  78
+                ],
+                "meanAbsDiff": 1
+              },
+              "p4-blue": {
+                "expected": [
+                  60,
+                  88,
+                  220
+                ],
+                "actual": [
+                  63,
+                  87,
+                  222
+                ],
+                "meanAbsDiff": 2
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  61,
+                  200,
+                  221
+                ],
+                "meanAbsDiff": 0.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  222,
+                  58,
+                  199
+                ],
+                "meanAbsDiff": 1.667
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  220,
+                  198,
+                  62
+                ],
+                "meanAbsDiff": 1
+              }
+            }
+          },
+          "vsMaster": {
+            "meanAbsDiff": 0.875,
+            "perPatch": {
+              "p0-white": {
+                "expected": [
+                  235,
+                  235,
+                  235
+                ],
+                "actual": [
+                  235,
+                  235,
+                  235
+                ],
+                "meanAbsDiff": 0
+              },
+              "p1-black": {
+                "expected": [
+                  16,
+                  16,
+                  16
+                ],
+                "actual": [
+                  16,
+                  16,
+                  16
+                ],
+                "meanAbsDiff": 0
+              },
+              "p2-red": {
+                "expected": [
+                  220,
+                  60,
+                  60
+                ],
+                "actual": [
+                  219,
+                  60,
+                  62
+                ],
+                "meanAbsDiff": 1
+              },
+              "p3-green": {
+                "expected": [
+                  59,
+                  200,
+                  79
+                ],
+                "actual": [
+                  58,
+                  199,
+                  78
+                ],
+                "meanAbsDiff": 1
+              },
+              "p4-blue": {
+                "expected": [
+                  60,
+                  88,
+                  220
+                ],
+                "actual": [
+                  63,
+                  87,
+                  222
+                ],
+                "meanAbsDiff": 2
+              },
+              "p5-cyan": {
+                "expected": [
+                  60,
+                  200,
+                  221
+                ],
+                "actual": [
+                  61,
+                  200,
+                  221
+                ],
+                "meanAbsDiff": 0.333
+              },
+              "p6-magenta": {
+                "expected": [
+                  219,
+                  59,
+                  200
+                ],
+                "actual": [
+                  222,
+                  58,
+                  199
+                ],
+                "meanAbsDiff": 1.667
+              },
+              "p7-yellow": {
+                "expected": [
+                  220,
+                  199,
+                  60
+                ],
+                "actual": [
+                  220,
+                  198,
+                  62
+                ],
+                "meanAbsDiff": 1
+              }
+            }
+          }
+        }
+      },
+      "pngBytes": 14357
+    }
+  },
+  "notes": {
+    "metric": "パッチ中心 16x16 の平均 RGB の |ΔR|+|ΔG|+|ΔB| / 3 を 8 パッチで平均（0-c と同じ）",
+    "intake": "intake-ffmpeg = project 側の派生物（タグ付きサイドカー / proxy）の ffmpeg decode",
+    "auto": "auto = --engine auto（Electron 39 の GPU / WebCodecs）で描いた出力の t=1.0 s の 1 コマ",
+    "libraryReadOnly": "ライブラリ root は chmod -R a-w で読み取り専用にして描いた（EACCES にならない = 書いていない）"
+  },
+  "threshold": {
+    "metric": "S3 auto vsIntake meanAbsDiff",
+    "limit": 1.3,
+    "actual": 0.458,
+    "pass": true
+  },
+  "checks": {
+    "s3WithinThreshold": true,
+    "s5CompletedWithProxyScope": true,
+    "libraryRootUnchanged": true,
+    "originalsUnchanged": true,
+    "pngsWithinBudget": true
+  }
+}
