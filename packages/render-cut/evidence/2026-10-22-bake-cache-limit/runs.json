@@ -1,0 +1,73 @@
+{
+  "task": "2026-10-22-bake-cache-limit",
+  "station": "5-e",
+  "environment": {
+    "platform": "macOS arm64",
+    "node": "v26.3.0",
+    "electron": "39.8.7",
+    "ffmpeg": "8.1.1",
+    "output": "1920x1080 / 30fps / 12s / 360 frames",
+    "baselineSha256": "e491a5c0ff64ca5383d480696220c2a4a5c6aa92b59f804b3fcc84ea3b5bbddb",
+    "baselineSource": "packages/gpu-export/evidence/2026-10-22-runtime-ready-async/receipt.json",
+    "electronConcurrency": 1,
+    "loadGate": "1-minute load integer < 24 before each run",
+    "caffeinate": "caffeinate -i",
+    "fixture": "packages/render-cut/evidence/2026-10-22-bake-cache-limit/fixture-work（4-d の 11 部品をコピー。gitignore）"
+  },
+  "runs": [
+    {
+      "id": "W1",
+      "role": "warm-up（キャッシュを空から 2 件作る準備走）",
+      "command": "render-cut <fixture> --engine auto --out <fixture>/exports/warm.mp4 --progress",
+      "maxBytes": 2147483648,
+      "load1m": 2.32,
+      "bake": [
+        { "overlayId": "css3d-backface", "cache": "miss", "ms": 17005, "cacheKey": "6b6c237ad4d4290d" },
+        { "overlayId": "video-part", "cache": "miss", "ms": 23015, "cacheKey": "54377f01a2bdc66e" }
+      ],
+      "bakeCache": { "before": 31156087, "after": 31156087, "removed": 0 },
+      "sha256": "e491a5c0ff64ca5383d480696220c2a4a5c6aa92b59f804b3fcc84ea3b5bbddb",
+      "totalMs": 24000
+    },
+    {
+      "id": "R1",
+      "role": "① --bake-cache-max 1M。前走の backface キーが今回未使用なので、その 1 キーが消える",
+      "preparation": "overlays/css3d-backface.html の末尾へ改行 1 個を追加（描画に影響しない。新しいキー e690d554… になる）",
+      "command": "render-cut <fixture> --engine auto --bake-cache-max 1M --out <fixture>/exports/R1.mp4 --progress",
+      "maxBytes": 1048576,
+      "load1m": 3.1,
+      "bake": [
+        { "overlayId": "css3d-backface", "cache": "miss", "ms": 17595, "cacheKey": "e690d554be38ba3c" },
+        { "overlayId": "video-part", "cache": "hit", "ms": 19, "cacheKey": "54377f01a2bdc66e" }
+      ],
+      "bakeCache": { "before": 50216160, "after": 31156087, "removed": 1 },
+      "removedKeys": ["6b6c237ad4d4290d9f1f1446825ed5cbb61f92c643a883a1ebe2f611a8b5b103"],
+      "sha256": "e491a5c0ff64ca5383d480696220c2a4a5c6aa92b59f804b3fcc84ea3b5bbddb",
+      "totalMs": 24000
+    },
+    {
+      "id": "R2",
+      "role": "② 既定（2 GiB）。2 件 hit・removed 0・lastUsedAt が進む",
+      "command": "render-cut <fixture> --engine auto --out <fixture>/exports/R2.mp4 --progress",
+      "maxBytes": 2147483648,
+      "load1m": 6.7,
+      "bake": [
+        { "overlayId": "css3d-backface", "cache": "hit", "ms": 23, "cacheKey": "e690d554be38ba3c" },
+        { "overlayId": "video-part", "cache": "hit", "ms": 12, "cacheKey": "54377f01a2bdc66e" }
+      ],
+      "bakeCache": { "before": 31246059, "after": 31246059, "removed": 0 },
+      "sha256": "e491a5c0ff64ca5383d480696220c2a4a5c6aa92b59f804b3fcc84ea3b5bbddb",
+      "totalMs": 24000,
+      "sidecarLastUsedAt": {
+        "before": {
+          "video-part": "2026-10-22T04:04:37.701Z",
+          "css3d-backface": "2026-10-22T04:04:37.673Z"
+        },
+        "after": {
+          "video-part": "2026-10-22T04:05:38.395Z",
+          "css3d-backface": "2026-10-22T04:05:38.382Z"
+        }
+      }
+    }
+  ]
+}
