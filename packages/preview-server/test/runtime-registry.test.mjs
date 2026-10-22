@@ -26,6 +26,11 @@ test('GET /runtimes.json and its allowlisted script routes include a test-only t
   assert.equal(response.status,200);assert.equal(response.headers['Cache-Control'],'no-store');
   const manifest=JSON.parse(response.body);
   const entry=manifest.runtimes.find(entry=>entry.id==='dummy');assert.ok(entry);
+  // プレビューのホストは書き出しと同じ表の ready / capabilities を読む。
+  const three=manifest.runtimes.find(entry=>entry.id==='three');
+  assert.equal(three.ready,'async');assert.equal(three.browserGlobal,'threeRuntime');
+  assert.equal(three.capabilities.alpha,'premultiplied');assert.equal(three.capabilities.readback,'none');
+  assert.equal(manifest.runtimes.find(entry=>entry.id==='dom').ready,'sync');
   assert.equal(get(manifest.registry).body,readFileSync(registryPath,'utf8'));
   assert.match(get(entry.scripts[0].url).body,/window.akari.dummyRuntime/);
   for (const entry of manifest.runtimes) for (const script of entry.scripts) assert.equal(get(script.url).status,200);

@@ -10,6 +10,7 @@
 // overlay-runtime/test-harness/overlay-runtime-tick.test.mjs が挙動で押さえている。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import {existsSync, readFileSync} from 'node:fs';
@@ -160,6 +161,50 @@ test('tick: three ランタイム読み込み待ちでも CSS 同期は止めな
     const snapshot={globalPresent:false,registryIds:[],animations:[{time,state:'paused'}]};
     return {atTick:snapshot,afterFrames:snapshot};
   }));
+  assert.deepEqual(errors,[]);
+});
+
+test('mount: ready: async の three は最初の描画前に inspect の ready を待つ（描けたコマが空でない）', {timeout:30000}, async t => {
+  // 意図: /runtimes.json の ready: "async" を読んで待つ。待たなければ mount 直後の three は
+  // loading で canvas は空のまま。待った後は ready で、取得したコマに不透明な画素がある。
+  const browser=await launchBrowser(); t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const errors=[]; page.on('pageerror',error=>errors.push(error.message));
+  await page.setRequestInterception(true);
+  page.on('request',async request=>request.respond(await previewResponse(new URL(request.url()).pathname) ?? {status:404,body:''}));
+  await openPreview(page);
+  const overlay={id:'probe',start:0,duration:5,html:'<div style="position:absolute;inset:0"><canvas style="width:100%;height:100%"></canvas><div data-akari-3d-fallback>loading</div><script type="application/json" data-akari-3d-scene>{"texts":[{"id":"t","text":"A","mode":"flat"}]}</script></div>'};
+  const manifest=await page.evaluate(async()=>{const response=await fetch('/runtimes.json');return response.json();});
+  assert.equal(manifest.runtimes.find(entry=>entry.id==='three').ready,'async');
+  await page.evaluate(value=>window.akari.runtime.mount({overlays:[value]}),overlay);
+  // mount 自身は待ちを抱え込まない（既存の読み込み待ちテストを止めない）。待ちが済んだ印を
+  // app.js が立てるので、それを待ってから最初の取得コマを見る。
+  await page.waitForFunction(()=>document.querySelector('[data-overlay-id="probe"]')?.dataset.akariRuntimeReady==='true',{timeout:15000});
+  const captured=await page.evaluate(()=>{
+    const container=document.querySelector('[data-overlay-id="probe"]');
+    const canvas=container.querySelector('canvas');
+    const rect=canvas.getBoundingClientRect();
+    return {
+      status:window.akari.threeRuntime.inspect(container).status,
+      rect:{x:Math.max(0,Math.floor(rect.x)),y:Math.max(0,Math.floor(rect.y)),
+        width:Math.max(1,Math.ceil(rect.width)),height:Math.max(1,Math.ceil(rect.height))},
+      width:canvas.width,height:canvas.height,
+    };
+  });
+  assert.equal(captured.status,'ready');
+  assert.ok(captured.width>0&&captured.height>0);
+  // WebGL canvas は preserveDrawingBuffer を持たないので、合成後の画面を撮って画素を見る。
+  const shot=await page.screenshot({clip:captured.rect});
+  const raw=spawnSync('ffmpeg',['-loglevel','error','-i','pipe:0','-f','rawvideo','-pix_fmt','rgba','pipe:1'],
+    {input:shot,maxBuffer:1<<28});
+  assert.equal(raw.status,0,raw.stderr?.toString());
+  let opaque=0,lit=0;
+  for (let index=0;index<raw.stdout.length;index+=4) {
+    if (raw.stdout[index+3]>0) opaque++;
+    if (raw.stdout[index]+raw.stdout[index+1]+raw.stdout[index+2]>24) lit++;
+  }
+  assert.ok(opaque>0,'最初の取得コマが空（不透明な画素が無い）');
+  assert.ok(lit>0,'最初の取得コマが黒のまま');
   assert.deepEqual(errors,[]);
 });
 

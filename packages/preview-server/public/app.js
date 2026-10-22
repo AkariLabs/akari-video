@@ -3525,6 +3525,27 @@ function loadRuntimeScript(src) {
   return runtimeScriptLoads.get(src);
 }
 let runtimeManifestReady;
+// 書き出しと同じ判断材料（/runtimes.json の ready）で待つ。待ち方（poll と上限）は
+// page-runtime と同じ意味にし、上限は契約の既定 30 秒。
+const RUNTIME_READY_TIMEOUT_MS = 30000;
+const RUNTIME_READY_POLL_MS = 10;
+async function waitForRuntimeReady(entry, runtime, rec) {
+  const overlayId = String(rec.el.dataset.overlayId ?? 'unknown');
+  const started = performance.now();
+  while (true) {
+    const inspected = runtime.inspect(rec.el);
+    if (inspected?.status === 'ready') return;
+    if (inspected?.status === 'error') {
+      console.warn(`[preview] runtime ${entry.id} overlay ${overlayId} failed to initialize`, inspected.error?.message ?? '');
+      return;
+    }
+    if (performance.now() - started >= RUNTIME_READY_TIMEOUT_MS) {
+      console.warn(`[preview] runtime ${entry.id} overlay ${overlayId} did not become ready within ${RUNTIME_READY_TIMEOUT_MS}ms`);
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, RUNTIME_READY_POLL_MS));
+  }
+}
 async function ensureRuntimes(overlays) {
   runtimeManifestReady ??= fetch('/runtimes.json').then(response => {
     if (!response.ok) throw new Error('runtime manifest could not be loaded');
@@ -3622,6 +3643,27 @@ function createOverlayRuntime() {
       mirror.setAttribute('aria-hidden', 'true');
     }
   }
+  // 表の ready: "async" のランタイムは、最初の描画前に書き出しと同じ inspect().status を待つ。
+  // 判断材料は /runtimes.json の ready ただ 1 つ（entry ごとの分岐は持たない）。
+  async function mountDeclaredRuntimes() {
+    const manifest = await runtimeManifestReady;
+    if (!manifest) return;
+    for (const entry of manifest.runtimes) {
+      if (entry.ready !== 'async' || !entry.browserGlobal) continue;
+      const runtime = window.akari?.[entry.browserGlobal];
+      if (!runtime || typeof runtime.inspect !== 'function' || typeof runtime.render !== 'function') {
+        console.warn(`[preview] runtime ${entry.id} is ready: "async" but has no inspect(); not waiting`);
+        continue;
+      }
+      for (const rec of overlays) {
+        if (!rec.runtimeIds.has(entry.id)) continue;
+        runtime.render(rec.el, 0, {syncVideos:true, maxRenderSize: PREVIEW_3D_MAX_RENDER_SIZE, previewScale: previewVgpuScale, fps: rec.fps || fps || 30});
+        await waitForRuntimeReady(entry, runtime, rec);
+        // 「待ってから描けた」ことをテストと診断が観測できる印（描画の可否には使わない）。
+        rec.el.dataset.akariRuntimeReady = 'true';
+      }
+    }
+  }
   function mount(s) {
     unmount();
     if (!Array.isArray(s?.overlays)) return;
@@ -3635,7 +3677,7 @@ function createOverlayRuntime() {
     const loads = specs.map(spec => spec.needsFetch
       ? fetch(resolveMediaUrl(spec.rawHtml)).then(r => (r.ok ? r.text() : '')).catch(() => '')
       : Promise.resolve(spec.rawHtml));
-    Promise.all(loads).then(async (sources) => {
+    void Promise.all(loads).then(async (sources) => {
       if (generation !== mountGeneration) return;
       const scoped = scopeFragmentCss(specs.map((spec, index) => ({
         id: String(spec.o.id),
@@ -3722,6 +3764,8 @@ function createOverlayRuntime() {
       }
       stage.appendChild(frag);
       await ensureRuntimes([...overlays]);
+      if (generation !== mountGeneration) return;
+      await mountDeclaredRuntimes();
       if (generation !== mountGeneration) return;
       updateOverlays();
     }).catch(error => console.error("[preview] runtime loading failed", error));
