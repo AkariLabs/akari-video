@@ -9,6 +9,7 @@ import {
   browserManifest, runtimes, runtimeTable, withRuntimes,
 } from "../../overlay-runtime/runtimes.mjs";
 import { noopEntry, withNoopRuntime } from "../../overlay-runtime/test-harness/fixtures/noop-entry.mjs";
+import { withNoopAsyncRuntime } from "../../overlay-runtime/test-harness/fixtures/noop-async-entry.mjs";
 import { buildConditionTables, evaluateGpuEligibility } from "../src/eligibility.mjs";
 import { buildGpuPage } from "../src/page-builder.mjs";
 
@@ -122,8 +123,55 @@ test("runtimeTable is JSON-serializable and names hooks instead of functions", (
   assert.deepEqual(JSON.parse(JSON.stringify(table)), table);
   const three = table.find((entry) => entry.id === "three");
   assert.equal(three.hooks.mount, "mountThree");
-  assert.equal(three.ready, "sync");
+  // three は mount の後 inspect の ready を待つ（契約 §3 規律 4）。
+  assert.equal(three.ready, "async");
+  assert.equal(three.browserGlobal, "threeRuntime");
+  assert.equal(three.capabilities.determinism, "tolerance");
   const dom = table.find((entry) => entry.id === "dom");
   assert.equal(dom.declarationAttr, null);
+  assert.equal(dom.ready, "sync");
+  // DOM 層と vgpu は ready 概念を持たない（従来どおり sync）。
+  assert.equal(table.find((entry) => entry.id === "vgpu").ready, "sync");
+  assert.equal(table.find((entry) => entry.id === "glass").ready, "sync");
   assert.equal(noopEntry.hooks, undefined);
+});
+
+test("browserManifest carries ready and capabilities for the preview host", () => {
+  const manifest = browserManifest();
+  for (const [index, entry] of manifest.runtimes.entries()) {
+    assert.equal(entry.ready, runtimes[index].ready ?? "sync", `${entry.id}: ready`);
+    assert.deepEqual(entry.capabilities, runtimes[index].capabilities, `${entry.id}: capabilities`);
+  }
+  const three = manifest.runtimes.find((entry) => entry.id === "three");
+  assert.equal(three.ready, "async");
+  assert.equal(three.browserGlobal, "threeRuntime");
+});
+
+test("a ready: async test runtime gets runtimeParts and the overlay sheet without page-runtime branches", () => {
+  const before = [...runtimes];
+  const html = '<div><script type="application/json" data-akari-noop-async-scene>{}</script></div>';
+  try {
+    withRuntimes(withNoopAsyncRuntime());
+    const built = buildGpuPage({
+      edit: { output: { width: 320, height: 180, fps: 30 }, overlays: [{ id: "n", html, start: 0, duration: 1 }] },
+      overlays: [{ id: "n", html, start: 0, duration: 1 }],
+      captions: [], projectRoot: "/unused", duration: 1,
+      frameEngineBundle: "", pageRuntime: "",
+    });
+    assert.equal(built.eligibility.entries[0].classification, "noopAsync");
+    assert.equal(built.spriteManifest.runtimeParts.noopAsync.length, 1);
+    assert.ok(built.runtimeTable.some((entry) => entry.id === "noopAsync" && entry.ready === "async"));
+    // 断片は overlay sheet に載る。host フックを持たないランタイムは旧来の ready 待ちを
+    // 使わないので宣言は抜き、スクリプトは頁へ直接差し込む（待ちは page-runtime の 1 か所）。
+    assert.doesNotMatch(built.overlaySheetHtml, /<script type="application\/json"[^>]*data-akari-noop-async-scene/u);
+    assert.match(built.overlaySheetHtml, /data-overlay-id="n"/u);
+    assert.ok(built.overlaySheetHtml.includes("window.akari.noopAsyncRuntime"));
+    assert.match(built.html, /id="akari-overlays"/u);
+    const manifest = browserManifest().runtimes.find((entry) => entry.id === "noopAsync");
+    assert.equal(manifest.ready, "async");
+    assert.equal(manifest.browserGlobal, "noopAsyncRuntime");
+  } finally {
+    withRuntimes(before);
+  }
+  assert.equal(runtimes.some((entry) => entry.id === "noopAsync"), false);
 });

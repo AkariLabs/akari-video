@@ -1950,22 +1950,48 @@
     return seconds >= entry.start && seconds < entry.start + entry.duration;
   }
 
-  async function waitForThreeReady(threeRuntime, container, id) {
+  // 契約 v0 §3 規律 4: mount が resolve するまで seek しない。表の `ready: "async"` は
+  // ランタイムの inspect(container).status が "ready" になるまで待つ。固定回数の rAF 待ちは
+  // 契約にしない（loading の間だけ poll する）。タイマーはテストのため注入できる。
+  const RUNTIME_READY_TIMEOUT_MS = 30_000;
+  const RUNTIME_READY_POLL_MS = 10;
+
+  function runtimeReadyTimeout(config) {
+    const configured = Number(config?.runtimeReadyTimeoutMs);
+    return Number.isFinite(configured) && configured > 0 ? configured : RUNTIME_READY_TIMEOUT_MS;
+  }
+
+  // 表の ready が async のときだけ待つ。sync は何も待たない（従来どおり）。
+  const runtimeWaitsForReady = (entry) => entry?.ready === "async";
+
+  const runtimeErrorLabel = (entry) => entry.id === "three" ? "3D overlay" : `runtime ${entry.id} overlay`;
+
+  async function waitForRuntimeReady(entry, runtime, record, options = {}) {
+    const overlayId = record?.overlayId ?? record?.id ?? "unknown";
+    const timeoutMs = options.timeoutMs ?? RUNTIME_READY_TIMEOUT_MS;
+    const now = options.now ?? (() => performance.now());
+    const sleep = options.sleep
+      ?? (() => new Promise((resolve) => setTimeout(resolve, RUNTIME_READY_POLL_MS)));
+    const started = now();
     while (true) {
-      const inspected = threeRuntime.inspect(container);
-      if (inspected?.status === "ready") return;
+      const inspected = runtime.inspect(record.container);
+      if (inspected?.status === "ready") return now() - started;
       if (inspected?.status === "error") {
         const reason = inspected?.error?.message ? `: ${inspected.error.message}` : "";
-        const failure = new Error(`3D overlay ${id} failed to initialize: threeRuntime status=error${reason}`);
+        const failure = new Error(`${runtimeErrorLabel(entry)} ${overlayId} failed to initialize: ${entry.id}Runtime status=error${reason}`);
         // page 境界を越えると独自プロパティは失われるため、呼び出し側の catch が
         // message の marker から run.json の追加フィールドへ復元する。
-        if (inspected?.error) failure.threeError = { overlayId: id, ...inspected.error };
+        // three だけは従来の run.json 復元（threeError）をそのまま保つ。
+        if (entry.id === "three" && inspected?.error) failure.threeError = { overlayId, ...inspected.error };
         throw failure;
       }
       if (inspected?.status !== "loading") {
-        throw new Error(`3D overlay ${id} failed to initialize: unexpected threeRuntime status=${inspected?.status ?? "missing"}`);
+        throw new Error(`${runtimeErrorLabel(entry)} ${overlayId} failed to initialize: unexpected ${entry.id}Runtime status=${inspected?.status ?? "missing"}`);
       }
-      await yieldMacrotask();
+      if (now() - started >= timeoutMs) {
+        throw new Error(`${runtimeErrorLabel(entry)} ${overlayId} did not become ready within ${timeoutMs}ms (runtime ${entry.id})`);
+      }
+      await sleep();
     }
   }
 
@@ -3421,6 +3447,8 @@
 
   window.__akariGpuDomInternals = {
     sentinelColor, chooseSettlePolicy, runActiveAt, threeEntranceStateAt, orderedSpriteDraws,
+    // 表の ready 待ち（単体テストがタイマーを注入して読む）。
+    waitForRuntimeReady, runtimeReadyTimeout, runtimeWaitsForReady,
     threeRuntimeDraws, vgpuRuntimeDraws,
     sampledDrawStateFromMatrix, isSupported2DMatrix, boxMatchesFrame, preserve3dSampleTimes,
     detectPreserve3dOrderConflicts, domLayerLayoutAttribute, vgpuDrawState, threeCanvasDrawState,
@@ -3655,6 +3683,31 @@
           { id: "dom", hooks: { mount: "mountDom", frame: "frameDom" } },
         ];
     for (const runtime of runtimeDescriptors) recordsFor(runtime.id);
+    const runtimeObjectFor = (entry) => {
+      if (entry.id === "three") return threeRuntime;
+      if (entry.id === "vgpu") return vgpuRuntime;
+      if (!entry.browserGlobal) return null;
+      return overlayFrame?.contentWindow?.akari?.[entry.browserGlobal] ?? null;
+    };
+    // runtimeParts は host フックを持たない宣言ランタイム専用。three / vgpu / dom は
+    // それぞれの hook（と DOM の runId）が描くので、generic 経路には渡さない。
+    const runtimePartsFor = (entry) => entry?.hooks ? [] : (config.spriteManifest.runtimeParts?.[entry.id] ?? []);
+    const runtimeReady = {};
+    const waitForRuntimeRecords = async (entry) => {
+      const records = recordsFor(entry.id).entries;
+      if (records.size === 0) return;
+      const runtime = runtimeObjectFor(entry);
+      if (!runtime || typeof runtime.inspect !== "function") {
+        warn(`runtime ${entry.id} is ready: "async" but has no inspect(); skipping the ready wait`);
+        return;
+      }
+      for (const [overlayId, record] of records) {
+        const waitedMs = await waitForRuntimeReady(entry, runtime, { ...record, overlayId }, {
+          timeoutMs: runtimeReadyTimeout(config),
+        });
+        runtimeReady[entry.id] = Math.round((runtimeReady[entry.id] ?? 0) + waitedMs);
+      }
+    };
     const threeItemsById = new Map((config.edit.overlays ?? [])
       .map((item) => [String(item.id), item]));
     let vgpuRuntime = null;
@@ -3680,6 +3733,9 @@
     const captureOutputs = [];
     let captionLayoutMaxDeltaPx = 0;
     let threeRuntime = null;
+    // overlay sheet は try の中で取り出すが、表の ready 待ち（runtimeObjectFor）からも見えるよう
+    // 関数スコープに置く（ブロックスコープの const だと ReferenceError になる）。
+    let overlayFrame = null;
     let queueWaits = 0;
     let encoder = null;
     let rateControlResolution = null;
@@ -3787,7 +3843,7 @@
         if (registered.units <= 0) throw new Error(`caption batch registered no units: ${batch.index}`);
         await yieldMacrotask();
       }
-      const overlayFrame = document.getElementById("akari-overlays");
+      overlayFrame = document.getElementById("akari-overlays");
       if (overlayFrame) {
         await new Promise((resolve) => {
           if (overlayFrame.contentDocument?.readyState === "complete") resolve();
@@ -3815,7 +3871,7 @@
           if (!container) throw new Error(`3D overlay container is missing: ${value.id}`);
           container.parentElement.style.visibility = "visible";
           if (threeRuntime.inspect(container)?.status === "disposed") threeRuntime.render(container, 0);
-          await waitForThreeReady(threeRuntime, container, value.id);
+          // ready の待ちは mount 後に表の ready: "async" を見て 1 か所で行う（waitForRuntimeRecords）。
           let canvas;
           try {
             if (typeof threeRuntime.canvasFor !== "function") throw new Error("threeRuntime.canvasFor is unavailable");
@@ -3913,6 +3969,54 @@
       const drawVgpu = (seconds) => {
         vgpuRuntimeDraws(config.spriteManifest, seconds, recordsFor("vgpu"));
       };
+      // 表のエントリが host フックを持たない宣言ランタイム（テスト専用の noop-async 等）は、
+      // runtimeParts を同じ作法で mount / frame / draw する。新しい描き方を足すときに
+      // page-runtime へ分岐を足さないための汎用経路（契約 §8）。
+      const mountRuntimeParts = async (entry) => {
+        const parts = runtimePartsFor(entry);
+        if (parts.length === 0) return;
+        if (!overlayFrame) throw new Error(`runtime ${entry.id} overlays require the overlay sheet`);
+        const runtime = runtimeObjectFor(entry);
+        if (!runtime || typeof runtime.render !== "function") {
+          throw new Error(`runtime ${entry.id} requires window.akari.${entry.browserGlobal ?? "(missing)"}.render()`);
+        }
+        const records = recordsFor(entry.id).entries;
+        for (const value of parts) {
+          const container = overlayFrame.contentDocument.querySelector(`[data-overlay-id="${CSS.escape(value.id)}"] > .scene-content`);
+          if (!container) throw new Error(`runtime ${entry.id} overlay container is missing: ${value.id}`);
+          container.parentElement.style.visibility = "visible";
+          runtime.render(container, 0);
+          const canvas = container.querySelector("canvas");
+          if (!canvas) throw new Error(`runtime ${entry.id} sprite canvas is missing: ${value.id}`);
+          records.set(value.id, { container, canvas });
+          spriteCompositor.registerSprite(value.id, canvas);
+        }
+      };
+      const frameRuntimeParts = async (entry, seconds) => {
+        const parts = runtimePartsFor(entry);
+        if (parts.length === 0) return;
+        const runtime = runtimeObjectFor(entry);
+        const records = recordsFor(entry.id).entries;
+        for (const value of parts) {
+          if (!activeAt(value, seconds)) continue;
+          const record = records.get(value.id);
+          if (!record) throw new Error(`runtime ${entry.id} overlay record is missing: ${value.id}`);
+          runtime.render(record.container, seconds - value.start);
+          spriteCompositor.updateSprite(value.id, record.canvas);
+        }
+      };
+      const drawRuntimeParts = (entry, seconds) => {
+        const record = recordsFor(entry.id);
+        record.draws.clear();
+        for (const value of runtimePartsFor(entry)) {
+          if (!activeAt(value, seconds)) continue;
+          const z = Number.isInteger(value.z) && value.z >= 0 ? value.z : 0;
+          record.draws.set(value.id, {
+            z, index: value.index, id: value.id, start: value.start, duration: value.duration,
+            value: { z, index: value.index, id: value.id, opacity: 1 },
+          });
+        }
+      };
       const mountDom = async () => {
         domRuntime = new DomLayerRuntime(config, config.spriteManifest.dom, spriteCompositor, sentinelVerifier);
         await domRuntime.mount();
@@ -3933,10 +4037,15 @@
       const runtimeHooks = {
         mountThree, mountVgpu, mountDom, afterMountThree, afterDomMountThree,
         frameThree, frameVgpu, frameDom, drawThree, drawVgpu,
+        mountRuntimeParts, frameRuntimeParts, drawRuntimeParts,
       };
       for (const runtime of runtimeDescriptors) {
-        if (!runtime.hooks?.mount || runtime.id === "dom") continue;
-        await runtimeHooks[runtime.hooks.mount](runtime);
+        if (runtime.id === "dom") continue;
+        if (runtime.hooks?.mount) await runtimeHooks[runtime.hooks.mount](runtime);
+        else if (runtimePartsFor(runtime).length > 0) await mountRuntimeParts(runtime);
+        // 表の ready が async のランタイムだけ、mount の後に全 record の inspect を待つ。
+        // sync は何も待たない（従来どおり）。
+        if (runtimeWaitsForReady(runtime)) await waitForRuntimeRecords(runtime);
       }
       for (const runtime of runtimeDescriptors) {
         if (!runtime.hooks?.afterMount) continue;
@@ -4036,9 +4145,12 @@
           let domFrameCost = 0;
           let activeDomRuns = 0;
           for (const runtime of runtimeDescriptors) {
-            if (!runtime.hooks?.frame) continue;
+            const hasRuntimeParts = runtimePartsFor(runtime).length > 0;
+            if (!runtime.hooks?.frame && !hasRuntimeParts) continue;
             const frameStarted = performance.now();
-            const result = await runtimeHooks[runtime.hooks.frame](seconds, frameNumber, runtime);
+            const result = runtime.hooks?.frame
+              ? await runtimeHooks[runtime.hooks.frame](seconds, frameNumber, runtime)
+              : (await frameRuntimeParts(runtime, seconds), null);
             const elapsed = performance.now() - frameStarted;
             if (runtime.id === "dom") {
               domFrameCost += elapsed;
@@ -4046,7 +4158,8 @@
             } else {
               nonDomFrameCost += elapsed;
             }
-            if (runtime.hooks.draw) runtimeHooks[runtime.hooks.draw](seconds, runtime);
+            if (runtime.hooks?.draw) runtimeHooks[runtime.hooks.draw](seconds, runtime);
+            else if (hasRuntimeParts) drawRuntimeParts(runtime, seconds);
           }
           stages.three.push(nonDomFrameCost);
           stages.dom.push(domFrameCost);
@@ -4345,6 +4458,8 @@
           encoder_flush: runtimeTiming.encoder_flush,
           luma_total: runtimeTiming.luma_total,
         },
+        // 情報のみ: 表の ready: "async" で inspect の ready を待った時間（runtime id ごと）。
+        runtimeReady: { ...runtimeReady },
         frameEngineMetrics: { ...engine.metrics.toJSON(), prefetch: engine.prefetchSummary() },
         decoder: decoderRecord(config, engine),
         gpu: {
@@ -4406,6 +4521,13 @@
       threeComposite?.dispose();
       try { lumaReducer?.dispose(); } catch {}
       for (const record of recordsFor("vgpu").entries.values()) vgpuRuntime?.dispose(record.container);
+      // host フックを持たない宣言ランタイム（runtimeParts）の後片付け。
+      for (const runtime of Array.isArray(config.runtimeTable) ? config.runtimeTable : []) {
+        if (runtime.id === "three" || runtime.id === "vgpu" || !runtime.browserGlobal) continue;
+        const runtimeObject = overlayFrame?.contentWindow?.akari?.[runtime.browserGlobal];
+        if (typeof runtimeObject?.dispose !== "function") continue;
+        for (const record of recordsFor(runtime.id).entries.values()) runtimeObject.dispose(record.container);
+      }
       spriteCompositor.dispose();
       blender?.dispose();
       engine.dispose();

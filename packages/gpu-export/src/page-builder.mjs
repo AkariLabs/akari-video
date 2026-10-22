@@ -11,7 +11,7 @@ import { renderOverlaySheet } from "../../render-cut/src/rasterize.mjs";
 import { scopeFragmentCss } from "../../overlay-runtime/src/fragment-css-scope.mjs";
 import { embedFragmentAssets } from "../../render-cut/src/fragment-assets.mjs";
 import { inlineFragmentScripts } from "./inline-fragment-scripts.mjs";
-import { runtimeTable } from "../../overlay-runtime/runtimes.mjs";
+import { replaceDeclarations, runtimeRoot, runtimeTable, runtimes } from "../../overlay-runtime/runtimes.mjs";
 import { resolveDeclaredProjectInput, resolveLutPath } from "../../render-cut/src/render-inputs.mjs";
 import { readRenderEdit } from "../../render-cut/src/internal-render.mjs";
 import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
@@ -50,6 +50,11 @@ function normalizeInlinedScripts(value) {
     count: Number.isFinite(count) && count > 0 ? Math.round(count) : 0,
     bytes: Number.isFinite(bytes) && bytes > 0 ? Math.round(bytes) : 0,
   };
+}
+
+function positiveInteger(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : null;
 }
 
 export function buildGpuPage({
@@ -179,6 +184,34 @@ export function buildGpuPage({
       z: Number.isInteger(overlay.z) && overlay.z >= 0 ? overlay.z : 0,
     });
   }
+  // host フックを持たない宣言ランタイム（noop 等）の断片も overlay sheet に載せる。
+  // page-runtime は runtimeParts を汎用の mount / frame / draw で扱う。
+  const runtimePartOverlays = indexedOverlays
+    .filter(({ overlay }) => {
+      const classification = classifications.get(String(overlay.id));
+      return runtimeIds.has(classification) && !["three", "vgpu", "dom"].includes(classification);
+    })
+    .map(({ overlay }) => overlay);
+  const runtimePartEntries = [...new Set(runtimePartOverlays
+    .map((overlay) => runtimeDescriptors.find(
+      (entry) => entry.id === classifications.get(String(overlay.id)),
+    )))].filter((entry) => entry && !entry.hooks);
+  // 旧来の overlay sheet はランタイムごとに独自の ready 待ちを持つ。host フックを持たない
+  // ランタイムはその待ちを使わず、宣言を抜いた断片をシートへ渡して page-runtime の
+  // waitForRuntimeReady 1 か所だけで待つ（ready: "sync" のときは待たない）。
+  const runtimePartSheetOverlays = runtimePartOverlays.map((overlay) => {
+    let html = overlay.html;
+    for (const descriptor of runtimePartEntries) {
+      const entry = runtimes.find((candidate) => candidate.id === descriptor.id);
+      if (entry) html = replaceDeclarations(html, entry, () => "");
+    }
+    return html === overlay.html ? overlay : { ...overlay, html };
+  });
+  const runtimePartScripts = runtimePartEntries.flatMap((descriptor) => {
+    const entry = runtimes.find((candidate) => candidate.id === descriptor.id);
+    return (entry?.scripts ?? []).filter((script) => !script.when)
+      .map((script) => readFileSync(resolve(runtimeRoot, script.path), "utf8"));
+  });
   const compositeIds = new Set(effectiveEligibility.entries
     .filter((entry) => entry.kind === "overlay" && entry.reason === "three-scene-sampled-composite")
     .map((entry) => entry.id));
@@ -266,10 +299,17 @@ export function buildGpuPage({
     ...(Object.keys(runtimeParts).length > 0 ? { runtimeParts } : {}),
     dom,
   };
-  const overlaySheetHtml = three.length + vgpu.length > 0
+  const declaredRuntimeOverlays = [...three, ...vgpu].map(({ overlay }) => overlay);
+  for (const overlay of runtimePartSheetOverlays) declaredRuntimeOverlays.push(overlay);
+  let overlaySheetHtml = declaredRuntimeOverlays.length > 0
     // enabledOverlays はこの関数の先頭で既にスコープ済み（二重接尾辞を避ける）。
-    ? renderOverlaySheet({ overlays: [...three, ...vgpu].map(({ overlay }) => overlay), edit: projectedEdit, projectRoot, duration, scopeCss: false })
+    ? renderOverlaySheet({ overlays: declaredRuntimeOverlays, edit: projectedEdit, projectRoot, duration, scopeCss: false })
     : null;
+  if (overlaySheetHtml && runtimePartScripts.length > 0) {
+    // page-runtime の generic mount が引く window.akari.<browserGlobal> をシートへ直接置く。
+    overlaySheetHtml = overlaySheetHtml.replace("</head>",
+      `${runtimePartScripts.map((script) => `<script>${inlineScript(script)}</script>`).join("")}\n</head>`);
+  }
   const lookDeclaration = lutCubeText === null ? null : {
     cubeText: lutCubeText,
     intensity: Number(edit?.output?.look?.intensity ?? 1),
@@ -285,6 +325,10 @@ export function buildGpuPage({
     look: lookDeclaration,
     adjustLutCubeTexts,
     spriteManifest,
+    // 契約 §3 規律 4: ready: "async" の待ち上限。既定 30 秒・env で上書き。
+    // 未設定のときは page config のバイト列を変えない（page-runtime 側の既定を使う）。
+    ...(positiveInteger(process.env.AKARI_RUNTIME_READY_TIMEOUT_MS)
+      ? { runtimeReadyTimeoutMs: positiveInteger(process.env.AKARI_RUNTIME_READY_TIMEOUT_MS) } : {}),
     // 宣言ランタイムを使うページだけ表を載せる（字幕・DOM だけのページは既存バイト列を保つ）。
     ...(usesDeclaredRuntimes ? { runtimeTable: runtimeDescriptors } : {}),
     eligibility: effectiveEligibility,
@@ -314,7 +358,7 @@ export function buildGpuPage({
       ...(hasBlend ? { blendModes: GPU_BLEND_MODES, blendGlsl: gpuBlendGlsl() } : {}),
     };
   }
-  const iframe = three.length + vgpu.length > 0
+  const iframe = declaredRuntimeOverlays.length > 0
     ? '<iframe id="akari-overlays" src="/overlay-sheet.html" title="AKARI 3D overlays"></iframe>'
     : "";
   const html = `<!doctype html>

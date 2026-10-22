@@ -77,7 +77,9 @@ test("caption batch prefetch runs before the frame loop without recording frame-
   // origin/main の capture v1（da9c0a30）でフレームループが sequenceIndex 駆動になったため、目印は両方の書き方を受ける
   const frameLoopStart = source.search(/for \(let (?:frameNumber|sequenceIndex) = 0;/u);
   assert.ok(prefetchStart >= 0 && prefetchStart < frameLoopStart);
-  const prefetch = source.slice(prefetchStart, source.indexOf('const overlayFrame = document.getElementById("akari-overlays")'));
+  const overlayFrameMarker = source.search(/overlayFrame = document\.getElementById\("akari-overlays"\)/u);
+  assert.ok(overlayFrameMarker > prefetchStart);
+  const prefetch = source.slice(prefetchStart, overlayFrameMarker);
   assert.match(prefetch, /CAPTION_PREFETCH_MAX_BYTES/u);
   assert.match(prefetch, /prefetchedBatches \+= 1/u);
   assert.match(prefetch, /await yieldMacrotask\(\)/u);
