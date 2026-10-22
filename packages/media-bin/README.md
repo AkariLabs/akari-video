@@ -24,6 +24,9 @@ draws, under `<project>/.akari/cache/media/`:
   proxy (`<name>.<hash>.color-proxy.mp4`) built with the existing proxy recipe (GOP 1 second).
 - Both are cached by mtime + input sha256, written atomically (temp → rename), and never modify the input.
   Tagged sources, sources that already declare a `proxy`, and still images are left alone.
+- Sources declared outside the project (asset-library references, `scope: "library"`) run through the same
+  intake after the entity is resolved; the library root is read-only and derivatives always land in the
+  project cache (`resolveInput` option; cache key = library file sha256 + mtime).
 - `classifyVideoColor(probe)` is pure and returns `{ tagged, matrix, primaries, trc, range, browserDecodable, reason }`.
   `ensureTaggedSidecar`, `ensureBrowserProxy`, and `ensureColorIntake` are the async entry points.
 

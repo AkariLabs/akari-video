@@ -24,6 +24,9 @@ AKARI Video の各パッケージが使う `ffmpeg` / `ffprobe` / `whisper-cli` 
   H.264 yuv420p BT.709 limited の proxy（`<name>.<hash>.color-proxy.mp4`）。
 - どちらも mtime + 入力 sha256 でキャッシュし、temp → rename の atomic write。元ファイルは変更しません。
   既にタグ付きの素材・既に `proxy` を宣言した素材・画像は対象外です。
+- プロジェクト外に実体がある宣言（素材ライブラリ参照・`scope: "library"`）も、実体を解決した後に同じ
+  取り込みを通します。ライブラリ root は読むだけで、派生物は常にプロジェクト側のキャッシュに置きます
+  （`resolveInput` オプション。キャッシュ鍵 = ライブラリ実体の sha256 + mtime）。
 - `classifyVideoColor(probe)` は純関数で `{ tagged, matrix, primaries, trc, range, browserDecodable, reason }` を返します。
   `ensureTaggedSidecar` / `ensureBrowserProxy` / `ensureColorIntake` が非同期の入口です。
 

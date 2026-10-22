@@ -214,6 +214,14 @@ BT.709 と解釈し、`direct` でも 6.0 ずれる。ProRes 422 は WebCodecs �
 - `edit-lint` は描く前に `media.color-untagged` / `media.color.browserUndecodable` を warning で知らせる。
 - receipt / render.json には消費した派生物を role `media-tagged:<id>` / `proxy:<id>`、元ファイルを
   `source:<id>` として残す（`provenance.color_intake`）。
+- **素材ライブラリの参照も同じ**（2026-10-22 追加・Station 10-c）。`sources[].path` が project 内に実体を
+  持たず `scope: "library"` で解決される素材は、「実体の解決（`projectResolvedMediaPaths` /
+  `resolveLibraryFallback` と同じ束縛規則）→ 分類 → 派生物 → パス差し替え」の順で同じ `color-intake`
+  を通す（preview-server も同じ関数・同じ順）。**ライブラリ root は読むだけで、派生物は常に project の
+  `.akari/cache/media/` に置く**（キャッシュ鍵はライブラリ実体の sha256 + mtime）。receipt の
+  `provenance.color_intake[]` は `scope: "library"` と `library_root` を持ち、`source:<id>` はライブラリ
+  実体を指す。`edit-lint --media` は実体を解決できたライブラリ参照にも同じ 2 warning を出し、解決できない
+  ときは既存の参照切れ検査に任せる（色の warning を重ねない）。
 
 ## 3. 適合状況
 
