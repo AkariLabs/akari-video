@@ -7,8 +7,9 @@
  * 境界で edit-store の `EditV2` へ寄せ、戻り値は元の型へ戻す。`locateSwapItem` は
  * 旧来の `{ item, track, siblings, at }`（at = トラック先頭からの出力フレーム）を保つ。
  */
-import type { EditV2, MaterialSwapTarget } from '@akari-video/edit-store';
+import type { EditV2, MaterialSwapTarget, SlotDiagnostic, SlotProbe } from '@akari-video/edit-store';
 import {
+    bindSlot as storeBindSlot,
     locateSwapItem as locateStoreSwapItem,
     materialSwapTarget as storeMaterialSwapTarget,
     planSlotDrop as storePlanSlotDrop,
@@ -68,4 +69,25 @@ export function locateSwapItem(doc: EditV2Document, itemId: string): SwapItemLoc
 
 export function materialSwapTarget(doc: EditV2Document | undefined, itemId: string): MaterialSwapTarget | undefined {
     return doc && hasTracks(doc) ? storeMaterialSwapTarget(storeDoc(doc), itemId) : undefined;
+}
+
+/**
+ * 仮枠（source.kind: "slot"）を実測つきの素材で埋める。`replaceMaterial` は media の差し替え専用
+ * （寸法・音声の有無を渡せない）ので、寸法と音声の検査まで要る入口は `bindSlot` を直接通す。
+ * error の診断があれば何も書き換えずに投げる。warning は呼び手が表示できるよう返す。
+ */
+export function bindSlotMaterial(doc: EditV2Document, options: {
+    itemId: string; relativePath: string; probe?: SlotProbe;
+}): { doc: EditV2Document; warnings: SlotDiagnostic[] } {
+    if (!hasTracks(doc)) throw new Error('material replacement target not found');
+    const result = storeBindSlot(storeDoc(doc), {
+        itemId: options.itemId,
+        material: { kind: 'media', path: options.relativePath, ...(options.probe ? { probe: options.probe } : {}) }
+    });
+    const error = result.diagnostics.find(entry => entry.severity === 'error');
+    if (error) throw new Error(error.message);
+    return {
+        doc: result.edit as unknown as EditV2Document,
+        warnings: result.diagnostics.filter(entry => entry.severity === 'warning')
+    };
 }
