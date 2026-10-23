@@ -6000,6 +6000,40 @@ export class AkariAnnotationsWidget extends BaseWidget {
         this.revealPreviewSelection();
     }
 
+    /**
+     * プレビューの選択枠（移動・4 隅の大きさ変更）で動かした仮枠カードの frame を `slot.frame` に書く。
+     * 右パネルの x / y / w / h と同じ item-field の写し（slotPanelPatch）を通し、Undo は 1 回で戻る。
+     * 段がロックされているときは書かず、タイムラインのロックと同じ通知を出す。
+     */
+    async handleSlotFrameWrite(
+        editUri: string, itemId: string, frame: { x: number; y: number; w: number; h: number }
+    ): Promise<void> {
+        if (!this.canHandlePlaybackTick(editUri)) {
+            return;
+        }
+        if (!findSlotTreeRow(this.expandedTimelineTreeRows, itemId)) {
+            return;
+        }
+        const trackId = this.trackIdOfItem(itemId);
+        if (this.isTrackLocked(trackId)) {
+            this.showLockedTrack(trackId);
+            return;
+        }
+        const raw = this.rawKeyframeItem(itemId);
+        if (!raw) {
+            return;
+        }
+        try {
+            const slot = slotPanelPatch(raw, 'slot.frame', frame);
+            await this.commitEditMutation(t('annotations.slotPanel.text.movePlaceholderFrame'),
+                doc => updateTreeV2Item(doc, itemId, { slot }));
+            this.hideNotice();
+        } catch (error) {
+            const reason = error instanceof SlotFieldError ? t(error.key) : this.errorMessage(error);
+            this.showNotice(t('annotations.timeline.text.cannotBeChanged', { reason }));
+        }
+    }
+
     /** プレビューで選んだ字幕を、タイムラインの同じ cue と inspector へ同期する。 */
     handleCaptionSelection(editUri: string, captionId: string | null): void {
         if (!this.canHandlePlaybackTick(editUri)) {

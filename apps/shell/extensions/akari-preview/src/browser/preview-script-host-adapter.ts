@@ -1039,6 +1039,10 @@ export function hostAdapterScript(): string {
                 if (itemId) selectedPrimary = null;
                 vscode.postMessage({ type: 'akari-preview-slot-selected', itemId });
             };
+            // 仮枠カードの選択枠で動かした frame。ドラッグを離した時に 1 回だけ host へ渡す。
+            window.akari.reportSlotFrameWrite = (itemId, frame) => {
+                vscode.postMessage({ type: 'akari-preview-slot-frame-write', itemId, frame });
+            };
             window.akari.reportCaptionSelection = captionId => {
                 if (captionId) selectedPrimary = { kind: 'caption', id: captionId };
                 else if (selectedPrimary?.kind === 'caption') selectedPrimary = null;

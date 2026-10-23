@@ -293,6 +293,7 @@ import type {
     PreviewLayerSelectedRequest,
     PreviewCutSelectedRequest,
     PreviewSlotSelectedRequest,
+    PreviewSlotFrameWriteRequest,
     PreviewReviewTransportRequest,
     ReviewSessionControlRequest,
     ReviewSessionViewerSyncDetail,
@@ -337,6 +338,7 @@ import {
     PREVIEW_LAYER_SELECTED_EVENT,
     PREVIEW_CUT_SELECTED_EVENT,
     PREVIEW_SLOT_SELECTED_EVENT,
+    PREVIEW_SLOT_FRAME_WRITE_EVENT,
     PREVIEW_CAPTION_SELECTED_EVENT,
     REVIEW_SESSION_START_EVENT,
     REVIEW_ANNOTATION_SHOW_STROKES_EVENT,
@@ -396,6 +398,7 @@ import {
     isLayerSelectedRequest,
     isCutSelectedRequest,
     isSlotSelectedRequest,
+    isSlotFrameWriteRequest,
     isCaptionSelectedRequest,
     isOverlayWriteBatchRequest,
     isOverlayWriteRequest,
@@ -3685,6 +3688,9 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             if (isSlotSelectedRequest(message)) {
                 this.forwardSlotSelection(widget, message);
             }
+            if (isSlotFrameWriteRequest(message)) {
+                this.forwardSlotFrameWrite(widget, message);
+            }
             if (isCutWriteRequest(message)) {
                 this.previewItemWriteTail = this.previewItemWriteTail.then(() => this.handleCutWrite(widget, message));
                 this.previewItemWriteTail = this.previewItemWriteTail.catch(error => {
@@ -4294,6 +4300,22 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             detail: {
                 editUri: key,
                 itemId: message.itemId
+            }
+        }));
+    }
+
+    // 仮枠カードの選択枠で動かした frame を、書き込みを持つ annotations 側へ渡す。
+    protected forwardSlotFrameWrite(widget: PreviewWidgetMarker, message: PreviewSlotFrameWriteRequest): void {
+        const editUri = widget.akariPreviewEditUri;
+        if (!editUri) {
+            return;
+        }
+        const { x, y, w, h } = message.frame;
+        window.dispatchEvent(new CustomEvent(PREVIEW_SLOT_FRAME_WRITE_EVENT, {
+            detail: {
+                editUri: editUri.normalizePath().toString(),
+                itemId: message.itemId,
+                frame: { x, y, w, h }
             }
         }));
     }
@@ -8892,10 +8914,14 @@ html.akari-gen-capture-fit #preview-stage { top: 50% !important; width: max(1px,
     60% { box-shadow: 0 0 0 10px transparent; }
     100% { box-shadow: 0 0 0 0 transparent; }
 }
-#slot-select-box { position: absolute; z-index: 1890; box-sizing: border-box; border: 2px dashed #ffcf5c; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); pointer-events: none; display: none; }
-#slot-select-box.is-active { display: block; }
+#slot-select-box { position: absolute; z-index: 1890; box-sizing: border-box; border: 1.5px solid #ffcf5c; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); pointer-events: none; display: none; }
+#slot-select-box.is-active { display: block; pointer-events: auto; cursor: move; }
+#slot-select-box .akari-slot-handle { position: absolute; width: 12px; height: 12px; margin: -6px; border: 1.5px solid #ffcf5c; border-radius: 3px; background: #fff; pointer-events: auto; }
+#slot-select-box .akari-slot-handle-nw { top: 0; left: 0; cursor: nwse-resize; }
+#slot-select-box .akari-slot-handle-ne { top: 0; left: 100%; cursor: nesw-resize; }
+#slot-select-box .akari-slot-handle-sw { top: 100%; left: 0; cursor: nesw-resize; }
+#slot-select-box .akari-slot-handle-se { top: 100%; left: 100%; cursor: nwse-resize; }
 [data-akari-slot-id] { position: absolute; box-sizing: border-box; border: 2px dashed #ffcf5c; background: rgba(255,207,92,0.14); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.4em; text-align: center; overflow: hidden; pointer-events: auto; cursor: pointer; user-select: none; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); }
-[data-akari-slot-id].is-selected { background: rgba(255,207,92,0.22); }
 [data-akari-slot-id] .akari-slot-card__name { font-weight: 700; line-height: 1.2; text-shadow: 0 1px 3px rgba(0,0,0,0.6); max-width: 100%; overflow-wrap: anywhere; }
 [data-akari-slot-id] .akari-slot-card__intent { line-height: 1.3; opacity: 0.9; text-shadow: 0 1px 3px rgba(0,0,0,0.6); max-width: 100%; overflow-wrap: anywhere; }
 [data-akari-slot-id] .akari-slot-card__hint { line-height: 1.3; opacity: 0.7; position: absolute; left: 0; right: 0; bottom: 4%; text-shadow: 0 1px 3px rgba(0,0,0,0.6); }
@@ -9404,7 +9430,7 @@ ${previewSelectionHandlesStyle}
             <button type="button" class="akari-perspective-clear" data-akari-perspective-clear>${t('preview.previewWindow.canvas.removePerspectiveAction')}</button>
           </div>
           <div id="cut-select-box"><div class="akari-cut-handle akari-cut-handle-nw" data-akari-handle="nw"></div><div class="akari-cut-handle akari-cut-handle-ne" data-akari-handle="ne"></div><div class="akari-cut-handle akari-cut-handle-sw" data-akari-handle="sw"></div><div class="akari-cut-handle akari-cut-handle-se" data-akari-handle="se"></div><button type="button" class="akari-cut-handle akari-cut-handle-rotate" data-akari-handle="rotate" aria-label="${t('preview.contextBar.toolbar.rotateLabel')}" title="${t('preview.contextBar.toolbar.rotateLabel')}"></button><button type="button" class="akari-cut-handle akari-cut-handle-move" data-akari-handle="move" aria-label="${t('preview.previewWindow.canvas.moveAction')}" title="${t('preview.previewWindow.canvas.moveAction')}"></button><div class="akari-crop-edge akari-crop-edge-n" data-akari-crop-edge="n"></div><div class="akari-crop-edge akari-crop-edge-e" data-akari-crop-edge="e"></div><div class="akari-crop-edge akari-crop-edge-s" data-akari-crop-edge="s"></div><div class="akari-crop-edge akari-crop-edge-w" data-akari-crop-edge="w"></div></div>
-          <div id="slot-select-box"></div>
+          <div id="slot-select-box"><div class="akari-slot-handle akari-slot-handle-nw" data-akari-handle="nw"></div><div class="akari-slot-handle akari-slot-handle-ne" data-akari-handle="ne"></div><div class="akari-slot-handle akari-slot-handle-sw" data-akari-handle="sw"></div><div class="akari-slot-handle akari-slot-handle-se" data-akari-handle="se"></div></div>
           <div id="caption-zone-highlight"></div>
           <div id="zone-hint-layer"></div>
           <div id="caption-row-box"><span>${t('preview.previewWindow.canvas.wrapWidthControlLabel')}</span></div>

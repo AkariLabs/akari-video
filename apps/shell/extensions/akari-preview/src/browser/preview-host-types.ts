@@ -872,6 +872,13 @@ export interface PreviewSlotSelectedRequest {
     itemId: string | null;
 }
 
+// 仮枠カードの選択枠（移動・4 隅の大きさ変更）で動かした slot.frame。ドラッグを離した時に 1 回だけ流す。
+export interface PreviewSlotFrameWriteRequest {
+    type: 'akari-preview-slot-frame-write';
+    itemId: string;
+    frame: { x: number; y: number; w: number; h: number };
+}
+
 export interface PreviewReviewTransportRequest {
     type: 'akari-preview-review-transport-event';
     event: ReviewTransportChange;

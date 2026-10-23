@@ -64,7 +64,7 @@ const cardsInStage = page => page.evaluate(() => [...document.querySelectorAll('
   .map(el => ({ id: el.dataset.akariSlotId, track: el.dataset.akariTrackId, z: Number(el.style.zIndex),
     left: el.style.left, top: el.style.top, width: el.style.width, height: el.style.height,
     name: el.children[0].textContent, intent: el.children[1].textContent, selected: el.classList.contains('is-selected'),
-    display: el.style.display })));
+    display: el.style.display, borderWidth: el.style.borderWidth })));
 
 test('a slot card is a DOM element above the full-frame html background of the lowest track', async t => {
   const page = await setup(t);
@@ -72,7 +72,7 @@ test('a slot card is a DOM element above the full-frame html background of the l
   const [card, ...rest] = await cardsInStage(page);
   assert.equal(rest.length, 0);
   assert.deepEqual(card, { id: 'slot-a', track: 'v1', z: 2, left: '480px', top: '270px', width: '960px', height: '540px',
-    name: 'Alpha', intent: 'opening', selected: false, display: '' });
+    name: 'Alpha', intent: 'opening', selected: false, display: '', borderWidth: '4px' });
   const htmlZ = await page.evaluate(() => Number(document.querySelector('[data-overlay-id]').style.zIndex));
   assert.ok(card.z > htmlZ);
 });
@@ -112,7 +112,7 @@ test('pointerdown with the left button selects the card, other buttons do not', 
   assert.equal(card.selected, true);
 });
 
-test('the DOM card replaces the canvas selection box, and its hit beats the canvas fallback', async t => {
+test('the selection box shows over a DOM card, whose own border stays thin, and its hit beats the canvas fallback', async t => {
   const page = await setup(t);
   const read = () => page.evaluate(() => ({
     box: document.getElementById('slot-select-box').classList.contains('is-active'),
@@ -120,7 +120,8 @@ test('the DOM card replaces the canvas selection box, and its hit beats the canv
     release: window.hooks.isSelectionReleaseTarget({ target: document.querySelector('[data-akari-slot-id]') }),
     bare: window.hooks.slotCardAtEvent({ clientX: 1, clientY: 1, target: document.getElementById('preview-stage') }) ?? null }));
   await page.evaluate(() => { window.hooks.updateSlotCards(); window.hooks.selectSlotCard('slot-a'); });
-  assert.deepEqual(await read(), { box: false, hit: { id: 'slot-a' }, release: false, bare: null });
+  assert.deepEqual(await read(), { box: true, hit: { id: 'slot-a' }, release: false, bare: null });
+  assert.equal((await cardsInStage(page))[0].borderWidth, '4px');
   // カードが居ない時刻では DOM 投影が空なので canvas の当たり判定が保険として効く。
   await page.evaluate(() => { window.state.position = 20; window.hooks.updateSlotSelectBox(); });
   assert.deepEqual(await page.evaluate(() => window.hooks.slotCardAtEvent(

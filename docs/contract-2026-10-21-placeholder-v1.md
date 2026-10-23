@@ -247,7 +247,9 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
 - 選択のチャンネルは `akari-preview-slot-selected { itemId: string | null }`（webview → host）→ イベント `akari.preview.slotSelected { editUri, itemId }` → タイムラインの `handleSlotSelection`。`null` は、いま選んでいるのがその仮枠のときだけ解除する
 - **プレビューのカードは段の z の DOM 投影**。canvas のカードは書き出し用で、プレビューでは描かない（`placeholderText` を frame-engine の plan に渡さない）。cut も宣言 layer も無い時刻にしか出ない base 層のカードは、全面 HTML の背景の下に隠れてしまうため
 - 投影は overlay-stage の `[data-akari-slot-id]` 要素（点線の枠・名前・意図・置き換えヒント）。z は HTML 部品と同じ `zForItem` / `zForTrack`、同時刻に複数あれば段ごとに全部出す。幾何と z は純関数 `slotCardProjection`。クリック（左ボタンの pointerdown）はその要素で受け、選択は下のチャンネルへ流す。canvas 上の当たり判定は DOM 投影がその時刻に空のときの保険
-- 選んだカードにはプレビュー上で黄色の点線の枠（`#slot-select-box`、タイムラインの route `undecided` と同じ色）を重ね、再生でカードが居なくなれば消す（DOM のカードが出ているときは、そのカード自身が太い枠で選択を示し、`#slot-select-box` は出さない）。別の対象（layer / cut / 字幕）が選ばれても静かに外れる
+- 選んだカードにはプレビュー上で、layer と同じ流儀の黄色（`#ffcf5c`、タイムラインの route `undecided` と同じ色）の**実線の選択枠 + 4 隅のハンドル**（`#slot-select-box`）を重ね、再生でカードが居なくなれば消す。カード要素の太い点線は使わず、選択の見た目はこの枠に一本化する。別の対象（layer / cut / 字幕）が選ばれても静かに外れる
+- **選択枠で `slot.frame` を書き戻す**: 枠の本体を掴むと移動、4 隅のハンドルは反対の角を固定した大きさ変更。幾何（出力 px のドラッグ量 → 0〜1・小数 4 桁の `frame`、最小 0.05・出力の外へ出さない）は純関数 `slotFrameFromDrag`。ドラッグ中はカードと枠の見た目だけが動き、数 px 未満の動きは移動扱いにしない
+- 確定は離した時の 1 回だけ。`akari-preview-slot-frame-write { itemId, frame }`（webview → host）→ イベント `akari.preview.slotFrameWrite { editUri, itemId, frame }` → タイムラインの `handleSlotFrameWrite`。右パネルの x / y / w / h と同じ `slotPanelPatch(raw, 'slot.frame', frame)` → `commitEditMutation` を通るので、Undo 1 回で戻り、右パネルの数値欄も同じ値になる。ロックされた段は書かずに通知する。`pointercancel` / Esc は元の位置へ戻し、何も送らない
 
 ### 10.4 テスト（headless）
 
