@@ -58,7 +58,11 @@ const DRAFT_FIELD_KEYS: Readonly<Record<SlotRoute, string>> = {
     undecided: 'annotations.slotPanel.label.draftUndecided'
 };
 
-export function slotSections(snapshot: TimelineTreeItemSnapshot, requestWrite: RequestWrite): InspectorSection[] {
+export function slotSections(
+    snapshot: TimelineTreeItemSnapshot, requestWrite: RequestWrite,
+    /** route = generate のときの生成の下書き欄。あれば下書き参照のテキスト欄の代わりに出す。 */
+    generation?: readonly unknown[]
+): InspectorSection[] {
     const item = { source: snapshot.source, locked: false, slot: snapshot.slot };
     const model = slotPanelModel(item);
     const value = (): string => model.intent;
@@ -114,12 +118,14 @@ export function slotSections(snapshot: TimelineTreeItemSnapshot, requestWrite: R
             title: t('annotations.slotPanel.label.expectsHint'),
             write: async (_snapshot: unknown, next: string) => writeSlot('slot.expects.kind', next || null)
         },
-        {
+        // route = generate は旧「空の枠」と同じ生成の下書き（モデル・プロンプト・長さ…）と「生成する」を出す。
+        // 下書きの正本は .akari/generation/<itemId>.inputs.json で、参照パスはそこから書き戻される。
+        ...(model.route === 'generate' && generation?.length ? generation as any[] : [{
             name: `slot-draft-${model.route}`, label: t(DRAFT_FIELD_KEYS[model.route]), inputKind: 'text' as const,
             getValue: () => model.draftRef ?? '', getEditValue: () => model.draftRef ?? '',
             title: t('annotations.slotPanel.label.draftHint'),
             write: async (_snapshot: unknown, next: string) => writeSlot('slot.drafts', slotDraft(snapshot, model.route, next))
-        },
+        }]),
         {
             name: 'slot-role', label: t('annotations.slotPanel.label.role'), inputKind: 'text' as const,
             getValue: () => model.role ?? '', getEditValue: () => model.role ?? '',

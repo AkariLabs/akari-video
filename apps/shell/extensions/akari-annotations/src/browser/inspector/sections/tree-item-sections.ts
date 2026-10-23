@@ -20,7 +20,9 @@ export function TREE_ITEM_SECTIONS(
     requestWrite: (request: InspectorWriteRequest) => Promise<InspectorWriteResult>,
     openMotion?: () => void,
     requestLivePreview?: (request: LivePreviewRequest) => void,
-    scene3d: Scene3dSectionContext = {}
+    scene3d: Scene3dSectionContext = {},
+    /** route = generate の仮枠に出す生成の下書き欄（モデル・プロンプト・長さ…と「生成する」）。 */
+    slotGeneration?: readonly InspectorFieldDef<TimelineTreeItemSnapshot>[]
 ): InspectorSection[] {
     const scene3dItem = snapshot.source?.kind === 'html' && isScene3dItem({
         source: snapshot.source, keyframes: snapshot.keyframes as ItemV2['keyframes']
@@ -143,7 +145,7 @@ export function TREE_ITEM_SECTIONS(
     return composeInspectorSections([
         // 仮枠（slot 欄を持つ item）は、上から 目的とメモ → 作り方 → 入ったら効く設定 → 依存
         // （contract-2026-10-21-placeholder-v1.md §10）。
-        ...(snapshot.slot ? slotSections(snapshot, requestWrite as any) : []),
+        ...(snapshot.slot ? slotSections(snapshot, requestWrite as any, slotGeneration) : []),
         ...(snapshot.itemKind === 'group' ? [{ id: 'canvas', label: t('inspector.treeItemSections.label.canvas'), fields: [
             { name: 'canvas-name', label: t('inspector.treeItemSections.label.name'), inputKind: 'text' as const,
                 getValue: () => snapshot.clipName, getEditValue: () => snapshot.clipName,
