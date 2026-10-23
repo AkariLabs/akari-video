@@ -10,6 +10,7 @@ import { cutResizeCorners, cutResizeScale } from '../common/cut-resize-anchor';
 import { captionControlScale } from '../common/caption-control-scale';
 import { captionEdgeHandleLayout } from '../common/caption-edge-handle-layout';
 import { canvasCaptionZPlan } from '../common/canvas-caption-z';
+import { slotCardProjection } from '../common/slot-card-projection';
 import { installPreviewFrameCapture } from '../common/preview-frame-controller';
 import { createReadySeekResponder } from '../common/preview-ready-seek';
 import { videoCandidatePreviewTime } from '../common/video-candidate-preview';
@@ -3536,7 +3537,7 @@ export function previewBootstrapScript(): string {
                     || window.akari.interaction?.activeEdit || !previewPane.contains(target)
                     || !(target instanceof Element)
                     || !!target.closest('button, [role="button"], input, textarea, select, a[href], '
-                        + '[contenteditable="true"], [data-overlay-id], [data-akari-interaction], '
+                        + '[contenteditable="true"], [data-overlay-id], [data-akari-slot-id], [data-akari-interaction], '
                         + '.caption-row-plate, #pen-layer, #layer-select-box, #layer-crop-box, '
                         + '#layer-crop-toggle, #layer-perspective-toggle, #layer-perspective-panel, '
                         + '#cut-select-box, #caption-select-box');
@@ -4055,20 +4056,27 @@ export function previewBootstrapScript(): string {
             const slotSelectBox = document.getElementById('slot-select-box');
             let selectedSlotId = null;
             const slotCardAtEvent = event => {
+                if (!(event.target instanceof Element) || event.target.closest('#caption-plate')) return undefined;
+                // DOM 投影のカード（段の z に乗る）に当たっていれば、それが正本。
+                const domCard = event.target.closest('[data-akari-slot-id]');
+                if (domCard) return { id: domCard.getAttribute('data-akari-slot-id') };
+                // DOM 投影が今の時刻に 1 枚も出ていないときだけ、canvas 上の当たり判定を保険に使う。
+                if (typeof slotCardElements !== 'undefined' && slotCardElements.size > 0) return undefined;
                 const clock = window.akari.frameEngineClock;
                 if (!clock || typeof clock.placeholderCardAt !== 'function') return undefined;
-                if (!(event.target instanceof Element) || event.target.closest('#caption-plate')) return undefined;
                 if (!previewStage.contains(event.target)) return undefined;
                 const point = window.akari.interaction?.stageLocalPoint?.(event.clientX, event.clientY);
                 if (!point) return undefined;
                 return clock.placeholderCardAt(point);
             };
             const updateSlotSelectBox = () => {
-                if (!slotSelectBox) return;
                 // 別の対象が選ばれたら（タイムライン側からの選択を含む）カードの枠は静かに外す。
                 if (selectedSlotId && (selectedLayerId || cutSelected || selectedCaptionId)) selectedSlotId = null;
+                if (typeof updateSlotCards === 'function') updateSlotCards();
+                if (!slotSelectBox) return;
                 const selection = selectedSlotId ? window.akari.frameEngineClock?.placeholderSelection?.(selectedSlotId) : undefined;
-                if (!selection) {
+                // DOM 投影のカードが出ているときは、カード自身が太い枠で選択を示す（二重に見せない）。
+                if (!selection || (typeof slotCardElementShown === 'function' && slotCardElementShown(selectedSlotId))) {
                     slotSelectBox.classList.remove('is-active');
                     return;
                 }
@@ -4090,10 +4098,20 @@ export function previewBootstrapScript(): string {
                 updateSlotSelectBox();
                 if (report) window.akari.reportSlotSelection(itemId);
             };
+            // カードを選ぶ（pointerdown の DOM 投影・canvas の保険の両方が使う）。ほかの対象の選択は
+            // プレビュー内だけで静かに外す（null を host へ流さない）。
+            const activateSlotCard = id => {
+                if (activeCaptionEdit) void commitCaptionEdit();
+                if (selectedCaptionId) deselectCaption({ report: false });
+                if (selectedLayerId) selectLayer(null, { report: false });
+                if (cutSelected) deselectCut({ report: false });
+                window.akari.interaction?.clearSelection?.();
+                selectSlotCard(id);
+            };
             const isSelectionReleaseTarget = event => {
                 if (event.target.closest?.('#layer-select-box, #cut-select-box, #caption-select-box, '
                     + '#layer-crop-box, #photo-crop-controls, #layer-crop-toggle, #layer-perspective-toggle, '
-                    + '#layer-perspective-panel, .caption-row-plate, [data-overlay-id], [data-akari-interaction], '
+                    + '#layer-perspective-panel, .caption-row-plate, [data-overlay-id], [data-akari-slot-id], [data-akari-interaction], '
                     + 'button, [role="button"], input, textarea, select, a[href]')) return false;
                 // カードに当たるクリックは空白ではない（選択解除の対象にしない）。
                 if (typeof slotCardAtEvent === 'function' && slotCardAtEvent(event)) return false;
@@ -4116,17 +4134,11 @@ export function previewBootstrapScript(): string {
                 if ((typeof motionDraw !== 'undefined' && motionDraw) || event.button !== 0 || penModeActive || rectModeActive || selectionDragActive) return;
                 if (!event.target.closest?.('#layer-select-box, #cut-select-box, #caption-select-box, '
                     + '#layer-crop-box, #photo-crop-controls, #layer-crop-toggle, #layer-perspective-toggle, '
-                    + '#layer-perspective-panel, .caption-row-plate, [data-overlay-id], [data-akari-interaction], '
+                    + '#layer-perspective-panel, .caption-row-plate, [data-overlay-id], [data-akari-slot-id], [data-akari-interaction], '
                     + 'button, [role="button"], input, textarea, select, a[href]')) {
                     const slotCard = typeof slotCardAtEvent === 'function' ? slotCardAtEvent(event) : undefined;
                     if (slotCard && !findVisualMediaHitAt(event)) {
-                        // 既存の cut / layer / caption の選択はプレビュー内だけで静かに外す（null を host へ流さない）。
-                        if (activeCaptionEdit) void commitCaptionEdit();
-                        if (selectedCaptionId) deselectCaption({ report: false });
-                        if (selectedLayerId) selectLayer(null, { report: false });
-                        if (cutSelected) deselectCut({ report: false });
-                        window.akari.interaction?.clearSelection?.();
-                        selectSlotCard(slotCard.id);
+                        activateSlotCard(slotCard.id);
                         return;
                     }
                 }
@@ -4163,6 +4175,85 @@ export function previewBootstrapScript(): string {
                 if (!suppressClick && isSelectionReleaseTarget(event)) releasePreviewSelection();
             });
             new ResizeObserver(() => updateLayerSelectBox()).observe(wrapper);
+            // 仮枠カードの DOM 投影（Station 8-m）。frame-engine の canvas のカードは cut も宣言 layer も
+            // 無い時刻の base 層にしか出ず、全面 HTML の背景（DOM 層）の下に隠れる。プレビューでは
+            // HTML 部品と同じ overlay-stage に、段の z（zForItem / zForTrack）で重ねて描く。
+            // 書き出しのカード（frame-engine の base 層）は変えない。
+            const slotCardProjectionFn = (${slotCardProjection.toString()});
+            const slotCardElements = new Map();
+            window.akari.slotCardDomProjection = true;
+            const slotCardHiddenTrackIds = () => {
+                const ids = new Set();
+                for (const item of [...(Array.isArray(summary.overlays) ? summary.overlays : []),
+                    ...(Array.isArray(summary.layers) ? summary.layers : [])]) {
+                    if (typeof item?.trackId === 'string' && hiddenTracks.has(item.track)) ids.add(item.trackId);
+                }
+                return ids;
+            };
+            const createSlotCardElement = id => {
+                const element = document.createElement('div');
+                element.setAttribute('data-akari-slot-id', id);
+                for (const part of ['name', 'intent', 'hint']) {
+                    const child = document.createElement('div');
+                    child.className = 'akari-slot-card__' + part;
+                    element.appendChild(child);
+                }
+                element.addEventListener('pointerdown', event => {
+                    if (event.button !== 0) return;
+                    activateSlotCard(id);
+                });
+                stage.appendChild(element);
+                return element;
+            };
+            const slotCardElementShown = id => {
+                const element = id ? slotCardElements.get(id) : undefined;
+                return Boolean(element) && element.style.display !== 'none';
+            };
+            const updateSlotCards = () => {
+                const clock = window.akari.frameEngineClock;
+                const source = clock && typeof clock.placeholderCards === 'function' ? clock.placeholderCards() : null;
+                const projected = source ? slotCardProjectionFn(source.cards, source.tracks, source.time, source.output,
+                    zForTrack, slotCardHiddenTrackIds(), zForItem) : [];
+                const short = source ? Math.min(source.output.width, source.output.height) : 0;
+                const scale = window.akari.stageScale?.() || 1;
+                const seen = new Set();
+                for (const card of projected) {
+                    seen.add(card.id);
+                    let element = slotCardElements.get(card.id);
+                    if (!element) {
+                        element = createSlotCardElement(card.id);
+                        slotCardElements.set(card.id, element);
+                    }
+                    element.setAttribute('data-akari-track-id', card.trackId);
+                    if (card.route) element.setAttribute('data-akari-slot-route', card.route);
+                    element.style.display = '';
+                    element.style.zIndex = String(card.z);
+                    element.style.left = card.box.x + 'px';
+                    element.style.top = card.box.y + 'px';
+                    element.style.width = card.box.w + 'px';
+                    element.style.height = card.box.h + 'px';
+                    // 枠の太さは画面 px で一定にする（stage は出力 px で縮尺される）。
+                    const selected = card.id === selectedSlotId;
+                    element.classList.toggle('is-selected', selected);
+                    element.style.borderWidth = ((selected ? 4 : 2) / scale) + 'px';
+                    const [nameEl, intentEl, hintEl] = element.children;
+                    const name = card.name || t('preview.previewWindow.placeholderCard.defaultName');
+                    if (nameEl.textContent !== name) nameEl.textContent = name;
+                    const intent = card.intent || '';
+                    if (intentEl.textContent !== intent) intentEl.textContent = intent;
+                    const hint = t('preview.previewWindow.placeholderCard.replaceHint');
+                    if (hintEl.textContent !== hint) hintEl.textContent = hint;
+                    nameEl.style.fontSize = (short * 0.09) + 'px';
+                    intentEl.style.fontSize = (short * 0.045) + 'px';
+                    hintEl.style.fontSize = (short * 0.034) + 'px';
+                    element.style.padding = (short * 0.048) + 'px';
+                }
+                for (const [id, element] of slotCardElements) {
+                    if (seen.has(id)) continue;
+                    element.remove();
+                    slotCardElements.delete(id);
+                }
+            };
 
             // ㉓ 本編ビデオ（#preview-video = 現在再生中のカット）のクリック選択 + transform。
             // layers[] と同型（4隅ハンドルで移動/拡縮・center-pivot scale・確定時のみ
@@ -6704,6 +6795,7 @@ export function previewBootstrapScript(): string {
                         container.style.display = hiddenTracks.has(track) ? 'none' : '';
                     }
                 }
+                if (typeof updateSlotCards === 'function') updateSlotCards();
             };
             const applyOverlayTracks = () => {
                 for (const container of stage.querySelectorAll('[data-overlay-id]')) {
@@ -6722,6 +6814,7 @@ export function previewBootstrapScript(): string {
                 const captionZ = typeof summary.captionTrackId === 'string' && summary.captionTrackId
                     ? zForTrack(summary.captionTrackId) : -1;
                 captionLayer.style.zIndex = summary.itemStackZ ? '' : captionZ >= 0 ? String(captionZ) : '';
+                if (typeof updateSlotCards === 'function') updateSlotCards();
             };
             window.akari.updateCanvasCaptionLayer = () => {
                 if (summary.itemStackZ) return;

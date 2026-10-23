@@ -8894,6 +8894,11 @@ html.akari-gen-capture-fit #preview-stage { top: 50% !important; width: max(1px,
 }
 #slot-select-box { position: absolute; z-index: 1890; box-sizing: border-box; border: 2px dashed #ffcf5c; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); pointer-events: none; display: none; }
 #slot-select-box.is-active { display: block; }
+[data-akari-slot-id] { position: absolute; box-sizing: border-box; border: 2px dashed #ffcf5c; background: rgba(255,207,92,0.14); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.4em; text-align: center; overflow: hidden; pointer-events: auto; cursor: pointer; user-select: none; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); }
+[data-akari-slot-id].is-selected { background: rgba(255,207,92,0.22); }
+[data-akari-slot-id] .akari-slot-card__name { font-weight: 700; line-height: 1.2; text-shadow: 0 1px 3px rgba(0,0,0,0.6); max-width: 100%; overflow-wrap: anywhere; }
+[data-akari-slot-id] .akari-slot-card__intent { line-height: 1.3; opacity: 0.9; text-shadow: 0 1px 3px rgba(0,0,0,0.6); max-width: 100%; overflow-wrap: anywhere; }
+[data-akari-slot-id] .akari-slot-card__hint { line-height: 1.3; opacity: 0.7; position: absolute; left: 0; right: 0; bottom: 4%; text-shadow: 0 1px 3px rgba(0,0,0,0.6); }
 #layer-select-box { position: absolute; z-index: 1900; box-sizing: border-box; border: 1.5px solid #4da3ff; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); pointer-events: none; display: none; }
 #layer-select-box.is-active { display: block; pointer-events: auto; cursor: move; }
 #layer-select-box .akari-layer-handle { position: absolute; width: 12px; height: 12px; margin: -6px; border: 1.5px solid #4da3ff; border-radius: 3px; background: #fff; pointer-events: auto; }
