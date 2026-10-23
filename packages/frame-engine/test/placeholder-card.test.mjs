@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildResolvedTimelinePlan, collectPlanPlaceholderCards, placeholderCardMetrics,
+import { buildResolvedTimelinePlan, collectPlanPlaceholderCards, placeholderCardMetrics, placeholderCardBox, placeholderCardAt,
   evaluationPlanFromResolvedTimeline } from '../dist/index.js';
 
 const group = (id, name, at, duration, items = [], intent = name) => ({
@@ -157,4 +157,34 @@ test('slot transition_out also joins two placeholder cards', () => {
   const during = at(timeline, 1.0);
   assert.deepEqual(during.base.map(layer => layer.id), ['placeholder:a', 'placeholder:b']);
   assert.equal(during.transition.type, 'fade');
+});
+
+const card = (id, at, duration, track, frame) => ({ id, name: id, at, duration, track, ...(frame ? { frame } : {}) });
+const size = { width: 1920, height: 1080 };
+
+test('card box follows frame ratios and falls back to the full output', () => {
+  assert.deepEqual(placeholderCardBox(card('a', 0, 1, 0, { x: 0.25, y: 0.5, w: 0.5, h: 0.25 }), 1920, 1080),
+    { x: 480, y: 540, w: 960, h: 270 });
+  assert.deepEqual(placeholderCardBox(card('a', 0, 1, 0), 1920, 1080), { x: 0, y: 0, w: 1920, h: 1080 });
+});
+
+test('card hit test respects the frame box and time window', () => {
+  const framed = card('framed', 1, 2, 0, { x: 0.25, y: 0.5, w: 0.5, h: 0.25 });
+  assert.equal(placeholderCardAt([framed], 1.5, { x: 600, y: 600 }, size)?.id, 'framed');
+  assert.equal(placeholderCardAt([framed], 1.5, { x: 100, y: 600 }, size), undefined);
+  assert.equal(placeholderCardAt([framed], 0.5, { x: 600, y: 600 }, size), undefined);
+  assert.equal(placeholderCardAt([framed], 3, { x: 600, y: 600 }, size), undefined);
+  assert.equal(placeholderCardAt([card('full', 0, 5, 0)], 4, { x: 1900, y: 1070 }, size)?.id, 'full');
+});
+
+test('card hit test picks the card the plan actually draws', () => {
+  const back = card('back', 0, 10, 0);
+  const front = card('front', 0, 10, 1);
+  const early = card('early', 0, 10, 1);
+  const late = card('late', 5, 10, 1);
+  const point = { x: 10, y: 10 };
+  assert.equal(placeholderCardAt([front, back], 2, point, size)?.id, 'back');
+  assert.equal(placeholderCardAt([late, early], 6, point, size)?.id, 'early');
+  const small = card('small', 0, 10, 0, { x: 0, y: 0, w: 0.1, h: 0.1 });
+  assert.equal(placeholderCardAt([small, front], 2, { x: 1000, y: 500 }, size), undefined);
 });
