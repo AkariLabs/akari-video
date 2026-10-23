@@ -479,6 +479,7 @@ import {
     TimelineTreeRow,
     visibleTimelineTreeRows,
 } from './timeline/timeline-tree-model';
+import { findSlotTreeRow } from './timeline/slot-row-lookup';
 import {
     canvasChildChipSpan, cutMediaRowHeight, timelineCanvasRowGeometry, timelineItemRenderRoute,
     timelineTrackHeight, TimelineCanvasRowGeometry
@@ -5959,6 +5960,44 @@ export class AkariAnnotationsWidget extends BaseWidget {
             this.applySelection({ kind: 'cut', index }, false);
             this.revealPreviewSelection();
         }
+    }
+
+    /**
+     * プレビューで選んだ仮枠カード（frame-engine の canvas に描かれる）を、タイムラインの同じ葉の
+     * 木行として選ぶ。選択が item になるので右パネル（仮枠パネル）が開く。null は、いま選んでいる
+     * のがその仮枠のときだけ解除する（cut の null と同じく、フォーカス中の空クリック待ちに従う）。
+     */
+    handleSlotSelection(editUri: string, itemId: string | null): void {
+        if (!this.canHandlePlaybackTick(editUri)) {
+            return;
+        }
+        if (itemId === null) {
+            if (this.focusScope?.rootId !== null && this.focusScope?.rootId !== undefined
+                && Date.now() - this.lastBlankPreviewPointerAt >= 750) {
+                if (this.selection) this.publishPrimaryPreviewSelection?.(this.selection);
+                return;
+            }
+            if (this.selection?.kind === 'item'
+                && findSlotTreeRow(this.expandedTimelineTreeRows, this.selection.id)) {
+                this.applySelection(undefined, false);
+            }
+            return;
+        }
+        const indexed = findSlotTreeRow(this.expandedTimelineTreeRows, itemId);
+        if (!indexed) {
+            return;
+        }
+        for (const id of this.previewSelectionAncestorIds(this.expandedTimelineTreeRows, itemId)) {
+            if (!this.timelineCollapsedIds.has(id)) continue;
+            this.timelineCollapsedState?.set(id, true);
+            this.timelineCollapsedIds.delete(id);
+        }
+        this.refreshTimelineTreeRows();
+        const row = findSlotTreeRow(this.timelineTreeRows, itemId) ?? indexed;
+        const outsideFocus = this.focusScope.rootId !== null
+            && selectionLeavesFocus(this.expandedTimelineTreeRows, this.focusScope.rootId, row.id);
+        this.applySelection(this.selectionForTreeRow(row), outsideFocus);
+        this.revealPreviewSelection();
     }
 
     /** プレビューで選んだ字幕を、タイムラインの同じ cue と inspector へ同期する。 */

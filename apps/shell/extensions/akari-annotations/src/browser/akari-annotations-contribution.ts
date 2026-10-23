@@ -110,6 +110,8 @@ const PREVIEW_OVERLAY_SELECTED_EVENT = 'akari.preview.overlaySelected';
 // akari-preview 側の PREVIEW_LAYER_SELECTED_EVENT とミラー（CF-select）。
 const PREVIEW_LAYER_SELECTED_EVENT = 'akari.preview.layerSelected';
 const PREVIEW_CUT_SELECTED_EVENT = 'akari.preview.cutSelected';
+// akari-preview 側の PREVIEW_SLOT_SELECTED_EVENT とミラー（仮枠カードの選択）。
+const PREVIEW_SLOT_SELECTED_EVENT = 'akari.preview.slotSelected';
 const PREVIEW_CAPTION_SELECTED_EVENT = 'akari.preview.captionSelected';
 /** 台本 → タイムラインの字幕選択同期（label なし内部コマンド）。 */
 const SELECT_TIMELINE_CAPTIONS: Command = { id: 'akari.timeline.selectCaptions' };
@@ -153,6 +155,11 @@ interface PreviewLayerSelection {
 interface PreviewCutSelection {
     editUri?: string;
     cutId?: string | null;
+}
+
+interface PreviewSlotSelection {
+    editUri?: string;
+    itemId?: string | null;
 }
 
 interface PreviewCaptionSelection {
@@ -783,6 +790,16 @@ export class AkariAnnotationsContribution implements CommandContribution, Fronte
         window.addEventListener(PREVIEW_CUT_SELECTED_EVENT, onCutSelected);
         this.toDispose.push({
             dispose: () => window.removeEventListener(PREVIEW_CUT_SELECTED_EVENT, onCutSelected)
+        });
+        const onSlotSelected = (event: Event): void => {
+            const request = (event as CustomEvent<PreviewSlotSelection>).detail;
+            if (request?.editUri && (typeof request.itemId === 'string' || request.itemId === null)) {
+                this.timelineWidget?.handleSlotSelection(request.editUri, request.itemId);
+            }
+        };
+        window.addEventListener(PREVIEW_SLOT_SELECTED_EVENT, onSlotSelected);
+        this.toDispose.push({
+            dispose: () => window.removeEventListener(PREVIEW_SLOT_SELECTED_EVENT, onSlotSelected)
         });
         const onCaptionSelected = (event: Event): void => {
             const request = (event as CustomEvent<PreviewCaptionSelection>).detail;
