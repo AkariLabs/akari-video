@@ -10,7 +10,7 @@ import editStore from '@akari-video/edit-store';
 import {
   applyTimelineCollapsedRows, buildTimelineTreeRows, rowsByTrack, visibleTimelineTreeRows
 } from '../lib/browser/timeline/timeline-tree-model.js';
-import { timelineCanvasRowGeometry } from '../lib/browser/timeline/timeline-canvas-row-layout.js';
+import { timelineCanvasRowGeometry, timelineTrackHeight } from '../lib/browser/timeline/timeline-canvas-row-layout.js';
 
 const require = createRequire(import.meta.url);
 const { slotChip } = require('../lib/common/slot-panel.js');
@@ -46,13 +46,44 @@ test('トラックごとの行から幾何が両方に付く', () => {
   for (const [trackId, rows] of byTrack) {
     const geometry = timelineCanvasRowGeometry(rows, 24, 18, 2, () => 0, 24);
     for (const [id, value] of geometry.rows) all.set(id, value);
-    assert.ok(geometry.requiredHeight > 0, trackId);
+    assert.equal(geometry.requiredHeight, 0, trackId);
   }
   assert.deepEqual([...all.keys()].sort(), ['slot-1', 'slot-2']);
   for (const value of all.values()) {
     assert.ok(value.height > 0);
-    assert.ok(value.top >= 0);
+    assert.equal(value.top, 0);
   }
+});
+
+test('最上位の仮枠は段の本来の行に乗り、段の高さを増やさない', () => {
+  for (const [, rows] of rowsByTrack(visible)) {
+    const geometry = timelineCanvasRowGeometry(rows, 24, 18, 2, () => 0, 24);
+    assert.equal(geometry.requiredHeight, 0);
+    assert.equal(timelineTrackHeight(24, geometry), 24);
+    for (const value of geometry.rows.values()) assert.equal(value.height, 22);
+  }
+});
+
+test('グループと並ぶ段: 見出しは従来の位置、最上位の仮枠は 0', () => {
+  const rows = [
+    { id: 'slot-a', sourceKind: 'placeholder' },
+    { id: 'g', sourceKind: 'group' },
+    { id: 'child', sourceKind: 'placeholder', parentId: 'g' }
+  ];
+  const geometry = timelineCanvasRowGeometry(rows, 24, 18, 2, () => 0, 24);
+  assert.equal(geometry.rows.get('slot-a').top, 0);
+  assert.equal(geometry.rows.get('g').top, 24);
+  assert.equal(geometry.rows.get('child').top, 42);
+  assert.equal(geometry.requiredHeight, 66);
+});
+
+test('最上位の仮枠のプロパティ行だけ段の下に足される', () => {
+  const rows = [{ id: 'slot-a', sourceKind: 'placeholder' }];
+  const geometry = timelineCanvasRowGeometry(rows, 24, 18, 2, id => id === 'slot-a' ? 2 : 0, 24);
+  assert.equal(geometry.rows.get('slot-a').top, 0);
+  assert.deepEqual(geometry.rows.get('slot-a').propertyTops, [24, 48]);
+  assert.equal(geometry.requiredHeight, 72);
+  assert.equal(timelineTrackHeight(24, geometry), 72);
 });
 
 test('チップの入力（route / state）が出る', () => {
