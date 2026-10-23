@@ -1248,6 +1248,8 @@
   "annotations.slotPanel.label.dependencyReference": "参考",
   "annotations.slotPanel.label.settings": "入ったら効く設定",
   "annotations.slotPanel.text.placePlaceholder": "仮枠を置く",
+  "annotations.slotPanel.text.movePlaceholder": "仮枠を動かす",
+  "annotations.slotPanel.text.resizePlaceholder": "仮枠の尺を変える",
   "annotations.slotPanel.text.itemName": "仮枠",
   "annotations.slotPanel.text.placedOnANewTrack": "新しい段に仮枠を置きました",
   "annotations.slotPanel.text.cannotPlacePlaceholder": "仮枠を置けませんでした（作り方を選び直してください）",

@@ -1248,6 +1248,8 @@
   "annotations.slotPanel.label.dependencyReference": "Reference",
   "annotations.slotPanel.label.settings": "Settings applied when filled",
   "annotations.slotPanel.text.placePlaceholder": "Place a placeholder",
+  "annotations.slotPanel.text.movePlaceholder": "Move the placeholder",
+  "annotations.slotPanel.text.resizePlaceholder": "Change the placeholder duration",
   "annotations.slotPanel.text.itemName": "Placeholder",
   "annotations.slotPanel.text.placedOnANewTrack": "Placed the placeholder on a new track",
   "annotations.slotPanel.text.cannotPlacePlaceholder": "Could not place the placeholder. Choose how to make it again",

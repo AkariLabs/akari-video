@@ -459,7 +459,7 @@ import {
     TransitionBoundaryHitCandidate
 } from './library-drop-model';
 import { TimelineCollapsedState } from './timeline/timeline-collapsed-state';
-import { canvasChipDropPatch, canvasRangeFrames } from './timeline/canvas-chip-drop';
+import { canvasChipDropPatch, canvasRangeFrames, chipDropEdge, treeRowSupportsDrag } from './timeline/canvas-chip-drop';
 import { canvasOperationReason } from '../common/canvas-operation-reason';
 import {
     buildShapeItem, insertShapeItem, nextShapeItemId, parseShapePlaceRequest, SHAPE_PLACE_DEFAULT_DURATION_SECONDS
@@ -12435,43 +12435,63 @@ export class AkariAnnotationsWidget extends BaseWidget {
                     if (this.shouldToggleMultiSelection(event)) this.toggleMultiSelection(selected);
                     else this.applySelection(selected, true, true);
                 });
-                if (row.sourceKind === 'group') element.addEventListener('pointerdown', event => {
-                    if (event.button !== 0 || event.target instanceof Element && event.target.closest('button')) return;
-                    event.stopPropagation();
-                    const original = this.rawV2Item(row.id);
-                    if (!original) return;
-                    const startX = event.clientX;
-                    const originalWidth = element.getBoundingClientRect().width;
-                    const resize = element.getBoundingClientRect().right - startX < 12;
-                    let dragged = false;
-                    element.setPointerCapture(event.pointerId);
-                    const onMove = (move: PointerEvent): void => {
-                        if (!dragged && Math.abs(move.clientX - startX) < DRAG_THRESHOLD_PX) return;
-                        dragged = true;
-                        const delta = move.clientX - startX;
-                        if (resize) element.style.width = `${Math.max(12, originalWidth + delta)}px`;
-                        else element.style.transform = `translateX(${delta}px)`;
-                    };
-                    const onUp = (up: PointerEvent): void => {
-                        element.removeEventListener('pointermove', onMove);
-                        element.removeEventListener('pointerup', onUp);
-                        element.removeEventListener('pointercancel', onUp);
-                        element.style.transform = '';
-                        if (resize) element.style.width = `${originalWidth}px`;
-                        if (!dragged || up.type !== 'pointerup') return;
-                        element.dataset.akariChipDrag = 'done';
-                        this.suppressNextStripClick = true;
-                        const deltaFrames = Math.round((this.timeAtClientX(up.clientX) - this.timeAtClientX(startX)) * this.fps);
-                        const patch = canvasChipDropPatch({ at: Number(original.at), duration: Number(original.duration) },
-                            deltaFrames, resize ? 'right' : 'body');
-                        void this.commitEditMutation(resize ? t('annotations.timeline.text.changeTheScaleOfTheCanvas') : t('annotations.timeline.text.moveTheCanvas'), doc =>
-                            updateTreeV2Item(doc, row.id, patch)
-                        ).catch(error => this.showNotice(t('annotations.timeline.text.cannotChangeCanvas', { reason: canvasOperationReason(error) })));
-                    };
-                    element.addEventListener('pointermove', onMove);
-                    element.addEventListener('pointerup', onUp);
-                    element.addEventListener('pointercancel', onUp);
-                });
+                if (treeRowSupportsDrag(row)) {
+                    const isSlot = row.sourceKind === 'placeholder';
+                    // 端に乗せたらカーソルを切り替える（左右の端 = 尺変更、それ以外 = 移動）。
+                    element.addEventListener('pointermove', hover => {
+                        if (element.hasPointerCapture(hover.pointerId)) return;
+                        element.style.cursor = chipDropEdge(element.getBoundingClientRect(), hover.clientX) === 'body' ? 'grab' : 'ew-resize';
+                    });
+                    element.addEventListener('pointerdown', event => {
+                        if (event.button !== 0 || event.target instanceof Element && event.target.closest('button')) return;
+                        event.stopPropagation();
+                        const original = this.rawV2Item(row.id);
+                        if (!original) return;
+                        if (this.isTrackLocked(row.trackId)) {
+                            this.showLockedTrack(row.trackId, event);
+                            return;
+                        }
+                        const startX = event.clientX;
+                        const startRect = element.getBoundingClientRect();
+                        const originalWidth = startRect.width;
+                        const edge = chipDropEdge(startRect, startX);
+                        const resize = edge !== 'body';
+                        let dragged = false;
+                        element.setPointerCapture(event.pointerId);
+                        const onMove = (move: PointerEvent): void => {
+                            if (!dragged && Math.abs(move.clientX - startX) < DRAG_THRESHOLD_PX) return;
+                            dragged = true;
+                            const delta = move.clientX - startX;
+                            if (edge === 'right') element.style.width = `${Math.max(12, originalWidth + delta)}px`;
+                            else if (edge === 'left') {
+                                element.style.width = `${Math.max(12, originalWidth - delta)}px`;
+                                element.style.transform = `translateX(${Math.min(delta, originalWidth - 12)}px)`;
+                            } else element.style.transform = `translateX(${delta}px)`;
+                        };
+                        const onUp = (up: PointerEvent): void => {
+                            element.removeEventListener('pointermove', onMove);
+                            element.removeEventListener('pointerup', onUp);
+                            element.removeEventListener('pointercancel', onUp);
+                            element.style.transform = '';
+                            if (resize) element.style.width = `${originalWidth}px`;
+                            if (!dragged || up.type !== 'pointerup') return;
+                            element.dataset.akariChipDrag = 'done';
+                            this.suppressNextStripClick = true;
+                            const deltaFrames = Math.round((this.timeAtClientX(up.clientX) - this.timeAtClientX(startX)) * this.fps);
+                            const patch = canvasChipDropPatch({ at: Number(original.at), duration: Number(original.duration) },
+                                deltaFrames, edge);
+                            const mutationLabel = isSlot
+                                ? (resize ? t('annotations.slotPanel.text.resizePlaceholder') : t('annotations.slotPanel.text.movePlaceholder'))
+                                : (resize ? t('annotations.timeline.text.changeTheScaleOfTheCanvas') : t('annotations.timeline.text.moveTheCanvas'));
+                            void this.commitEditMutation(mutationLabel, doc =>
+                                updateTreeV2Item(doc, row.id, patch)
+                            ).catch(error => this.showNotice(t('annotations.timeline.text.cannotChangeCanvas', { reason: canvasOperationReason(error) })));
+                        };
+                        element.addEventListener('pointermove', onMove);
+                        element.addEventListener('pointerup', onUp);
+                        element.addEventListener('pointercancel', onUp);
+                    });
+                }
             }
             if (raw?.source?.kind !== 'shape' && (row.sourceKind === 'html' || row.sourceKind === 'group')) {
                 this.renderVisualThumbnail(element, row.id, label, [row, raw]);
