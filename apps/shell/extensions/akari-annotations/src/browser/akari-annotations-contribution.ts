@@ -112,6 +112,8 @@ const PREVIEW_LAYER_SELECTED_EVENT = 'akari.preview.layerSelected';
 const PREVIEW_CUT_SELECTED_EVENT = 'akari.preview.cutSelected';
 // akari-preview 側の PREVIEW_SLOT_SELECTED_EVENT とミラー（仮枠カードの選択）。
 const PREVIEW_SLOT_SELECTED_EVENT = 'akari.preview.slotSelected';
+// akari-preview 側の PREVIEW_SLOT_FRAME_WRITE_EVENT とミラー（仮枠カードの選択枠で動かした frame）。
+const PREVIEW_SLOT_FRAME_WRITE_EVENT = 'akari.preview.slotFrameWrite';
 const PREVIEW_CAPTION_SELECTED_EVENT = 'akari.preview.captionSelected';
 /** 台本 → タイムラインの字幕選択同期（label なし内部コマンド）。 */
 const SELECT_TIMELINE_CAPTIONS: Command = { id: 'akari.timeline.selectCaptions' };
@@ -160,6 +162,12 @@ interface PreviewCutSelection {
 interface PreviewSlotSelection {
     editUri?: string;
     itemId?: string | null;
+}
+
+interface PreviewSlotFrameWrite {
+    editUri?: string;
+    itemId?: string;
+    frame?: { x: number; y: number; w: number; h: number };
 }
 
 interface PreviewCaptionSelection {
@@ -800,6 +808,18 @@ export class AkariAnnotationsContribution implements CommandContribution, Fronte
         window.addEventListener(PREVIEW_SLOT_SELECTED_EVENT, onSlotSelected);
         this.toDispose.push({
             dispose: () => window.removeEventListener(PREVIEW_SLOT_SELECTED_EVENT, onSlotSelected)
+        });
+        const onSlotFrameWrite = (event: Event): void => {
+            const request = (event as CustomEvent<PreviewSlotFrameWrite>).detail;
+            const frame = request?.frame;
+            if (request?.editUri && typeof request.itemId === 'string' && frame
+                && [frame.x, frame.y, frame.w, frame.h].every(value => typeof value === 'number' && Number.isFinite(value))) {
+                void this.timelineWidget?.handleSlotFrameWrite(request.editUri, request.itemId, frame);
+            }
+        };
+        window.addEventListener(PREVIEW_SLOT_FRAME_WRITE_EVENT, onSlotFrameWrite);
+        this.toDispose.push({
+            dispose: () => window.removeEventListener(PREVIEW_SLOT_FRAME_WRITE_EVENT, onSlotFrameWrite)
         });
         const onCaptionSelected = (event: Event): void => {
             const request = (event as CustomEvent<PreviewCaptionSelection>).detail;
