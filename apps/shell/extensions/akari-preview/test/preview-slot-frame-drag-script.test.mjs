@@ -189,3 +189,14 @@ test('host adapter posts the slot frame write channel', async t => {
   assert.deepEqual(await page.evaluate(() => window.messages), [
     { type: 'akari-preview-slot-frame-write', itemId: 'slot-1', frame: { x: 0.1, y: 0.2, w: 0.5, h: 0.4 } }]);
 });
+
+test('a drag that ends where it started (clamped at the edge) writes nothing', async t => {
+  const page = await setup(t);
+  await page.evaluate(() => { window.state.cards[0].frame = { x: 0.5, y: 0.25, w: 0.5, h: 0.5 }; window.hooks.updateSlotSelectBox(); });
+  await press(page, '#slot-select-box', 100, 100);
+  await moveTo(page, 400, 100);
+  await release(page, 400, 100);
+  const state = await read(page);
+  assert.deepEqual(state.writes, []);
+  assert.deepEqual(state.gestures, ['begin', 'end']);
+});

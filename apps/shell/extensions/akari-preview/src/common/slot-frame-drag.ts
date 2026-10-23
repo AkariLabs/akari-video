@@ -30,7 +30,6 @@ export function slotFrameFromDrag(
   output: { width: number; height: number },
   options?: SlotFrameDragOptions
 ): SlotFrameBox {
-  const round = (value: number): number => Math.round(value * 10000) / 10000;
   const clamp = options?.clamp !== false;
   const rawMin = options?.minSize;
   const minSize = typeof rawMin === 'number' && Number.isFinite(rawMin) && rawMin > 0 ? rawMin : 0.05;
@@ -38,6 +37,20 @@ export function slotFrameFromDrag(
   const height = output.height > 0 ? output.height : 1;
   const dx = Number.isFinite(deltaOutputPx.dx) ? deltaOutputPx.dx / width : 0;
   const dy = Number.isFinite(deltaOutputPx.dy) ? deltaOutputPx.dy / height : 0;
+  // 小数 4 桁（1e-4 の整数）に丸める。別々に丸めた x + w が 1 をわずかに超えないよう、clamp 時は整数で収め直す。
+  const settle = (box: SlotFrameBox, kind: 'move' | 'corner'): SlotFrameBox => {
+    let [ix, iy, iw, ih] = [box.x, box.y, box.w, box.h].map(value => Math.round(value * 10000));
+    if (clamp) {
+      if (kind === 'move') {
+        ix = Math.max(0, Math.min(ix, 10000 - iw));
+        iy = Math.max(0, Math.min(iy, 10000 - ih));
+      } else {
+        iw = Math.max(1, Math.min(iw, 10000 - ix));
+        ih = Math.max(1, Math.min(ih, 10000 - iy));
+      }
+    }
+    return { x: ix / 10000, y: iy / 10000, w: iw / 10000, h: ih / 10000 };
+  };
   // 動かす辺を [lo, hi] に収める（hi が lo を下回るときは lo に寄せる）。
   const within = (value: number, lo: number, hi: number): number => Math.min(Math.max(value, lo), Math.max(lo, hi));
 
@@ -48,7 +61,7 @@ export function slotFrameFromDrag(
       x = within(x, 0, 1 - frame.w);
       y = within(y, 0, 1 - frame.h);
     }
-    return { x: round(x), y: round(y), w: round(frame.w), h: round(frame.h) };
+    return settle({ x, y, w: frame.w, h: frame.h }, 'move');
   }
 
   const movesLeft = mode === 'nw' || mode === 'sw';
@@ -68,10 +81,5 @@ export function slotFrameFromDrag(
   }
   const x = Math.min(fixedX, movingX);
   const y = Math.min(fixedY, movingY);
-  return {
-    x: round(x),
-    y: round(y),
-    w: round(Math.abs(movingX - fixedX)),
-    h: round(Math.abs(movingY - fixedY))
-  };
+  return settle({ x, y, w: Math.abs(movingX - fixedX), h: Math.abs(movingY - fixedY) }, 'corner');
 }

@@ -4181,7 +4181,8 @@ export function previewBootstrapScript(): string {
                             captureTarget.releasePointerCapture(pointerId);
                         }
                     } catch (_error) { /* already released */ }
-                    if (cancelled || !moved) {
+                    const unchanged = ['x', 'y', 'w', 'h'].every(key => latest[key] === base.frame[key]);
+                    if (cancelled || !moved || unchanged) {
                         slotFrameDragOverride = null;
                     } else {
                         // 書き込みが戻る（同じ frame の更新が届く）まで、離した位置を見せ続ける。

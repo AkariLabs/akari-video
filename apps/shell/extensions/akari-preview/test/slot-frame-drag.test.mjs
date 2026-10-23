@@ -55,3 +55,12 @@ test('zero or invalid delta leaves the frame unchanged', () => {
   assert.deepEqual(drag('move', 0, 0), frame);
   assert.deepEqual(drag('se', NaN, Infinity), frame);
 });
+
+test('rounding never pushes x + w or y + h past 1 when clamped', () => {
+  const edge = { x: 0.33335, y: 0.33335, w: 0.3, h: 0.3 };
+  const grown = drag('se', 99999, 99999, undefined, edge);
+  assert.ok(grown.x + grown.w <= 1 && grown.y + grown.h <= 1, JSON.stringify(grown));
+  assert.deepEqual(grown, { x: 0.3334, y: 0.3334, w: 0.6666, h: 0.6666 });
+  const moved = drag('move', 99999, 99999, undefined, { x: 0.1, y: 0.1, w: 0.66665, h: 0.66665 });
+  assert.ok(moved.x + moved.w <= 1 && moved.y + moved.h <= 1, JSON.stringify(moved));
+});
