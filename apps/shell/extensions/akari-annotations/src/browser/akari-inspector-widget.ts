@@ -60,6 +60,9 @@ import { viewAfterHomeTabClick } from './inspector/home-tab';
 import { appendHomeTuneTiles, homeTuneTiles } from './inspector/home-tune';
 import { appendAiStillNotice, appendAiStillPanel, firstSuccessfulStillCandidate, maxStillReferences, nearestStillAspect, placeStillInEdit, replaceStillInEdit, savedStillCrop, savedStillInput, savedStillRoute, stillMismatchNotice, stillRouteAvailability, stillRouteIds, stillRouteLabel, type AiStillState, type StillAspect, type StillFalEstimate } from './inspector/ai-still-panel';
 import { appendAiStillResultPanel } from './inspector/ai-still-result-panel';
+import { adoptSlotCandidate, slotDraftFromSaved, slotGenerationDraftRef, slotGenerationIdentity as slotIdentityOf,
+    slotInitialDraft } from '../common/slot-generation';
+import { slotDraftPatch } from '../common/slot-panel';
 import { appendAiVideoCandidatesPanel, clearVideoPlayer, replaceVideoInEdit, videoApprovalMessage, videoCandidatePreviewDetail,
     shouldClearVideoCandidatePreview, videoModelGroups, videoModelName,
     videoMakerId, videoProgress, videoProgressCandidate, videoProgressLayoutKey, type AiVideoState } from './inspector/ai-video-candidates-panel';
@@ -1507,7 +1510,8 @@ export class AkariInspectorWidget extends BaseWidget {
                         snapshot.source?.kind === 'html' && isScene3dItem({
                             source: snapshot.source,
                             keyframes: snapshot.keyframes as import('@akari-video/edit-store').ItemV2['keyframes']
-                        }) ? this.scene3dContext(snapshot.source.path, snapshot.id) : undefined);
+                        }) ? this.scene3dContext(snapshot.source.path, snapshot.id) : undefined,
+                        this.slotIdentity?.(snapshot) ? this.generationSectionFields(snapshot) as InspectorFieldDef<typeof snapshot>[] | undefined : undefined);
                     if (snapshot.source?.kind === 'html' && isScene3dPath(snapshot.source.path)) this.overlayKnobs({
                         kind: 'overlay', id: snapshot.id, outputStart: snapshot.outputStart,
                         duration: snapshot.duration, trackName: snapshot.trackName,
@@ -1525,6 +1529,9 @@ export class AkariInspectorWidget extends BaseWidget {
                         }, requestWrite, (caption, ids) => this.captionMotionServices(caption, ids))]);
                     break;
             }
+            // 仮枠（route = generate）の生成の下書きは、開いた時に一度だけ読む。
+            const slotLoad = snapshot.kind === 'item' ? this.slotIdentity?.(snapshot) : undefined;
+            if (slotLoad && !this.generationLoads.has(slotLoad.key)) void this.loadGeneration(slotLoad);
             if (snapshot.kind === 'item' && snapshot.sourceKind === 'media'
                 && this.generationDone?.get(snapshot.id)?.meta) {
                 const fields = this.generationSectionFields(snapshot);
@@ -1989,6 +1996,10 @@ export class AkariInspectorWidget extends BaseWidget {
         if (activeTab === 'edit' && this.aiView === 'video' && generationIdentity
             && !generationIdentity.key.startsWith('material:')
             && typeof this.appendVideoCandidatesPanel === 'function') this.appendVideoCandidatesPanel(generationIdentity);
+        // 仮枠の候補（作る・見比べる・採用）は生成の下書きの下に並べる。
+        const slotCandidates = sectionKind === 'item' ? this.slotIdentity?.(snapshot as any) : undefined;
+        if (activeTab === 'edit' && slotCandidates && this.generationDrafts.has(slotCandidates.key)
+            && typeof this.appendVideoCandidatesPanel === 'function') this.appendVideoCandidatesPanel(slotCandidates);
         if (activeTab === 'audio' && sectionKind === 'audio') {
             if (!this.solo) AUDIO_ITEM_PREVIEW_SECTIONS.forEach(section =>
                 this.appendAdjustPreviewSection(section, sectionKind, 'audio-item'));
@@ -3657,8 +3668,55 @@ export class AkariInspectorWidget extends BaseWidget {
         this.body.appendChild(section);
     }
 
+    /** 仮枠の下書きを読む: 保存済み（inputs.json）→ 無ければ既定モデル・枠の尺・仮枠の目的から作る。 */
+    protected async loadSlotGeneration(identity: { key: string; itemId: string; duration: number }): Promise<void> {
+        try {
+            await this.workspaceService.ready;
+            const root = this.workspaceService.tryGetRoots()[0]?.resource;
+            if (!root) return;
+            if (this.generationCatalog.length === 0) {
+                const [catalog, defaults] = await Promise.all([
+                    this.layerAudioService.readGenerationCatalog(),
+                    this.layerAudioService.readGenerationDefaults({ projectRootUri: root.toString() })
+                ]);
+                this.generationCatalog = catalog.models.filter(row => row.kind === 'video') as unknown as GenerationCatalogRow[];
+                this.generationDefaultModel = defaults.video || 'fal:h3-i2v';
+            }
+            this.aiCatalogLoaded = true;
+            let draft: GenerationDraft | undefined;
+            try {
+                draft = slotDraftFromSaved(JSON.parse((await this.fileService.read(
+                    root.resolve(slotGenerationDraftRef(identity.itemId)))).value.toString()));
+            } catch { /* 下書きが無いのが最初に開いた時の普通の状態。 */ }
+            const snapshot = this.model.snapshot;
+            if (this.slotIdentity?.(snapshot)?.key !== identity.key) return;
+            // 仮枠には最初の絵が無い。最初の絵を必須とするモデルが既定のときは、絵なしで作れる行に寄せる。
+            const usable = this.generationCatalog.filter(row => row.inputs.first_frame !== 'required');
+            const model = this.generationCatalog.find(row => row.id === draft?.modelId)
+                ?? usable.find(row => row.id === this.generationDefaultModel) ?? usable[0] ?? this.generationCatalog[0];
+            if (!model) throw new Error(t('annotations.inspectorWidget.text.theVideoGenerationModelIsNotIn'));
+            const slotIntent = (snapshot as { slot?: { intent?: unknown } } | undefined)?.slot?.intent;
+            const intent = typeof slotIntent === 'string' ? slotIntent : undefined;
+            draft ??= slotInitialDraft({ modelId: model.id, durationSeconds: identity.duration, intent,
+                resolution: model.resolutions?.[0] ?? null, audioOut: model.audio_out === false ? false : true });
+            const side = generationFields.modelSide(model);
+            if (side) draft.inputs.frames_or_refs = side;
+            else delete draft.inputs.frames_or_refs;
+            draft.output.duration_s = identity.duration;
+            this.generationDrafts.set(identity.key, draft);
+            this.generationTabDrafts.set(identity.key, draft);
+            this.generationTabLoads.delete(identity.key);
+            await this.validateGenerationDraft(identity.key);
+            this.generationStates.set(identity.key, this.generationStates.get(identity.key) === 'generating' ? 'generating' : 'none');
+        } catch (error) {
+            this.showFieldNotice(error instanceof Error ? error.message : String(error));
+        }
+        if (this.slotIdentity?.(this.model.snapshot)?.key === identity.key) this.render();
+    }
+
     protected async loadGeneration(identity: { key: string; itemId: string; sourcePath: string; duration: number; sourceId?: string }): Promise<void> {
         this.generationLoads.add(identity.key);
+        if (identity.key.startsWith('slot:')) return this.loadSlotGeneration(identity);
         try {
             await this.workspaceService.ready;
             const root = this.workspaceService.tryGetRoots()[0]?.resource;
@@ -3984,7 +4042,8 @@ export class AkariInspectorWidget extends BaseWidget {
                     const usual = groups.usual[0] ?? groups.favorites[0] ?? groups.others[0];
                     const editable = this.generationStates.get(identity.key) !== 'generating';
                     if (usual) {
-                        const previousModel = this.generationDone?.has(identity.key)
+                        // 仮枠は読んだ下書きのモデルを選んだままにする（常用の先頭で上書きしない）。
+                        const previousModel = this.generationDone?.has(identity.key) || identity.key.startsWith('slot:')
                             ? this.generationDrafts.get(identity.key)?.modelId : undefined;
                         current.selected.add(previousModel ?? usual.id);
                         if (editable && !previousModel && this.generationDrafts.get(identity.key)?.modelId !== usual.id) {
@@ -4061,8 +4120,13 @@ export class AkariInspectorWidget extends BaseWidget {
         }
     }
 
+    /** 仮枠（route = generate）の生成の identity。仮枠でなければ undefined。 */
+    protected slotIdentity(snapshot: TimelineSelectionModel['snapshot'] | undefined): ReturnType<typeof slotIdentityOf> {
+        return slotIdentityOf(snapshot as Parameters<typeof slotIdentityOf>[0]);
+    }
+
     protected renderVideoCandidates(): void {
-        if (this.aiView !== 'video') return;
+        if (this.aiView !== 'video' && !this.slotIdentity?.(this.model.snapshot)) return;
         this.rememberedView = { ...this.rememberedView, scrollTop: this.node.scrollTop };
         this.render();
     }
@@ -4145,6 +4209,7 @@ export class AkariInspectorWidget extends BaseWidget {
             if (!estimate || models.some(id => !estimate.models.some(row => row.modelId === id && !row.error))) {
                 throw new Error(t('annotations.inspectorWidget.text.thereAreSomeModelsThatCannotBe'));
             }
+            if (identity.key.startsWith('slot:')) await this.ensureSlotDraftRef(identity.itemId);
             const approved = await new ConfirmDialog({ title: t('annotations.inspectorWidget.text.expenseApproval'),
                 msg: videoApprovalMessage(estimate, new Set(models), this.generationCatalog),
                 ok: t('annotations.inspectorWidget.text.approveTheCost'), cancel: t('annotations.inspectorWidget.text.cancel') }).open();
@@ -4167,7 +4232,7 @@ export class AkariInspectorWidget extends BaseWidget {
             await this.refreshVideoTimelineProgress(root, state, true);
             this.generationLoads.delete(identity.key);
             await this.loadGeneration(identity);
-            if (models.length === 1 && !regenerating) {
+            if (models.length === 1 && !regenerating && !identity.key.startsWith('slot:')) {
                 const candidate = result.candidates.find(row => row.ok && row.relativePath);
                 if (candidate) {
                     const finished = state.batch.candidates.find(row => row.relativePath === candidate.relativePath);
@@ -4204,7 +4269,7 @@ export class AkariInspectorWidget extends BaseWidget {
                     state.externalRunning = false;
                     await this.refreshVideoTimelineProgress(root, state, true);
                     this.generationLoads.delete(identity.key);
-                    const current = this.generationIdentity(this.model.snapshot);
+                    const current = (this.generationIdentity(this.model.snapshot) ?? this.slotIdentity?.(this.model.snapshot));
                     if (current?.key === identity.key) void this.loadGeneration(current);
                     this.renderVideoCandidates();
                 }
@@ -4274,7 +4339,7 @@ export class AkariInspectorWidget extends BaseWidget {
         await this.layerAudioService.cancelGenerateVideoBatch({ projectRootUri: root.toString(), itemId: identity.itemId });
         state.batch = await this.layerAudioService.readVideoCandidates({ projectRootUri: root.toString(), ...activeEditRequest(root), itemId: identity.itemId });
         await this.refreshVideoTimelineProgress(root, state, true);
-        const current = this.generationIdentity(this.model.snapshot);
+        const current = (this.generationIdentity(this.model.snapshot) ?? this.slotIdentity?.(this.model.snapshot));
         if (current?.key === identity.key) { this.generationLoads.delete(identity.key); void this.loadGeneration(current); }
         this.renderVideoCandidates();
     }
@@ -4303,7 +4368,7 @@ export class AkariInspectorWidget extends BaseWidget {
         clearVideoPlayer(state);
         state.picked = candidate.relativePath; state.playerUrl = undefined;
         const editUri = currentTimelineEditUri(root).toString();
-        const frameSeconds = this.generationIdentity(this.model.snapshot)?.duration;
+        const frameSeconds = (this.generationIdentity(this.model.snapshot) ?? this.slotIdentity?.(this.model.snapshot))?.duration;
         try {
             const detail = videoCandidatePreviewDetail(editUri, identity.itemId, frameSeconds ?? 0, candidate);
             this.previewedVideoCandidate = { editUri, itemId: identity.itemId, key: identity.key };
@@ -4331,6 +4396,22 @@ export class AkariInspectorWidget extends BaseWidget {
         }) as unknown as { commitEditMutation?: (label: string, mutate: (doc: any) => any) => Promise<unknown> } | undefined;
         if (!timeline?.commitEditMutation) { state.error = t('annotations.inspectorWidget.text.timelineEditHistoryNotFound'); state.adopting = false; this.renderVideoCandidates(); return; }
         try {
+            if (identity.key.startsWith('slot:')) {
+                // 仮枠は bindSlot で埋める（枠の尺が正。frame / fit / on_short / on_long が効き、slot 欄は変わらない）。
+                let warnings: string[] = [];
+                await timeline.commitEditMutation(t('annotations.inspectorWidget.text.useThisIdea'), doc => {
+                    const adopted = adoptSlotCandidate(doc, identity.itemId, candidate);
+                    warnings = adopted.warnings.map(entry => entry.message);
+                    return adopted.doc;
+                });
+                this.generationDrafts.delete(identity.key);
+                this.generationStates.delete(identity.key);
+                this.generationLoads.delete(identity.key);
+                if (warnings.length) this.showFieldNotice(warnings.join('\n'));
+                clearVideoPlayer(state);
+                this.renderVideoCandidates();
+                return;
+            }
             await timeline.commitEditMutation(t('annotations.inspectorWidget.text.useThisIdea'), doc => replaceVideoInEdit(doc, identity.itemId, candidate));
             this.generationDone.set(identity.key, { sourcePath: candidate.relativePath!, meta: { kind: 'video', status: 'done' }, originalMeta: undefined });
             this.generationStates.set(identity.key, 'done');
@@ -4350,14 +4431,14 @@ export class AkariInspectorWidget extends BaseWidget {
     }
 
     protected generationSectionFields<T extends TimelineCutSelection | TimelineLayerSelection | TimelineTreeItemSnapshot>(snapshot: T): InspectorFieldDef<T>[] | undefined {
-        const identity = this.generationIdentity(snapshot);
+        const identity = this.generationIdentity(snapshot) ?? this.slotIdentity?.(snapshot as TimelineSelectionModel['snapshot']);
         if (!identity || this.generationCatalog.length === 0) return undefined;
         const draft = this.generationDrafts.get(identity.key);
         if (!draft) return undefined;
         if (draft.output.duration_s !== identity.duration) {
             draft.output.duration_s = identity.duration;
             void this.validateGenerationDraft?.(identity.key).then(() => {
-                if (this.generationIdentity(this.model.snapshot)?.key === identity.key) this.render();
+                if ((this.generationIdentity(this.model.snapshot) ?? this.slotIdentity?.(this.model.snapshot))?.key === identity.key) this.render();
             }).catch(error => this.showFieldNotice(String(error.message ?? error)));
         }
         const row = this.generationCatalog.find(candidate => candidate.id === draft.modelId);
@@ -4365,8 +4446,9 @@ export class AkariInspectorWidget extends BaseWidget {
         const fields = generationFields({
             snapshot, catalogRow: row, draft, validation: this.generationValidations.get(identity.key),
             defaults: {
-                catalog: this.generationCatalog, currentImage: identity.sourcePath,
-                compareMode: !identity.key.startsWith('material:'),
+                catalog: this.generationCatalog, currentImage: identity.sourcePath || undefined,
+                // 仮枠は候補パネルを下に並べるが、モデル・見積り・「生成する」はこの欄に出す。
+                compareMode: !identity.key.startsWith('material:') && !identity.key.startsWith('slot:'),
                 ...this.generationNeighbors?.get(identity.key), thumbnail: path => this.generationThumbnail(path),
                 state: this.generationStates.get(identity.key),
                 cheapDraft: this.generationQuality?.get(identity.key)?.modelId === row.id && this.generationQuality.get(identity.key)?.enabled,
@@ -4471,11 +4553,23 @@ export class AkariInspectorWidget extends BaseWidget {
         try {
             await this.validateGenerationDraft(identity.key);
             this.scheduleGenerationDraftWrite(identity);
+            if (identity.key.startsWith('slot:')) void this.ensureSlotDraftRef(identity.itemId);
             this.render();
             return { ok: true };
         } catch (error) {
             return { ok: false, message: error instanceof Error ? error.message : String(error) };
         }
+    }
+
+    /** 利用者が下書きを触ったら、仮枠の `slot.drafts.generate.ref` に下書きの相対パスを書く（本文は書かない）。 */
+    protected async ensureSlotDraftRef(itemId: string): Promise<void> {
+        const snapshot = this.model.snapshot as { kind?: string; id?: string; slot?: Record<string, any> } | undefined;
+        if (snapshot?.kind !== 'item' || snapshot.id !== itemId) return;
+        const ref = slotGenerationDraftRef(itemId);
+        if (snapshot.slot?.drafts?.generate?.ref === ref) return;
+        const result = await this.commitWrite({ kind: 'item-field', id: itemId, path: 'slot.drafts',
+            value: slotDraftPatch({ slot: snapshot.slot }, 'generate', ref).drafts ?? null });
+        if (!result.ok) this.showFieldNotice(result.message ?? '');
     }
 
     protected scheduleGenerationDraftWrite(identity: { key: string; itemId: string; sourcePath: string; duration: number; sourceId?: string }): void {
@@ -4504,7 +4598,7 @@ export class AkariInspectorWidget extends BaseWidget {
         this.generationWrites.set(identity.key, write);
         await write;
         if (this.aiVideoStates?.has(identity.key) && typeof this.refreshVideoEstimate === 'function') void this.refreshVideoEstimate(identity);
-        if (this.generationIdentity(this.model.snapshot)?.key === identity.key
+        if ((this.generationIdentity(this.model.snapshot) ?? this.slotIdentity?.(this.model.snapshot))?.key === identity.key
             || (this.materialSelection?.mediaKind === 'image' && `material:${this.materialSelection.relativePath}` === identity.key)) this.render();
     }
 
@@ -4543,6 +4637,7 @@ export class AkariInspectorWidget extends BaseWidget {
     }
 
     protected async confirmAndStartGeneration(identity: { key: string; itemId: string; sourcePath: string; duration: number; sourceId?: string }): Promise<InspectorWriteResult> {
+        if (identity.key.startsWith('slot:')) return this.startSlotGeneration(identity);
         try {
             const selected = this.generationDrafts.get(identity.key);
             if (!selected) return { ok: false, message: t('annotations.inspectorWidget.text.loadingGeneratedDraft') };
@@ -4598,6 +4693,25 @@ export class AkariInspectorWidget extends BaseWidget {
         } catch (error) {
             return { ok: false, message: error instanceof Error ? error.message : String(error) };
         }
+    }
+
+    /**
+     * 仮枠の「生成する」: 下書きのモデル 1 本で候補を作る。仮枠は素材が無いので、できた物は候補として並べ、
+     * 採用（bindSlot）は利用者が選んでから。費用の承認は候補パネルの作り方と同じ確認を通る。
+     */
+    protected async startSlotGeneration(identity: { key: string; itemId: string; sourcePath: string; duration: number }): Promise<InspectorWriteResult> {
+        const draft = this.generationDrafts.get(identity.key);
+        if (!draft) return { ok: false, message: t('annotations.inspectorWidget.text.loadingGeneratedDraft') };
+        const validation = this.generationValidations.get(identity.key);
+        if (validation?.ok === false) return { ok: false, message: t('annotations.inspectorWidget.text.pleaseCorrectAnyInputErrorsAndTry') };
+        let state = this.aiVideoStates.get(identity.key);
+        if (!state) {
+            state = { selected: new Set(), thumbnails: new Map(), running: false };
+            this.aiVideoStates.set(identity.key, state);
+        }
+        if (state.running) return { ok: false, message: t('annotationscommon.generationCli.reason.alreadyGenerating') };
+        void this.startVideoCandidates(identity, [draft.modelId]);
+        return { ok: true };
     }
 
     protected async resumeGeneration(identity: { key: string; itemId: string; sourcePath: string; duration: number; sourceId?: string }): Promise<InspectorWriteResult> {

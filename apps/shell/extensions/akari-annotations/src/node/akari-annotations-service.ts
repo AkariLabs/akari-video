@@ -256,6 +256,23 @@ interface CanvasStrokeRecord {
     points: [number, number][];
 }
 
+/** 入れ子の group の中も含めて item を探す（仮枠の葉は group の子にもなる）。 */
+function findEditItemDeep(tracks: unknown, itemId: string): any {
+    const visit = (items: unknown): any => {
+        for (const item of Array.isArray(items) ? items : []) {
+            if (item?.id === itemId) return item;
+            const nested = visit(item?.items);
+            if (nested) return nested;
+        }
+        return undefined;
+    };
+    for (const track of Array.isArray(tracks) ? tracks : []) {
+        const found = visit((track as { items?: unknown }).items);
+        if (found) return found;
+    }
+    return undefined;
+}
+
 class CandidateInputsCliManager extends GenerationCliManager {
     startCandidateWithInputs(projectRoot: string, itemId: string, modelId: string, inputsPath: string) {
         generationDraftPath(projectRoot, itemId);
@@ -1375,6 +1392,10 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         // Keep the item-id guard used by legacy drafts, but resolve the current source from edit.json.
         if (!request.fromImage) generationDraftPath(projectRoot, request.itemId);
         const edit = request.fromImage ? null : JSON.parse(await fs.readFile(timelineEditPath(projectRoot, request.editUri), 'utf8'));
+        // 仮枠（source.kind: "slot"）には隣の素材 sidecar が無い。下書きの正本は inputs.json 1 本に置く。
+        if (!request.fromImage && findEditItemDeep(edit?.tracks, request.itemId)?.source?.kind === 'slot') {
+            return this.writeInputsDraft(projectRoot, request);
+        }
         const item = (edit?.tracks ?? []).flatMap(track => track.items ?? [])
             .find(candidate => candidate.id === request.itemId);
         const source = request.fromImage ? { path: request.fromImage } : item?.source?.kind === 'media'
@@ -1398,16 +1419,7 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw new Error(t('annotationscommon.akariAnnotationsService.error.invalidAssetMetadata'));
         if (meta.kind === 'video' && meta.status === 'done' && meta.candidate_of === request.itemId && !request.fromImage) {
             // A selected candidate is evidence: never put its editable next draft in that sidecar.
-            generationDraftPath(projectRoot, request.itemId);
-            const draftPath = await projectOutputPath(projectRoot, `.akari/generation/${request.itemId}.inputs.json`);
-            const next = { kind: 'video', status: 'planned', model: { id: request.modelId },
-                inputs: request.inputs ?? {}, output: request.output ?? {}, updated_at: new Date().toISOString() };
-            const temporary = `${draftPath}.${process.pid}.${randomUUID()}.tmp`;
-            try {
-                await fs.writeFile(temporary, `${JSON.stringify(next)}\n`);
-                await fs.rename(temporary, draftPath);
-            } finally { await fs.rm(temporary, { force: true }); }
-            return { ok: true, path: relative(projectRoot, draftPath).split(sep).join('/') };
+            return this.writeInputsDraft(projectRoot, request);
         }
         const importedImage = imported || meta.provenance?.tool === 'akari shell (imported image)';
         let inputs = request.inputs ?? {};
@@ -1468,6 +1480,20 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         return { ok: true, path: `${source.path.replace(/\\/gu, '/')}.meta.json` };
     }
 
+    /** `.akari/generation/<itemId>.inputs.json` へ下書きを書く（候補の再生成と仮枠の共通の置き場）。 */
+    protected async writeInputsDraft(projectRoot: string, request: WriteGenerationDraftRequest): Promise<{ ok: true; path: string }> {
+        generationDraftPath(projectRoot, request.itemId);
+        const draftPath = await projectOutputPath(projectRoot, `.akari/generation/${request.itemId}.inputs.json`);
+        const next = { kind: 'video', status: 'planned', model: { id: request.modelId },
+            inputs: request.inputs ?? {}, output: request.output ?? {}, updated_at: new Date().toISOString() };
+        const temporary = `${draftPath}.${process.pid}.${randomUUID()}.tmp`;
+        try {
+            await fs.writeFile(temporary, `${JSON.stringify(next)}\n`);
+            await fs.rename(temporary, draftPath);
+        } finally { await fs.rm(temporary, { force: true }); }
+        return { ok: true, path: relative(await fs.realpath(projectRoot), draftPath).split(sep).join('/') };
+    }
+
     protected async importedImageGenerationMeta(imagePath: string, sourcePath: string, duration: unknown): Promise<string> {
         const importEsm = new Function('specifier', 'return import(specifier)') as (specifier: string) => Promise<any>;
         const metas = await importEsm(pathToFileURL(
@@ -1521,6 +1547,16 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         generationDraftPath(this.fsPath(request.projectRootUri), request.itemId);
         const root = await fs.realpath(this.fsPath(request.projectRootUri));
         const edit = JSON.parse(await fs.readFile(timelineEditPath(root, request.editUri), 'utf8'));
+        const slotItem = findEditItemDeep(edit.tracks, request.itemId);
+        if (slotItem?.source?.kind === 'slot') {
+            // 仮枠: 素材も sidecar も無い。下書きと進捗は .akari/generation/ の 2 ファイルが持つ。
+            const inputsPath = await projectOutputPath(root, `.akari/generation/${request.itemId}.inputs.json`);
+            const progressPath = await projectOutputPath(root, `.akari/generation/${request.itemId}.compare.meta.json`);
+            const next = await fs.readFile(inputsPath, 'utf8').then(JSON.parse).catch(() => undefined);
+            const fps = Number(edit.output?.fps) || 30;
+            return { root, sourcePath: '', sidecarPath: progressPath, meta: next ? { next } : {},
+                durationSeconds: Number(slotItem.duration) / fps, regenerated: true, inputsPath };
+        }
         const item = (edit.tracks ?? []).flatMap((track: any) => track.items ?? []).find((row: any) => row.id === request.itemId);
         const sourcePath = edit.sources?.find((row: any) => row.id === item?.source?.src)?.path;
         if (item?.source?.kind !== 'media' || typeof sourcePath !== 'string') throw new Error(t('annotationscommon.akariAnnotationsService.error.frameGenerationNotFound'));
@@ -1551,7 +1587,7 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
                 error: t('annotationscommon.akariAnnotationsService.error.generationModelNotFoundCatalog', { modelId }) };
             const next = frame.meta.next?.kind === 'video' ? frame.meta.next : {};
             const inputs = { ...(next.inputs ?? {}), first_frame: Object.prototype.hasOwnProperty.call(next.inputs ?? {}, 'first_frame')
-                ? next.inputs.first_frame : model.inputs?.first_frame !== 'none' ? { path: frame.sourcePath } : null };
+                ? next.inputs.first_frame : model.inputs?.first_frame !== 'none' && frame.sourcePath ? { path: frame.sourcePath } : null };
             const resolution = model.resolutions?.includes(next.output?.resolution) ? next.output.resolution
                 : model.resolutions?.find(value => Number.isFinite(model.price?.by_resolution?.[value])) ?? model.resolutions?.[0] ?? null;
             const output = { ...(next.output ?? {}), duration_s: next.output?.duration_s ?? frame.durationSeconds, resolution };
@@ -1609,6 +1645,7 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
             queueStatus: meta.job?.queue_status, elapsedSeconds: meta.result?.elapsed_s,
             costUsd: meta.cost?.estimate_usd ?? null, durationSeconds: meta.result?.duration_s_actual,
             width: meta.result?.width, height: meta.result?.height,
+            ...(typeof meta.result?.has_audio === 'boolean' ? { hasAudio: meta.result.has_audio } : {}),
             ...(meta.status === 'failed' ? { reason: meta.history?.at(-1)?.reason } : {})
         }));
         const saved = await fs.readFile(frame.sidecarPath, 'utf8').then(JSON.parse).catch(() => ({}));

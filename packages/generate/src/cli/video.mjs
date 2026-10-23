@@ -310,8 +310,12 @@ export async function runVideoCommand(argv, dependencies = {}) {
     const fromImage = options.fromImage ? checkedImage(options.projectDir, options.fromImage, env) : null;
     const project = fromImage ? null : await (dependencies.openProjectImpl ?? openProject)(options.projectDir);
     const item = fromImage ? null : findItem(project.edit, options.itemId);
-    if (!fromImage && (!item || item.source?.kind !== "media")) throw new CliError(`media item が見つかりません: ${options.itemId}`);
-    const sourceEntry = fromImage ? { path: fromImage, id: null } : findSource(project.edit, item.source.src);
+    // 仮枠（slot の葉）は候補生成だけ受ける。素材も stand-in も無いので --inputs の下書きが必須。
+    const slotCandidate = !fromImage && options.candidate && item?.source?.kind === "slot";
+    if (!fromImage && (!item || (item.source?.kind !== "media" && !slotCandidate))) throw new CliError(`media item が見つかりません: ${options.itemId}`);
+    if (slotCandidate && options.inputJson === null) throw new CliError("仮枠の候補生成には --inputs の下書きが必要です");
+    const sourceEntry = fromImage ? { path: fromImage, id: null }
+      : slotCandidate ? { path: null, id: null } : findSource(project.edit, item.source.src);
     if (!sourceEntry) throw new CliError(`source が見つかりません: ${item.source.src}`);
     let supplied;
     if (options.inputJson !== null) {
@@ -333,7 +337,7 @@ export async function runVideoCommand(argv, dependencies = {}) {
     if (!model) throw new CliError(`生成モデルがカタログにありません: ${modelId}`);
     const hasSuppliedFirst = Object.hasOwn(suppliedInputs, "first_frame");
     // first_frame を受けない行（参照から作る行）には、既定の絵を入れない。
-    const usesDefaultFirst = model.inputs.first_frame !== "none"
+    const usesDefaultFirst = model.inputs.first_frame !== "none" && sourceEntry.path !== null
       && options.firstFrame === undefined && !hasSuppliedFirst;
     // CLI の上書きと既定値も含め、非選択側は hydration 前に除く。
     const { inputs: selectedInputs } = resolveSendSide({
@@ -365,7 +369,8 @@ export async function runVideoCommand(argv, dependencies = {}) {
     };
     const rawOutput = {
       ...suppliedOutput,
-      duration_s: options.duration ?? suppliedOutput.duration_s ?? (fromImage ? (model.duration?.default ?? 5) : item.source.out - item.source.in),
+      duration_s: options.duration ?? suppliedOutput.duration_s ?? (fromImage ? (model.duration?.default ?? 5)
+        : slotCandidate ? item.duration / (project.edit.output?.fps || 30) : item.source.out - item.source.in),
       resolution: options.resolution ?? (options.candidate && !model.resolutions?.includes(suppliedOutput.resolution)
         ? model.resolutions?.find(value => Number.isFinite(model.price?.by_resolution?.[value])) ?? model.resolutions?.[0] ?? null
         : suppliedOutput.resolution ?? null),
@@ -415,7 +420,7 @@ export async function runVideoCommand(argv, dependencies = {}) {
       : fromImage ? nextImageOutput(options.projectDir, fromImage, startedDate.getTime()) : nextOutput(options.projectDir, options.itemId);
     await mkdir(destination.directory, { recursive: true });
     const startedMs = startedDate.getTime();
-    const placeholderReference = fromImage ? null : makeReference(options.projectDir, sourceEntry.path, { env });
+    const placeholderReference = fromImage || slotCandidate ? null : makeReference(options.projectDir, sourceEntry.path, { env });
     const placeholder = fromImage || options.candidate ? undefined : { path: placeholderReference.path, sha256: placeholderReference.sha256, item_id: options.itemId };
     const fetchImpl = falQueueFetch(env, dependencies.fetchImpl ?? globalThis.fetch);
     const submitted = await submit({ endpoint: mapped.endpoint, body: mapped.body, key: credentials.key, fetchImpl });

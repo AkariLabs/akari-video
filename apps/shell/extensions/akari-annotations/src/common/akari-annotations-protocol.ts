@@ -201,7 +201,7 @@ export interface StillCandidateBatch { routes: ImageRouteState['id'][]; complete
 export interface VideoCandidate {
     route: string; ok: boolean; reason?: string; relativePath?: string; status?: 'generating' | 'done' | 'failed';
     queueStatus?: 'IN_QUEUE' | 'IN_PROGRESS' | 'COMPLETED'; elapsedSeconds?: number;
-    costUsd?: number | null; durationSeconds?: number; width?: number; height?: number;
+    costUsd?: number | null; durationSeconds?: number; width?: number; height?: number; hasAudio?: boolean;
 }
 export interface VideoCandidateBatch { routes: string[]; completed: number; candidates: VideoCandidate[]; results: VideoCandidate[]; running: boolean; }
 export interface VideoBatchRequest extends GenerationProcessRequest { models: string[]; approved?: boolean; }
