@@ -75,6 +75,8 @@ export const PREVIEW_LAYER_SELECTED_EVENT = 'akari.preview.layerSelected';
 export const PREVIEW_CUT_SELECTED_EVENT = 'akari.preview.cutSelected';
 // 仮枠カードの版。payload は slot の葉の安定 ID（null は選択解除）。
 export const PREVIEW_SLOT_SELECTED_EVENT = 'akari.preview.slotSelected';
+// 仮枠カードの選択枠のドラッグを離した時に 1 回だけ流す。payload は slot の葉の ID と 0..1 の frame。
+export const PREVIEW_SLOT_FRAME_WRITE_EVENT = 'akari.preview.slotFrameWrite';
 // ㉓ 字幕版。既存 2 チャンネルと同じ配線パターンをここに追加するだけ
 // （タイムライン側〔akari-annotations、編集禁止〕の購読は対象外）。
 export const PREVIEW_CAPTION_SELECTED_EVENT = 'akari.preview.captionSelected';

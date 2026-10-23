@@ -293,6 +293,7 @@ import type {
     PreviewLayerSelectedRequest,
     PreviewCutSelectedRequest,
     PreviewSlotSelectedRequest,
+    PreviewSlotFrameWriteRequest,
     PreviewReviewTransportRequest,
     ReviewSessionControlRequest,
     ReviewSessionViewerSyncDetail,
@@ -337,6 +338,7 @@ import {
     PREVIEW_LAYER_SELECTED_EVENT,
     PREVIEW_CUT_SELECTED_EVENT,
     PREVIEW_SLOT_SELECTED_EVENT,
+    PREVIEW_SLOT_FRAME_WRITE_EVENT,
     PREVIEW_CAPTION_SELECTED_EVENT,
     REVIEW_SESSION_START_EVENT,
     REVIEW_ANNOTATION_SHOW_STROKES_EVENT,
@@ -396,6 +398,7 @@ import {
     isLayerSelectedRequest,
     isCutSelectedRequest,
     isSlotSelectedRequest,
+    isSlotFrameWriteRequest,
     isCaptionSelectedRequest,
     isOverlayWriteBatchRequest,
     isOverlayWriteRequest,
@@ -3685,6 +3688,9 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             if (isSlotSelectedRequest(message)) {
                 this.forwardSlotSelection(widget, message);
             }
+            if (isSlotFrameWriteRequest(message)) {
+                this.forwardSlotFrameWrite(widget, message);
+            }
             if (isCutWriteRequest(message)) {
                 this.previewItemWriteTail = this.previewItemWriteTail.then(() => this.handleCutWrite(widget, message));
                 this.previewItemWriteTail = this.previewItemWriteTail.catch(error => {
@@ -4294,6 +4300,22 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             detail: {
                 editUri: key,
                 itemId: message.itemId
+            }
+        }));
+    }
+
+    // 仮枠カードの選択枠で動かした frame を、書き込みを持つ annotations 側へ渡す。
+    protected forwardSlotFrameWrite(widget: PreviewWidgetMarker, message: PreviewSlotFrameWriteRequest): void {
+        const editUri = widget.akariPreviewEditUri;
+        if (!editUri) {
+            return;
+        }
+        const { x, y, w, h } = message.frame;
+        window.dispatchEvent(new CustomEvent(PREVIEW_SLOT_FRAME_WRITE_EVENT, {
+            detail: {
+                editUri: editUri.normalizePath().toString(),
+                itemId: message.itemId,
+                frame: { x, y, w, h }
             }
         }));
     }
