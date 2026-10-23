@@ -98,6 +98,7 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
 
 - `standin` があればその画像を箱へ cover で描く（動画 standin は通常の media 経路が別途解決する。frame-engine の仮枠経路は静止画のみ）。
 - 無ければ `intent` のカード。`frame` があればその箱の中だけに描き、外は透明。無ければ全面。
+- プレビューは canvas ではなく**段の z に乗る DOM 投影**で仮枠カードを描く（§10.5）。書き出しの base 層のカードは、cut も宣言 layer も無い時刻にだけ出るため、全面 HTML の下に出る限界がある（書き出しは未充足の仮枠で門が閉まる設計。z の修正は Station 8-o）。
 - `internal-model` の投影は `kind: "placeholder"`。既存の plan キャンバス投影に揃える。`source.transition_out` は
   media の投影と同じ形で `source` と `declaration` に通す。
 - 仮枠カードの `transition_out` は、次のカット・次の仮枠カードとの境目で窓を作る（cut 同士の `transitionWindows` とは
@@ -241,10 +242,12 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
 
 ### 10.5 プレビューでの選択
 
-- プレビューに描かれた仮枠カード（frame-engine の canvas）をクリックすると、タイムラインの同じ葉が選ばれ右パネルが開く。カードは DOM 要素ではないので、DOM 層に当たらなかったクリックだけを当たり判定にかける（DOM 投影は作らない。`source.kind` の `placeholder` は既知の種別として警告なしで読み飛ばす）
+- プレビューに描かれた仮枠カード（frame-engine の canvas）をクリックすると、タイムラインの同じ葉が選ばれ右パネルが開く。canvas のカードは DOM 要素ではないので、DOM 層に当たらなかったクリックだけを当たり判定にかける（プレビューの表示と選択は DOM 投影に移した。下記。`source.kind` の `placeholder` は既知の種別として警告なしで読み飛ばす）
 - 当たり判定は frame-engine の純関数 `placeholderCardAt(cards, 時刻, 点, 出力サイズ)`。箱は描画と同じ `placeholderCardBox`（`frame` の比 × 出力サイズ、無ければ全面）。対象は plan がその時刻に実際に描く 1 枚（区間に入るカードのうち `track` が最小、同じなら `at` が早い）
 - 選択のチャンネルは `akari-preview-slot-selected { itemId: string | null }`（webview → host）→ イベント `akari.preview.slotSelected { editUri, itemId }` → タイムラインの `handleSlotSelection`。`null` は、いま選んでいるのがその仮枠のときだけ解除する
-- 選んだカードにはプレビュー上で黄色の点線の枠（`#slot-select-box`、タイムラインの route `undecided` と同じ色）を重ね、再生でカードが居なくなれば消す。別の対象（layer / cut / 字幕）が選ばれても静かに外れる
+- **プレビューのカードは段の z の DOM 投影**。canvas のカードは書き出し用で、プレビューでは描かない（`placeholderText` を frame-engine の plan に渡さない）。cut も宣言 layer も無い時刻にしか出ない base 層のカードは、全面 HTML の背景の下に隠れてしまうため
+- 投影は overlay-stage の `[data-akari-slot-id]` 要素（点線の枠・名前・意図・置き換えヒント）。z は HTML 部品と同じ `zForItem` / `zForTrack`、同時刻に複数あれば段ごとに全部出す。幾何と z は純関数 `slotCardProjection`。クリック（左ボタンの pointerdown）はその要素で受け、選択は下のチャンネルへ流す。canvas 上の当たり判定は DOM 投影がその時刻に空のときの保険
+- 選んだカードにはプレビュー上で黄色の点線の枠（`#slot-select-box`、タイムラインの route `undecided` と同じ色）を重ね、再生でカードが居なくなれば消す（DOM のカードが出ているときは、そのカード自身が太い枠で選択を示し、`#slot-select-box` は出さない）。別の対象（layer / cut / 字幕）が選ばれても静かに外れる
 
 ### 10.4 テスト（headless）
 

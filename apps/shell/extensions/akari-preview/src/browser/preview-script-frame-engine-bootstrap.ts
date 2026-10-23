@@ -22,6 +22,13 @@ export function frameEngineBootstrapScript(): string {
                 return Object.entries(params).reduce((value, [name, part]) => value.split('{' + name + '}').join(String(part)), uiText[selected] ?? key);
             };
             const initial = window.__akariPreview || {};
+            // 仮枠カードの canvas 描画（base 層）は placeholderText を渡したときだけ出る。プレビューでは
+            // 段の z に乗る DOM 投影（preview-script-bootstrap）が描くので、投影が明示的に無効
+            // （slotCardDomProjection === false）でない限り渡さない。placeholders 自体は当たり判定のため常に渡す。
+            const placeholderPlanOptions = () => window.akari && window.akari.slotCardDomProjection === false
+                ? { placeholderText: { defaultName: t('preview.previewWindow.placeholderCard.defaultName'),
+                    replaceHint: t('preview.previewWindow.placeholderCard.replaceHint') } }
+                : {};
             const clampPreviewPlaybackRateFn = (${clampPreviewPlaybackRate.toString()});
             const previewAudioResyncKeysFn = (${previewAudioResyncKeys.toString()});
             let engineSummary = initial.summary || {};
@@ -429,8 +436,7 @@ export function frameEngineBootstrapScript(): string {
                     layers: Array.isArray(summary.layers) ? summary.layers : [],
                     overlays: Array.isArray(summary.overlays) ? summary.overlays : [],
                     placeholders: engine.collectPlanPlaceholderCards(summary.placeholderTracks, fps),
-                    placeholderText: { defaultName: t('preview.previewWindow.placeholderCard.defaultName'),
-                        replaceHint: t('preview.previewWindow.placeholderCard.replaceHint') }
+                    ...placeholderPlanOptions()
                 }))({ layers: engineLayers, overlays: engineSummary.overlays,
                     placeholderTracks: engineSummary.placeholderTracks });
                 let visualDuration = timeline.totalDuration;
@@ -1160,6 +1166,12 @@ export function frameEngineBootstrapScript(): string {
                         const card = engine.placeholderCardAt(timeline.placeholders, position, point, output);
                         return card ? { id: card.id } : undefined;
                     },
+                    // DOM 投影用: 全カードと段の一覧・今の時刻・出力サイズ（時刻に居るかの判定は投影の純関数側）。
+                    placeholderCards() {
+                        return { cards: timeline.placeholders,
+                            tracks: Array.isArray(engineSummary.placeholderTracks) ? engineSummary.placeholderTracks : [],
+                            time: position, output: { width: output.width, height: output.height } };
+                    },
                     // 選択中カードが今の時刻に居るなら、その箱（出力 px）を返す。居なければ undefined。
                     placeholderSelection(id) {
                         const card = timeline.placeholders.find(candidate => candidate.id === id
@@ -1385,8 +1397,7 @@ export function frameEngineBootstrapScript(): string {
                             layers: nextLayers,
                             overlays: nextSummary.overlays,
                             placeholders: engine.collectPlanPlaceholderCards(nextSummary.placeholderTracks, fps),
-                            placeholderText: { defaultName: t('preview.previewWindow.placeholderCard.defaultName'),
-                                replaceHint: t('preview.previewWindow.placeholderCard.replaceHint') }
+                            ...placeholderPlanOptions()
                         });
                         const nextVisualDuration = nextTimeline.totalDuration;
                         nextTimeline = { ...nextTimeline, totalDuration: window.akari.previewContentEnd(nextSummary,
