@@ -66,7 +66,7 @@ function fixture(service = {}) {
     playheadHandle: new FakeElement(), fps: 30, viewStart: 0, layoutViewDuration: 10,
     percent: t => t * 10, layoutPercent: t => t * 10, visibleDuration: () => 10,
     timeAtClientX: x => x / 10, outputSnapCandidates: () => [], isTrackLocked: () => false,
-    computeTrackAutoNames: () => new Map(),
+    computeTrackAutoNames: () => new Map(), trackDisplayNameForItem: () => '映像1',
     annotationsService: service, cutItemIds: [], timelineTreeRows: [],
     commands: { async executeCommand() {} }, requestSeek: async () => {}, outputToSource: t => t,
     applySelection(selection) { this.selection = selection; },
@@ -143,7 +143,7 @@ test('pending frame appears before the edit lands and stays until a real frame i
   await tick();
   assert.equal(f.stripContent.children.includes(pending), false);
   assert.equal(f.stripContent.children.includes(f.real), true);
-  assert.deepEqual(f.notices, ['仮枠を置く']);
+  assert.deepEqual(f.notices, ['仮枠を置きました（映像1）']);
   assert.deepEqual(f.widget.focused, [{ id: 'slot-1', options: { seek: true, reveal: true, pulse: true } }]);
   assert.deepEqual(f.widget.editDocument.tracks[0].items[0].source, { kind: 'slot' });
   assert.deepEqual([f.widget.editDocument.tracks[0].items[0].at, f.widget.editDocument.tracks[0].items[0].duration], [30, 120]);

@@ -116,3 +116,60 @@ test('insertSlotItem は空の仮枠を段へ入れ、重なるときは新し�
 test('既定の尺は 5 秒（画像素材を置くときと同じ）', () => {
   assert.equal(SLOT_DEFAULT_DURATION_SECONDS, 5);
 });
+
+test('新しい段には trackName が付き、空いている同名の段があればそこへ置く', () => {
+  const name = '仮枠';
+  const blocked = [{ id: 'v1', lane: 'visual', items: [{ id: 'clip', at: 0, duration: 90 }] }];
+  const created = insertSlotItem(doc(blocked), buildSlotItem({ route: 'undecided', id: 'slot-1', at: 30, duration: 60 }),
+    { trackName: name });
+  assert.equal(created.createdTrack, true);
+  assert.equal(created.doc.tracks[1].name, name);
+  assert.equal(created.doc.tracks[1].lane, 'visual');
+  // 名前を渡さなければ従来どおり名前なし。
+  const unnamed = insertSlotItem(doc(blocked), buildSlotItem({ route: 'undecided', id: 'slot-1', at: 30, duration: 60 }));
+  assert.equal('name' in unnamed.doc.tracks[1], false);
+
+  // 先に「仮枠」段があり空いていれば、最上段が別にあってもそこへ置く。
+  const withNamed = doc([
+    { id: 'v1', lane: 'visual', name, items: [{ id: 'slot-1', at: 0, duration: 60 }] },
+    { id: 'v2', lane: 'visual', items: [] }
+  ]);
+  const reused = insertSlotItem(withNamed, buildSlotItem({ route: 'undecided', id: 'slot-2', at: 120, duration: 60 }),
+    { trackName: name });
+  assert.equal(reused.createdTrack, false);
+  assert.equal(reused.trackId, 'v1');
+  assert.equal(reused.doc.tracks.length, 2);
+
+  // 重なるなら新しい段「仮枠」（v1 の上 = index 1、v2 の前）。
+  const overlap = insertSlotItem(withNamed, buildSlotItem({ route: 'undecided', id: 'slot-2', at: 30, duration: 60 }),
+    { trackName: name });
+  assert.equal(overlap.trackId, 'v2');
+  // v2 が空いているので v2 に入る（名前の段が埋まっていても最上段の空きは従来規則）。
+  assert.equal(overlap.createdTrack, false);
+
+  const bothBusy = doc([
+    { id: 'v1', lane: 'visual', name, items: [{ id: 'slot-1', at: 0, duration: 90 }] },
+    { id: 'v2', lane: 'visual', items: [{ id: 'clip', at: 0, duration: 90 }] }
+  ]);
+  const fresh = insertSlotItem(bothBusy, buildSlotItem({ route: 'undecided', id: 'slot-2', at: 30, duration: 60 }),
+    { trackName: name });
+  assert.equal(fresh.createdTrack, true);
+  assert.equal(fresh.doc.tracks[2].name, name);
+
+  // 名前の段がロックされていれば使わない。
+  const locked = insertSlotItem(withNamed, buildSlotItem({ route: 'undecided', id: 'slot-2', at: 120, duration: 60 }),
+    { trackName: name, lockedTrackIds: new Set(['v1']) });
+  assert.equal(locked.trackId, 'v2');
+});
+
+test('i18n: 新しい段の名前と通知の文言が ja / en にある', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = lang => JSON.parse(readFileSync(new URL(`../../../../../packages/i18n/locales/${lang}/annotations.json`, import.meta.url), 'utf8'));
+  const ja = read('ja'); const en = read('en');
+  assert.equal(ja['annotations.slotPanel.text.newTrackName'], '仮枠');
+  assert.equal(en['annotations.slotPanel.text.newTrackName'], 'Placeholders');
+  assert.equal(ja['annotations.slotPanel.text.placedPlaceholder'], '仮枠を置きました（{track}）');
+  assert.equal(ja['annotations.slotPanel.text.placedOnANewTrack'], '新しい段「{track}」に仮枠を置きました');
+  assert.match(en['annotations.slotPanel.text.placedPlaceholder'], /\{track\}/);
+  assert.match(en['annotations.slotPanel.text.placedOnANewTrack'], /\{track\}/);
+});

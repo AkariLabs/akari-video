@@ -137,6 +137,8 @@ export type SlotTrackPlan = { readonly trackId: string } | { readonly insertInde
 /**
  * 置く段。希望の段（`preferredTrackId`）が映像の段で、ロックされておらず置く範囲が空いていればそこへ、
  * そうでなければ**いちばん上の映像の段**で範囲が空いている段を下から探し、無ければ新しい段を足す。
+ * 希望の段が使えないときは、名前が `trackName` に一致する空いた映像の段（例: 「仮枠」）を優先して、
+ * 新しい段を増やさない。
  * 仮枠は「この時刻にこの素材が入る」という予定なので、図形の棚（常に最上段へ重ねる）とは違い
  * 本編の段も使う。tracks[] は画面の下から上の順（0 = 最背面）。
  */
@@ -144,7 +146,8 @@ export function planSlotTrack(
     tracks: readonly Record<string, unknown>[],
     range: { at: number; duration: number },
     lockedTrackIds: ReadonlySet<string> = new Set(),
-    preferredTrackId?: string
+    preferredTrackId?: string,
+    trackName?: string
 ): SlotTrackPlan {
     const visual = tracks.map((track, index) => ({ track, index }))
         .filter(entry => entry.track.lane === 'visual' && Array.isArray(entry.track.items));
@@ -156,6 +159,15 @@ export function planSlotTrack(
     const preferred = preferredTrackId === undefined ? undefined
         : visual.find(entry => String(entry.track.id) === preferredTrackId);
     if (preferred && usable(preferred)) return { trackId: String(preferred.track.id) };
+    const wantedName = trackName?.trim();
+    if (wantedName) {
+        for (let index = visual.length - 1; index >= 0; index--) {
+            const name = visual[index].track.name;
+            if (typeof name === 'string' && name.trim() === wantedName && usable(visual[index])) {
+                return { trackId: String(visual[index].track.id) };
+            }
+        }
+    }
     for (let index = visual.length - 1; index >= 0; index--) {
         if (usable(visual[index])) return { trackId: String(visual[index].track.id) };
     }
@@ -164,13 +176,16 @@ export function planSlotTrack(
 
 export function insertSlotItem(
     doc: EditV2Document, item: Record<string, unknown>,
-    options: { lockedTrackIds?: ReadonlySet<string>; trackId?: string } = {}
+    options: { lockedTrackIds?: ReadonlySet<string>; trackId?: string; trackName?: string } = {}
 ): { doc: EditV2Document; trackId: string; createdTrack: boolean } {
     const tracks = Array.isArray(doc.tracks) ? doc.tracks as Array<Record<string, unknown>> : [];
     const plan = planSlotTrack(tracks, { at: item.at as number, duration: item.duration as number },
-        options.lockedTrackIds ?? new Set(), options.trackId);
+        options.lockedTrackIds ?? new Set(), options.trackId, options.trackName);
     if ('trackId' in plan) return { doc: insertItem(doc, plan.trackId, item), trackId: plan.trackId, createdTrack: false };
-    const withTrack = insertTrack({ ...doc, tracks }, { index: plan.insertIndex, lane: 'visual' });
+    const withTrack = insertTrack({ ...doc, tracks }, {
+        index: plan.insertIndex, lane: 'visual',
+        ...(options.trackName && options.trackName.trim() ? { name: options.trackName.trim() } : {})
+    });
     const trackId = String((withTrack.tracks as Array<Record<string, unknown>>)[plan.insertIndex].id);
     return { doc: insertItem(withTrack, trackId, item), trackId, createdTrack: true };
 }
