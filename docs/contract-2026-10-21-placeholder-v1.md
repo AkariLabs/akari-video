@@ -239,7 +239,7 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
 
 ### 10.5 プレビューでの選択
 
-- プレビューに描かれた仮枠カード（frame-engine の canvas）をクリックすると、タイムラインの同じ葉が選ばれ右パネルが開く。カードは DOM 要素ではないので、DOM 層に当たらなかったクリックだけを当たり判定にかける（DOM 投影は作らない。`source.kind` の `placeholder` は既知の種別として警告なしで読み飛ばす）
+- プレビューに描かれた仮枠カード（frame-engine の canvas）をクリックすると、タイムラインの同じ葉が選ばれ右パネルが開く。canvas のカードは DOM 要素ではないので、DOM 層に当たらなかったクリックだけを当たり判定にかける（プレビューの表示と選択は DOM 投影に移した。下記。`source.kind` の `placeholder` は既知の種別として警告なしで読み飛ばす）
 - 当たり判定は frame-engine の純関数 `placeholderCardAt(cards, 時刻, 点, 出力サイズ)`。箱は描画と同じ `placeholderCardBox`（`frame` の比 × 出力サイズ、無ければ全面）。対象は plan がその時刻に実際に描く 1 枚（区間に入るカードのうち `track` が最小、同じなら `at` が早い）
 - 選択のチャンネルは `akari-preview-slot-selected { itemId: string | null }`（webview → host）→ イベント `akari.preview.slotSelected { editUri, itemId }` → タイムラインの `handleSlotSelection`。`null` は、いま選んでいるのがその仮枠のときだけ解除する
 - **プレビューのカードは段の z の DOM 投影**。canvas のカードは書き出し用で、プレビューでは描かない（`placeholderText` を frame-engine の plan に渡さない）。cut も宣言 layer も無い時刻にしか出ない base 層のカードは、全面 HTML の背景の下に隠れてしまうため

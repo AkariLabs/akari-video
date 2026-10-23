@@ -4175,7 +4175,7 @@ export function previewBootstrapScript(): string {
                 if (!suppressClick && isSelectionReleaseTarget(event)) releasePreviewSelection();
             });
             new ResizeObserver(() => updateLayerSelectBox()).observe(wrapper);
-            // 仮枠カードの DOM 投影（Station 8-m）。frame-engine の canvas のカードは cut も宣言 layer も
+            // 仮枠カードの DOM 投影。frame-engine の canvas のカードは cut も宣言 layer も
             // 無い時刻の base 層にしか出ず、全面 HTML の背景（DOM 層）の下に隠れる。プレビューでは
             // HTML 部品と同じ overlay-stage に、段の z（zForItem / zForTrack）で重ねて描く。
             // 書き出しのカード（frame-engine の base 層）は変えない。
