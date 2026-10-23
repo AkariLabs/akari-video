@@ -22,6 +22,7 @@ import type {
     PreviewOverlaySelectedRequest,
     PreviewLayerSelectedRequest,
     PreviewCutSelectedRequest,
+    PreviewSlotSelectedRequest,
     PreviewReviewTransportRequest
 } from './preview-host-types';
 
@@ -108,6 +109,11 @@ export function isLayerSelectedRequest(message: any): message is PreviewLayerSel
 export function isCutSelectedRequest(message: any): message is PreviewCutSelectedRequest {
     return message?.type === 'akari-preview-cut-selected'
         && (typeof message.cutId === 'string' || message.cutId === null);
+}
+
+export function isSlotSelectedRequest(message: any): message is PreviewSlotSelectedRequest {
+    return message?.type === 'akari-preview-slot-selected'
+        && (typeof message.itemId === 'string' || message.itemId === null);
 }
 
 export function isCaptionSelectedRequest(message: any): message is PreviewCaptionSelectedRequest {

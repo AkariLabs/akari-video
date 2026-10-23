@@ -292,6 +292,7 @@ import type {
     PreviewOverlaySelectedRequest,
     PreviewLayerSelectedRequest,
     PreviewCutSelectedRequest,
+    PreviewSlotSelectedRequest,
     PreviewReviewTransportRequest,
     ReviewSessionControlRequest,
     ReviewSessionViewerSyncDetail,
@@ -335,6 +336,7 @@ import {
     PREVIEW_OVERLAY_SELECTED_EVENT,
     PREVIEW_LAYER_SELECTED_EVENT,
     PREVIEW_CUT_SELECTED_EVENT,
+    PREVIEW_SLOT_SELECTED_EVENT,
     PREVIEW_CAPTION_SELECTED_EVENT,
     REVIEW_SESSION_START_EVENT,
     REVIEW_ANNOTATION_SHOW_STROKES_EVENT,
@@ -393,6 +395,7 @@ import {
     isOverlaySelectedRequest,
     isLayerSelectedRequest,
     isCutSelectedRequest,
+    isSlotSelectedRequest,
     isCaptionSelectedRequest,
     isOverlayWriteBatchRequest,
     isOverlayWriteRequest,
@@ -3679,6 +3682,9 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             if (isCutSelectedRequest(message)) {
                 this.forwardCutSelection(widget, message);
             }
+            if (isSlotSelectedRequest(message)) {
+                this.forwardSlotSelection(widget, message);
+            }
             if (isCutWriteRequest(message)) {
                 this.previewItemWriteTail = this.previewItemWriteTail.then(() => this.handleCutWrite(widget, message));
                 this.previewItemWriteTail = this.previewItemWriteTail.catch(error => {
@@ -4268,6 +4274,26 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             detail: {
                 editUri: editUri.normalizePath().toString(),
                 cutId: message.cutId
+            }
+        }));
+    }
+
+    protected forwardSlotSelection(widget: PreviewWidgetMarker, message: PreviewSlotSelectedRequest): void {
+        const editUri = widget.akariPreviewEditUri;
+        if (!editUri) {
+            return;
+        }
+        const key = editUri.normalizePath().toString();
+        // カードを選んだら、従来の cut / layer / overlay の選択はプレビュー側の再送に残さない。
+        if (message.itemId) {
+            this.primaryTimelineSelections.set(key, null);
+            this.timelineOverlaySelections.set(key, null);
+            this.timelineLayerSelections.set(key, null);
+        }
+        window.dispatchEvent(new CustomEvent(PREVIEW_SLOT_SELECTED_EVENT, {
+            detail: {
+                editUri: key,
+                itemId: message.itemId
             }
         }));
     }
