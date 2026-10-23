@@ -66,7 +66,9 @@ export function collectItems(
             case 'caption':
             case 'captions':
             case 'group':
+            case 'placeholder':
                 // caption / captions は専用描画、group は現行の各 projection が子を扱う。
+                // placeholder（仮枠）は frame-engine の canvas にカードとして描かれる（DOM 要素は作らない）。
                 resolved = undefined;
                 break;
             default:

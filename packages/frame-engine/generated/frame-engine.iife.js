@@ -31370,6 +31370,8 @@ ${indent}`);
     parseFlacStreamInfo: () => parseFlacStreamInfo,
     parseSourceSelectionMode: () => parseSourceSelectionMode,
     parseWavHeader: () => parseWavHeader,
+    placeholderCardAt: () => placeholderCardAt,
+    placeholderCardBox: () => placeholderCardBox,
     placeholderCardMetrics: () => placeholderCardMetrics,
     placeholderCardSource: () => placeholderCardSource,
     planFxPasses: () => planFxPasses,
@@ -35335,6 +35337,15 @@ void main() {
     });
     return cards;
   }
+  function placeholderCardBox(card, width, height) {
+    return card.frame ? { x: card.frame.x * width, y: card.frame.y * height, w: card.frame.w * width, h: card.frame.h * height } : { x: 0, y: 0, w: width, h: height };
+  }
+  function placeholderCardAt(cards, timeSeconds, point, output) {
+    const drawn = cards.filter((card) => timeSeconds >= card.at && timeSeconds < card.at + card.duration).sort((a, b) => a.track - b.track || a.at - b.at)[0];
+    if (!drawn) return void 0;
+    const box2 = placeholderCardBox(drawn, output.width, output.height);
+    return point.x >= box2.x && point.x <= box2.x + box2.w && point.y >= box2.y && point.y <= box2.y + box2.h ? drawn : void 0;
+  }
   function lines(context, value, maxWidth, maxLines) {
     const result = [];
     let line = "";
@@ -35444,12 +35455,7 @@ void main() {
       canvas.height = this.height;
       const context = canvas.getContext("2d");
       if (!context) throw new Error("placeholder card context unavailable");
-      const box2 = this.card.frame ? {
-        x: this.card.frame.x * this.width,
-        y: this.card.frame.y * this.height,
-        w: this.card.frame.w * this.width,
-        h: this.card.frame.h * this.height
-      } : { x: 0, y: 0, w: this.width, h: this.height };
+      const box2 = placeholderCardBox(this.card, this.width, this.height);
       const metrics = placeholderCardMetrics(box2.w, box2.h);
       const short = Math.min(box2.w, box2.h);
       if (this.standin) {

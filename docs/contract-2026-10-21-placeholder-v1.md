@@ -236,6 +236,13 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
 - **最上位の葉も木行として描く**: トラック直下の仮枠（内部 `placeholder`）は互換ビューの cuts / layers / overlays のどこにも入らないため、グループの子と同じく木行（`akari-timeline-tree-item`）として描き、クリックで選択して右パネルを開く。最上位の media / html / captions は従来どおり互換ビュー経路のまま（二重に描かない）
 - **最上位の葉は掴んで動かせる**: グループのチップと同じ操作で、本体を掴んで左右に動かし（`at`）、右端・左端 12px で尺を変える（左端は `at` と尺を反対向きに同じだけ動かし右端は動かない。`at >= 0`・尺 `>= 1` に丸める）。ロックされた段では拒否する。グループの子の葉と段をまたぐ縦の移動はこの票の対象外
 
+### 10.5 プレビューでの選択
+
+- プレビューに描かれた仮枠カード（frame-engine の canvas）をクリックすると、タイムラインの同じ葉が選ばれ右パネルが開く。カードは DOM 要素ではないので、DOM 層に当たらなかったクリックだけを当たり判定にかける（DOM 投影は作らない。`source.kind` の `placeholder` は既知の種別として警告なしで読み飛ばす）
+- 当たり判定は frame-engine の純関数 `placeholderCardAt(cards, 時刻, 点, 出力サイズ)`。箱は描画と同じ `placeholderCardBox`（`frame` の比 × 出力サイズ、無ければ全面）。対象は plan がその時刻に実際に描く 1 枚（区間に入るカードのうち `track` が最小、同じなら `at` が早い）
+- 選択のチャンネルは `akari-preview-slot-selected { itemId: string | null }`（webview → host）→ イベント `akari.preview.slotSelected { editUri, itemId }` → タイムラインの `handleSlotSelection`。`null` は、いま選んでいるのがその仮枠のときだけ解除する
+- 選んだカードにはプレビュー上で黄色の点線の枠（`#slot-select-box`、タイムラインの route `undecided` と同じ色）を重ね、再生でカードが居なくなれば消す。別の対象（layer / cut / 字幕）が選ばれても静かに外れる
+
 ### 10.4 テスト（headless）
 
 `apps/shell/extensions/akari-annotations/test/slot-*.test.mjs` が、メニューの 5 列と段の決め方、

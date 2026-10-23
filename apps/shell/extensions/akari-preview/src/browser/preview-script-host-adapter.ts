@@ -1034,6 +1034,11 @@ export function hostAdapterScript(): string {
                 else if (selectedPrimary?.kind === 'cut') selectedPrimary = null;
                 vscode.postMessage({ type: 'akari-preview-cut-selected', cutId });
             };
+            // 仮枠カード（canvas に描かれる）の選択。cut / layer とは別チャンネルで host へ渡す。
+            window.akari.reportSlotSelection = itemId => {
+                if (itemId) selectedPrimary = null;
+                vscode.postMessage({ type: 'akari-preview-slot-selected', itemId });
+            };
             window.akari.reportCaptionSelection = captionId => {
                 if (captionId) selectedPrimary = { kind: 'caption', id: captionId };
                 else if (selectedPrimary?.kind === 'caption') selectedPrimary = null;

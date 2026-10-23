@@ -292,6 +292,7 @@ import type {
     PreviewOverlaySelectedRequest,
     PreviewLayerSelectedRequest,
     PreviewCutSelectedRequest,
+    PreviewSlotSelectedRequest,
     PreviewReviewTransportRequest,
     ReviewSessionControlRequest,
     ReviewSessionViewerSyncDetail,
@@ -335,6 +336,7 @@ import {
     PREVIEW_OVERLAY_SELECTED_EVENT,
     PREVIEW_LAYER_SELECTED_EVENT,
     PREVIEW_CUT_SELECTED_EVENT,
+    PREVIEW_SLOT_SELECTED_EVENT,
     PREVIEW_CAPTION_SELECTED_EVENT,
     REVIEW_SESSION_START_EVENT,
     REVIEW_ANNOTATION_SHOW_STROKES_EVENT,
@@ -393,6 +395,7 @@ import {
     isOverlaySelectedRequest,
     isLayerSelectedRequest,
     isCutSelectedRequest,
+    isSlotSelectedRequest,
     isCaptionSelectedRequest,
     isOverlayWriteBatchRequest,
     isOverlayWriteRequest,
@@ -3679,6 +3682,9 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             if (isCutSelectedRequest(message)) {
                 this.forwardCutSelection(widget, message);
             }
+            if (isSlotSelectedRequest(message)) {
+                this.forwardSlotSelection(widget, message);
+            }
             if (isCutWriteRequest(message)) {
                 this.previewItemWriteTail = this.previewItemWriteTail.then(() => this.handleCutWrite(widget, message));
                 this.previewItemWriteTail = this.previewItemWriteTail.catch(error => {
@@ -4268,6 +4274,26 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             detail: {
                 editUri: editUri.normalizePath().toString(),
                 cutId: message.cutId
+            }
+        }));
+    }
+
+    protected forwardSlotSelection(widget: PreviewWidgetMarker, message: PreviewSlotSelectedRequest): void {
+        const editUri = widget.akariPreviewEditUri;
+        if (!editUri) {
+            return;
+        }
+        const key = editUri.normalizePath().toString();
+        // カードを選んだら、従来の cut / layer / overlay の選択はプレビュー側の再送に残さない。
+        if (message.itemId) {
+            this.primaryTimelineSelections.set(key, null);
+            this.timelineOverlaySelections.set(key, null);
+            this.timelineLayerSelections.set(key, null);
+        }
+        window.dispatchEvent(new CustomEvent(PREVIEW_SLOT_SELECTED_EVENT, {
+            detail: {
+                editUri: key,
+                itemId: message.itemId
             }
         }));
     }
@@ -8866,6 +8892,8 @@ html.akari-gen-capture-fit #preview-stage { top: 50% !important; width: max(1px,
     60% { box-shadow: 0 0 0 10px transparent; }
     100% { box-shadow: 0 0 0 0 transparent; }
 }
+#slot-select-box { position: absolute; z-index: 1890; box-sizing: border-box; border: 2px dashed #ffcf5c; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); pointer-events: none; display: none; }
+#slot-select-box.is-active { display: block; }
 #layer-select-box { position: absolute; z-index: 1900; box-sizing: border-box; border: 1.5px solid #4da3ff; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); pointer-events: none; display: none; }
 #layer-select-box.is-active { display: block; pointer-events: auto; cursor: move; }
 #layer-select-box .akari-layer-handle { position: absolute; width: 12px; height: 12px; margin: -6px; border: 1.5px solid #4da3ff; border-radius: 3px; background: #fff; pointer-events: auto; }
@@ -9371,6 +9399,7 @@ ${previewSelectionHandlesStyle}
             <button type="button" class="akari-perspective-clear" data-akari-perspective-clear>${t('preview.previewWindow.canvas.removePerspectiveAction')}</button>
           </div>
           <div id="cut-select-box"><div class="akari-cut-handle akari-cut-handle-nw" data-akari-handle="nw"></div><div class="akari-cut-handle akari-cut-handle-ne" data-akari-handle="ne"></div><div class="akari-cut-handle akari-cut-handle-sw" data-akari-handle="sw"></div><div class="akari-cut-handle akari-cut-handle-se" data-akari-handle="se"></div><button type="button" class="akari-cut-handle akari-cut-handle-rotate" data-akari-handle="rotate" aria-label="${t('preview.contextBar.toolbar.rotateLabel')}" title="${t('preview.contextBar.toolbar.rotateLabel')}"></button><button type="button" class="akari-cut-handle akari-cut-handle-move" data-akari-handle="move" aria-label="${t('preview.previewWindow.canvas.moveAction')}" title="${t('preview.previewWindow.canvas.moveAction')}"></button><div class="akari-crop-edge akari-crop-edge-n" data-akari-crop-edge="n"></div><div class="akari-crop-edge akari-crop-edge-e" data-akari-crop-edge="e"></div><div class="akari-crop-edge akari-crop-edge-s" data-akari-crop-edge="s"></div><div class="akari-crop-edge akari-crop-edge-w" data-akari-crop-edge="w"></div></div>
+          <div id="slot-select-box"></div>
           <div id="caption-zone-highlight"></div>
           <div id="zone-hint-layer"></div>
           <div id="caption-row-box"><span>${t('preview.previewWindow.canvas.wrapWidthControlLabel')}</span></div>

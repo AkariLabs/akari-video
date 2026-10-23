@@ -866,6 +866,12 @@ export interface PreviewCutSelectedRequest {
     cutId: string | null;
 }
 
+// 仮枠カード（frame-engine の canvas に描かれる）の選択。DOM 層ではないので専用チャンネルにする。
+export interface PreviewSlotSelectedRequest {
+    type: 'akari-preview-slot-selected';
+    itemId: string | null;
+}
+
 export interface PreviewReviewTransportRequest {
     type: 'akari-preview-review-transport-event';
     event: ReviewTransportChange;

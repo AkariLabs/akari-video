@@ -102,6 +102,33 @@ export function collectPlanPlaceholderCards(
   return cards;
 }
 
+/** カードを描く箱（出力 px）。frame（0..1）があればその箱、無ければ全面。描画と当たり判定が共有する。 */
+export function placeholderCardBox(card: Pick<PlanPlaceholderCard, 'frame'>, width: number, height: number): SlotFrameBox {
+  return card.frame
+    ? { x: card.frame.x * width, y: card.frame.y * height, w: card.frame.w * width, h: card.frame.h * height }
+    : { x: 0, y: 0, w: width, h: height };
+}
+
+/**
+ * 時刻 timeSeconds に描かれているカード（plan の base 層と同じ規則: 区間に入るもののうち
+ * track が最小、同じなら at が早い 1 枚）が point（出力 px）を含むなら返す。描かれていない
+ * カードや箱の外は undefined。
+ */
+export function placeholderCardAt(
+  cards: readonly PlanPlaceholderCard[],
+  timeSeconds: number,
+  point: { x: number; y: number },
+  output: { width: number; height: number }
+): PlanPlaceholderCard | undefined {
+  const drawn = cards
+    .filter(card => timeSeconds >= card.at && timeSeconds < card.at + card.duration)
+    .sort((a, b) => a.track - b.track || a.at - b.at)[0];
+  if (!drawn) return undefined;
+  const box = placeholderCardBox(drawn, output.width, output.height);
+  return point.x >= box.x && point.x <= box.x + box.w && point.y >= box.y && point.y <= box.y + box.h
+    ? drawn : undefined;
+}
+
 function lines(context: CanvasRenderingContext2D, value: string, maxWidth: number, maxLines: number): string[] {
   const result: string[] = [];
   let line = '';
@@ -238,14 +265,7 @@ export class PlaceholderCardSource implements StillImageSource {
     const context = canvas.getContext('2d');
     if (!context) throw new Error('placeholder card context unavailable');
     // placeholder-v1: frame があればその箱の中へ描く（外は透明のまま）。
-    const box = this.card.frame
-      ? {
-        x: this.card.frame.x * this.width,
-        y: this.card.frame.y * this.height,
-        w: this.card.frame.w * this.width,
-        h: this.card.frame.h * this.height,
-      }
-      : { x: 0, y: 0, w: this.width, h: this.height };
+    const box = placeholderCardBox(this.card, this.width, this.height);
     const metrics = placeholderCardMetrics(box.w, box.h);
     const short = Math.min(box.w, box.h);
     if (this.standin) {

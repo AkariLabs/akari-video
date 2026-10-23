@@ -73,6 +73,8 @@ export const PREVIEW_LAYER_SELECTED_EVENT = 'akari.preview.layerSelected';
 // forwardOverlaySelection/forwardLayerSelection と同じ拡張間チャンネルの cut 版。
 // payload は表示中 cut の安定 ID とし、タイムラインと inspector が同じ項目を引けるようにする。
 export const PREVIEW_CUT_SELECTED_EVENT = 'akari.preview.cutSelected';
+// 仮枠カードの版。payload は slot の葉の安定 ID（null は選択解除）。
+export const PREVIEW_SLOT_SELECTED_EVENT = 'akari.preview.slotSelected';
 // ㉓ 字幕版。既存 2 チャンネルと同じ配線パターンをここに追加するだけ
 // （タイムライン側〔akari-annotations、編集禁止〕の購読は対象外）。
 export const PREVIEW_CAPTION_SELECTED_EVENT = 'akari.preview.captionSelected';

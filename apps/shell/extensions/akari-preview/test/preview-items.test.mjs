@@ -228,3 +228,16 @@ test('本当に未知の source.kind だけを全バケットでスキップし�
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /future-visual/u);
 });
+
+test('仮枠（slot の葉）は DOM 投影の対象外だが、未知の種別として警告しない', () => {
+    const internal = readInternalEdit(readFileSync(join(extensionRoot,
+        '../akari-annotations/test/fixtures/slot-top-level/edit.json'), 'utf8'));
+    assert.ok(JSON.stringify(internal.tracks).includes('"placeholder"'));
+    const warnings = [];
+    const warningState = { warnedKinds: new Set(), warn: message => warnings.push(message) };
+    for (const bucket of ['cuts', 'overlays', 'layers']) {
+        const ids = collectItems(internal, bucket, warningState).map(item => item.id);
+        assert.ok(!ids.includes('slot-1') && !ids.includes('slot-2'), bucket);
+    }
+    assert.deepEqual(warnings, []);
+});

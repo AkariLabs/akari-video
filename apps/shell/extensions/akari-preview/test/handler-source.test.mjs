@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { HANDLER_SOURCE_FILES, HANDLER_COMPILED_FILES, readHandlerSource, readHandlerRawSource, readHandlerCompiled, methodBody, sliceBetween } from './helpers/handler-source.mjs';
 
 const require = createRequire(import.meta.url);
-const guards = ['isPlaybackTickRequest', 'isPlaybackRateRequest', 'isReviewTransportRequest', 'isReviewStrokeStartRequest', 'isReviewStrokeEndRequest', 'isReviewRectStartRequest', 'isReviewRectEndRequest', 'isReviewToolModeRequest', 'isOverlaySelectedRequest', 'isLayerSelectedRequest', 'isCutSelectedRequest', 'isCaptionSelectedRequest', 'isOverlayWriteBatchRequest', 'isOverlayWriteRequest', 'validateLayerTransformPatch', 'validateLayerCropPatch', 'validateLayerPerspectivePatch', 'isCutWriteRequest', 'isCaptionWriteRequest', 'isLayerWriteRequest', 'isHevcFallbackRequest', 'isOpenOutputRequest'];
+const guards = ['isPlaybackTickRequest', 'isPlaybackRateRequest', 'isReviewTransportRequest', 'isReviewStrokeStartRequest', 'isReviewStrokeEndRequest', 'isReviewRectStartRequest', 'isReviewRectEndRequest', 'isReviewToolModeRequest', 'isOverlaySelectedRequest', 'isLayerSelectedRequest', 'isCutSelectedRequest', 'isSlotSelectedRequest', 'isCaptionSelectedRequest', 'isOverlayWriteBatchRequest', 'isOverlayWriteRequest', 'validateLayerTransformPatch', 'validateLayerCropPatch', 'validateLayerPerspectivePatch', 'isCutWriteRequest', 'isCaptionWriteRequest', 'isLayerWriteRequest', 'isHevcFallbackRequest', 'isOpenOutputRequest'];
 
 test('handler source is byte-for-byte the original source', () => {
   const original = HANDLER_SOURCE_FILES.map(relative => readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8')).join('\n');
@@ -89,6 +89,6 @@ test('moved modules exist and compiled constants match source exports', () => {
   const source = readFileSync(new URL('../src/browser/preview-host-constants.ts', import.meta.url), 'utf8');
   const declared = [...source.matchAll(/^export const ([A-Za-z_$][\w$]*)/gmu)].map(match => match[1]);
   const compiled = require('../lib/browser/preview-host-constants.js');
-  assert.equal(declared.length, 82);
+  assert.equal(declared.length, 83);
   assert.deepEqual(Object.keys(compiled).sort(), declared.sort());
 });
