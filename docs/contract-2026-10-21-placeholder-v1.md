@@ -221,6 +221,11 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
   edit.json の `slot` 欄へ書き戻す（空文字・null はその欄を消して既定へ戻す）
 - `slot.*` 以外の欄（`name`・`transform` など）は既存の欄のまま。保存時の妥当性は §5 の lint が正
 - 依存の参照切れ・循環の検査は保存時 lint（§5）に任せる。パネルは文字列の id を書くだけ
+- `route = generate` の「作り方」は下書き参照の欄の代わりに、生成の下書き（モデル / プロンプト / 長さ / 見積り…）と「生成する」を出す。
+  下書きの正本は `.akari/generation/<itemId>.inputs.json` で、`slot.drafts.generate.ref` にはその相対パスだけを書く（本文は edit.json に入れない・§1.1）。
+  初回は既定モデル（最初の絵が必須でない行）・枠の尺・`slot.intent` から作る
+- 「生成する」は下書きのモデル 1 本で候補を作り、候補パネルで見比べる。候補の採用は `bindSlot`
+  （枠の尺が正・`frame` / `fit` / `on_short` が効く・`slot` 欄は不変で、`drafts.generate.ref` だけが増える）。素材 sidecar は作らない
 
 ### 10.3 タイムラインの仮枠
 
