@@ -44,7 +44,7 @@ test('hidden tracks are not projected and the range is half open', () => {
 });
 
 test('per-item stack z overrides the track z and unknown tracks are skipped', () => {
-  const z = project(13, ['ghost'], id => id === 'c' ? 50 : undefined ?? 0);
+  const z = project(13, ['ghost'], (id, trackZValue) => id === 'c' ? 50 : trackZValue);
   assert.equal(z.at(-1).id, 'c');
   const orphan = slotCardProjection([{ id: 'x', at: 0, duration: 1, track: 9 }], tracks, 0.5, output, zForTrack);
   assert.deepEqual(orphan, []);
