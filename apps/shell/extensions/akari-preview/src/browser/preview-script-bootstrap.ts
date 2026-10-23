@@ -4050,15 +4050,58 @@ export function previewBootstrapScript(): string {
                 layerCropRect.addEventListener('pointercancel', end);
             });
             new ResizeObserver(() => updateLayerCropBox()).observe(wrapper);
+            // 仮枠カード（frame-engine の canvas に描かれる）の選択。DOM 層に当たらなかったクリックだけ
+            // 評価し、当たればカードを選ぶ（空白扱いにしない）。当たり判定は frame-engine の純関数。
+            const slotSelectBox = document.getElementById('slot-select-box');
+            let selectedSlotId = null;
+            const slotCardAtEvent = event => {
+                const clock = window.akari.frameEngineClock;
+                if (!clock || typeof clock.placeholderCardAt !== 'function') return undefined;
+                if (!(event.target instanceof Element) || event.target.closest('#caption-plate')) return undefined;
+                if (!previewStage.contains(event.target)) return undefined;
+                const point = window.akari.interaction?.stageLocalPoint?.(event.clientX, event.clientY);
+                if (!point) return undefined;
+                return clock.placeholderCardAt(point);
+            };
+            const updateSlotSelectBox = () => {
+                if (!slotSelectBox) return;
+                // 別の対象が選ばれたら（タイムライン側からの選択を含む）カードの枠は静かに外す。
+                if (selectedSlotId && (selectedLayerId || cutSelected || selectedCaptionId)) selectedSlotId = null;
+                const selection = selectedSlotId ? window.akari.frameEngineClock?.placeholderSelection?.(selectedSlotId) : undefined;
+                if (!selection) {
+                    slotSelectBox.classList.remove('is-active');
+                    return;
+                }
+                const frameRect = window.akari.computeOutputFrameRect();
+                const frameScale = window.akari.stageScale() || 1;
+                slotSelectBox.style.left = (frameRect.x + selection.box.x * frameScale) + 'px';
+                slotSelectBox.style.top = (frameRect.y + selection.box.y * frameScale) + 'px';
+                slotSelectBox.style.width = (selection.box.w * frameScale) + 'px';
+                slotSelectBox.style.height = (selection.box.h * frameScale) + 'px';
+                slotSelectBox.classList.add('is-active');
+            };
+            const selectSlotCard = (itemId, options) => {
+                const report = !options || options.report !== false;
+                if (itemId === selectedSlotId) {
+                    updateSlotSelectBox();
+                    return;
+                }
+                selectedSlotId = itemId;
+                updateSlotSelectBox();
+                if (report) window.akari.reportSlotSelection(itemId);
+            };
             const isSelectionReleaseTarget = event => {
                 if (event.target.closest?.('#layer-select-box, #cut-select-box, #caption-select-box, '
                     + '#layer-crop-box, #photo-crop-controls, #layer-crop-toggle, #layer-perspective-toggle, '
                     + '#layer-perspective-panel, .caption-row-plate, [data-overlay-id], [data-akari-interaction], '
                     + 'button, [role="button"], input, textarea, select, a[href]')) return false;
+                // カードに当たるクリックは空白ではない（選択解除の対象にしない）。
+                if (typeof slotCardAtEvent === 'function' && slotCardAtEvent(event)) return false;
                 // 全面透明 mov の可視画素判定を含め、実際の z 順を elementsFromPoint で再確認する。
                 return !!event.target.closest?.('#caption-plate') || !findVisualMediaHitAt(event);
             };
             const releasePreviewSelection = () => {
+                if (typeof selectSlotCard === 'function') selectSlotCard(null);
                 if (activeCaptionEdit) void commitCaptionEdit();
                 if (selectedCaptionId) deselectCaption();
                 if (selectedLayerId) selectLayer(null);
@@ -4070,8 +4113,24 @@ export function previewBootstrapScript(): string {
             previewPane.addEventListener('pointerdown', event => {
                 suppressClick = false;
                 selectionReleasePointer = null;
-                if ((typeof motionDraw !== 'undefined' && motionDraw) || event.button !== 0 || penModeActive || rectModeActive || selectionDragActive
-                    || !isSelectionReleaseTarget(event)) return;
+                if ((typeof motionDraw !== 'undefined' && motionDraw) || event.button !== 0 || penModeActive || rectModeActive || selectionDragActive) return;
+                if (!event.target.closest?.('#layer-select-box, #cut-select-box, #caption-select-box, '
+                    + '#layer-crop-box, #photo-crop-controls, #layer-crop-toggle, #layer-perspective-toggle, '
+                    + '#layer-perspective-panel, .caption-row-plate, [data-overlay-id], [data-akari-interaction], '
+                    + 'button, [role="button"], input, textarea, select, a[href]')) {
+                    const slotCard = typeof slotCardAtEvent === 'function' ? slotCardAtEvent(event) : undefined;
+                    if (slotCard && !findVisualMediaHitAt(event)) {
+                        // 既存の cut / layer / caption の選択はプレビュー内だけで静かに外す（null を host へ流さない）。
+                        if (activeCaptionEdit) void commitCaptionEdit();
+                        if (selectedCaptionId) deselectCaption({ report: false });
+                        if (selectedLayerId) selectLayer(null, { report: false });
+                        if (cutSelected) deselectCut({ report: false });
+                        window.akari.interaction?.clearSelection?.();
+                        selectSlotCard(slotCard.id);
+                        return;
+                    }
+                }
+                if (!isSelectionReleaseTarget(event)) return;
                 selectionReleasePointer = {
                     pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false
                 };
@@ -7451,6 +7510,7 @@ export function previewBootstrapScript(): string {
                     playToggle.title = label;
                 }
                 syncStrokeLifetime();
+                if (typeof updateSlotSelectBox === 'function') updateSlotSelectBox();
             };
             const escapeCaptionHtml = value => String(value)
                 .replace(/&/g, '&amp;')

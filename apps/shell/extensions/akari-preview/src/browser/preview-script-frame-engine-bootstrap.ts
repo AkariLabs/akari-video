@@ -1155,6 +1155,18 @@ export function frameEngineBootstrapScript(): string {
                         if (requestedPosition >= totalDuration) setPlaying(false, totalDuration);
                         return position;
                     },
+                    // 仮枠カードの当たり判定。純関数は frame-engine 側。point は出力 px。
+                    placeholderCardAt(point) {
+                        const card = engine.placeholderCardAt(timeline.placeholders, position, point, output);
+                        return card ? { id: card.id } : undefined;
+                    },
+                    // 選択中カードが今の時刻に居るなら、その箱（出力 px）を返す。居なければ undefined。
+                    placeholderSelection(id) {
+                        const card = timeline.placeholders.find(candidate => candidate.id === id
+                            && position >= candidate.at && position < candidate.at + candidate.duration);
+                        return card ? { id: card.id, box: engine.placeholderCardBox(card, output.width, output.height) }
+                            : undefined;
+                    },
                     updateModel(nextSummary) {
                         return queueEngineSummaryUpdate(() => nextSummary, true);
                     },

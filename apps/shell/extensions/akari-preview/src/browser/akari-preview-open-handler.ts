@@ -8892,6 +8892,8 @@ html.akari-gen-capture-fit #preview-stage { top: 50% !important; width: max(1px,
     60% { box-shadow: 0 0 0 10px transparent; }
     100% { box-shadow: 0 0 0 0 transparent; }
 }
+#slot-select-box { position: absolute; z-index: 1890; box-sizing: border-box; border: 2px dashed #ffcf5c; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); pointer-events: none; display: none; }
+#slot-select-box.is-active { display: block; }
 #layer-select-box { position: absolute; z-index: 1900; box-sizing: border-box; border: 1.5px solid #4da3ff; box-shadow: 0 0 0 1px rgba(0,0,0,0.35); pointer-events: none; display: none; }
 #layer-select-box.is-active { display: block; pointer-events: auto; cursor: move; }
 #layer-select-box .akari-layer-handle { position: absolute; width: 12px; height: 12px; margin: -6px; border: 1.5px solid #4da3ff; border-radius: 3px; background: #fff; pointer-events: auto; }
@@ -9397,6 +9399,7 @@ ${previewSelectionHandlesStyle}
             <button type="button" class="akari-perspective-clear" data-akari-perspective-clear>${t('preview.previewWindow.canvas.removePerspectiveAction')}</button>
           </div>
           <div id="cut-select-box"><div class="akari-cut-handle akari-cut-handle-nw" data-akari-handle="nw"></div><div class="akari-cut-handle akari-cut-handle-ne" data-akari-handle="ne"></div><div class="akari-cut-handle akari-cut-handle-sw" data-akari-handle="sw"></div><div class="akari-cut-handle akari-cut-handle-se" data-akari-handle="se"></div><button type="button" class="akari-cut-handle akari-cut-handle-rotate" data-akari-handle="rotate" aria-label="${t('preview.contextBar.toolbar.rotateLabel')}" title="${t('preview.contextBar.toolbar.rotateLabel')}"></button><button type="button" class="akari-cut-handle akari-cut-handle-move" data-akari-handle="move" aria-label="${t('preview.previewWindow.canvas.moveAction')}" title="${t('preview.previewWindow.canvas.moveAction')}"></button><div class="akari-crop-edge akari-crop-edge-n" data-akari-crop-edge="n"></div><div class="akari-crop-edge akari-crop-edge-e" data-akari-crop-edge="e"></div><div class="akari-crop-edge akari-crop-edge-s" data-akari-crop-edge="s"></div><div class="akari-crop-edge akari-crop-edge-w" data-akari-crop-edge="w"></div></div>
+          <div id="slot-select-box"></div>
           <div id="caption-zone-highlight"></div>
           <div id="zone-hint-layer"></div>
           <div id="caption-row-box"><span>${t('preview.previewWindow.canvas.wrapWidthControlLabel')}</span></div>
