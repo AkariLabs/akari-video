@@ -8426,7 +8426,8 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 const locked = new Set(tracks.map(track => String(track.id))
                     .filter(trackId => this.isTrackLocked(trackId)));
                 const inserted = insertSlotItem(doc, item, {
-                    lockedTrackIds: locked, ...(options.trackId ? { trackId: options.trackId } : {})
+                    lockedTrackIds: locked, ...(options.trackId ? { trackId: options.trackId } : {}),
+                    trackName: t('annotations.slotPanel.text.newTrackName')
                 });
                 placement.placed = { id, createdTrack: inserted.createdTrack };
                 return inserted.doc;
@@ -8435,8 +8436,10 @@ export class AkariAnnotationsWidget extends BaseWidget {
             if (!placed) return undefined;
             await this.focusTimelineItem(placed.id, { seek: true, reveal: true, pulse: true });
             this.hideNotice();
+            const trackLabel = this.trackDisplayNameForItem(placed.id);
             this.footer.textContent = placed.createdTrack
-                ? t('annotations.slotPanel.text.placedOnANewTrack') : t('annotations.slotPanel.text.placePlaceholder');
+                ? t('annotations.slotPanel.text.placedOnANewTrack', { track: trackLabel })
+                : t('annotations.slotPanel.text.placedPlaceholder', { track: trackLabel });
             return placed.id;
         } catch (error) {
             const detail = this.errorMessage(error);
@@ -20949,6 +20952,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 ?.find(track => track.id === target)?.lane ?? 'visual', trackId: target } : target;
         try {
             let itemId: string | undefined;
+            let createdTrack = false;
             await this.commitEditMutation(t('annotations.slotPanel.text.placePlaceholder'), doc => {
                 if (this.location?.editUri.toString() !== location.editUri.toString()) throw new Error(t('annotations.timeline.text.theProjectHasChanged'));
                 if ((doc.output as { fps: number })?.fps !== fps) throw new Error(t('annotations.timeline.text.theFrameRateHasChanged'));
@@ -20957,8 +20961,9 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 if ('insertIndex' in destination) {
                     const index = destination.lane === 'visual' ? (doc.tracks as Array<unknown>).length : 0;
                     if (destination.insertIndex !== index) throw new Error(t('annotations.timeline.text.theArrangementOfTheTrucksHasChanged'));
-                    next = insertV2Track(doc, { index, lane: destination.lane });
+                    next = insertV2Track(doc, { index, lane: destination.lane, name: t('annotations.slotPanel.text.newTrackName') });
                     trackId = (next.tracks as Array<{ id: string }>)[index].id;
+                    createdTrack = true;
                 } else {
                     trackId = destination.trackId;
                 }
@@ -20990,7 +20995,10 @@ export class AkariAnnotationsWidget extends BaseWidget {
             }
             // 「＋ 仮枠」と同じく選び直して右パネルを開く。
             if (itemId) await this.focusTimelineItem(itemId, { seek: true, reveal: true, pulse: true });
-            this.showNotice(t('annotations.slotPanel.text.placePlaceholder'));
+            const trackLabel = itemId ? this.trackDisplayNameForItem(itemId) : '';
+            this.showNotice(createdTrack
+                ? t('annotations.slotPanel.text.placedOnANewTrack', { track: trackLabel })
+                : t('annotations.slotPanel.text.placedPlaceholder', { track: trackLabel }));
         } catch (error) {
             clearPending?.();
             this.showNotice(t('annotations.slotPanel.text.cannotPlacePlaceholderReason', { reason: this.errorMessage(error) }));

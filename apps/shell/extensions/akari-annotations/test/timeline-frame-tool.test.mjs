@@ -60,6 +60,7 @@ function commitFixture(service, tracks = [{ id: 'v', lane: 'visual', items: [] }
     cutItemIds: [], timelineTreeRows: [], errorMessage: e => e.message,
     playhead: { style: {} }, percent: seconds => seconds * 10, requestSeek: async () => {},
     applySelection(selection) { this.selection = selection; },
+    trackDisplayNameForItem() { return '映像1'; },
     async commitEditMutation(label, mutate) {
       const old = doc; doc = mutate(doc); history.push({ label, undo: () => { doc = old; } });
       this.cutItemIds = doc.tracks[0].items.map(item => item.id);
@@ -83,7 +84,7 @@ test('placed slot is selected like the plus menu and the playhead seeks to its s
   const f = commitFixture({});
   await f.widget.commitEmptyFrame('v', { at: 37, duration: 30 }, 30);
   assert.deepEqual(f.widget.focusCalls, [{ id: 'slot-1', options: { seek: true, reveal: true, pulse: true } }]);
-  assert.deepEqual(f.notices, ['仮枠を置く']);
+  assert.deepEqual(f.notices, ['仮枠を置きました（映像1）']);
 });
 test('frame placed above occupied video maps the half-size centered box to slot.frame', async () => {
   const f = commitFixture({}, [
