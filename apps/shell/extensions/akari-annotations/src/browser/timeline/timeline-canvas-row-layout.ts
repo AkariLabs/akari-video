@@ -40,9 +40,21 @@ export function canvasChildChipSpan(
     return { left: (start - parent.at) / parent.duration, width: (end - start) / parent.duration };
 }
 
-/** トラック名の行の下へ、キャンバス見出しだけ字幕高で積む。子は通常の行高。 */
+/**
+ * 最上位の仮枠の葉は、media / html のチップと同じく段の本来の行（top 0）に描く。
+ * 段の下に 1 行足さない（足すと段が増えた・二重になったように見える）。
+ */
+function isInlineTopLevelRow(row: Pick<TimelineTreeRow, 'sourceKind' | 'parentId'>): boolean {
+    return row.sourceKind === 'placeholder' && row.parentId === undefined;
+}
+
+/**
+ * トラック名の行の下へ、キャンバス見出しだけ字幕高で積む。子は通常の行高。
+ * 最上位の仮枠の葉は段の本来の行（top 0）に描き、段の高さを増やさない。
+ * そのプロパティ行だけは従来どおり段の下に積む。
+ */
 export function timelineCanvasRowGeometry(
-    rows: readonly Pick<TimelineTreeRow, 'id' | 'sourceKind'>[],
+    rows: readonly Pick<TimelineTreeRow, 'id' | 'sourceKind' | 'parentId'>[],
     normalStride: number,
     captionStride: number,
     gap: number,
@@ -50,8 +62,16 @@ export function timelineCanvasRowGeometry(
     trackLineStride = normalStride
 ): { rows: Map<string, TimelineCanvasRowGeometry>; requiredHeight: number } {
     const result = new Map<string, TimelineCanvasRowGeometry>();
-    let top = rows.length > 0 ? trackLineStride : 0;
+    const needsBelow = rows.some(row => !isInlineTopLevelRow(row) || propertyCount(row.id) > 0);
+    let top = needsBelow ? trackLineStride : 0;
     for (const row of rows) {
+        if (isInlineTopLevelRow(row)) {
+            const propertyTops = Array.from({ length: propertyCount(row.id) }, (_, index) =>
+                top + index * normalStride);
+            result.set(row.id, { top: 0, height: normalStride - gap, propertyTops });
+            top += propertyTops.length * normalStride;
+            continue;
+        }
         const stride = row.sourceKind === 'group' ? captionStride : normalStride;
         const propertyTops = Array.from({ length: propertyCount(row.id) }, (_, index) =>
             top + stride + index * normalStride);
