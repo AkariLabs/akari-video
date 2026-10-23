@@ -226,6 +226,7 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
   初回は既定モデル（最初の絵が必須でない行）・枠の尺・`slot.intent` から作る
 - 「生成する」は下書きのモデル 1 本で候補を作り、候補パネルで見比べる。候補の採用は `bindSlot`
   （枠の尺が正・`frame` / `fit` / `on_short` が効く・`slot` 欄は不変で、`drafts.generate.ref` だけが増える）。素材 sidecar は作らない
+- 候補生成は generate CLI が slot を受ける（`--candidate` と `--inputs` の下書きが前提。尺は枠から、stand-in の参照は省く）
 
 ### 10.3 タイムラインの仮枠
 
