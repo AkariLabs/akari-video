@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import editStore from '@akari-video/edit-store';
-import { canvasChipDropPatch, chipDropEdge, treeRowSupportsDrag } from '../lib/browser/timeline/canvas-chip-drop.js';
+import { canvasChipDropPatch, chipDragStyle, chipDropEdge, chipGrabPlan, chipRestoreStyle, treeRowSupportsDrag } from '../lib/browser/timeline/canvas-chip-drop.js';
 import { updateTreeV2Item } from '../lib/common/edit-v2-mutations.js';
 
 const { readInternalEdit } = editStore;
@@ -98,4 +98,53 @@ test('fixture の slot-1 に patch を当てて読み直す: 位置・尺が動�
     assert.deepEqual(after.source.slot.frame, before.source.slot.frame, `${edge} frame`);
     assert.equal(readSlot(next, 'slot-2').atFrames, readSlot(raw, 'slot-2').atFrames, `${edge} 他の枠は不変`);
   }
+});
+
+// --- 所見8（オーナー裁定）: グループの左端は元の「移動」。左端の尺変更は仮枠だけ ---------------
+test('chipDropEdge: 左端を許さないチップ（グループ）は左端 12px でも body = 移動', () => {
+  const rect = { left: 100, right: 300 };
+  assert.equal(chipDropEdge(rect, 105, false), 'body');
+  assert.equal(chipDropEdge(rect, 111, false), 'body');
+  assert.equal(chipDropEdge(rect, 295, false), 'right', '右端の尺変更は従来どおり');
+  assert.equal(chipDropEdge(rect, 200, false), 'body');
+  assert.equal(chipDropEdge(rect, 105, true), 'left');
+  assert.equal(chipDropEdge(rect, 105), 'left', '既定は左端を許す');
+});
+
+test('chipGrabPlan: 掴んだ行の種類で端の判定が変わる（グループは右 / 本体、仮枠は左 / 右 / 本体）', () => {
+  const rect = { left: 100, right: 300 };
+  const grab = (sourceKind, clientX, extra = {}) =>
+    chipGrabPlan({ sourceKind, locked: false, button: 0, onButton: false, rect, clientX, ...extra });
+  assert.deepEqual(grab('group', 105), { kind: 'drag', edge: 'body', resize: false });
+  assert.deepEqual(grab('group', 295), { kind: 'drag', edge: 'right', resize: true });
+  assert.deepEqual(grab('group', 200), { kind: 'drag', edge: 'body', resize: false });
+  assert.deepEqual(grab('placeholder', 105), { kind: 'drag', edge: 'left', resize: true });
+  assert.deepEqual(grab('placeholder', 295), { kind: 'drag', edge: 'right', resize: true });
+  assert.deepEqual(grab('placeholder', 200), { kind: 'drag', edge: 'body', resize: false });
+});
+
+test('chipGrabPlan: ロック段は掴めず（グループにも効く）、左以外のボタン・内側のボタンは無視', () => {
+  const rect = { left: 100, right: 300 };
+  const base = { locked: false, button: 0, onButton: false, rect, clientX: 200 };
+  for (const sourceKind of ['group', 'placeholder']) {
+    assert.deepEqual(chipGrabPlan({ ...base, sourceKind, locked: true }), { kind: 'locked' }, sourceKind);
+    assert.deepEqual(chipGrabPlan({ ...base, sourceKind, button: 2 }), { kind: 'ignore' }, sourceKind);
+    assert.deepEqual(chipGrabPlan({ ...base, sourceKind, onButton: true }), { kind: 'ignore' }, sourceKind);
+  }
+});
+
+test('chipDragStyle / chipRestoreStyle: 動かしている間の見た目と、離したあとの復元', () => {
+  // 本体: 位置だけ。幅は触らない。
+  assert.deepEqual(chipDragStyle('body', 200, 30), { transform: 'translateX(30px)' });
+  // 右端: 幅だけ。下限 12px。
+  assert.deepEqual(chipDragStyle('right', 200, 30), { width: '230px' });
+  assert.deepEqual(chipDragStyle('right', 200, -500), { width: '12px' });
+  // 左端: 幅は反対向き、位置は幅の下限まで。
+  assert.deepEqual(chipDragStyle('left', 200, 30), { width: '170px', transform: 'translateX(30px)' });
+  assert.deepEqual(chipDragStyle('left', 200, 500), { width: '12px', transform: 'translateX(188px)' });
+  assert.deepEqual(chipDragStyle('left', 200, -40), { width: '240px', transform: 'translateX(-40px)' });
+  // 復元: transform は必ず空に、尺変更（左右の端）は元の幅へ。本体は幅に触らない。
+  assert.deepEqual(chipRestoreStyle('body', 200), { transform: '' });
+  assert.deepEqual(chipRestoreStyle('right', 200), { transform: '', width: '200px' });
+  assert.deepEqual(chipRestoreStyle('left', 200), { transform: '', width: '200px' });
 });

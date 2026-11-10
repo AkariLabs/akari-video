@@ -459,7 +459,10 @@ import {
     TransitionBoundaryHitCandidate
 } from './library-drop-model';
 import { TimelineCollapsedState } from './timeline/timeline-collapsed-state';
-import { canvasChipDropPatch, canvasRangeFrames, chipDropEdge, treeRowSupportsDrag } from './timeline/canvas-chip-drop';
+import {
+    canvasChipDropPatch, canvasRangeFrames, chipAllowsLeftResize, chipDragStyle, chipDropEdge, chipGrabPlan, chipRestoreStyle,
+    treeRowSupportsDrag
+} from './timeline/canvas-chip-drop';
 import { canvasOperationReason } from '../common/canvas-operation-reason';
 import {
     buildShapeItem, insertShapeItem, nextShapeItemId, parseShapePlaceRequest, SHAPE_PLACE_DEFAULT_DURATION_SECONDS
@@ -12533,43 +12536,42 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 });
                 if (treeRowSupportsDrag(row)) {
                     const isSlot = row.sourceKind === 'placeholder';
-                    // 端に乗せたらカーソルを切り替える（左右の端 = 尺変更、それ以外 = 移動）。
+                    // 端に乗せたらカーソルを切り替える（仮枠は左右の端、グループは右端 = 尺変更。それ以外 = 移動）。
                     element.addEventListener('pointermove', hover => {
                         if (element.hasPointerCapture(hover.pointerId)) return;
-                        element.style.cursor = chipDropEdge(element.getBoundingClientRect(), hover.clientX) === 'body' ? 'grab' : 'ew-resize';
+                        element.style.cursor = chipDropEdge(element.getBoundingClientRect(), hover.clientX,
+                            chipAllowsLeftResize(row.sourceKind)) === 'body' ? 'grab' : 'ew-resize';
                     });
                     element.addEventListener('pointerdown', event => {
-                        if (event.button !== 0 || event.target instanceof Element && event.target.closest('button')) return;
+                        const startRect = element.getBoundingClientRect();
+                        const plan = chipGrabPlan({
+                            sourceKind: row.sourceKind, locked: this.isTrackLocked(row.trackId), button: event.button,
+                            onButton: event.target instanceof Element && !!event.target.closest('button'),
+                            rect: startRect, clientX: event.clientX
+                        });
+                        if (plan.kind === 'ignore') return;
                         event.stopPropagation();
                         const original = this.rawV2Item(row.id);
                         if (!original) return;
-                        if (this.isTrackLocked(row.trackId)) {
+                        if (plan.kind === 'locked') {
                             this.showLockedTrack(row.trackId, event);
                             return;
                         }
                         const startX = event.clientX;
-                        const startRect = element.getBoundingClientRect();
                         const originalWidth = startRect.width;
-                        const edge = chipDropEdge(startRect, startX);
-                        const resize = edge !== 'body';
+                        const { edge, resize } = plan;
                         let dragged = false;
                         element.setPointerCapture(event.pointerId);
                         const onMove = (move: PointerEvent): void => {
                             if (!dragged && Math.abs(move.clientX - startX) < DRAG_THRESHOLD_PX) return;
                             dragged = true;
-                            const delta = move.clientX - startX;
-                            if (edge === 'right') element.style.width = `${Math.max(12, originalWidth + delta)}px`;
-                            else if (edge === 'left') {
-                                element.style.width = `${Math.max(12, originalWidth - delta)}px`;
-                                element.style.transform = `translateX(${Math.min(delta, originalWidth - 12)}px)`;
-                            } else element.style.transform = `translateX(${delta}px)`;
+                            Object.assign(element.style, chipDragStyle(edge, originalWidth, move.clientX - startX));
                         };
                         const onUp = (up: PointerEvent): void => {
                             element.removeEventListener('pointermove', onMove);
                             element.removeEventListener('pointerup', onUp);
                             element.removeEventListener('pointercancel', onUp);
-                            element.style.transform = '';
-                            if (resize) element.style.width = `${originalWidth}px`;
+                            Object.assign(element.style, chipRestoreStyle(edge, originalWidth));
                             if (!dragged || up.type !== 'pointerup') return;
                             element.dataset.akariChipDrag = 'done';
                             this.suppressNextStripClick = true;
