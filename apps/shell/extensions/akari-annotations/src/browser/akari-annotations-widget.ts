@@ -6468,7 +6468,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
             ? raw.transform as TimelineTreeItemSnapshot['transform'] : undefined;
         return {
             ...selection,
-            ...(raw.source?.kind === 'html' ? { source: raw.source } : {}),
+            ...(raw.source?.kind === 'html' || raw.source?.kind === 'slot' ? { source: raw.source } : {}),
             ...(selection.parentId && this.rawKeyframeItem(selection.parentId)?.motion
                 ? { canvasMotion: true } : {}),
             ...(raw.source?.kind === 'media' ? {

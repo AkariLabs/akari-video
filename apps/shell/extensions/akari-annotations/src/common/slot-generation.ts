@@ -39,10 +39,11 @@ export function slotGenerationDraftRef(itemId: string): string {
 
 /** 生成の identity を持つ仮枠: まだ空（source.kind: slot）で route が generate のもの。 */
 export function slotGenerationIdentity(snapshot: {
-    kind?: string; id?: string; duration?: number; source?: { kind?: string }; slot?: Record<string, unknown>;
+    kind?: string; id?: string; duration?: number; sourceKind?: string; slot?: Record<string, unknown>;
 } | undefined): SlotGenerationIdentity | undefined {
     if (!snapshot || snapshot.kind !== 'item' || !snapshot.id) return undefined;
-    if (snapshot.source?.kind !== 'slot' || snapshot.slot?.route !== 'generate') return undefined;
+    // 本番のスナップショット（treeItemSnapshot）が全 item に載せる sourceKind で判定する。
+    if (snapshot.sourceKind !== 'slot' || snapshot.slot?.route !== 'generate') return undefined;
     const duration = Number(snapshot.duration);
     return {
         key: `${SLOT_GENERATION_KEY_PREFIX}${snapshot.id}`, itemId: snapshot.id, sourcePath: '',
