@@ -6025,9 +6025,13 @@ export class AkariAnnotationsWidget extends BaseWidget {
             return;
         }
         try {
-            const slot = slotPanelPatch(raw, 'slot.frame', frame);
-            await this.commitEditMutation(t('annotations.slotPanel.text.movePlaceholderFrame'),
-                doc => updateTreeV2Item(doc, itemId, { slot }));
+            // パッチは commit に渡された文書の item から作る。ここで読んだ slot は、commit のキューで待つ間に
+            // 別の更新（目的・メモ・下書きの参照）が入ると古くなり、丸ごと置き換えるとそれを巻き戻す。
+            await this.commitEditMutation(t('annotations.slotPanel.text.movePlaceholderFrame'), doc => {
+                const current = locateSwapItem(doc, itemId)?.item;
+                if (!current) throw new Error(t('annotationscommon.editV2Mutations.error.itemNotFound', { itemId }));
+                return updateTreeV2Item(doc, itemId, { slot: slotPanelPatch(current, 'slot.frame', frame) });
+            });
             this.hideNotice();
         } catch (error) {
             const reason = error instanceof SlotFieldError ? t(error.key) : this.errorMessage(error);
