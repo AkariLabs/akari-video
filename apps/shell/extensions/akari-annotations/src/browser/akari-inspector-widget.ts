@@ -431,6 +431,8 @@ export class AkariInspectorWidget extends BaseWidget {
     protected aiStillSelectionClipKey?: string;
     protected readonly aiStillStates = new Map<string, AiStillState>();
     protected readonly aiVideoStates = new Map<string, AiVideoState>();
+    /** 仮枠の下書きの参照を書き込み中の item（ensureSlotDraftRef が同じ書き込みを 1 本にまとめる）。 */
+    protected slotDraftRefRuns?: Map<string, Promise<void>>;
     protected aiVideoWorkspaceKey?: string;
     protected aiVideoPlayerItemKey?: string;
     protected stillFalEstimate?: StillFalEstimate;
@@ -4565,7 +4567,6 @@ export class AkariInspectorWidget extends BaseWidget {
         try {
             await this.validateGenerationDraft(identity.key);
             this.scheduleGenerationDraftWrite(identity);
-            if (identity.key.startsWith('slot:')) void this.ensureSlotDraftRef(identity.itemId);
             this.render();
             return { ok: true };
         } catch (error) {
@@ -4573,15 +4574,26 @@ export class AkariInspectorWidget extends BaseWidget {
         }
     }
 
-    /** 利用者が下書きを触ったら、仮枠の `slot.drafts.generate.ref` に下書きの相対パスを書く（本文は書かない）。 */
-    protected async ensureSlotDraftRef(itemId: string): Promise<void> {
-        const snapshot = this.model.snapshot as { kind?: string; id?: string; slot?: Record<string, any> } | undefined;
-        if (snapshot?.kind !== 'item' || snapshot.id !== itemId) return;
-        const ref = slotGenerationDraftRef(itemId);
-        if (snapshot.slot?.drafts?.generate?.ref === ref) return;
-        const result = await this.commitWrite({ kind: 'item-field', id: itemId, path: 'slot.drafts',
-            value: slotDraftPatch({ slot: snapshot.slot }, 'generate', ref).drafts ?? null });
-        if (!result.ok) this.showFieldNotice(result.message ?? '');
+    /**
+     * 下書きが保存できてから、仮枠の `slot.drafts.generate.ref` に下書きの相対パスを書く（本文は書かない）。
+     * 同じ仮枠への書き込みは 1 本にまとめる。スナップショットは commit のあと非同期に更新されるので、
+     * 素早い連続の呼び出しが「まだ無い」と判断して commit を何本も積む（Undo が複数になる）のを防ぐ。
+     */
+    protected ensureSlotDraftRef(itemId: string): Promise<void> {
+        const runs = this.slotDraftRefRuns ??= new Map<string, Promise<void>>();
+        const running = runs.get(itemId);
+        if (running) return running;
+        const run = (async (): Promise<void> => {
+            const snapshot = this.model.snapshot as { kind?: string; id?: string; slot?: Record<string, any> } | undefined;
+            if (snapshot?.kind !== 'item' || snapshot.id !== itemId) return;
+            const ref = slotGenerationDraftRef(itemId);
+            if (snapshot.slot?.drafts?.generate?.ref === ref) return;
+            const result = await this.commitWrite({ kind: 'item-field', id: itemId, path: 'slot.drafts',
+                value: slotDraftPatch({ slot: snapshot.slot }, 'generate', ref).drafts ?? null });
+            if (!result.ok) this.showFieldNotice(result.message ?? '');
+        })().finally(() => { if (runs.get(itemId) === run) runs.delete(itemId); });
+        runs.set(itemId, run);
+        return run;
     }
 
     protected scheduleGenerationDraftWrite(identity: { key: string; itemId: string; sourcePath: string; duration: number; sourceId?: string }): void {
@@ -4589,7 +4601,11 @@ export class AkariInspectorWidget extends BaseWidget {
         if (previous !== undefined) window.clearTimeout(previous);
         this.generationDraftTimers.set(identity.key, window.setTimeout(() => {
             this.generationDraftTimers.delete(identity.key);
-            void this.persistGenerationDraft(identity).catch(error => this.showFieldNotice(String(error.message ?? error)));
+            void (async () => {
+                await this.persistGenerationDraft(identity);
+                // 仮枠の参照は、下書きの保存に成功したあとで書く（失敗したら存在しないファイルを指さない）。
+                if (identity.key.startsWith('slot:')) await this.ensureSlotDraftRef(identity.itemId);
+            })().catch(error => this.showFieldNotice(String(error.message ?? error)));
         }, 300));
     }
 

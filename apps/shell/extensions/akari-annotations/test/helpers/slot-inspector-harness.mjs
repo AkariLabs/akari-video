@@ -28,7 +28,7 @@ const methodSource = name => {
 };
 
 export const METHODS = ['slotIdentity', 'loadSlotGeneration', 'loadGeneration', 'startSlotGeneration', 'confirmAndStartGeneration',
-  'ensureSlotDraftRef', 'adoptVideoCandidate', 'startVideoCandidates'];
+  'ensureSlotDraftRef', 'adoptVideoCandidate', 'startVideoCandidates', 'updateGenerationDraft', 'scheduleGenerationDraftWrite'];
 
 /** 実アプリと同じ形のスナップショット（treeItemSnapshot の実物）。slot-2 は route = generate の空の仮枠。 */
 export function slotSnapshot(id = 'slot-2', mutate) {
@@ -45,7 +45,8 @@ export function createHarnessClass(extraMethods = [], overrides = {}) {
     t: key => key,
     ConfirmDialog: class { async open() { return true; } },
     slotIdentityOf: slotGeneration.slotGenerationIdentity,
-    generationFields: { modelSide: () => undefined },
+    generationFields: { modelSide: () => undefined, rememberReferences: () => {} },
+    window: { setTimeout: callback => { callback(); return 1; }, clearTimeout: () => {} },
     slotDraftFromSaved: slotGeneration.slotDraftFromSaved,
     slotGenerationDraftRef: slotGeneration.slotGenerationDraftRef,
     slotInitialDraft: slotGeneration.slotInitialDraft,
@@ -63,7 +64,7 @@ export function createHarness({ Harness = createHarnessClass(), saved = {}, cata
   Object.assign(h, {
     generationCatalog: [], generationDrafts: new Map(), generationTabDrafts: new Map(), generationTabLoads: new Set(),
     generationLoads: new Set(), generationStates: new Map(), generationValidations: new Map(), generationDone: new Map(),
-    aiVideoStates: new Map(), model: { snapshot: shot ?? slotSnapshot() }, notices: [], renders: 0,
+    aiVideoStates: new Map(), generationDraftTimers: new Map(), generationFinal: new Set(), model: { snapshot: shot ?? slotSnapshot() }, notices: [], renders: 0,
     render() { this.renders++; }, showFieldNotice(text) { this.notices.push(text); },
     renderVideoCandidates() {}, syncVideoProgressRows() {}, refreshVideoTimelineProgress: async () => {},
     refreshVideoEstimate: async function (identity) {

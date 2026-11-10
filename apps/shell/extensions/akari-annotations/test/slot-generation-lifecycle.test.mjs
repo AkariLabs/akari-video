@@ -104,3 +104,46 @@ test('所見5: 「生成する」を続けて押しても、承認と生成は 1
   const third = await h.confirmAndStartGeneration(identity);
   assert.equal(third.ok, true);
 });
+
+// --- 所見6: 下書きの参照（slot.drafts.generate.ref）---------------------------------
+const tickMany = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+test('所見6: 下書きの参照の書き込みは直列化され、素早い連続でも commit は 1 回', async () => {
+  const h = createHarness();
+  const writes = [];
+  h.commitWrite = async request => { writes.push(request); await new Promise(resolve => setImmediate(resolve)); return { ok: true }; };
+  // スナップショットは非同期にしか更新されない（ここでは更新されないまま）ので、素朴な実装は 3 回積む。
+  await Promise.all([h.ensureSlotDraftRef('slot-2'), h.ensureSlotDraftRef('slot-2'), h.ensureSlotDraftRef('slot-2')]);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0], { kind: 'item-field', id: 'slot-2', path: 'slot.drafts',
+    value: { generate: { ref: '.akari/generation/slot-2.inputs.json' } } });
+});
+
+test('所見6: 下書きの保存が失敗したら参照は書かない。成功したあとにだけ書く', async () => {
+  const h = createHarness();
+  const identity = identityOf(h.model.snapshot);
+  await h.loadGeneration(identity);
+  const writes = [];
+  h.commitWrite = async request => { writes.push(request); return { ok: true }; };
+  h.persistGenerationDraft = async () => { throw new Error('disk full'); };
+  assert.equal((await h.updateGenerationDraft(identity, 'inputs.prompt', '新しい指示')).ok, true);
+  await tickMany();
+  assert.equal(writes.length, 0, '保存に失敗したので、存在しないファイルを指す参照は書かない');
+  assert.ok(h.notices.some(text => text.includes('disk full')));
+
+  h.persistGenerationDraft = async () => {};
+  await h.updateGenerationDraft(identity, 'inputs.prompt', 'もう一度');
+  await tickMany();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].path, 'slot.drafts');
+});
+
+test('所見6: 参照が既にあれば何も書かない（Undo を積まない）', async () => {
+  const h = createHarness({ shot: slotSnapshot('slot-2', item => {
+    item.slot.drafts = { generate: { ref: '.akari/generation/slot-2.inputs.json' } };
+  }) });
+  const writes = [];
+  h.commitWrite = async request => { writes.push(request); return { ok: true }; };
+  await h.ensureSlotDraftRef('slot-2');
+  assert.equal(writes.length, 0);
+});
