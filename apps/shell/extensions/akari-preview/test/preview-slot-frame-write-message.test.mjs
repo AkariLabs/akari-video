@@ -31,7 +31,16 @@ const message = { type: 'akari-preview-slot-frame-write', itemId: 'leaf-1', fram
 
 test('guard accepts an item id with a finite positive-size frame', () => {
   assert.equal(isSlotFrameWriteRequest(message), true);
-  assert.equal(isSlotFrameWriteRequest({ ...message, frame: { x: -0.1, y: 0, w: 1.2, h: 1 } }), true);
+  assert.equal(isSlotFrameWriteRequest({ ...message, frame: { x: 0, y: 0, w: 1, h: 1 } }), true);
+  assert.equal(isSlotFrameWriteRequest({ ...message, frame: { x: 0.3333, y: 0.1, w: 0.6667, h: 0.9 } }), true);
+});
+
+test('guard rejects a frame outside 0..1 or with a non-positive size', () => {
+  for (const frame of [{ x: -0.1, y: 0, w: 0.5, h: 0.5 }, { x: 0, y: -0.01, w: 0.5, h: 0.5 },
+    { x: 0.6, y: 0, w: 0.5, h: 0.5 }, { x: 0, y: 0.6, w: 0.5, h: 0.5 }, { x: 0, y: 0, w: 1.2, h: 1 },
+    { x: 0, y: 0, w: -0.1, h: 0.5 }, { x: 0, y: 0, w: 0.5, h: 0 }]) {
+    assert.equal(isSlotFrameWriteRequest({ ...message, frame }), false, JSON.stringify(frame));
+  }
 });
 
 test('guard rejects a missing id, a bad frame, and other message types', () => {

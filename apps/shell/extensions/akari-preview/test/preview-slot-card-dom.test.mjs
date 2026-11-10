@@ -50,13 +50,19 @@ async function setup(t) {
     const trackZ = { bg: 0, photos: 1, v1: 2 };
     const zForTrack = id => trackZ[id];
     const zForItem = (id, z) => z;
-    let summary = { overlays: [{ id: 'bg-html', trackId: 'bg', track: 0 }], layers: [] };
+    let summary = { overlays: [{ id: 'bg-html', trackId: 'bg', track: 0 }], layers: [],
+      placeholderTrackScopes: { bg: { scope: 'overlays', ref: 0 }, photos: { scope: 'overlays', ref: 1 }, v1: { scope: 'overlays', ref: 2 } } };
+    const hiddenTracksByScope = { cuts: new Set(), layers: new Set(), audio: new Set() };
+    const allTracksHiddenByScope = { cuts: false, layers: false, audio: false };
     const hiddenTracks = new Set();
     let selectedLayerId = null, cutSelected = false, selectedCaptionId = null, activeCaptionEdit = null;
+    const wrapper = document.getElementById('preview-stage');
+    let penModeActive = false, rectModeActive = false, cropModeActive = false, perspectivePanelOpen = false;
+    let dropSlotSelectionHook = null, selectionDragActive = false;
     const commitCaptionEdit = () => {}, deselectCaption = () => {}, selectLayer = () => {}, deselectCut = () => {};
     ${selectBlock}
     ${domBlock}
-    window.hooks = { updateSlotCards, updateSlotSelectBox, selectSlotCard, slotCardAtEvent, isSelectionReleaseTarget,
+    window.hooks = { updateSlotCards, updateSlotSelectBox, selectSlotCard, isSelectionReleaseTarget,
       hide: track => hiddenTracks.add(track), setSummary: value => { summary = value; } };` });
   return page;
 }
@@ -92,10 +98,7 @@ test('cards enter and leave with the playhead, two at once, full frame without a
 
 test('a card on a track hidden in the preview is removed', async t => {
   const page = await setup(t);
-  await page.evaluate(() => {
-    window.hooks.setSummary({ overlays: [{ id: 'x', trackId: 'v1', track: 2 }], layers: [] });
-    window.hooks.hide(2); window.hooks.updateSlotCards();
-  });
+  await page.evaluate(() => { window.hooks.hide(2); window.hooks.updateSlotCards(); });
   assert.deepEqual(await cardsInStage(page), []);
 });
 
@@ -112,20 +115,18 @@ test('pointerdown with the left button selects the card, other buttons do not', 
   assert.equal(card.selected, true);
 });
 
-test('the selection box shows over a DOM card, whose own border stays thin, and its hit beats the canvas fallback', async t => {
+test('the selection box shows over a DOM card, whose own border stays thin, and a click on it is not a blank click', async t => {
   const page = await setup(t);
+  await page.evaluate(() => { window.hooks.updateSlotCards(); window.hooks.selectSlotCard('slot-a'); });
   const read = () => page.evaluate(() => ({
     box: document.getElementById('slot-select-box').classList.contains('is-active'),
-    hit: window.hooks.slotCardAtEvent({ clientX: 1, clientY: 1, target: document.querySelector('[data-akari-slot-id]') }),
-    release: window.hooks.isSelectionReleaseTarget({ target: document.querySelector('[data-akari-slot-id]') }),
-    bare: window.hooks.slotCardAtEvent({ clientX: 1, clientY: 1, target: document.getElementById('preview-stage') }) ?? null }));
-  await page.evaluate(() => { window.hooks.updateSlotCards(); window.hooks.selectSlotCard('slot-a'); });
-  assert.deepEqual(await read(), { box: true, hit: { id: 'slot-a' }, release: false, bare: null });
+    release: document.querySelector('[data-akari-slot-id]')
+      ? window.hooks.isSelectionReleaseTarget({ target: document.querySelector('[data-akari-slot-id]') }) : null }));
+  assert.deepEqual(await read(), { box: true, release: false });
   assert.equal((await cardsInStage(page))[0].borderWidth, '4px');
-  // カードが居ない時刻では DOM 投影が空なので canvas の当たり判定が保険として効く。
+  // カードが居ない時刻では枠も消える。canvas の当たり判定は使わない（プレビューは DOM 投影だけが正本）。
   await page.evaluate(() => { window.state.position = 20; window.hooks.updateSlotSelectBox(); });
-  assert.deepEqual(await page.evaluate(() => window.hooks.slotCardAtEvent(
-    { clientX: 1, clientY: 1, target: document.getElementById('preview-stage') })), { id: 'canvas-card' });
+  assert.deepEqual(await read(), { box: false, release: null });
 });
 
 test('the frame-engine plan only gets placeholderText when the DOM projection is explicitly off', () => {

@@ -54,6 +54,9 @@ async function setup(t) {
     let summary = { overlays: [], layers: [] };
     const hiddenTracks = new Set();
     let selectedLayerId = null, cutSelected = false, selectedCaptionId = null, activeCaptionEdit = null;
+    const wrapper = document.getElementById('preview-stage');
+    let penModeActive = false, rectModeActive = false, cropModeActive = false, perspectivePanelOpen = false;
+    let dropSlotSelectionHook = null;
     const commitCaptionEdit = () => {}, deselectCaption = () => {}, selectLayer = () => {}, deselectCut = () => {};
     ${selectBlock}
     ${domBlock}

@@ -124,6 +124,7 @@ import {
     threeSceneDeclarations
 } from '../common/three-scene-assets';
 import { resolvePreviewCaptionTrackOrder, resolvePreviewItemStackOrder } from '../common/caption-track-order';
+import { collectSlotStandinPaths, placeholderTrackScopes } from '../common/slot-preview-model';
 import {
     persistCaptionCuePosition,
     persistCaptionCuePositionReset,
@@ -551,6 +552,8 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
     protected frameEngineReadyTimeoutMsPromise: Promise<number | undefined> | undefined;
     protected readonly timelineOverlaySelections = new Map<string, string | null>();
     protected readonly timelineLayerSelections = new Map<string, string | null>();
+    // プレビューで選んだ仮枠カード（webview を作り直しても ready で戻せるよう、cut / layer と同じ流儀で覚える）。
+    protected readonly timelineSlotSelections = new Map<string, string>();
     protected readonly primaryTimelineSelections = new Map<string, { kind: 'cut' | 'caption'; id: string } | null>();
     protected readonly timelineCaptionSelections = new Map<string, { captionIds: string[]; primaryCaptionId: string | null }>();
     protected readonly daihonWordSelections = new Map<string, SelectedCaptionRange[]>();
@@ -1124,6 +1127,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                 return;
             }
             this.timelineOverlaySelections.set(key, detail.overlayId);
+            if (detail.overlayId) this.timelineSlotSelections.delete(key);
             const widget = this.openOutputPreviews.get(key);
             if (widget?.isAttached) {
                 widget.sendMessage({ type: 'akari-preview-select-overlay', overlayId: detail.overlayId,
@@ -1195,6 +1199,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                 return;
             }
             this.timelineLayerSelections.set(key, detail.layerId);
+            if (detail.layerId) this.timelineSlotSelections.delete(key);
             const widget = this.openOutputPreviews.get(key);
             if (widget?.isAttached) {
                 widget.sendMessage({ type: 'akari-preview-select-layer', layerId: detail.layerId });
@@ -1206,6 +1211,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             if (!detail?.editUri) return;
             const key = new URI(detail.editUri).normalizePath().toString();
             this.timelineGroupSelections.delete(key);
+            if (detail.selection) this.timelineSlotSelections.delete(key);
             this.openOutputPreviews.get(key)?.sendMessage({ type: 'akari-preview-set-selected-group', selection: [] });
             this.primaryTimelineSelections.set(key, detail.selection);
             this.openOutputPreviews.get(key)?.sendMessage({ type: 'akari-preview-select-primary', selection: detail.selection });
@@ -1222,6 +1228,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                 && captionIds.includes(detail.primaryCaptionId) ? detail.primaryCaptionId : null;
             const selection = { captionIds, primaryCaptionId };
             this.timelineCaptionSelections.set(key, selection);
+            if (captionIds.length > 0) this.timelineSlotSelections.delete(key);
             this.openOutputPreviews.get(key)?.sendMessage({ type: 'akari-preview-set-selected-captions', ...selection });
         };
         this.lifecycleDisposables.push(listen(window, 'akari.timeline.captionSelectionChanged', onTimelineCaptionSelectionChanged));
@@ -1233,6 +1240,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                 && item.id.length > 0);
             const key = new URI(detail.editUri).normalizePath().toString();
             this.timelineGroupSelections.set(key, selection);
+            if (selection.length > 0) this.timelineSlotSelections.delete(key);
             const captionIds = selection.filter(item => item.kind === 'caption').map(item => item.id);
             this.timelineCaptionSelections.set(key, { captionIds, primaryCaptionId: captionIds[0] ?? null });
             this.timelineLayerSelections.set(key, selection.find(item => item.kind === 'layer')?.id ?? null);
@@ -3559,6 +3567,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                     && this.primaryTimelineSelections.get(selectionKey)?.kind === 'caption'))) {
                 this.primaryTimelineSelections.set(selectionKey, null);
             }
+            if (selectionKey) this.forgetSlotSelectionOnOtherSelection(selectionKey, message);
             if (selectionKey && message?.type === 'akari-preview-overlay-selected') {
                 this.timelineOverlaySelections.set(selectionKey, message.overlayId);
                 if (message.overlayId) this.timelineLayerSelections.set(selectionKey, null);
@@ -3592,6 +3601,8 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                 if (key && this.timelineGroupSelections.has(key)) widget.sendMessage({
                     type: 'akari-preview-set-selected-group', selection: this.timelineGroupSelections.get(key)
                 });
+                const slotResend = key ? this.slotSelectionResendMessage(key) : undefined;
+                if (slotResend) widget.sendMessage(slotResend);
             }
             if (message?.type === 'akari-preview-generation-request' && kind === 'output') {
                 this.queueGenerationUpdate(widget);
@@ -4284,17 +4295,39 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
         }));
     }
 
+    // webview で別の対象（overlay / layer / cut / 字幕）が選ばれたら、覚えている仮枠の選択は外す。
+    // 作り直しの ready で古い選択を戻さないため。
+    protected forgetSlotSelectionOnOtherSelection(key: string, message: any): void {
+        if ((message?.type === 'akari-preview-overlay-selected' && message.overlayId)
+            || (message?.type === 'akari-preview-layer-selected' && message.layerId)
+            || (message?.type === 'akari-preview-cut-selected' && message.cutId)
+            || (message?.type === 'akari-preview-caption-selected' && message.captionId)) {
+            this.timelineSlotSelections.delete(key);
+        }
+    }
+
+    // webview の ready で、覚えている仮枠の選択を戻すメッセージ（無ければ undefined）。
+    protected slotSelectionResendMessage(key: string): { type: 'akari-preview-select-slot'; itemId: string } | undefined {
+        const itemId = this.timelineSlotSelections.get(key);
+        return itemId ? { type: 'akari-preview-select-slot', itemId } : undefined;
+    }
+
     protected forwardSlotSelection(widget: PreviewWidgetMarker, message: PreviewSlotSelectedRequest): void {
         const editUri = widget.akariPreviewEditUri;
         if (!editUri) {
             return;
         }
         const key = editUri.normalizePath().toString();
-        // カードを選んだら、従来の cut / layer / overlay の選択はプレビュー側の再送に残さない。
+        // カードを選んだら、従来の cut / layer / overlay / 字幕 / group の選択はプレビュー側の再送に残さない。
         if (message.itemId) {
             this.primaryTimelineSelections.set(key, null);
             this.timelineOverlaySelections.set(key, null);
             this.timelineLayerSelections.set(key, null);
+            this.timelineCaptionSelections.delete(key);
+            this.timelineGroupSelections.delete(key);
+            this.timelineSlotSelections.set(key, message.itemId);
+        } else {
+            this.timelineSlotSelections.delete(key);
         }
         window.dispatchEvent(new CustomEvent(PREVIEW_SLOT_SELECTED_EVENT, {
             detail: {
@@ -6782,6 +6815,19 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                     assetStreams.set('preview-audio:speech:' + item.id + ':' + result.key, result.stream);
                 }
             }
+            // 仮枠カードの DOM 投影用。standin は still と同じ配信路（asset ストリーム）で URL にする。
+            const slotStandinUrls: Record<string, string> = {};
+            if (rawVersion === 2) {
+                await Promise.all(collectSlotStandinPaths((rawEdit as { tracks?: unknown[] }).tracks).map(async path => {
+                    try {
+                        const standinUri = await this.resolveEditAssetUri(path, editUri);
+                        const stream = await ensureAssetStream(standinUri.toString(), standinUri);
+                        slotStandinUrls[path] = stream.url;
+                    } catch (error) {
+                        console.warn('[akari-preview] could not serve the slot standin', path, error);
+                    }
+                }));
+            }
             const indicators: string[] = [];
             const hasAudio = !!(audio?.bgm || audio?.bgms?.length || audio?.sfx?.length
                 || audio?.narration?.length || audio?.speech?.length || embeddedSpeech.length);
@@ -6847,7 +6893,9 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                     ...(rawVersion === 2 ? { editVersion: 2 } : {}),
                     overlays,
                     tree,
-                    ...(rawVersion === 2 ? { placeholderTracks: (rawEdit as { tracks?: unknown[] }).tracks ?? [] } : {}),
+                    ...(rawVersion === 2 ? { placeholderTracks: (rawEdit as { tracks?: unknown[] }).tracks ?? [],
+                        placeholderTrackScopes: placeholderTrackScopes(internal.tracks),
+                        slotStandinUrls } : {}),
                     ...(rawVersion === 2 ? { canvasDropTargets: canvasDropTargets(
                         (rawEdit as { tracks?: Record<string, unknown>[] }).tracks ?? []) } : {}),
                     layers,

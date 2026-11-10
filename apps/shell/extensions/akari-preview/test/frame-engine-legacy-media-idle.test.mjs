@@ -78,8 +78,9 @@ test('engine 面の当たり判定は実寸とクロップ窓を使う トラッ
     assert.match(engineBranch, /const bounds = video\.getBoundingClientRect\(\);/u);
     assert.match(engineBranch, /hits\.sort\(\(a, b\) => b\.z - a\.z \|\| b\.order - a\.order\)/u);
     // 3 → 5: 上流 8d96eed5（keyframe-transform-edit-revert）で 1 回、P4b の shouldStartPreviewMarquee（マーキー開始判定フック）で 1 回増えた。
-    // 5 → 6: 仮枠カードの選択（DOM 層に当たらないときだけカードを評価する）で 1 回増えた。
-    assert.equal((compiledHandler.match(/findVisualMediaHitAt\(event\)/gu) || []).length, 6);
+    // 5 → 6: 仮枠カードの選択（DOM 層に当たらないときだけ canvas のカードを評価する）で 1 回増えた。
+    // 6 → 5: プレビューのカードは DOM 要素が自分で押下を受けるので、その評価（と canvas の保険）を外して元に戻った。
+    assert.equal((compiledHandler.match(/findVisualMediaHitAt\(event\)/gu) || []).length, 5);
 });
 
 test('engine 面の pointerdown は previewStage へ一度だけ委譲し操作 UI を横取りしない', () => {
