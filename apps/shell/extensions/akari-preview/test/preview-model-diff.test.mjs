@@ -209,3 +209,49 @@ test('deleting the final HTML overlay stays incremental while deleting a base cu
     withoutCut.summary.cuts = [];
     assert.equal(classifyPreviewModelUpdate(previous, withoutCut), 'rebuild');
 });
+
+// 仮枠の移動・リサイズは slot.frame だけが変わる更新。再構築すると webview の選択状態が消えるため、
+// 実際の v2 summary（placeholderTracks つき）の差分が増分になることを実関数で固定する。
+const slotModel = () => {
+    const model = base();
+    model.summary.editVersion = 2;
+    model.summary.placeholderTracks = [{
+        id: 't-slots', lane: 'visual', z: 2,
+        items: [{ id: 'slot-a', name: 'Alpha', at: 30, duration: 90,
+            source: { kind: 'slot', standin: 'assets/standin.png', slot: { intent: 'intro', frame: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 } } } }]
+    }];
+    model.summary.placeholderTrackScopes = { 't-slots': { scope: 'layers', ref: 3 } };
+    model.summary.slotStandinUrls = { 'assets/standin.png': 'http://127.0.0.1:1/standin.png' };
+    return model;
+};
+
+test('slot.frame だけが変わる更新は増分で、再構築しない', () => {
+    const previous = slotModel();
+    const next = structuredClone(previous);
+    next.summary.placeholderTracks[0].items[0].source.slot.frame = { x: 0.3, y: 0.2, w: 0.5, h: 0.5 };
+    assert.equal(classifyPreviewModelUpdate(previous, next), 'incremental');
+    assert.equal(previewModelUpdateAction('incremental', true), 'frame-engine-incremental');
+});
+
+test('仮枠の追加・削除・尺の変更・段の隠し直しも増分になる', () => {
+    const previous = slotModel();
+    const added = structuredClone(previous);
+    added.summary.placeholderTracks[0].items.push({ id: 'slot-b', name: 'Beta', at: 0, duration: 30,
+        source: { kind: 'slot', slot: { intent: 'outro' } } });
+    assert.equal(classifyPreviewModelUpdate(previous, added), 'incremental');
+    assert.equal(classifyPreviewModelUpdate(added, previous), 'incremental');
+    const longer = structuredClone(previous);
+    longer.summary.placeholderTracks[0].items[0].duration = 120;
+    assert.equal(classifyPreviewModelUpdate(previous, longer), 'incremental');
+    const hidden = structuredClone(previous);
+    hidden.summary.placeholderTracks[0].hidden = true;
+    assert.equal(classifyPreviewModelUpdate(previous, hidden), 'incremental');
+});
+
+test('仮枠の差分がなければ none、出力設定が変われば従来どおり再構築', () => {
+    const previous = slotModel();
+    assert.equal(classifyPreviewModelUpdate(previous, structuredClone(previous)), 'none');
+    const resized = structuredClone(previous);
+    resized.output = { width: 1280, height: 720, fps: 30 };
+    assert.equal(classifyPreviewModelUpdate(previous, resized), 'rebuild');
+});

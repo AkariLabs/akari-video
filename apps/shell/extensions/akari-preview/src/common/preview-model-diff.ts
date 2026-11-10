@@ -78,7 +78,9 @@ const withoutAudioSidecars = (value: unknown): unknown => {
 const withoutIncrementalFields = (summary: PreviewModelDiffInput['summary']): Record<string, unknown> => {
     const incrementalKeys = new Set(['cuts', 'layers', 'overlays', 'audio', 'tracks', 'timelineTracks',
         'itemStackZ', 'trackStackZ', 'captionTrackId', 'tree', 'canvasDropTargets',
-        'barrierZ', 'captionItemTrackIds', 'indicators']);
+        'barrierZ', 'captionItemTrackIds', 'indicators',
+        // 仮枠（slot）の葉と段の状態。frame の移動・追加・削除は DOM 投影が読み直すだけなので再構築しない。
+        'placeholderTracks', 'placeholderTrackScopes', 'slotStandinUrls']);
     const stable: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(summary)) {
         if (!incrementalKeys.has(key)) stable[key] = value;
@@ -222,7 +224,10 @@ export const classifyPreviewModelUpdate = (
         canvasDropTargets: value.canvasDropTargets,
         barrierZ: value.barrierZ,
         captionItemTrackIds: value.captionItemTrackIds,
-        indicators: value.indicators
+        indicators: value.indicators,
+        placeholderTracks: value.placeholderTracks,
+        placeholderTrackScopes: value.placeholderTrackScopes,
+        slotStandinUrls: value.slotStandinUrls
     });
     return sameJson(incrementalFields(previous.summary), incrementalFields(next.summary))
         && sameJson(previous.sourceUris, next.sourceUris)
