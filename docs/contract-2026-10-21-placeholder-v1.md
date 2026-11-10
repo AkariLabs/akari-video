@@ -96,9 +96,9 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
 
 `source.kind: "slot"` の葉は、既存の plan キャンバスと同じ**仮枠カード**で描く。
 
-- `standin` があればその画像を箱へ cover で描く（動画 standin は通常の media 経路が別途解決する。frame-engine の仮枠経路は静止画のみ）。
+- `standin` があればその画像を箱へ cover で描く（動画 standin は通常の media 経路が別途解決する。frame-engine の仮枠経路は静止画のみ）。プレビューでは DOM カードの背景に静止画の standin を cover で敷く（host が still と同じ asset ストリームで URL にして summary の `slotStandinUrls` で渡す。動画 standin は対象外）。
 - 無ければ `intent` のカード。`frame` があればその箱の中だけに描き、外は透明。無ければ全面。
-- プレビューは canvas ではなく**段の z に乗る DOM 投影**で仮枠カードを描く（§10.5）。書き出しの base 層のカードは、cut も宣言 layer も無い時刻にだけ出るため、全面 HTML の下に出る限界がある（書き出しは未充足の仮枠で門が閉まる設計。z の修正は Station 8-o）。
+- プレビューは canvas ではなく**段の z に乗る DOM 投影**で仮枠カードを描く（§10.5）。**プレビューの限界**: `transition_out`（カードと次のクリップの窓）はプレビューの DOM カードでは描かない（書き出しの計画にだけ効く）。窓の位置・長さの規則は上の段落のとおりで、プレビューでの表示は将来の票。書き出しの base 層のカードは、cut も宣言 layer も無い時刻にだけ出るため、全面 HTML の下に出る限界がある（書き出しは未充足の仮枠で門が閉まる設計。z の修正は Station 8-o）。
 - `internal-model` の投影は `kind: "placeholder"`。既存の plan キャンバス投影に揃える。`source.transition_out` は
   media の投影と同じ形で `source` と `declaration` に通す。
 - 仮枠カードの `transition_out` は、次のカット・次の仮枠カードとの境目で窓を作る（cut 同士の `transitionWindows` とは
@@ -248,12 +248,14 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
 
 ### 10.5 プレビューでの選択
 
-- プレビューに描かれた仮枠カード（frame-engine の canvas）をクリックすると、タイムラインの同じ葉が選ばれ右パネルが開く。canvas のカードは DOM 要素ではないので、DOM 層に当たらなかったクリックだけを当たり判定にかける（プレビューの表示と選択は DOM 投影に移した。下記。`source.kind` の `placeholder` は既知の種別として警告なしで読み飛ばす）
-- 当たり判定は frame-engine の純関数 `placeholderCardAt(cards, 時刻, 点, 出力サイズ)`。箱は描画と同じ `placeholderCardBox`（`frame` の比 × 出力サイズ、無ければ全面）。対象は plan がその時刻に実際に描く 1 枚（区間に入るカードのうち `track` が最小、同じなら `at` が早い）
+- プレビューに描かれた仮枠カード（段の z に乗る DOM 要素）をクリックすると、タイムラインの同じ葉が選ばれ右パネルが開く。ズーム 105% 超でもパンに奪われない（直接操作面として扱う）。ペン・矩形・クロップ・遠近パネル・モーション描画中は押しても選ばない
+- 当たり判定は DOM 要素そのもの（canvas の当たり判定には頼らない。canvas には仮枠カードを描かないので、UI の非表示を知らない判定は見えないカードを選んでしまうため）。frame-engine の純関数 `placeholderCardAt` / `placeholderCardBox` は書き出しの計画側が使う。対象は plan がその時刻に実際に描く 1 枚（区間に入るカードのうち `track` が最小、同じなら `at` が早い）
 - 選択のチャンネルは `akari-preview-slot-selected { itemId: string | null }`（webview → host）→ イベント `akari.preview.slotSelected { editUri, itemId }` → タイムラインの `handleSlotSelection`。`null` は、いま選んでいるのがその仮枠のときだけ解除する
 - **プレビューのカードは段の z の DOM 投影**。canvas のカードは書き出し用で、プレビューでは描かない（`placeholderText` を frame-engine の plan に渡さない）。cut も宣言 layer も無い時刻にしか出ない base 層のカードは、全面 HTML の背景の下に隠れてしまうため
-- 投影は overlay-stage の `[data-akari-slot-id]` 要素（点線の枠・名前・意図・置き換えヒント）。z は HTML 部品と同じ `zForItem` / `zForTrack`、同時刻に複数あれば段ごとに全部出す。幾何と z は純関数 `slotCardProjection`。クリック（左ボタンの pointerdown）はその要素で受け、選択は下のチャンネルへ流す。canvas 上の当たり判定は DOM 投影がその時刻に空のときの保険
-- 選んだカードにはプレビュー上で、layer と同じ流儀の黄色（`#ffcf5c`、タイムラインの route `undecided` と同じ色）の**実線の選択枠 + 4 隅のハンドル**（`#slot-select-box`）を重ね、再生でカードが居なくなれば消す。カード要素の太い点線は使わず、選択の見た目はこの枠に一本化する。別の対象（layer / cut / 字幕）が選ばれても静かに外れる
+- **段の非表示**: 仮枠しか居ない段でも効く。host が summary に `placeholderTrackScopes`（段 id → 隠し状態の名前空間 `overlays` / `layers` / `cuts` と番号）を載せ、投影はタイムラインの隠し状態（overlay は番号、cut / layer は種別ごとの番号、全段の一括を含む）を引く。非表示の段のカードは出さず、選択枠も出さない
+- **更新**: 仮枠の追加・削除・移動（`placeholderTracks` / `placeholderTrackScopes` / `slotStandinUrls` の差分）は増分更新で、webview を作り直さない。エンジンの時間線が替わってから投影と選択枠を描き直す。作り直しが起きる更新（新しい standin の配信など）に備え、host は選んだカードを覚え（`akari-preview-select-slot` で ready 時に戻す）、別の対象が選ばれたら忘れる
+- 投影は overlay-stage の `[data-akari-slot-id]` 要素（点線の枠・名前・意図・置き換えヒント）。z は HTML 部品と同じ `zForItem` / `zForTrack`、同時刻に複数あれば段ごとに全部出す。幾何と z は純関数 `slotCardProjection`。クリック（左ボタンの pointerdown）はその要素で受け、選択は下のチャンネルへ流す。canvas 上の当たり判定は使わない
+- 選んだカードにはプレビュー上で、layer と同じ流儀の黄色（`#ffcf5c`、タイムラインの route `undecided` と同じ色）の**実線の選択枠 + 4 隅のハンドル**（`#slot-select-box`）を重ね、再生でカードが居なくなれば消す。カード要素の太い点線は使わず、選択の見た目はこの枠に一本化する。別の対象（layer / cut / 字幕 / overlay）が選ばれた入口で、次の tick を待たずに静かに外れる。選択枠とカードの線幅は一時停止中のリサイズにも追従する。同じカードを押し直すとホストへ再送する
 - **選択枠で `slot.frame` を書き戻す**: 枠の本体を掴むと移動、4 隅のハンドルは反対の角を固定した大きさ変更。幾何（出力 px のドラッグ量 → 0〜1・小数 4 桁の `frame`、最小 0.05・出力の外へ出さない）は純関数 `slotFrameFromDrag`。ドラッグ中はカードと枠の見た目だけが動き、数 px 未満の動きは移動扱いにしない
 - 確定は離した時の 1 回だけ。`akari-preview-slot-frame-write { itemId, frame }`（webview → host）→ イベント `akari.preview.slotFrameWrite { editUri, itemId, frame }` → タイムラインの `handleSlotFrameWrite`。右パネルの x / y / w / h と同じ `slotPanelPatch(raw, 'slot.frame', frame)` → `commitEditMutation` を通るので、Undo 1 回で戻り、右パネルの数値欄も同じ値になる。ロックされた段は書かずに通知する。`pointercancel` / Esc は元の位置へ戻し、何も送らない
 
