@@ -431,6 +431,8 @@ export class AkariInspectorWidget extends BaseWidget {
     protected aiStillSelectionClipKey?: string;
     protected readonly aiStillStates = new Map<string, AiStillState>();
     protected readonly aiVideoStates = new Map<string, AiVideoState>();
+    /** 仮枠の下書きの参照を書き込み中の item（ensureSlotDraftRef が同じ書き込みを 1 本にまとめる）。 */
+    protected slotDraftRefRuns?: Map<string, Promise<void>>;
     protected aiVideoWorkspaceKey?: string;
     protected aiVideoPlayerItemKey?: string;
     protected stillFalEstimate?: StillFalEstimate;
@@ -3689,7 +3691,11 @@ export class AkariInspectorWidget extends BaseWidget {
                     root.resolve(slotGenerationDraftRef(identity.itemId)))).value.toString()));
             } catch { /* 下書きが無いのが最初に開いた時の普通の状態。 */ }
             const snapshot = this.model.snapshot;
-            if (this.slotIdentity?.(snapshot)?.key !== identity.key) return;
+            if (this.slotIdentity?.(snapshot)?.key !== identity.key) {
+                // 読み込み中に別の項目へ移った。フラグを残すと、戻ったときに再読み込みされず生成 UI が出ない。
+                this.generationLoads.delete(identity.key);
+                return;
+            }
             // 仮枠には最初の絵が無い。最初の絵を必須とするモデルが既定のときは、絵なしで作れる行に寄せる。
             const usable = this.generationCatalog.filter(row => row.inputs.first_frame !== 'required');
             const model = this.generationCatalog.find(row => row.id === draft?.modelId)
@@ -3707,7 +3713,8 @@ export class AkariInspectorWidget extends BaseWidget {
             this.generationTabDrafts.set(identity.key, draft);
             this.generationTabLoads.delete(identity.key);
             await this.validateGenerationDraft(identity.key);
-            this.generationStates.set(identity.key, this.generationStates.get(identity.key) === 'generating' ? 'generating' : 'none');
+            // 仮枠には sidecar が無いので、状態は走っている候補作りの有無で決める。
+            this.generationStates.set(identity.key, this.aiVideoStates.get(identity.key)?.running === true ? 'generating' : 'none');
         } catch (error) {
             this.showFieldNotice(error instanceof Error ? error.message : String(error));
         }
@@ -4195,9 +4202,11 @@ export class AkariInspectorWidget extends BaseWidget {
         onlyModels?: string[]): Promise<void> {
         const state = this.aiVideoStates.get(identity.key);
         const root = this.workspaceService.tryGetRoots()[0]?.resource;
-        if (!state || !root || state.running) return;
+        // 承認ダイアログまでの間（running が立つ前）の二重起動を、同期的に弾く。
+        if (!state || !root || state.running || state.starting) return;
         const models = onlyModels ?? [...state.selected];
         if (!models.length) return;
+        state.starting = true;
         const regenerating = this.generationDone?.has(identity.key) === true;
         const visibleDraft = this.generationDrafts.get(identity.key);
         const retryDraft = onlyModels && state.batchDraft;
@@ -4242,6 +4251,11 @@ export class AkariInspectorWidget extends BaseWidget {
         } catch (error) { state.error = error instanceof Error ? error.message : String(error); }
         finally {
             state.running = false;
+            state.starting = false;
+            // 仮枠は sidecar が無く、loadGeneration が状態を上書きしない。完了・失敗・キャンセルのどれでも戻す。
+            if (identity.key.startsWith('slot:') && this.generationStates.get(identity.key) === 'generating') {
+                this.generationStates.set(identity.key, 'none');
+            }
             if (retryDraft && visibleDraft) {
                 this.generationDrafts.set(identity.key, visibleDraft);
                 await this.persistGenerationDraft(identity).catch(error => {
@@ -4553,7 +4567,6 @@ export class AkariInspectorWidget extends BaseWidget {
         try {
             await this.validateGenerationDraft(identity.key);
             this.scheduleGenerationDraftWrite(identity);
-            if (identity.key.startsWith('slot:')) void this.ensureSlotDraftRef(identity.itemId);
             this.render();
             return { ok: true };
         } catch (error) {
@@ -4561,15 +4574,26 @@ export class AkariInspectorWidget extends BaseWidget {
         }
     }
 
-    /** 利用者が下書きを触ったら、仮枠の `slot.drafts.generate.ref` に下書きの相対パスを書く（本文は書かない）。 */
-    protected async ensureSlotDraftRef(itemId: string): Promise<void> {
-        const snapshot = this.model.snapshot as { kind?: string; id?: string; slot?: Record<string, any> } | undefined;
-        if (snapshot?.kind !== 'item' || snapshot.id !== itemId) return;
-        const ref = slotGenerationDraftRef(itemId);
-        if (snapshot.slot?.drafts?.generate?.ref === ref) return;
-        const result = await this.commitWrite({ kind: 'item-field', id: itemId, path: 'slot.drafts',
-            value: slotDraftPatch({ slot: snapshot.slot }, 'generate', ref).drafts ?? null });
-        if (!result.ok) this.showFieldNotice(result.message ?? '');
+    /**
+     * 下書きが保存できてから、仮枠の `slot.drafts.generate.ref` に下書きの相対パスを書く（本文は書かない）。
+     * 同じ仮枠への書き込みは 1 本にまとめる。スナップショットは commit のあと非同期に更新されるので、
+     * 素早い連続の呼び出しが「まだ無い」と判断して commit を何本も積む（Undo が複数になる）のを防ぐ。
+     */
+    protected ensureSlotDraftRef(itemId: string): Promise<void> {
+        const runs = this.slotDraftRefRuns ??= new Map<string, Promise<void>>();
+        const running = runs.get(itemId);
+        if (running) return running;
+        const run = (async (): Promise<void> => {
+            const snapshot = this.model.snapshot as { kind?: string; id?: string; slot?: Record<string, any> } | undefined;
+            if (snapshot?.kind !== 'item' || snapshot.id !== itemId) return;
+            const ref = slotGenerationDraftRef(itemId);
+            if (snapshot.slot?.drafts?.generate?.ref === ref) return;
+            const result = await this.commitWrite({ kind: 'item-field', id: itemId, path: 'slot.drafts',
+                value: slotDraftPatch({ slot: snapshot.slot }, 'generate', ref).drafts ?? null });
+            if (!result.ok) this.showFieldNotice(result.message ?? '');
+        })().finally(() => { if (runs.get(itemId) === run) runs.delete(itemId); });
+        runs.set(itemId, run);
+        return run;
     }
 
     protected scheduleGenerationDraftWrite(identity: { key: string; itemId: string; sourcePath: string; duration: number; sourceId?: string }): void {
@@ -4577,7 +4601,11 @@ export class AkariInspectorWidget extends BaseWidget {
         if (previous !== undefined) window.clearTimeout(previous);
         this.generationDraftTimers.set(identity.key, window.setTimeout(() => {
             this.generationDraftTimers.delete(identity.key);
-            void this.persistGenerationDraft(identity).catch(error => this.showFieldNotice(String(error.message ?? error)));
+            void (async () => {
+                await this.persistGenerationDraft(identity);
+                // 仮枠の参照は、下書きの保存に成功したあとで書く（失敗したら存在しないファイルを指さない）。
+                if (identity.key.startsWith('slot:')) await this.ensureSlotDraftRef(identity.itemId);
+            })().catch(error => this.showFieldNotice(String(error.message ?? error)));
         }, 300));
     }
 
@@ -4709,7 +4737,7 @@ export class AkariInspectorWidget extends BaseWidget {
             state = { selected: new Set(), thumbnails: new Map(), running: false };
             this.aiVideoStates.set(identity.key, state);
         }
-        if (state.running) return { ok: false, message: t('annotationscommon.generationCli.reason.alreadyGenerating') };
+        if (state.running || state.starting) return { ok: false, message: t('annotationscommon.generationCli.reason.alreadyGenerating') };
         void this.startVideoCandidates(identity, [draft.modelId]);
         return { ok: true };
     }

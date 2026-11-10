@@ -459,7 +459,10 @@ import {
     TransitionBoundaryHitCandidate
 } from './library-drop-model';
 import { TimelineCollapsedState } from './timeline/timeline-collapsed-state';
-import { canvasChipDropPatch, canvasRangeFrames, chipDropEdge, treeRowSupportsDrag } from './timeline/canvas-chip-drop';
+import {
+    canvasChipDropPatch, canvasRangeFrames, chipAllowsLeftResize, chipDragStyle, chipDropEdge, chipGrabPlan, chipRestoreStyle,
+    treeRowSupportsDrag
+} from './timeline/canvas-chip-drop';
 import { canvasOperationReason } from '../common/canvas-operation-reason';
 import {
     buildShapeItem, insertShapeItem, nextShapeItemId, parseShapePlaceRequest, SHAPE_PLACE_DEFAULT_DURATION_SECONDS
@@ -468,6 +471,7 @@ import {
     buildSlotItem, insertSlotItem, menuRouteForMenuItemId, newSlotMenuItemId, nextSlotItemId,
     parseNewSlotRequest, SLOT_DEFAULT_DURATION_SECONDS, SLOT_MENU_ENTRIES, slotMenuEntry
 } from '../common/slot-creation';
+import { generationLeftoverItemIds } from '../common/slot-generation';
 import { SlotFieldError, slotChip, slotPanelPatch } from '../common/slot-panel';
 import type { ShapePresetV1 } from '@akari-video/edit-store';
 import {
@@ -6024,9 +6028,13 @@ export class AkariAnnotationsWidget extends BaseWidget {
             return;
         }
         try {
-            const slot = slotPanelPatch(raw, 'slot.frame', frame);
-            await this.commitEditMutation(t('annotations.slotPanel.text.movePlaceholderFrame'),
-                doc => updateTreeV2Item(doc, itemId, { slot }));
+            // パッチは commit に渡された文書の item から作る。ここで読んだ slot は、commit のキューで待つ間に
+            // 別の更新（目的・メモ・下書きの参照）が入ると古くなり、丸ごと置き換えるとそれを巻き戻す。
+            await this.commitEditMutation(t('annotations.slotPanel.text.movePlaceholderFrame'), doc => {
+                const current = locateSwapItem(doc, itemId)?.item;
+                if (!current) throw new Error(t('annotationscommon.editV2Mutations.error.itemNotFound', { itemId }));
+                return updateTreeV2Item(doc, itemId, { slot: slotPanelPatch(current, 'slot.frame', frame) });
+            });
             this.hideNotice();
         } catch (error) {
             const reason = error instanceof SlotFieldError ? t(error.key) : this.errorMessage(error);
@@ -6468,7 +6476,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
             ? raw.transform as TimelineTreeItemSnapshot['transform'] : undefined;
         return {
             ...selection,
-            ...(raw.source?.kind === 'html' ? { source: raw.source } : {}),
+            ...(raw.source?.kind === 'html' || raw.source?.kind === 'slot' ? { source: raw.source } : {}),
             ...(selection.parentId && this.rawKeyframeItem(selection.parentId)?.motion
                 ? { canvasMotion: true } : {}),
             ...(raw.source?.kind === 'media' ? {
@@ -8431,6 +8439,20 @@ export class AkariAnnotationsWidget extends BaseWidget {
      * 置く段は希望の段（`trackId`）→ いちばん上の空いている映像の段 → 新しい段（common/slot-creation.ts）。
      * 引数は `{ route, t?, durationSeconds?, trackId?, intent?, expectsKind? }`。
      */
+    /**
+     * 生成の残骸（下書き・候補）が残っている item id。削除した仮枠の id を新しい仮枠が再利用して、
+     * 古い下書きと候補を引き継がないために、仮枠の id 採番から外す。読めなければ空（採番は止めない）。
+     */
+    protected async generationLeftoverIds(): Promise<Set<string>> {
+        const names = async (path: string): Promise<string[]> => {
+            try {
+                const stat = await this.fileService.resolve(this.location!.root.resolve(path));
+                return (stat.children ?? []).map(child => child.resource.path.base);
+            } catch { return []; }
+        };
+        return generationLeftoverItemIds(await names('.akari/generation'), await names('assets/generated/candidates'));
+    }
+
     async insertSlotAt(request: unknown): Promise<string | undefined> {
         const options = parseNewSlotRequest(request);
         if (!options) {
@@ -8447,8 +8469,9 @@ export class AkariAnnotationsWidget extends BaseWidget {
             const timeValue = Math.max(0, options.t ?? (Number.isFinite(this.playheadT) ? this.playheadT : 0));
             const durationSeconds = options.durationSeconds ?? SLOT_DEFAULT_DURATION_SECONDS;
             const placement: { placed?: { id: string; createdTrack: boolean } } = {};
+            const leftover = await this.generationLeftoverIds();
             await this.commitEditMutation(t('annotations.slotPanel.text.placePlaceholder'), doc => {
-                const id = nextSlotItemId(doc);
+                const id = nextSlotItemId(doc, leftover);
                 const item = buildSlotItem({
                     route: options.route, id,
                     at: this.frameAt(timeValue), duration: this.frameAt(durationSeconds),
@@ -12513,43 +12536,42 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 });
                 if (treeRowSupportsDrag(row)) {
                     const isSlot = row.sourceKind === 'placeholder';
-                    // 端に乗せたらカーソルを切り替える（左右の端 = 尺変更、それ以外 = 移動）。
+                    // 端に乗せたらカーソルを切り替える（仮枠は左右の端、グループは右端 = 尺変更。それ以外 = 移動）。
                     element.addEventListener('pointermove', hover => {
                         if (element.hasPointerCapture(hover.pointerId)) return;
-                        element.style.cursor = chipDropEdge(element.getBoundingClientRect(), hover.clientX) === 'body' ? 'grab' : 'ew-resize';
+                        element.style.cursor = chipDropEdge(element.getBoundingClientRect(), hover.clientX,
+                            chipAllowsLeftResize(row.sourceKind)) === 'body' ? 'grab' : 'ew-resize';
                     });
                     element.addEventListener('pointerdown', event => {
-                        if (event.button !== 0 || event.target instanceof Element && event.target.closest('button')) return;
+                        const startRect = element.getBoundingClientRect();
+                        const plan = chipGrabPlan({
+                            sourceKind: row.sourceKind, locked: this.isTrackLocked(row.trackId), button: event.button,
+                            onButton: event.target instanceof Element && !!event.target.closest('button'),
+                            rect: startRect, clientX: event.clientX
+                        });
+                        if (plan.kind === 'ignore') return;
                         event.stopPropagation();
                         const original = this.rawV2Item(row.id);
                         if (!original) return;
-                        if (this.isTrackLocked(row.trackId)) {
+                        if (plan.kind === 'locked') {
                             this.showLockedTrack(row.trackId, event);
                             return;
                         }
                         const startX = event.clientX;
-                        const startRect = element.getBoundingClientRect();
                         const originalWidth = startRect.width;
-                        const edge = chipDropEdge(startRect, startX);
-                        const resize = edge !== 'body';
+                        const { edge, resize } = plan;
                         let dragged = false;
                         element.setPointerCapture(event.pointerId);
                         const onMove = (move: PointerEvent): void => {
                             if (!dragged && Math.abs(move.clientX - startX) < DRAG_THRESHOLD_PX) return;
                             dragged = true;
-                            const delta = move.clientX - startX;
-                            if (edge === 'right') element.style.width = `${Math.max(12, originalWidth + delta)}px`;
-                            else if (edge === 'left') {
-                                element.style.width = `${Math.max(12, originalWidth - delta)}px`;
-                                element.style.transform = `translateX(${Math.min(delta, originalWidth - 12)}px)`;
-                            } else element.style.transform = `translateX(${delta}px)`;
+                            Object.assign(element.style, chipDragStyle(edge, originalWidth, move.clientX - startX));
                         };
                         const onUp = (up: PointerEvent): void => {
                             element.removeEventListener('pointermove', onMove);
                             element.removeEventListener('pointerup', onUp);
                             element.removeEventListener('pointercancel', onUp);
-                            element.style.transform = '';
-                            if (resize) element.style.width = `${originalWidth}px`;
+                            Object.assign(element.style, chipRestoreStyle(edge, originalWidth));
                             if (!dragged || up.type !== 'pointerup') return;
                             element.dataset.akariChipDrag = 'done';
                             this.suppressNextStripClick = true;
@@ -20987,6 +21009,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
         try {
             let itemId: string | undefined;
             let createdTrack = false;
+            const leftover = await this.generationLeftoverIds();
             await this.commitEditMutation(t('annotations.slotPanel.text.placePlaceholder'), doc => {
                 if (this.location?.editUri.toString() !== location.editUri.toString()) throw new Error(t('annotations.timeline.text.theProjectHasChanged'));
                 if ((doc.output as { fps: number })?.fps !== fps) throw new Error(t('annotations.timeline.text.theFrameRateHasChanged'));
@@ -21014,7 +21037,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 const frame = placement
                     ? { x: 0.5 + placement.x - placement.scale / 2, y: 0.5 + placement.y - placement.scale / 2,
                         w: placement.scale, h: placement.scale } : undefined;
-                itemId = nextSlotItemId(next);
+                itemId = nextSlotItemId(next, leftover);
                 const item = buildSlotItem({
                     route: 'undecided', id: itemId, at: range.at, duration: range.duration,
                     ...(destination.lane === 'audio' ? { expectsKind: 'audio' as const } : {}),

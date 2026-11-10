@@ -72,6 +72,7 @@ function fixture(service = {}) {
     applySelection(selection) { this.selection = selection; },
     showNotice(message) { notices.push(message); }, errorMessage: error => error.message,
     async focusTimelineItem(id, options) { (this.focused ??= []).push({ id, options }); return true; },
+    async generationLeftoverIds() { return new Set(); },
     async commitEditMutation(_label, mutate) {
       await this.gate?.();
       this.editDocument = mutate(this.editDocument);
@@ -139,6 +140,7 @@ test('pending frame appears before the edit lands and stays until a real frame i
   assert.equal(pending.style.top, '50px');
   assert.equal(pending.style.width, '40%');
   assert.equal(f.stripContent.children.includes(f.real), false);
+  await tick(); // 仮枠の id 採番が生成の残骸を調べる間、文書の保存はまだ始まらない
   resolveRpc();
   await tick();
   assert.equal(f.stripContent.children.includes(pending), false);
@@ -157,6 +159,7 @@ test('a failed edit removes the pending frame and shows its reason', async () =>
   f.widget.beginFrameDraw(event(empty, 10));
   f.strip.listeners.get('pointerup')(event(empty, 50));
   assert.equal(f.stripContent.children.some(child => child.dataset.akariFramePending === 'true'), true);
+  await tick();
   rejectRpc(new Error('edit failed'));
   await tick();
   assert.equal(f.stripContent.children.some(child => child.dataset.akariFramePending === 'true'), false);
@@ -194,6 +197,7 @@ test('overlapping commits keep separate pending frames until their own result', 
   f.widget.beginFrameDraw(event(empty, 60, 2));
   f.strip.listeners.get('pointerup')(event(empty, 90, 2));
   assert.equal(f.stripContent.children.filter(child => child.dataset.akariFramePending === 'true').length, 2);
+  await tick();
   resolves[0]();
   await tick();
   assert.equal(f.stripContent.children.filter(child => child.dataset.akariFramePending === 'true').length, 1);

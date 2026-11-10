@@ -61,6 +61,7 @@ function commitFixture(service, tracks = [{ id: 'v', lane: 'visual', items: [] }
     playhead: { style: {} }, percent: seconds => seconds * 10, requestSeek: async () => {},
     applySelection(selection) { this.selection = selection; },
     trackDisplayNameForItem() { return '映像1'; },
+    async generationLeftoverIds() { return new Set(); },
     async commitEditMutation(label, mutate) {
       const old = doc; doc = mutate(doc); history.push({ label, undo: () => { doc = old; } });
       this.cutItemIds = doc.tracks[0].items.map(item => item.id);

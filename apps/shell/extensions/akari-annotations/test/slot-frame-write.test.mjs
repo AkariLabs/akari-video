@@ -15,6 +15,7 @@ const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const { slotPanelPatch, SlotFieldError } = require('../lib/common/slot-panel.js');
 const { updateTreeV2Item } = require('../lib/common/edit-v2-mutations.js');
+const { locateSwapItem } = require('../lib/common/material-replacement.js');
 const { readInternalEdit } = editStore;
 
 const fixture = () => JSON.parse(readFileSync(new URL('./fixtures/slot-top-level/edit.json', import.meta.url), 'utf8'));
@@ -35,7 +36,7 @@ function host(overrides = {}) {
   const document = fixture();
   const state = { commits: [], notices: [], locked: [], hidden: 0, document };
   const instance = vm.runInNewContext(`${code}; new Host()`, {
-    findSlotTreeRow, slotPanelPatch, SlotFieldError, updateTreeV2Item,
+    findSlotTreeRow, slotPanelPatch, SlotFieldError, updateTreeV2Item, locateSwapItem,
     t: (key, params) => params ? `${key}:${JSON.stringify(params)}` : key
   });
   Object.assign(instance, {
@@ -94,10 +95,39 @@ test('ロックされた段の仮枠は書かず、ロックの通知を出す',
   assert.equal(state.commits.length, 1);
 });
 
+test('所見7: パッチは commit に渡された文書の slot から作る（待っている間の slot 欄の更新を巻き戻さない）', async () => {
+  const { instance, state } = host();
+  // ハンドラが読んだ時点の slot は古い。commit キューで待つ間に、別の更新が intent と drafts を書いた。
+  const stale = structuredClone(findItem(state.document, 'slot-2'));
+  instance.rawKeyframeItem = () => stale;
+  instance.commitEditMutation = async (label, mutate) => {
+    state.commits.push(label);
+    findItem(state.document, 'slot-2').slot.intent = '寄りで見せる';
+    findItem(state.document, 'slot-2').slot.drafts = { generate: { ref: '.akari/generation/slot-2.inputs.json' } };
+    state.document = mutate(structuredClone(state.document));
+  };
+  await instance.handleSlotFrameWrite(uri, 'slot-2', { x: 0.3, y: 0.25, w: 0.5, h: 0.45 });
+  assert.deepEqual(findItem(state.document, 'slot-2').slot, {
+    route: 'generate', expects: { kind: 'video' }, frame: { x: 0.3, y: 0.25, w: 0.5, h: 0.45 },
+    intent: '寄りで見せる', drafts: { generate: { ref: '.akari/generation/slot-2.inputs.json' } }
+  });
+});
+
+test('所見7: 待っている間に仮枠が消えたなら、何も書き換えず通知する', async () => {
+  const { instance, state } = host();
+  instance.commitEditMutation = async (label, mutate) => {
+    state.commits.push(label);
+    state.document = mutate(structuredClone({ ...state.document, tracks: state.document.tracks.map(track =>
+      ({ ...track, items: track.items.filter(item => item.id !== 'slot-2') })) }));
+  };
+  await instance.handleSlotFrameWrite(uri, 'slot-2', { x: 0.3, y: 0.25, w: 0.5, h: 0.45 });
+  assert.equal(state.notices.length, 1);
+  assert.deepEqual(state.document, fixture(), '文書は元のまま');
+});
+
 test('出力の外にはみ出す frame は slotPanelPatch が弾き、文書は変わらずエラーを通知する', async () => {
   const { instance, state } = host();
   await instance.handleSlotFrameWrite(uri, 'slot-1', { x: 0.8, y: 0.1, w: 0.5, h: 0.4 });
-  assert.deepEqual(state.commits, []);
   assert.deepEqual(state.document, fixture());
   assert.equal(state.notices.length, 1);
   assert.match(state.notices[0], /annotations\.slotPanel\.message\.invalidFrame/u);
