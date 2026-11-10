@@ -32,6 +32,7 @@ function fixture(service) {
     focusTimelineItem: async function (id, options) { (this.focused ??= []).push({ id, options }); return true; },
     commands: { async executeCommand() {} }, cutItemIds: [], timelineTreeRows: [],
     applySelection(value) { this.selection = value; },
+    async generationLeftoverIds() { return new Set(); },
     async commitEditMutation(label, mutate) {
       const old = doc; doc = mutate(doc); history.push({ label, undo: () => { doc = old; } });
       this.cutItemIds = doc.tracks.flatMap(track => track.lane === 'visual' ? track.items.map(item => item.id) : []);

@@ -125,8 +125,9 @@ export function buildSlotItem(options: BuildSlotItemOptions): Record<string, unk
     };
 }
 
-export function nextSlotItemId(doc: EditV2Document): string {
-    const ids = new Set(indexEditV2Items(doc).keys());
+/** `reserved` = 文書には無いが使わせたくない id（生成の残骸が残っているもの。slot-generation.ts）。 */
+export function nextSlotItemId(doc: EditV2Document, reserved: Iterable<string> = []): string {
+    const ids = new Set([...indexEditV2Items(doc).keys(), ...reserved]);
     let serial = 1;
     while (ids.has(`slot-${serial}`)) serial++;
     return `slot-${serial}`;

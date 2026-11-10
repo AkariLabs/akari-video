@@ -468,6 +468,7 @@ import {
     buildSlotItem, insertSlotItem, menuRouteForMenuItemId, newSlotMenuItemId, nextSlotItemId,
     parseNewSlotRequest, SLOT_DEFAULT_DURATION_SECONDS, SLOT_MENU_ENTRIES, slotMenuEntry
 } from '../common/slot-creation';
+import { generationLeftoverItemIds } from '../common/slot-generation';
 import { SlotFieldError, slotChip, slotPanelPatch } from '../common/slot-panel';
 import type { ShapePresetV1 } from '@akari-video/edit-store';
 import {
@@ -8431,6 +8432,20 @@ export class AkariAnnotationsWidget extends BaseWidget {
      * 置く段は希望の段（`trackId`）→ いちばん上の空いている映像の段 → 新しい段（common/slot-creation.ts）。
      * 引数は `{ route, t?, durationSeconds?, trackId?, intent?, expectsKind? }`。
      */
+    /**
+     * 生成の残骸（下書き・候補）が残っている item id。削除した仮枠の id を新しい仮枠が再利用して、
+     * 古い下書きと候補を引き継がないために、仮枠の id 採番から外す。読めなければ空（採番は止めない）。
+     */
+    protected async generationLeftoverIds(): Promise<Set<string>> {
+        const names = async (path: string): Promise<string[]> => {
+            try {
+                const stat = await this.fileService.resolve(this.location!.root.resolve(path));
+                return (stat.children ?? []).map(child => child.resource.path.base);
+            } catch { return []; }
+        };
+        return generationLeftoverItemIds(await names('.akari/generation'), await names('assets/generated/candidates'));
+    }
+
     async insertSlotAt(request: unknown): Promise<string | undefined> {
         const options = parseNewSlotRequest(request);
         if (!options) {
@@ -8447,8 +8462,9 @@ export class AkariAnnotationsWidget extends BaseWidget {
             const timeValue = Math.max(0, options.t ?? (Number.isFinite(this.playheadT) ? this.playheadT : 0));
             const durationSeconds = options.durationSeconds ?? SLOT_DEFAULT_DURATION_SECONDS;
             const placement: { placed?: { id: string; createdTrack: boolean } } = {};
+            const leftover = await this.generationLeftoverIds();
             await this.commitEditMutation(t('annotations.slotPanel.text.placePlaceholder'), doc => {
-                const id = nextSlotItemId(doc);
+                const id = nextSlotItemId(doc, leftover);
                 const item = buildSlotItem({
                     route: options.route, id,
                     at: this.frameAt(timeValue), duration: this.frameAt(durationSeconds),
@@ -20987,6 +21003,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
         try {
             let itemId: string | undefined;
             let createdTrack = false;
+            const leftover = await this.generationLeftoverIds();
             await this.commitEditMutation(t('annotations.slotPanel.text.placePlaceholder'), doc => {
                 if (this.location?.editUri.toString() !== location.editUri.toString()) throw new Error(t('annotations.timeline.text.theProjectHasChanged'));
                 if ((doc.output as { fps: number })?.fps !== fps) throw new Error(t('annotations.timeline.text.theFrameRateHasChanged'));
@@ -21014,7 +21031,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 const frame = placement
                     ? { x: 0.5 + placement.x - placement.scale / 2, y: 0.5 + placement.y - placement.scale / 2,
                         w: placement.scale, h: placement.scale } : undefined;
-                itemId = nextSlotItemId(next);
+                itemId = nextSlotItemId(next, leftover);
                 const item = buildSlotItem({
                     route: 'undecided', id: itemId, at: range.at, duration: range.duration,
                     ...(destination.lane === 'audio' ? { expectsKind: 'audio' as const } : {}),

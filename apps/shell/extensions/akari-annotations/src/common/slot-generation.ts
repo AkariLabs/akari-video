@@ -37,6 +37,23 @@ export function slotGenerationDraftRef(itemId: string): string {
     return `.akari/generation/${itemId}.inputs.json`;
 }
 
+/**
+ * 生成の残骸（下書き・進捗・候補）が残っている item id。仮枠を削除して同じ id で置き直すと、
+ * 古い下書きと候補を引き継いでしまうので、`nextSlotItemId` はこれらの id を新しい仮枠に割り当てない。
+ * 削除を Undo すると同じ id が戻り、下書きも付いてくる（だから残骸は消さない）。
+ * `generationFileNames` は `.akari/generation/` の名前、`candidateDirNames` は
+ * `assets/generated/candidates/` の名前。
+ */
+export function generationLeftoverItemIds(generationFileNames: readonly string[], candidateDirNames: readonly string[]): Set<string> {
+    const ids = new Set<string>();
+    for (const name of generationFileNames) {
+        const match = /^(.+?)\.(?:inputs|compare\.meta)\.json$/u.exec(name);
+        if (match) ids.add(match[1]);
+    }
+    for (const name of candidateDirNames) if (name) ids.add(name);
+    return ids;
+}
+
 /** 生成の identity を持つ仮枠: まだ空（source.kind: slot）で route が generate のもの。 */
 export function slotGenerationIdentity(snapshot: {
     kind?: string; id?: string; duration?: number; sourceKind?: string; slot?: Record<string, unknown>;
