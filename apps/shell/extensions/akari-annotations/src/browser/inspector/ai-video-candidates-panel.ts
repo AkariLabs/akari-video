@@ -23,6 +23,8 @@ export interface AiVideoState {
     timelineProgressKey?: string;
     timelineReload?: Promise<void>;
     running: boolean;
+    /** 候補作りを始める処理の最中（承認ダイアログまで）。running が立つ前の二重起動を弾く。 */
+    starting?: boolean;
     externalRunning?: boolean;
     startedAt?: number;
     picked?: string;
