@@ -18,7 +18,8 @@ export interface SlotCardProjectionInput {
   track: number;
   /** 出力座標 0..1 の箱。無ければ全面。 */
   frame?: { x: number; y: number; w: number; h: number };
-  route?: string;
+  /** 見た目用の下書き画像（edit の宣言パス）。URL の解決は host が持つ。 */
+  standin?: string;
 }
 
 export interface SlotCardProjection {
@@ -29,7 +30,7 @@ export interface SlotCardProjection {
   box: { x: number; y: number; w: number; h: number };
   name: string;
   intent?: string;
-  route?: string;
+  standin?: string;
 }
 
 export function slotCardProjection(
@@ -58,7 +59,7 @@ export function slotCardProjection(
     result.push({
       id: card.id, trackId, z, box, name: card.name ?? '', at: card.at,
       ...(card.intent ? { intent: card.intent } : {}),
-      ...(card.route ? { route: card.route } : {})
+      ...(typeof card.standin === 'string' && card.standin ? { standin: card.standin } : {})
     });
   }
   // 下の段から順に（DOM の挿入順と z が一致する）。同じ z は開始が早い順。

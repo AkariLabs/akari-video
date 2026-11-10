@@ -114,7 +114,7 @@ export function isCutSelectedRequest(message: any): message is PreviewCutSelecte
 
 export function isSlotSelectedRequest(message: any): message is PreviewSlotSelectedRequest {
     return message?.type === 'akari-preview-slot-selected'
-        && (typeof message.itemId === 'string' || message.itemId === null);
+        && ((typeof message.itemId === 'string' && message.itemId.length > 0) || message.itemId === null);
 }
 
 export function isSlotFrameWriteRequest(message: any): message is PreviewSlotFrameWriteRequest {
@@ -124,7 +124,9 @@ export function isSlotFrameWriteRequest(message: any): message is PreviewSlotFra
     const frame = message.frame;
     return Boolean(frame) && typeof frame === 'object'
         && ['x', 'y', 'w', 'h'].every(key => typeof frame[key] === 'number' && Number.isFinite(frame[key]))
-        && frame.w > 0 && frame.h > 0;
+        // 保存時 lint の error と同じ範囲（0..1 に収まる・w / h は正）。丸めの誤差ぶんだけ許す。
+        && frame.x >= 0 && frame.y >= 0 && frame.w > 0 && frame.h > 0
+        && frame.x + frame.w <= 1 + 1e-6 && frame.y + frame.h <= 1 + 1e-6;
 }
 
 export function isCaptionSelectedRequest(message: any): message is PreviewCaptionSelectedRequest {

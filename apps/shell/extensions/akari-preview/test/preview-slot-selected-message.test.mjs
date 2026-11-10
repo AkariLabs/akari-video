@@ -10,8 +10,13 @@ const source = ts.createSourceFile('handler.ts', readHandlerSource(), ts.ScriptT
 const handlerClass = source.statements.filter(ts.isClassDeclaration)
   .find(node => node.name?.getText(source) === 'AkariPreviewOpenHandler');
 assert.ok(handlerClass);
-const forward = handlerClass.members.find(node => node.name?.getText(source) === 'forwardSlotSelection');
-assert.ok(forward, 'forwardSlotSelection exists');
+const methodText = name => {
+  const member = handlerClass.members.find(node => node.name?.getText(source) === name);
+  assert.ok(member, `${name} exists`);
+  return member.getText(source);
+};
+const forward = { getText: () => ['forwardSlotSelection', 'forgetSlotSelectionOnOtherSelection', 'slotSelectionResendMessage']
+  .map(methodText).join('\n') };
 
 function host() {
   const code = ts.transpileModule(`class Host { ${forward.getText(source)} }`,
@@ -25,6 +30,9 @@ function host() {
   instance.primaryTimelineSelections = new Map();
   instance.timelineOverlaySelections = new Map();
   instance.timelineLayerSelections = new Map();
+  instance.timelineCaptionSelections = new Map();
+  instance.timelineGroupSelections = new Map();
+  instance.timelineSlotSelections = new Map();
   return { instance, events };
 }
 const editUri = 'file:///fixture/edit.json';
@@ -34,6 +42,7 @@ test('guard accepts a string id or null and nothing else', () => {
   assert.equal(isSlotSelectedRequest({ type: 'akari-preview-slot-selected', itemId: 'leaf' }), true);
   assert.equal(isSlotSelectedRequest({ type: 'akari-preview-slot-selected', itemId: null }), true);
   assert.equal(isSlotSelectedRequest({ type: 'akari-preview-slot-selected', itemId: 3 }), false);
+  assert.equal(isSlotSelectedRequest({ type: 'akari-preview-slot-selected', itemId: '' }), false);
   assert.equal(isSlotSelectedRequest({ type: 'akari-preview-slot-selected' }), false);
   assert.equal(isSlotSelectedRequest({ type: 'akari-preview-cut-selected', cutId: 'c' }), false);
   assert.equal(isCutSelectedRequest({ type: 'akari-preview-slot-selected', itemId: 'leaf' }), false);
@@ -61,6 +70,46 @@ test('selecting a card drops the remembered cut / layer / overlay selection; cle
   assert.equal(instance.primaryTimelineSelections.get(editUri), null);
   assert.equal(instance.timelineLayerSelections.get(editUri), null);
   assert.equal(instance.timelineOverlaySelections.get(editUri), null);
+});
+
+test('selecting a card also drops the remembered caption and group selections', () => {
+  const { instance } = host();
+  instance.timelineCaptionSelections.set(editUri, { captionIds: ['c1'], primaryCaptionId: 'c1' });
+  instance.timelineGroupSelections.set(editUri, [{ kind: 'caption', id: 'c1' }]);
+  instance.forwardSlotSelection(widget, { type: 'akari-preview-slot-selected', itemId: null });
+  assert.equal(instance.timelineCaptionSelections.has(editUri), true);
+  assert.equal(instance.timelineGroupSelections.has(editUri), true);
+  instance.forwardSlotSelection(widget, { type: 'akari-preview-slot-selected', itemId: 'leaf-1' });
+  assert.equal(instance.timelineCaptionSelections.has(editUri), false);
+  assert.equal(instance.timelineGroupSelections.has(editUri), false);
+});
+
+test('the host remembers the card and resends it after the webview is rebuilt (ready), until another target is selected', () => {
+  const { instance } = host();
+  assert.equal(instance.slotSelectionResendMessage(editUri), undefined);
+  instance.forwardSlotSelection(widget, { type: 'akari-preview-slot-selected', itemId: 'leaf-1' });
+  assert.deepEqual({ ...instance.slotSelectionResendMessage(editUri) }, { type: 'akari-preview-select-slot', itemId: 'leaf-1' });
+  // 選び直し（null の報告）と、別の対象を選ぶ報告で忘れる。null や空の報告では忘れない対象もある。
+  instance.forgetSlotSelectionOnOtherSelection(editUri, { type: 'akari-preview-layer-selected', layerId: null });
+  assert.notEqual(instance.slotSelectionResendMessage(editUri), undefined);
+  for (const message of [{ type: 'akari-preview-layer-selected', layerId: 'l1' },
+    { type: 'akari-preview-cut-selected', cutId: 'c1' }, { type: 'akari-preview-caption-selected', captionId: 'cap' },
+    { type: 'akari-preview-overlay-selected', overlayId: 'o1' }]) {
+    instance.forwardSlotSelection(widget, { type: 'akari-preview-slot-selected', itemId: 'leaf-1' });
+    instance.forgetSlotSelectionOnOtherSelection(editUri, message);
+    assert.equal(instance.slotSelectionResendMessage(editUri), undefined, message.type);
+  }
+  instance.forwardSlotSelection(widget, { type: 'akari-preview-slot-selected', itemId: 'leaf-1' });
+  instance.forwardSlotSelection(widget, { type: 'akari-preview-slot-selected', itemId: null });
+  assert.equal(instance.slotSelectionResendMessage(editUri), undefined);
+});
+
+test('the ready handler resends the remembered card and the receiver forgets it on another selection', () => {
+  const find = (node, predicate) => predicate(node) ? node : ts.forEachChild(node, child => find(child, predicate));
+  const configure = find(source, node => ts.isMethodDeclaration(node) && node.name.getText(source) === 'doConfigurePreview');
+  const text = configure.getText(source);
+  assert.match(text, /this\.forgetSlotSelectionOnOtherSelection\(selectionKey, message\)/u);
+  assert.match(text, /this\.slotSelectionResendMessage\(key\)/u);
 });
 
 test('a widget without an edit uri forwards nothing', () => {
