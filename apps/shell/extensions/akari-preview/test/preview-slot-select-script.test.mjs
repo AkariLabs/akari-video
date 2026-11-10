@@ -48,27 +48,14 @@ async function setup(t) {
     };
   });
   await page.addScriptTag({ content: `const previewStage = document.getElementById('preview-stage');
-    let selectedLayerId = null, cutSelected = false, selectedCaptionId = null;
+    let selectedLayerId = null, cutSelected = false, selectedCaptionId = null, selectionDragActive = false;
+    let penModeActive = false, rectModeActive = false, cropModeActive = false, perspectivePanelOpen = false;
+    let activeCaptionEdit = null;
     ${block}
-    window.hooks = { slotCardAtEvent, updateSlotSelectBox, selectSlotCard,
+    window.hooks = { updateSlotSelectBox, selectSlotCard,
       setLayer: value => { selectedLayerId = value; } };` });
   return page;
 }
-const click = (page, x, y, target = '#preview-stage') => page.evaluate(({ x, y, target }) =>
-  window.hooks.slotCardAtEvent({ clientX: x, clientY: y, target: document.querySelector(target) }), { x, y, target });
-
-test('card hit follows stage coordinates and playhead time', async t => {
-  const page = await setup(t);
-  assert.deepEqual(await click(page, 200, 150), { id: 'slot-1' });
-  assert.deepEqual(await click(page, 200, 150, '#child'), { id: 'slot-1' });
-  assert.equal(await click(page, 900, 500), undefined);
-  assert.equal(await click(page, 200, 150, '#caption-plate'), undefined);
-  await page.evaluate(() => { window.state.position = 6; });
-  assert.equal(await click(page, 200, 150), undefined);
-  await page.evaluate(() => { window.state.position = 10.5; });
-  assert.deepEqual(await click(page, 900, 500), { id: 'full' });
-});
-
 test('selecting a card reports it once, draws the dashed box, and clears when the card leaves', async t => {
   const page = await setup(t);
   const read = () => page.evaluate(() => {
