@@ -227,6 +227,9 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
 - 「生成する」は下書きのモデル 1 本で候補を作り、候補パネルで見比べる。候補の採用は `bindSlot`
   （枠の尺が正・`frame` / `fit` / `on_short` が効く・`slot` 欄は不変で、`drafts.generate.ref` だけが増える）。素材 sidecar は作らない
 - 候補生成は generate CLI が slot を受ける（`--candidate` と `--inputs` の下書きが前提。尺は枠から、stand-in の参照は省く）
+- **生成の判定は実アプリのスナップショットの形に合わせる**: 選択のスナップショット（`treeItemSnapshot`）は全 item に `sourceKind` を持ち、仮枠は `source`（`standin` を含む）も載せる。生成の対象かどうかは `sourceKind === "slot"` かつ `slot.route === "generate"` で決める（埋まった仮枠は `sourceKind` が `media` になり対象外）
+- **生成の状態**: 仮枠には素材 sidecar が無く、状態は走っている候補作りの有無だけで決まる。候補作りが終わる（完了・失敗・キャンセル・承認の取りやめのどれでも）と「生成中」を戻す。「生成する」は費用承認の前から二重起動を弾く（承認ダイアログが二重に出ない・有料バッチは 1 本）。下書きの読み込みが選択の移動で中断されても読み込み済みの印は残さず、戻ったときに読み直す
+- **下書きの寿命**: 下書き（`.akari/generation/<itemId>.inputs.json`・進捗）と候補（`assets/generated/candidates/<itemId>/`）は、仮枠を削除しても消さない（削除を Undo すると同じ id が下書きごと戻る）。代わりに、残骸が残っている id は新しい仮枠に割り当てない（`nextSlotItemId` の予約。「＋ 仮枠」と仮枠ツールの両方）。再利用した id が古い下書き・候補を引き継ぐことはない。`slot.drafts.generate.ref` は下書きの保存に成功したあとに書き、同じ仮枠への書き込みは 1 本にまとめる（Undo が 1 つ）
 
 ### 10.3 タイムラインの仮枠
 
@@ -244,7 +247,7 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
 - 既存の plan キャンバスの点線（プレビューの仮枠 overlay）は従来どおりで、この票では変えない
 - 素材を仮枠へ落とす・差し替える操作は既存どおり `bindSlot` を通る（§2。この票では変えない）
 - **最上位の葉も木行として描く**: トラック直下の仮枠（内部 `placeholder`）は互換ビューの cuts / layers / overlays のどこにも入らないため、グループの子と同じく木行（`akari-timeline-tree-item`）として描き、クリックで選択して右パネルを開く。最上位の media / html / captions は従来どおり互換ビュー経路のまま（二重に描かない）。**描く行は段の本来の行（top 0・通常の行高）**で、段の下にもう 1 行足さず段も高くならない（media / html のチップと同じ見え方。同じ段の同じ時刻に別の素材は置けないので重ならない）。グループの見出し行は従来どおり段の下に積み、仮枠のキーフレームのプロパティ行だけ段の下に足す
-- **最上位の葉は掴んで動かせる**: グループのチップと同じ操作で、本体を掴んで左右に動かし（`at`）、右端・左端 12px で尺を変える（左端は `at` と尺を反対向きに同じだけ動かし右端は動かない。`at >= 0`・尺 `>= 1` に丸める）。ロックされた段では拒否する。グループの子の葉と段をまたぐ縦の移動はこの票の対象外
+- **最上位の葉は掴んで動かせる**: グループのチップと同じ操作で、本体を掴んで左右に動かし（`at`）、右端・左端 12px で尺を変える（左端は `at` と尺を反対向きに同じだけ動かし右端は動かない。`at >= 0`・尺 `>= 1` に丸める）。**左端の尺変更は仮枠だけ**で、グループのチップの左端 12px は従来どおり「移動」（グループの尺変更は右端のみ。オーナー裁定 2026-11-10）。ロックされた段ではグループも含めて拒否する。押下の判定・ドラッグ中の見た目・離したあとの復元は DOM を使わない純関数（`chipGrabPlan` / `chipDragStyle` / `chipRestoreStyle`）に切り出してテストで固定する。グループの子の葉と段をまたぐ縦の移動はこの票の対象外
 
 ### 10.5 プレビューでの選択
 
@@ -255,7 +258,7 @@ plan-edit の素材なし経路は [skills/plan-edit/slots.md](../skills/plan-ed
 - 投影は overlay-stage の `[data-akari-slot-id]` 要素（点線の枠・名前・意図・置き換えヒント）。z は HTML 部品と同じ `zForItem` / `zForTrack`、同時刻に複数あれば段ごとに全部出す。幾何と z は純関数 `slotCardProjection`。クリック（左ボタンの pointerdown）はその要素で受け、選択は下のチャンネルへ流す。canvas 上の当たり判定は DOM 投影がその時刻に空のときの保険
 - 選んだカードにはプレビュー上で、layer と同じ流儀の黄色（`#ffcf5c`、タイムラインの route `undecided` と同じ色）の**実線の選択枠 + 4 隅のハンドル**（`#slot-select-box`）を重ね、再生でカードが居なくなれば消す。カード要素の太い点線は使わず、選択の見た目はこの枠に一本化する。別の対象（layer / cut / 字幕）が選ばれても静かに外れる
 - **選択枠で `slot.frame` を書き戻す**: 枠の本体を掴むと移動、4 隅のハンドルは反対の角を固定した大きさ変更。幾何（出力 px のドラッグ量 → 0〜1・小数 4 桁の `frame`、最小 0.05・出力の外へ出さない）は純関数 `slotFrameFromDrag`。ドラッグ中はカードと枠の見た目だけが動き、数 px 未満の動きは移動扱いにしない
-- 確定は離した時の 1 回だけ。`akari-preview-slot-frame-write { itemId, frame }`（webview → host）→ イベント `akari.preview.slotFrameWrite { editUri, itemId, frame }` → タイムラインの `handleSlotFrameWrite`。右パネルの x / y / w / h と同じ `slotPanelPatch(raw, 'slot.frame', frame)` → `commitEditMutation` を通るので、Undo 1 回で戻り、右パネルの数値欄も同じ値になる。ロックされた段は書かずに通知する。`pointercancel` / Esc は元の位置へ戻し、何も送らない
+- 確定は離した時の 1 回だけ。`akari-preview-slot-frame-write { itemId, frame }`（webview → host）→ イベント `akari.preview.slotFrameWrite { editUri, itemId, frame }` → タイムラインの `handleSlotFrameWrite`。右パネルの x / y / w / h と同じ `slotPanelPatch` → `commitEditMutation` を通る（パッチは commit に渡された文書の item の `slot` から作るので、キューで待つ間に入った目的・メモ・下書き参照の更新を巻き戻さない）ので、Undo 1 回で戻り、右パネルの数値欄も同じ値になる。ロックされた段は書かずに通知する。`pointercancel` / Esc は元の位置へ戻し、何も送らない
 
 ### 10.4 テスト（headless）
 
