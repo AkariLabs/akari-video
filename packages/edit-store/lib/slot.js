@@ -471,14 +471,20 @@ function planSlotDrop(doc, slotId, kind) {
         return { action: 'insert' };
     const item = found.item;
     const source = item.source;
-    const expected = slotExpectsKind(item);
+    const planCanvas = source?.kind === 'group' && source.canvas?.origin === 'plan';
+    // 種別の検査は仮枠（空の枠・埋めた枠・plan 枠）だけ。分岐点 567dbf132 と同じく、
+    // 名前の末尾が `[video]` などの通常のキャンバスグループは insert のままにする。
+    const isSlotItem = source?.kind === 'slot' || planCanvas || item.slot !== undefined;
+    const expected = isSlotItem
+        ? slotExpectsKind(item)
+        : undefined;
     if (expected && expected !== 'part' && expected !== kind) {
         return { action: 'reject', reason: 'slot media kind differs' };
     }
     if (source?.kind === 'slot') {
         return { action: typeof source.standin === 'string' && source.standin ? 'swap' : 'insert' };
     }
-    if (source?.kind === 'group' && source.canvas?.origin === 'plan') {
+    if (planCanvas) {
         const children = Array.isArray(item.items) ? item.items : [];
         if (kind === 'audio')
             return { action: 'reject', reason: 'visual slot requires video or image' };

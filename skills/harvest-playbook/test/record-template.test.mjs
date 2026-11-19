@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -144,4 +144,71 @@ test('role aggregation counts nested group children as well', async () => {
     // 直下だけを数えると 0 秒になる（入れ子の子まで走査する）
     assert.equal(book.placeholders.find(item => item.role.startsWith('映像')).durationHintSec, 5);
   } finally { await rm(scratch, { recursive: true, force: true }); }
+});
+
+// --- テンプレートの読み取りはプロジェクトの中だけ（`..`・絶対パス・外を指す symlink） ---
+
+async function unsafeReferenceProject(t) {
+  const scratch = await mkdtemp(join(tmpdir(), 'akari-record-unsafe-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const project = join(scratch, 'project');
+  const outside = join(scratch, 'outside');
+  await mkdir(outside, { recursive: true });
+  await writeFile(join(outside, 'secret.html'), '<h1 data-akari-part="title">外部の秘密</h1>\n');
+  await writeFile(join(outside, 'recipe.json'), JSON.stringify({ prompt: 'outside recipe' }));
+  const edit = filledProject();
+  await writeProject(project, edit);
+  return { scratch, project, outside, edit };
+}
+
+const TEMPLATE_OPTIONS = { id: 'unsafe-reference', name: '外を指す参照', category: 'product', licenseOwn: 'CC0-1.0' };
+
+for (const [label, setPath] of [
+  ['a parent-relative part path', (edit) => { edit.tracks[1].items[0].source.path = '../outside/secret.html'; }],
+  ['an absolute part path', (edit, outside) => { edit.tracks[1].items[0].source.path = join(outside, 'secret.html'); }],
+]) {
+  test(`--template refuses ${label} instead of copying the file outside the project`, async (t) => {
+    const { scratch, project, outside, edit } = await unsafeReferenceProject(t);
+    setPath(edit, outside);
+    await writeProject(project, edit);
+    await assert.rejects(recordTemplate(project, { ...TEMPLATE_OPTIONS, out: join(scratch, 'shelf') }),
+      /プロジェクト外/u);
+    await assert.rejects(stat(join(scratch, 'shelf')), { code: 'ENOENT' });
+  });
+}
+
+test('--template refuses a part that is a symlink outside the project', async (t) => {
+  const { scratch, project, outside, edit } = await unsafeReferenceProject(t);
+  edit.tracks[1].items[0].source.path = 'assets/parts/link.html';
+  await writeProject(project, edit);
+  await mkdir(join(project, 'assets', 'parts'), { recursive: true });
+  await symlink(join(outside, 'secret.html'), join(project, 'assets', 'parts', 'link.html'));
+  await assert.rejects(recordTemplate(project, { ...TEMPLATE_OPTIONS, out: join(scratch, 'shelf') }),
+    /プロジェクト外/u);
+  await assert.rejects(stat(join(scratch, 'shelf')), { code: 'ENOENT' });
+});
+
+for (const [label, setRef] of [
+  ['a parent-relative draft ref', (edit) => { edit.tracks[2].items[0].slot.drafts.generate.ref = '../outside/recipe.json'; }],
+  ['an absolute draft ref', (edit, outside) => { edit.tracks[2].items[0].slot.drafts.generate.ref = join(outside, 'recipe.json'); }],
+]) {
+  test(`--template refuses ${label} instead of bundling the recipe`, async (t) => {
+    const { scratch, project, outside, edit } = await unsafeReferenceProject(t);
+    setRef(edit, outside);
+    await writeProject(project, edit);
+    await assert.rejects(recordTemplate(project, { ...TEMPLATE_OPTIONS, out: join(scratch, 'shelf') }),
+      /プロジェクト外/u);
+    await assert.rejects(stat(join(scratch, 'shelf')), { code: 'ENOENT' });
+  });
+}
+
+test('--template refuses a draft ref that is a symlink outside the project', async (t) => {
+  const { scratch, project, outside, edit } = await unsafeReferenceProject(t);
+  edit.tracks[2].items[0].slot.drafts.generate.ref = 'drafts/link.json';
+  await writeProject(project, edit);
+  await mkdir(join(project, 'drafts'), { recursive: true });
+  await symlink(join(outside, 'recipe.json'), join(project, 'drafts', 'link.json'));
+  await assert.rejects(recordTemplate(project, { ...TEMPLATE_OPTIONS, out: join(scratch, 'shelf') }),
+    /プロジェクト外/u);
+  await assert.rejects(stat(join(scratch, 'shelf')), { code: 'ENOENT' });
 });

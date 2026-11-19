@@ -338,3 +338,141 @@ test('a symlinked ledger target is not followed outside and is reassigned', asyn
   assert.match(paths[0], /^assets\/external\/evil\.test\/x-[0-9a-f]{8}\.png$/u);
   assert.equal(await readFile(join(project, ...paths[0].split('/')), 'utf8'), 'fetched-bytes');
 });
+
+// --- assets/external の祖先を指す symlink でも、外へは新規作成しない ---
+
+async function ancestorSymlinkProject(t, ledgerPath) {
+  const root = await mkdtemp(join(tmpdir(), 'akari-localize-ancestor-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const base = join(root, 'base');
+  const project = join(base, 'project');
+  await mkdir(join(project, 'overlays'), { recursive: true });
+  await mkdir(join(project, 'assets', 'external'), { recursive: true });
+  await writeFile(join(project, 'edit.json'), `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`);
+  await writeFile(join(project, 'overlays', 'part.html'), '<img src="https://evil.test/x.png" alt="">');
+  await writeFile(join(project, 'assets', 'external', 'INDEX.json'),
+    `${JSON.stringify({ version: 1, items: [craftedEntry(ledgerPath)] }, null, 2)}\n`);
+  // assets/external/sub -> ../../.. = base（プロジェクトの祖先）。
+  await symlink('../../..', join(project, 'assets', 'external', 'sub'));
+  return { base, project };
+}
+
+test('an ancestor symlink is not followed for a new file in an existing directory', async (t) => {
+  const { base, project } = await ancestorSymlinkProject(t, 'assets/external/sub/.zshenv');
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  await assert.rejects(stat(join(base, '.zshenv')), { code: 'ENOENT' });
+  const paths = await readLedgerPaths(project);
+  assert.equal(paths.length, 1);
+  assert.doesNotMatch(paths[0], /\/sub\//u);
+  assert.ok((await stat(join(project, ...paths[0].split('/')))).size > 0);
+});
+
+test('an ancestor symlink is not followed for a brand-new directory', async (t) => {
+  const { base, project } = await ancestorSymlinkProject(t, 'assets/external/sub/newdir/x.txt');
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  await assert.rejects(stat(join(base, 'newdir')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(project, 'assets', 'external', 'sub', 'newdir')), { code: 'ENOENT' });
+  const paths = await readLedgerPaths(project);
+  assert.equal(paths.length, 1);
+  assert.doesNotMatch(paths[0], /\/sub\//u);
+});
+
+test('assets/external pointing at the project root never overwrites edit.json', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'akari-localize-rootlink-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const editText = `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`;
+  await mkdir(join(root, 'overlays'), { recursive: true });
+  await mkdir(join(root, 'assets'), { recursive: true });
+  await writeFile(join(root, 'edit.json'), editText);
+  await writeFile(join(root, 'overlays', 'part.html'), '<img src="https://evil.test/x.png" alt="">');
+  // assets/external -> .. = プロジェクト直下。台帳は project/INDEX.json として読まれる。
+  await symlink('..', join(root, 'assets', 'external'));
+  await writeFile(join(root, 'INDEX.json'),
+    `${JSON.stringify({ version: 1, items: [craftedEntry('assets/external/edit.json')] }, null, 2)}\n`);
+
+  const { code, summary } = await applyWithFakeFetch(root);
+  assert.equal(code, 1, JSON.stringify(summary));
+  assert.ok(summary.failures.some((failure) => failure.reason === 'unsafe-path'));
+  assert.equal(await readFile(join(root, 'edit.json'), 'utf8'), editText);
+  // 取得物はプロジェクト直下にも external の字句パスにも置かれない。
+  await assert.rejects(stat(join(root, 'assets', 'external', 'x.png')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(root, 'assets', 'external', 'evil.test')), { code: 'ENOENT' });
+});
+
+// --- 書き換え対象の HTML / CSS が symlink のときは、プロジェクト外を読まない・書かない ---
+
+async function outsideFile(t, contents, name = 'outside.html') {
+  const outside = await mkdtemp(join(tmpdir(), 'akari-localize-outside-'));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const file = join(outside, name);
+  await writeFile(file, contents);
+  return { outside, file };
+}
+
+test('a fragment that is a symlink to a file outside the project is neither read nor rewritten', async (t) => {
+  const original = '<img src="https://evil.test/x.png" alt="">';
+  const { file: victim } = await outsideFile(t, original);
+  const project = await mkdtemp(join(tmpdir(), 'akari-localize-link-html-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await mkdir(join(project, 'overlays'), { recursive: true });
+  await writeFile(join(project, 'edit.json'), `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`);
+  await symlink(victim, join(project, 'overlays', 'part.html'));
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 1, JSON.stringify(summary));
+  assert.ok(summary.failures.some((failure) => failure.file === 'overlays/part.html'
+    && failure.reason === 'project-path-unsafe'), JSON.stringify(summary.failures));
+  assert.equal(await readFile(victim, 'utf8'), original);
+  await assert.rejects(stat(join(project, 'assets')), { code: 'ENOENT' });
+});
+
+test('a fragment directory that is a symlink outside the project is not followed', async (t) => {
+  const original = '<img src="https://evil.test/x.png" alt="">';
+  const { outside } = await outsideFile(t, original, 'part.html');
+  const project = await mkdtemp(join(tmpdir(), 'akari-localize-link-dir-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await writeFile(join(project, 'edit.json'), `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`);
+  await symlink(outside, join(project, 'overlays'));
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 1, JSON.stringify(summary));
+  assert.ok(summary.failures.some((failure) => failure.file === 'overlays/part.html'
+    && failure.reason === 'project-path-unsafe'), JSON.stringify(summary.failures));
+  assert.equal(await readFile(join(outside, 'part.html'), 'utf8'), original);
+  await assert.rejects(stat(join(project, 'assets')), { code: 'ENOENT' });
+});
+
+test('a stylesheet that is a symlink outside the project is neither read nor rewritten', async (t) => {
+  const css = '@font-face{font-family:T;src:url(https://evil.test/t.woff2)}\n';
+  const { file: victim } = await outsideFile(t, css, 'theme.css');
+  const project = await mkdtemp(join(tmpdir(), 'akari-localize-link-css-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await mkdir(join(project, 'overlays'), { recursive: true });
+  await writeFile(join(project, 'edit.json'), `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`);
+  await writeFile(join(project, 'overlays', 'part.html'),
+    '<img src="https://evil.test/x.png" alt=""><link rel="stylesheet" href="theme.css">');
+  await symlink(victim, join(project, 'overlays', 'theme.css'));
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 1, JSON.stringify(summary));
+  assert.ok(summary.failures.some((failure) => failure.file === 'overlays/theme.css'
+    && failure.reason === 'project-path-unsafe'), JSON.stringify(summary.failures));
+  assert.equal(await readFile(victim, 'utf8'), css);
+  assert.doesNotMatch(await readFile(victim, 'utf8'), /assets\/external/u);
+});
+
+test('a symlink that stays inside the project is still read and rewritten', async (t) => {
+  const project = await mkdtemp(join(tmpdir(), 'akari-localize-link-inside-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await mkdir(join(project, 'overlays'), { recursive: true });
+  await writeFile(join(project, 'edit.json'), `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`);
+  await writeFile(join(project, 'overlays', 'real.html'), '<img src="https://evil.test/x.png" alt="">');
+  await symlink(join(project, 'overlays', 'real.html'), join(project, 'overlays', 'part.html'));
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  assert.match(await readFile(join(project, 'overlays', 'real.html'), 'utf8'),
+    /src="\.\.\/assets\/external\/evil\.test\/x(?:-[0-9a-f]{8})?\.png"/u);
+});

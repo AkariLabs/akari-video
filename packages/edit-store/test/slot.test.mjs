@@ -175,6 +175,35 @@ test('unbindSlot returns to an empty slot and keeps the slot field', () => {
   assert.equal(slotState(item), 'empty');
 });
 
+test('a normal canvas group named [video] is not rejected by the drop kind check', () => {
+  // 分岐点 567dbf132 の planSlotDrop は plan 枠（group + canvas.origin: "plan"）だけを
+  // 種別検査し、通常のキャンバスグループは insert だった。名前の末尾だけで拒否しない。
+  const edit = {
+    version: 2,
+    output: { width: 1920, height: 1080, fps },
+    sources: [{ id: 'still', path: 'assets/still/a.png' }],
+    tracks: [{
+      id: 'v1', lane: 'visual', items: [{
+        id: 'group-1', name: '見出し [video]', at: 0, duration: 90,
+        source: { kind: 'group', canvas: { origin: 'user', durationMode: 'fixed' } },
+        items: [{ id: 'child', at: 0, duration: 90, source: { kind: 'media', src: 'still', in: 0, out: 3 } }],
+      }],
+    }],
+  };
+  assert.equal(planSlotDrop(edit, 'group-1', 'image').action, 'insert');
+  assert.equal(planSlotDrop(edit, 'group-1', 'video').action, 'insert');
+});
+
+test('a filled slot still keeps its declared kind after the drop check', () => {
+  const edit = baseEdit();
+  const bound = bindSlot(edit, {
+    itemId: 'slot-1', material: { kind: 'media', path: 'assets/broll/clip.mp4',
+      probe: { durationSeconds: 3, width: 1920, height: 1080 } },
+  }).edit;
+  assert.equal(planSlotDrop(bound, 'slot-1', 'video').action, 'swap');
+  assert.equal(planSlotDrop(bound, 'slot-1', 'image').action, 'reject');
+});
+
 test('planSlotDrop prefers expects.kind over the name suffix', () => {
   const edit = baseEdit();
   edit.tracks[0].items[0].name = 'x [image]';

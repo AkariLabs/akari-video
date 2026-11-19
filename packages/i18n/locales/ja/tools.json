@@ -288,6 +288,7 @@
   "tools.localizeExternal.cli.extraArgument": "引数が多すぎます: {value}",
   "tools.localizeExternal.cli.bothModes": "--apply と --dry-run は同時に指定できません。",
   "tools.localizeExternal.cli.fragmentMissing": "断片が見つかりません（走査から外します）: {path}",
+  "tools.localizeExternal.cli.fragmentUnsafe": "断片がプロジェクト外を指すため触りません（symlink）: {path}",
   "tools.localizeExternal.cli.referenceLine": "  {file}  {element} {attribute}  {url}",
   "tools.localizeExternal.cli.item": "取り込み: {path} ← {url}",
   "tools.localizeExternal.cli.rewrote": "書き換え: {file}",
@@ -311,5 +312,6 @@
   "tools.localizeExternal.cli.reason.tooLarge": "1 件の上限（25 MB）を超えた",
   "tools.localizeExternal.cli.reason.totalTooLarge": "合計の上限（200 MB）を超えた",
   "tools.localizeExternal.cli.reason.unsafePath": "保存先が assets/external の外を指すため書き込まない",
+  "tools.localizeExternal.cli.reason.projectPathUnsafe": "プロジェクト外を指す symlink のため触らない",
   "tools.localizeExternal.cli.reason.unknown": "取得できなかった（{reason}）"
 }

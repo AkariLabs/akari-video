@@ -526,6 +526,45 @@ async function sha256Of(file) {
   return createHash('sha256').update(await fs.readFile(file)).digest('hex');
 }
 
+/** 存在しない末尾を許して realpath を解決する（既存の祖先は実体で見る）。 */
+async function realpathAllowMissing(target) {
+  const missing = [];
+  let current = target;
+  for (;;) {
+    try {
+      return path.join(await fs.realpath(current), ...missing.reverse());
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    missing.push(current.slice(parent.length).replace(/^[\\/]/u, ''));
+    current = parent;
+  }
+}
+
+/**
+ * プロジェクト内のファイルを、`..`・絶対パス・外を指す symlink を拒否して解決する。
+ * 共有前提のテンプレートへ外のファイルを写さないため、読み取りの入口をすべてここに通す。
+ */
+async function projectFilePath(project, relativePath) {
+  const root = path.resolve(project);
+  if (typeof relativePath !== 'string' || relativePath === '' || path.isAbsolute(relativePath)) {
+    throw new Error(`プロジェクト外を指すため読み取りません: ${relativePath}`);
+  }
+  const absolute = path.resolve(root, relativePath);
+  const relative = path.relative(root, absolute);
+  if (relative === '' || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error(`プロジェクト外を指すため読み取りません: ${relativePath}`);
+  }
+  const realRoot = await fs.realpath(root);
+  const real = await realpathAllowMissing(absolute);
+  if (real === null || (real !== realRoot && !real.startsWith(`${realRoot}${path.sep}`))) {
+    throw new Error(`プロジェクト外を指すため読み取りません: ${relativePath}`);
+  }
+  return absolute;
+}
+
 /** 参照台帳と assets の meta.json から、素材の出どころとライセンスを引く（template-v0 §6 と同じ）。 */
 async function rightsFromProject(project, edit) {
   const ledger = await readOptional(path.join(project, '.akari', 'asset-references.json'), {});
@@ -695,6 +734,8 @@ export async function recordTemplate(projectRoot, options = {}) {
       findings.push({ kind: 'dangling-reference', item: item.id, message: `参照先が分からないため外しました: ${value}` });
       return undefined;
     }
+    // 外を指す参照は写す前に拒否する（`..`・絶対パス・symlink）。
+    const sourceFile = await projectFilePath(project, projectPath);
     if (mediaFiles.has(projectPath)) return mediaFiles.get(projectPath).output;
     const known = rights[projectPath];
     const allowed = known?.license && known?.source ? known : (licenseOwn ? { source: 'own', license: licenseOwn } : null);
@@ -708,7 +749,7 @@ export async function recordTemplate(projectRoot, options = {}) {
     usedMediaNames.add(fileName);
     const output = `template/media/${fileName}`;
     mediaFiles.set(projectPath, { output, input: projectPath, license: allowed.license, source: allowed.source });
-    copyJobs.push({ from: path.join(project, projectPath), to: path.join(target, output) });
+    copyJobs.push({ from: sourceFile, to: path.join(target, output) });
     return output;
   };
   const finalItems = [];
@@ -737,7 +778,7 @@ export async function recordTemplate(projectRoot, options = {}) {
   }
   // 2'. コード部品の html の中の題材固有の文字（パラメータ化候補として列挙するだけ。自動では書き換えない）。
   for (const [itemId, projectPath] of codePartFiles) {
-    const text = await fs.readFile(path.join(project, projectPath), 'utf8').catch(() => '');
+    const text = await fs.readFile(await projectFilePath(project, projectPath), 'utf8').catch(() => '');
     let count = 0;
     for (const match of text.matchAll(/>([^<>\s][^<>]{1,60})</gu)) {
       if (!/[ぁ-んァ-ヶ一-龠]/u.test(match[1])) continue;
@@ -754,7 +795,8 @@ export async function recordTemplate(projectRoot, options = {}) {
     for (const [route, draft] of Object.entries(drafts)) {
       if (typeof draft?.ref !== 'string') continue;
       let text;
-      try { text = await fs.readFile(path.join(project, draft.ref), 'utf8'); }
+      const draftFile = await projectFilePath(project, draft.ref);
+      try { text = await fs.readFile(draftFile, 'utf8'); }
       catch (error) {
         if (error.code !== 'ENOENT') throw error;
         findings.push({ kind: 'draft-missing', item: item.id, message: `レシピのファイルがありません: ${draft.ref}` });
