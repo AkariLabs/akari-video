@@ -79,10 +79,16 @@ test('slot lint reports missing standin files as errors and missing drafts as wa
     await writeFile(join(root, 'assets', 'talk.mp4'), '');
     await writeFile(join(root, 'edit.json'), `${JSON.stringify(edit, null, 2)}\n`, 'utf8');
     const result = await lintProject(root, { media: false, writeReports: false });
-    assert.ok(result.findings.some(finding => finding.check === 'v2.slot-standin-missing'
-      && finding.severity === 'error'), JSON.stringify(result.findings));
-    assert.ok(result.findings.some(finding => finding.check === 'v2.slot-draft-missing'
-      && finding.severity === 'warning'), JSON.stringify(result.findings));
+    const standin = result.findings.find(finding => finding.check === 'v2.slot-standin-missing');
+    assert.equal(standin.severity, 'error', JSON.stringify(result.findings));
+    assert.equal(standin.message, 'standin のファイルが見つかりません: assets/standin.png');
+    const draft = result.findings.find(finding => finding.check === 'v2.slot-draft-missing');
+    assert.equal(draft.severity, 'warning', JSON.stringify(result.findings));
+    assert.equal(draft.message, '下書きの参照先が見つかりません: drafts/missing.md');
+    // 生の i18n キーが画面へ出ない（カタログの実キー `lint-messages.slot.v1.*` を引く）。
+    for (const finding of result.findings.filter(entry => entry.check.startsWith('v2.slot'))) {
+      assert.doesNotMatch(finding.message, /lint-messages\./u, finding.check);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
