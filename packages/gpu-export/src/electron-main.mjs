@@ -15,7 +15,7 @@ import { loadAndBuildGpuPage } from "./page-builder.mjs";
 import { createIncrementalMp4Writer } from "./mp4-mux.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
 import { isReadbackSinkCodec, startReadbackSink } from "./readback-sink.mjs";
-import { CAPTION_MEASURE_UNSTABLE_REASON } from "./eligibility.mjs";
+import { CAPTION_MEASURE_UNSTABLE_REASON, DOM_FRAGMENT_RUNTIME_REASON } from "./eligibility.mjs";
 import { describeError, extractGpuDiagnostics, stripGpuDiagnosticsMarker } from "./gpu-diagnostics.mjs";
 import { resolveDecoderOptions } from "./decoder-options.mjs";
 import { DOM_LAYER_UNAVAILABLE_REASON, runDomCapabilityProbe } from "./dom-capability-probe.js";
@@ -527,7 +527,7 @@ export async function runGpuExport(options) {
     return run;
   } catch (error) {
     gpuDevices = await gpuDevicesPromise.catch(() => null);
-    const reasonCode = gpuFailureReasonCode(error);
+    const reasonCode = gpuFailureReasonCode(error, { eligibility: built?.eligibility ?? null });
     const captionMeasureDiffs = extractCaptionMeasureDiffs(error);
     // page-runtime の waitForThreeReady が添えた 3D 初期化エラー本文を、失敗の run.json の
     // 追加フィールド threeError に残し、記録と再 throw する error からは marker を外す。
@@ -588,7 +588,7 @@ export async function runGpuExport(options) {
   }
 }
 
-export function gpuFailureReasonCode(error) {
+export function gpuFailureReasonCode(error, { eligibility = null } = {}) {
   const message = describeError(error);
   if (message.includes(HEVC_UNSUPPORTED_REASON)) return HEVC_UNSUPPORTED_REASON;
   // RSS hard stop は「この機械では GPU 経路が通らない」であって編集の不備ではないので、
@@ -596,7 +596,12 @@ export function gpuFailureReasonCode(error) {
   if (message.includes(MEMORY_HARD_STOP_MARKER)) return MEMORY_HARD_STOP_REASON;
   // DOM 層の属性がどちらも効かない版。auto は OSR で完走させる（fail-closed）。
   if (message.includes(DOM_LAYER_UNAVAILABLE_REASON)) return DOM_LAYER_UNAVAILABLE_REASON;
-  return message.includes(CAPTION_MEASURE_UNSTABLE_REASON) ? CAPTION_MEASURE_UNSTABLE_REASON : null;
+  if (message.includes(CAPTION_MEASURE_UNSTABLE_REASON)) return CAPTION_MEASURE_UNSTABLE_REASON;
+  // script / canvas / srcdoc は分岐点では全体 OSR だった。DOM 層（dom / dom-isolated）で
+  // 実行時に落ちたときも auto は OSR で完走させる（E7。明示 --engine gpu は失敗のまま）。
+  const runtimeDom = (eligibility?.entries ?? []).some((entry) =>
+    entry?.classification === "dom" || entry?.classification === "dom-isolated");
+  return runtimeDom ? DOM_FRAGMENT_RUNTIME_REASON : null;
 }
 
 function recentWarningsFromError(error) {

@@ -11,7 +11,7 @@ import { exportPcmAudio, muxSourceAudio } from "../../osr-export/src/index.mjs";
 import { verifyPngSequence } from "../../osr-export/src/ffprobe.mjs";
 import { COLOR_ARGS, H264_COLOR_TAG_BSF, HEVC_COLOR_TAG_BSF } from "../../render-cut/src/encode-preset.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
-import { CAPTION_MEASURE_UNSTABLE_REASON } from "./eligibility.mjs";
+import { CAPTION_MEASURE_UNSTABLE_REASON, DOM_FRAGMENT_RUNTIME_REASON } from "./eligibility.mjs";
 import { describeHardwareEncoderFailure, firstLine, HARDWARE_ENCODER_UNSUPPORTED_MARKER } from "./gpu-diagnostics.mjs";
 import { isReadbackSinkCodec } from "./readback-sink.mjs";
 import { buildGpuReceipt } from "./receipt.mjs";
@@ -28,6 +28,8 @@ export const FALLBACK_REASONS = Object.freeze([
   MEMORY_HARD_STOP_REASON,
   // 能力プローブで DOM 層の属性が効かないと分かった版（fail-closed）。
   DOM_LAYER_UNAVAILABLE_REASON,
+  // 分岐点では全体 OSR だった断片（script / canvas / srcdoc）の実行時失敗（E7）。
+  DOM_FRAGMENT_RUNTIME_REASON,
 ]);
 
 export function gpuRuntimeFallbackReason(error, fallbackReasons = FALLBACK_REASONS) {
