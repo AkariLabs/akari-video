@@ -137,11 +137,47 @@ export function embedOverlays({ projectRoot, edit, loadedOverlays }) {
   return { embeddedOverlays, inlinedScripts };
 }
 
+// edit-lint の予告は edit.overlays にトラック直下の html だけを積むため、グループ / 部品袋の
+// 子にある html が eligibility から抜ける（render-cut 側は互換ビューで既に展開済み）。
+// 子孫を items/children で辿り、宣言に無い id だけ path から補って、予告と書き出しの
+// engine 判定を一致させる（N1。子は焼き対象から外れるので全体 OSR になる）。
+export function withNestedHtmlOverlays(edit) {
+  const declared = new Set((edit?.overlays ?? []).map((overlay) => String(overlay?.id ?? "")));
+  const fps = Number(edit?.output?.fps ?? 30);
+  const extra = [];
+  const visit = (item, parentAtFrames, depth, hidden) => {
+    if (!item || typeof item !== "object") return;
+    const isHidden = hidden || item.hidden === true;
+    const atFrames = parentAtFrames + (Number.isFinite(Number(item.at)) ? Number(item.at) : 0);
+    const id = item.id === undefined ? "" : String(item.id);
+    if (depth > 0 && !isHidden && id !== "" && !declared.has(id)
+      && item?.source?.kind === "html" && typeof item.source.path === "string"
+      && item.source.path !== "" && !item.source.path.trimStart().startsWith("<")) {
+      declared.add(id);
+      extra.push({
+        id,
+        html: item.source.path,
+        start: atFrames / fps,
+        duration: Math.max(0, Number(item.duration ?? 0)) / fps,
+      });
+    }
+    const children = Array.isArray(item.items) ? item.items
+      : Array.isArray(item.children) ? item.children : null;
+    if (children === null) return;
+    for (const child of children) visit(child, atFrames, depth + 1, isHidden);
+  };
+  for (const track of Array.isArray(edit?.tracks) ? edit.tracks : []) {
+    for (const item of Array.isArray(track?.items) ? track.items : []) visit(item, 0, 0, false);
+  }
+  return extra.length === 0 ? edit : { ...edit, overlays: [...(edit.overlays ?? []), ...extra] };
+}
+
 /** eligibility が読む入力（字幕計画 + 描く側と同じ HTML）を 1 か所で作る。 */
 export async function prepareExportInputs({ projectRoot, edit, env = process.env }) {
   const plannedCaptions = await loadCaptions(projectRoot, edit);
-  const loadedOverlays = await loadOverlays(projectRoot, edit, env);
-  const { embeddedOverlays, inlinedScripts } = embedOverlays({ projectRoot, edit, loadedOverlays });
+  const overlayEdit = withNestedHtmlOverlays(edit);
+  const loadedOverlays = await loadOverlays(projectRoot, overlayEdit, env);
+  const { embeddedOverlays, inlinedScripts } = embedOverlays({ projectRoot, edit: overlayEdit, loadedOverlays });
   return { plannedCaptions, loadedOverlays, embeddedOverlays, inlinedScripts };
 }
 
@@ -191,8 +227,8 @@ export async function evaluateExportGate({
   // 契約 §14: degraded の部品だけを OSR で焼き、実行時 edit の baked レイヤーへ差し替えて
   // GPU を続行する。plan-only は焼けないので従来どおり（eligibility のまま engine を決める）。
   const bakeSelection = shouldEvaluateGpu && !planOnly
-    ? selectBakeCandidates({ eligibility, overlays: embeddedOverlays })
-    : { candidates: [], reason: null };
+    ? selectBakeCandidates({ eligibility, overlays: embeddedOverlays, edit })
+    : { candidates: [], reason: null, excluded: [] };
   const candidates = bakeSelection.candidates.map(({ entry, overlay }) => ({
     id: String(overlay.id),
     kind: entry.kind,
@@ -248,6 +284,9 @@ export async function evaluateExportGate({
     bake: {
       candidates: candidates.map((candidate) => candidate.id),
       details: candidates,
+      // 選別で外した断片（nested-in-group / nested-in-parts-bag / overlay-order）。
+      // receipt の bake_skipped と進捗にそのまま残す。
+      excluded: bakeSelection.excluded ?? [],
       blocked,
       reason: bakeSelection.reason ?? null,
     },

@@ -101,26 +101,26 @@ function itemChildren(item) {
     : Array.isArray(item?.items) ? item.items : null;
 }
 
-function withItemChildren(item, children) {
-  return Array.isArray(item?.children) ? { ...item, children } : { ...item, items: children };
-}
-
 // 焼いた断片を「元 item のトラック位置・兄弟順」に差し込む（E5）。末尾のトラックへ
 // push すると、全体 OSR の積み順（tracks の配列順 → 同一トラック内の兄弟順）と変わって
 // 上の段の字幕・HTML・映像を焼いた断片が覆う。
-function replaceItemById(tracks, id, makeItem) {
+// 差し替えるのはトラック直下の item だけ（N1）。グループ / 部品袋の子を `telop` に
+// 置き換えると GPU の投影から消えるので、選別で除外済みの子には触らない。
+function replaceTopLevelItemById(tracks, id, makeItem) {
   let replaced = false;
-  const replaceIn = (items) => items.map((item) => {
-    if (!replaced && String(item?.id) === String(id)) {
-      replaced = true;
-      return makeItem(item);
-    }
-    const children = itemChildren(item);
-    if (children === null) return item;
-    return withItemChildren(item, replaceIn(children));
+  const nextTracks = (Array.isArray(tracks) ? tracks : []).map((track) => {
+    if (!Array.isArray(track?.items)) return track;
+    let changed = false;
+    const items = track.items.map((item) => {
+      if (!replaced && String(item?.id) === String(id)) {
+        replaced = true;
+        changed = true;
+        return makeItem(item);
+      }
+      return item;
+    });
+    return changed ? { ...track, items } : track;
   });
-  const nextTracks = (Array.isArray(tracks) ? tracks : []).map((track) =>
-    Array.isArray(track?.items) ? { ...track, items: replaceIn(track.items) } : track);
   return { tracks: nextTracks, replaced };
 }
 
@@ -159,7 +159,6 @@ export function buildBakedRuntimeEdit({ edit, bakes = [] }) {
       opacity: Number.isFinite(bake.overlay.opacity) ? bake.overlay.opacity : 1,
       blend: typeof bake.overlay.blend === "string" && bake.overlay.blend !== "" ? bake.overlay.blend : "normal",
     };
-    layers.push(layer);
     const replacement = {
       id: itemId,
       at: 0,
@@ -168,15 +167,19 @@ export function buildBakedRuntimeEdit({ edit, bakes = [] }) {
       opacity: layer.opacity,
       blend: layer.blend,
     };
-    const result = replaceItemById(tracks, bake.overlay.id, () => replacement);
+    const result = replaceTopLevelItemById(tracks, bake.overlay.id, () => replacement);
     tracks = result.tracks;
     if (!result.replaced) {
+      // グループ / 部品袋の子は選別で除外済み。焼きの対象になっていたとしても置き換えず、
+      // layer も足さない（元の子は全体 OSR 側で描かれる）。
+      if (findEditItemById({ ...edit, tracks }, bake.overlay.id)) continue;
       // 選別済みの item が edit に無いのは異常。焼いた絵を落とさないよう最後の visual
       // トラックの末尾へ足し、順序の保証は receipt の警告側に委ねる。
       const index = tracks.findLastIndex((track) => track?.lane === "visual");
       if (index === -1) tracks = [...tracks, { id: uniqueTrackId(tracks, itemId), lane: "visual", items: [replacement] }];
       else tracks = tracks.with(index, { ...tracks[index], items: [...(tracks[index].items ?? []), replacement] });
     }
+    layers.push(layer);
   }
   return { edit: { ...edit, tracks }, layers };
 }
@@ -224,7 +227,7 @@ export async function preparePartBake({
   onProgress = null,
   capabilities = undefined,
 } = {}) {
-  const selection = selectBakeCandidates({ eligibility, overlays });
+  const selection = selectBakeCandidates({ eligibility, overlays, edit: parsedEdit });
   if (force || !["gpu", "auto"].includes(engineRequested)) {
     return { attempted: false, candidates: selection.candidates.length, reason: "bake skipped", eligibility };
   }

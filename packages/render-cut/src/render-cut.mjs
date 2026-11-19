@@ -126,6 +126,18 @@ platforms ignore it.
 
 Exit codes: 0 verified pass (or plan complete), 1 refusal/verify fail, 2 execution error`;
 
+// N4: 退避の理由コード（engine_fallback.reason）だけでは実際の原因が分からない。
+// 元の GPU 失敗メッセージを 1 行に潰して短く切り、receipt に併記する。退避の条件は変えない。
+const GPU_FALLBACK_MESSAGE_MAX = 200;
+
+export function shortGpuFallbackMessage(error) {
+  const text = messageOf(error).replace(/\s+/gu, " ").trim();
+  if (text === "") return null;
+  return text.length <= GPU_FALLBACK_MESSAGE_MAX
+    ? text
+    : `${text.slice(0, GPU_FALLBACK_MESSAGE_MAX - 3)}...`;
+}
+
 export async function runGpuWithRuntimeFallback({ engineRequested, runGpu, runOsr }) {
   try {
     return { engine: "gpu", result: await runGpu() };
@@ -136,10 +148,11 @@ export async function runGpuWithRuntimeFallback({ engineRequested, runGpu, runOs
       throw new RefusalError(renderText('render.gpu.error.hevcUnsupported'));
     }
     if (engineRequested !== "auto" || reason === null) throw error;
+    const message = shortGpuFallbackMessage(error);
     return {
       engine: "osr",
       result: await runOsr(reason),
-      fallback: { from: "gpu", reason },
+      fallback: { from: "gpu", reason, ...(message === null ? {} : { message }) },
       gpuFailureRunPath: error?.gpuFailureRunPath ?? null,
     };
   }
@@ -634,6 +647,23 @@ export async function renderProject(input, options = {}, io = console) {
   }
   if (bakeResult.attempted && bakeResult.bakes.length === 0 && bakeResult.reason) {
     addWarning(state, `GPU part bake was not used; using OSR: ${bakeResult.reason}`);
+  }
+  // 選別で外した断片は焼かずに全体 OSR へ退避する。理由を receipt と進捗に残す（N1 / N1b）。
+  const bakeExcluded = gate.bake?.excluded ?? [];
+  if (bakeExcluded.length > 0) {
+    state.provenance.bake_skipped = bakeExcluded.map((entry) => ({
+      overlayId: String(entry.id),
+      reason: String(entry.reason),
+      ...(entry.parentId !== undefined ? { parentId: String(entry.parentId) } : {}),
+      ...(entry.blockedBy !== undefined && entry.blockedBy !== "" ? { blockedBy: String(entry.blockedBy) } : {}),
+    }));
+    for (const entry of bakeExcluded) {
+      const label = entry.parentId !== undefined
+        ? `${entry.id} (${entry.reason}; parent ${entry.parentId})`
+        : `${entry.id} (${entry.reason})`;
+      addWarning(state, `GPU part bake skipped; keeping whole OSR: ${label}`);
+      if (options.progress === true) io.log(`PROGRESS stage=bake overlay=${entry.id} status=skipped reason=${entry.reason}`);
+    }
   }
   if (bakeResult.bakes.length > 0) {
     state.provenance.bake = bakeReceiptRecords(bakeResult.bakes);

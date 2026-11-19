@@ -489,6 +489,22 @@ async function ensureTaggedSidecarSync(input, output, options) {
     if (classification.tagged) {
       return { ...base, ok: true, applied: false, skipped: true, reason: "already-tagged", classification, elapsedMs: performance.now() - startedAt };
     }
+    // N3: 部分タグの素材に bt709 を書くと、既にある matrix / primaries / transfer を
+    // 上書きして色行列が変わる。1 つでも bt709 と食い違う値が付いているなら書かない。
+    const conflicts = ["matrix", "primaries", "trc"]
+      .filter((key) => classification[key] !== null && classification[key] !== EXPECTED_COLOR[key]);
+    if (conflicts.length > 0) {
+      return {
+        ...base,
+        ok: true,
+        applied: false,
+        skipped: true,
+        reason: "color-tags-conflict",
+        conflicts,
+        classification,
+        elapsedMs: performance.now() - startedAt,
+      };
+    }
     // video_full_range_flag は元の range を保つ。pc（フルレンジ）と不明の素材に limited の
     // 印を書くと、画素の解釈が変わってコントラストが崩れる。tv と分かっているものだけが対象。
     if (classification.range !== EXPECTED_COLOR.range) {

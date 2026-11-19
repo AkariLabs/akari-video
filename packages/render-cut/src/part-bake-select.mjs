@@ -22,31 +22,129 @@ export function conditionNames(entry) {
     .filter((name) => typeof name === "string" && name !== "");
 }
 
+// v2 の子は `children`（内部表現）か `items`（生の edit.json）。page-build-shared と同じ規則。
+function itemChildren(item) {
+  return Array.isArray(item?.children) ? item.children
+    : Array.isArray(item?.items) ? item.items : null;
+}
+
+// トラック直下の item は焼いてよいが、グループ / 部品袋の子は焼かない（N1・司令塔裁定）。
+// 焼くと `telop` に置き換わり、GPU 側の投影（子孫は media 以外を落とす）と OSR 側の
+// 展開（telop を拾わない）のどちらにも載らず、完成映像から黙って消える。
+// id → { depth, parentKind, parentId } を作り、depth > 0 のものだけを除外する。
+function indexEditItems(edit) {
+  const index = new Map();
+  const visit = (item, depth, parentKind, parentId) => {
+    if (!item || typeof item !== "object") return;
+    const id = item?.id;
+    if (id !== undefined && !index.has(String(id))) {
+      index.set(String(id), { depth, parentKind, parentId });
+    }
+    const children = itemChildren(item);
+    if (children === null) return;
+    const kind = item?.source?.kind === "group" ? "group" : "bag";
+    for (const child of children) visit(child, depth + 1, kind, id === undefined ? parentId : String(id));
+  };
+  for (const track of Array.isArray(edit?.tracks) ? edit.tracks : []) {
+    for (const item of Array.isArray(track?.items) ? track.items : []) visit(item, 0, null, undefined);
+  }
+  return index;
+}
+
+function finiteWindow(record) {
+  const start = Number(record?.start);
+  const duration = Number(record?.duration);
+  return Number.isFinite(start) && Number.isFinite(duration) ? { start, duration } : null;
+}
+
+// 重なりが読めないときは「重なる」に倒す（安全側）。
+function windowsOverlap(left, right) {
+  const a = finiteWindow(left);
+  const b = finiteWindow(right);
+  if (a === null || b === null) return true;
+  return a.start < b.start + b.duration && b.start < a.start + a.duration;
+}
+
 // eligibility の entries から「この断片だけ OSR で焼けば GPU が続行できるか」を判定する。
 // 1 つでも焼けない degraded / unsupported があれば候補は空（従来どおり全体 OSR）。
-export function selectBakeCandidates({ eligibility, overlays = [] } = {}) {
-  if (!eligibility || eligibility.eligible === true) return { candidates: [], reason: null };
+// 除外は理由つき（nested-in-group / nested-in-parts-bag / overlay-order）で返し、
+// receipt と進捗に残す。1 件でも除外があれば焼きは成立しないので全体を空にする。
+export function selectBakeCandidates({ eligibility, overlays = [], edit = undefined } = {}) {
+  const none = (reason = null, excluded = []) => ({ candidates: [], reason, excluded });
+  if (!eligibility || eligibility.eligible === true) return none();
   const failures = eligibility.entries.filter((entry) =>
     entry.classification === "unsupported"
     || (entry.classification === "degraded" && entry.kind !== "overlay"));
   if (failures.length > 0) {
-    return { candidates: [], reason: `non-bakeable entries: ${failures.map((entry) => `${entry.kind}:${entry.id}:${entry.reason}`).join("; ")}` };
+    return none(`non-bakeable entries: ${failures.map((entry) => `${entry.kind}:${entry.id}:${entry.reason}`).join("; ")}`);
   }
   const degraded = eligibility.entries.filter((entry) =>
     entry.classification === "degraded" && entry.kind === "overlay");
-  if (degraded.length === 0) return { candidates: [], reason: "no degraded overlays" };
-  const candidates = [];
+  if (degraded.length === 0) return none("no degraded overlays");
+  const itemIndex = edit === undefined ? null : indexEditItems(edit);
+  const excluded = [];
+  const selected = [];
   for (const entry of degraded) {
     const overlay = overlays.find((candidate) => String(candidate?.id) === String(entry.id));
-    if (!overlay) return { candidates: [], reason: `degraded overlay ${entry.id} is not in the render edit` };
+    if (!overlay) return none(`degraded overlay ${entry.id} is not in the render edit`, excluded);
     const names = conditionNames(entry);
     const blocking = names.filter((name) => BAKE_BLOCKING_SET.has(name));
     if (blocking.length > 0) {
-      return { candidates: [], reason: `overlay ${entry.id} uses ${blocking.join(", ")}` };
+      return none(`overlay ${entry.id} uses ${blocking.join(", ")}`, excluded);
     }
-    candidates.push({ entry, overlay });
+    const placement = itemIndex?.get(String(entry.id));
+    if (placement && placement.depth > 0) {
+      excluded.push({
+        id: String(entry.id),
+        kind: "overlay",
+        reason: placement.parentKind === "group" ? "nested-in-group" : "nested-in-parts-bag",
+        ...(placement.parentId !== undefined ? { parentId: placement.parentId } : {}),
+      });
+      continue;
+    }
+    // HTML 部品袋の `data-akari-part` から射影された子は item として存在せず、
+    // overlay レコードに parentId だけが付く（例: `bag#a`）。これも袋の子として焼かない。
+    if (overlay?.parentId !== undefined && String(overlay.parentId) !== "") {
+      excluded.push({
+        id: String(entry.id),
+        kind: "overlay",
+        reason: "nested-in-parts-bag",
+        parentId: String(overlay.parentId),
+      });
+      continue;
+    }
+    selected.push({ entry, overlay });
   }
-  return { candidates, reason: null };
+  // N1b: 焼いた断片は GPU では canvas（media 平面）へ移り、残った HTML overlay は
+  // その上に載る。全体 OSR で「後ろ（前面）」だった断片を焼くと、先に描かれる HTML の
+  // 下へ回って兄弟順が逆転する。焼く断片より前に描かれる overlay と時間が重なるなら
+  // 焼かない（全体 OSR のまま）。
+  const ordered = selected
+    .map((candidate) => ({ ...candidate, index: overlays.indexOf(candidate.overlay) }))
+    .sort((left, right) => left.index - right.index);
+  const bakedIds = new Set();
+  const candidates = [];
+  for (const candidate of ordered) {
+    const earlier = candidate.index < 0 ? undefined : overlays.slice(0, candidate.index)
+      .find((other) => other?.enabled !== false
+        && !bakedIds.has(String(other?.id))
+        && windowsOverlap(candidate.overlay, other));
+    if (earlier) {
+      excluded.push({
+        id: String(candidate.entry.id),
+        kind: "overlay",
+        reason: "overlay-order",
+        blockedBy: String(earlier.id ?? ""),
+      });
+      continue;
+    }
+    bakedIds.add(String(candidate.entry.id));
+    candidates.push({ entry: candidate.entry, overlay: candidate.overlay });
+  }
+  if (excluded.length > 0) {
+    return none(`not baked: ${excluded.map((entry) => `${entry.id}:${entry.reason}`).join(", ")}`, excluded);
+  }
+  return { candidates, reason: null, excluded: [] };
 }
 
 // 焼いた overlay を除いた edit で eligibility を引き直す。GPU 子プロセスが読む実行時 edit と

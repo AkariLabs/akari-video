@@ -1,0 +1,117 @@
+PROGRESS stage=bake overlay=frag status=skipped reason=nested-in-group
+ENGINE osr reasons=[{"kind":"overlay","id":"frag","classification":"degraded","reason":"css-3d-transform, css-3d-backface-hidden","conditions":["css-3d-transform","css-3d-backface-hidden"]}]
+PROGRESS stage=prepare status=start
+PROGRESS stage=prepare status=end
+PROGRESS stage=audio-cut status=start
+PROGRESS out_time_ms=2000 total_ms=2000
+PROGRESS stage=audio-cut status=end
+PROGRESS stage=render status=start engine=osr
+PROGRESS timing name=electron_ready ms=94
+PROGRESS timing name=page_build ms=143
+PROGRESS timing name=window_create ms=160
+PROGRESS timing name=server_start ms=170
+PROGRESS timing name=gpu_info ms=244
+PROGRESS timing name=load_url ms=299
+PROGRESS timing name=viewport_settle ms=53
+PROGRESS timing name=first_frame ms=29
+PROGRESS frame=1 total=60
+PROGRESS frame=2 total=60
+PROGRESS frame=3 total=60
+PROGRESS frame=4 total=60
+PROGRESS frame=5 total=60
+PROGRESS frame=6 total=60
+PROGRESS frame=7 total=60
+PROGRESS frame=8 total=60
+PROGRESS frame=9 total=60
+PROGRESS frame=10 total=60
+PROGRESS frame=11 total=60
+PROGRESS frame=12 total=60
+PROGRESS frame=13 total=60
+PROGRESS frame=14 total=60
+PROGRESS frame=15 total=60
+PROGRESS frame=16 total=60
+PROGRESS frame=17 total=60
+PROGRESS frame=18 total=60
+PROGRESS frame=19 total=60
+PROGRESS frame=20 total=60
+PROGRESS frame=21 total=60
+PROGRESS frame=22 total=60
+PROGRESS frame=23 total=60
+PROGRESS frame=24 total=60
+PROGRESS frame=25 total=60
+PROGRESS frame=26 total=60
+PROGRESS frame=27 total=60
+PROGRESS frame=28 total=60
+PROGRESS frame=29 total=60
+PROGRESS frame=30 total=60
+PROGRESS frame=31 total=60
+PROGRESS frame=32 total=60
+PROGRESS frame=33 total=60
+PROGRESS frame=34 total=60
+PROGRESS frame=35 total=60
+PROGRESS frame=36 total=60
+PROGRESS frame=37 total=60
+PROGRESS frame=38 total=60
+PROGRESS frame=39 total=60
+PROGRESS frame=40 total=60
+PROGRESS frame=41 total=60
+PROGRESS frame=42 total=60
+PROGRESS frame=43 total=60
+PROGRESS frame=44 total=60
+PROGRESS frame=45 total=60
+PROGRESS frame=46 total=60
+PROGRESS frame=47 total=60
+PROGRESS frame=48 total=60
+PROGRESS frame=49 total=60
+PROGRESS frame=50 total=60
+PROGRESS frame=51 total=60
+PROGRESS frame=52 total=60
+PROGRESS frame=53 total=60
+PROGRESS frame=54 total=60
+PROGRESS frame=55 total=60
+PROGRESS frame=56 total=60
+PROGRESS frame=57 total=60
+PROGRESS frame=58 total=60
+PROGRESS frame=59 total=60
+PROGRESS frame=60 total=60
+PROGRESS timing name=encoder_flush ms=8
+PROGRESS timing name=osr_ffprobe ms=30
+PROGRESS timing name=window_destroy ms=6
+PROGRESS timing name=child_run_json ms=3
+PROGRESS timing name=window_destroy_to_exit ms=4
+PROGRESS exit code=0
+PROGRESS stage=render status=end
+PROGRESS stage=audio-mix status=start
+PROGRESS stage=audio-mix status=end
+PROGRESS timing name=audio_mix ms=1
+PROGRESS stage=verify status=start
+PROGRESS stage=verify check=probe status=start
+PROGRESS stage=verify check=probe status=end
+PROGRESS timing name=verify_probe ms=26
+PROGRESS stage=verify check=blank-frames status=start
+PROGRESS stage=verify check=blank-frames frames=60 total_frames=60
+PROGRESS stage=verify check=blank-frames status=end
+PROGRESS timing name=verify_blank ms=45
+PROGRESS stage=verify check=decode status=start
+PROGRESS stage=verify check=decode status=end
+PROGRESS timing name=verify_decode ms=29
+PROGRESS stage=verify check=audio-level status=start
+PROGRESS stage=verify check=audio-level status=end
+PROGRESS timing name=verify_audio ms=28
+PROGRESS stage=verify check=leading-gap-sync status=start
+PROGRESS stage=verify check=leading-gap-sync status=skipped
+PROGRESS timing name=verify_leading_gap_sync ms=0
+PROGRESS stage=verify check=motion status=start
+PROGRESS stage=verify check=motion status=end
+PROGRESS timing name=verify_motion ms=0
+PROGRESS stage=verify status=end
+PROGRESS timing name=verify_total ms=130
+PROGRESS timing name=contact_sheet ms=120
+PROGRESS timing name=receipt ms=2
+PROGRESS done total_ms=4000
+render-cut warning: GPU export is ineligible; using OSR: overlay:frag:css-3d-transform, css-3d-backface-hidden
+render-cut warning: GPU part bake skipped; keeping whole OSR: frag (nested-in-group; parent card-group)
+WARN verify.audio-level: 音声の宣言が無い無音トラック（-91 dB）
+WARN verify.blank-frames: 空フレーム候補 0s–0.5s（0.5 秒、YMAX 最大 230）; 活性 overlay:board; background_ymax 230; spread 許容 16
+WARN verify.blank-frames: 空フレーム候補 1.5s–2s（0.5 秒、YMAX 最大 230）; 活性 overlay:board; background_ymax 230; spread 許容 16
+PASS: .akari/out/n1.mp4
