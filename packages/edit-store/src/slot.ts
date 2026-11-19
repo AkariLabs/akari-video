@@ -552,14 +552,20 @@ export function planSlotDrop(doc: EditV2, slotId: string, kind: 'audio' | 'video
     if (!found) return { action: 'insert' };
     const item = found.item as unknown as Row;
     const source = item.source as Row | undefined;
-    const expected = slotExpectsKind(item as { name?: string; slot?: SlotV2; source?: { kind?: string } });
+    const planCanvas = source?.kind === 'group' && (source.canvas as Row | undefined)?.origin === 'plan';
+    // 種別の検査は仮枠（空の枠・埋めた枠・plan 枠）だけ。分岐点 567dbf132 と同じく、
+    // 名前の末尾が `[video]` などの通常のキャンバスグループは insert のままにする。
+    const isSlotItem = source?.kind === 'slot' || planCanvas || item.slot !== undefined;
+    const expected = isSlotItem
+        ? slotExpectsKind(item as { name?: string; slot?: SlotV2; source?: { kind?: string } })
+        : undefined;
     if (expected && expected !== 'part' && expected !== kind) {
         return { action: 'reject', reason: 'slot media kind differs' };
     }
     if (source?.kind === 'slot') {
         return { action: typeof source.standin === 'string' && source.standin ? 'swap' : 'insert' };
     }
-    if (source?.kind === 'group' && (source.canvas as Row | undefined)?.origin === 'plan') {
+    if (planCanvas) {
         const children = Array.isArray(item.items) ? item.items as Row[] : [];
         if (kind === 'audio') return { action: 'reject', reason: 'visual slot requires video or image' };
         if (children.length === 0) return { action: 'insert' };

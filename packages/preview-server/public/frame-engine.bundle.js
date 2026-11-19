@@ -17751,14 +17751,16 @@ var require_slot = __commonJS({
         return { action: "insert" };
       const item = found.item;
       const source = item.source;
-      const expected = slotExpectsKind(item);
+      const planCanvas = source?.kind === "group" && source.canvas?.origin === "plan";
+      const isSlotItem = source?.kind === "slot" || planCanvas || item.slot !== void 0;
+      const expected = isSlotItem ? slotExpectsKind(item) : void 0;
       if (expected && expected !== "part" && expected !== kind) {
         return { action: "reject", reason: "slot media kind differs" };
       }
       if (source?.kind === "slot") {
         return { action: typeof source.standin === "string" && source.standin ? "swap" : "insert" };
       }
-      if (source?.kind === "group" && source.canvas?.origin === "plan") {
+      if (planCanvas) {
         const children = Array.isArray(item.items) ? item.items : [];
         if (kind === "audio")
           return { action: "reject", reason: "visual slot requires video or image" };
