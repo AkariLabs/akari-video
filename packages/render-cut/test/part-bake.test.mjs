@@ -108,11 +108,10 @@ test("runtime edit replaces the overlay with a baked layer at the baked t / dura
     id: "bake-o1", kind: "baked", src: ".akari/render-tmp/run/bake/o1.mov",
     t: 0, duration: 3, z: 3, opacity: 0.5, blend: "screen",
   }]);
+  // 元 item のトラック・兄弟位置のまま差し替える（E5。末尾のトラックへ移さない）。
   const original = runtime.edit.tracks.find((track) => track.id === "v");
-  assert.deepEqual(original.items.map((item) => item.id), ["o2"]);
-  const baked = runtime.edit.tracks.at(-1);
-  assert.equal(baked.lane, "visual");
-  const item = baked.items[0];
+  assert.deepEqual(original.items.map((item) => item.id), ["bake-o1", "o2"]);
+  const item = original.items[0];
   assert.equal(item.at, 0);
   assert.equal(item.duration, 90);
   assert.equal(item.opacity, 0.5);
@@ -127,7 +126,9 @@ test("runtime edit orders multiple baked layers by z and keeps other layers belo
   ];
   const runtime = buildBakedRuntimeEdit({ edit, bakes });
   assert.deepEqual(runtime.layers.map((layer) => layer.id), ["bake-o1", "bake-o2"]);
-  assert.deepEqual(runtime.edit.tracks.slice(-2).map((track) => track.items[0].id), ["bake-o1", "bake-o2"]);
+  const track = runtime.edit.tracks.find((entry) => entry.id === "v");
+  assert.deepEqual(track.items.map((item) => item.id), ["bake-o1", "bake-o2"]);
+  assert.equal(runtime.edit.tracks.length, edit.tracks.length, "トラックを増やさない");
 });
 
 test("bake declared inputs use role bake:<overlayId>", async (t) => {
@@ -255,4 +256,100 @@ test("--engine auto bakes the degraded overlay, then hits the cache on the secon
     await sha256File(join(projectRoot, ".akari", "out", "part-bake-2.mp4")),
     await sha256File(join(projectRoot, ".akari", "out", "part-bake-1.mp4")),
   );
+});
+
+// E5: 下の段の断片を焼いても、上の段の字幕 / 別 HTML / 映像との重なり順（全体 OSR の
+// tracks 配列順 → 同一トラック内の兄弟順）が変わらない。
+test("runtime edit keeps the whole-OSR stacking order when a lower fragment is baked", () => {
+  const stacked = {
+    version: 2,
+    output: { width: 320, height: 180, fps: 30 },
+    sources: [],
+    tracks: [
+      { id: "background", lane: "visual", items: [
+        { id: "video", at: 0, duration: 120, source: { kind: "media", id: "s1" } },
+      ] },
+      { id: "lower", lane: "visual", items: [
+        { id: "frag", at: 0, duration: 60, source: { kind: "html", path: "overlays/frag.html" } },
+        { id: "other-html", at: 30, duration: 30, source: { kind: "html", path: "overlays/other.html" } },
+      ] },
+      { id: "upper", lane: "visual", items: [
+        { id: "caption-1", at: 0, duration: 120, source: { kind: "caption", id: "c1" } },
+      ] },
+    ],
+  };
+  const stackOrder = (edit) => {
+    const rows = [];
+    const visit = (items, trackIndex, prefix = "") => {
+      for (const [index, item] of items.entries()) {
+        rows.push(`${trackIndex}:${prefix}${index}:${item.id === "bake-frag" ? "frag" : item.id}`);
+        const children = Array.isArray(item.children) ? item.children : Array.isArray(item.items) ? item.items : null;
+        if (children) visit(children, trackIndex, `${prefix}${index}.`);
+      }
+    };
+    for (const [trackIndex, track] of edit.tracks.entries()) visit(track.items ?? [], trackIndex);
+    return rows;
+  };
+  const before = stackOrder(stacked);
+  const runtime = buildBakedRuntimeEdit({
+    edit: stacked,
+    bakes: [{
+      overlay: { id: "frag", z: 1, opacity: 1, blend: "normal" },
+      overlayId: "frag", src: "bake/frag.mov", fps: 30, startFrames: 0, durationFrames: 60, totalFrames: 60,
+    }],
+  });
+  assert.deepEqual(stackOrder(runtime.edit), before);
+  assert.equal(runtime.edit.tracks.length, stacked.tracks.length);
+});
+
+// v2 のグループ子は `items`。`children` だけを見るとグループ内の断片を焼けない（Neon 非 blocker 1）。
+test("runtime edit replaces a degraded fragment inside a v2 group and keeps the group", () => {
+  const grouped = {
+    version: 2,
+    output: { width: 320, height: 180, fps: 30 },
+    sources: [],
+    tracks: [
+      { id: "group-track", lane: "visual", items: [
+        { id: "grp", at: 0, duration: 120, source: { kind: "group" }, items: [
+          { id: "frag", at: 0, duration: 60, source: { kind: "html", path: "overlays/frag.html" } },
+          { id: "sibling", at: 60, duration: 60, source: { kind: "html", path: "overlays/sibling.html" } },
+        ] },
+      ] },
+    ],
+  };
+  const runtime = buildBakedRuntimeEdit({
+    edit: grouped,
+    bakes: [{
+      overlay: { id: "frag", z: 0, opacity: 1, blend: "normal" },
+      overlayId: "frag", src: "bake/frag.mov", fps: 30, startFrames: 0, durationFrames: 60,
+    }],
+  });
+  const group = runtime.edit.tracks[0].items[0];
+  assert.equal(group.id, "grp");
+  assert.deepEqual(group.items.map((item) => item.id), ["bake-frag", "sibling"]);
+});
+
+// E9: 焼いた後の再判定にも最初の判定と同じ能力キャッシュを渡す。渡さないと、能力で
+// DOM 層に許可される overlay を誤って degraded に戻してしまう。
+test("reevaluateAfterBake passes capabilities to the GPU eligibility re-evaluation", () => {
+  const backface = `<div style="backface-visibility:hidden;transform:rotateY(20deg);transform-style:preserve-3d">x</div>`;
+  const script = `<script>1</script><div>x</div>`;
+  const edit = {
+    version: 2,
+    output: { width: 320, height: 180, fps: 30 },
+    overlays: [
+      { id: "baked", start: 0, duration: 1, z: 0, html: script },
+      { id: "rem", start: 0, duration: 1, z: 1, html: backface },
+    ],
+  };
+  const without = reevaluateAfterBake({ edit, bakedIds: ["baked"] });
+  assert.equal(without.eligible, false);
+  assert.equal(without.entries.find((entry) => entry.id === "rem").classification, "degraded");
+  const withCapabilities = reevaluateAfterBake({
+    edit, bakedIds: ["baked"], capabilities: { backfaceHidden: true },
+  });
+  assert.equal(withCapabilities.eligible, true);
+  const rem = withCapabilities.entries.find((entry) => entry.id === "rem");
+  assert.equal(rem.classification, "dom");
+  assert.deepEqual(rem.capabilityUsed, ["backfaceHidden"]);
 });
