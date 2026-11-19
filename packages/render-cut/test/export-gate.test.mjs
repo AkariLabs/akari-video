@@ -81,6 +81,7 @@ test("predictExportEngine: an external URL blocks the bake and predicts osr", as
 
 test("predictExportEngine: a degraded fragment nested in a group predicts osr and is not baked", async () => {
   const root = await createProject({
+    "overlays/board.html": '<div style="position:absolute;inset:0;background:#fff"></div>',
     "overlays/frag.html": '<div style="position:absolute;inset:0;backface-visibility:hidden;transform:rotateY(20deg);transform-style:preserve-3d"></div>',
   });
   try {
@@ -88,15 +89,22 @@ test("predictExportEngine: a degraded fragment nested in a group predicts osr an
       version: 2,
       output: { ...OUTPUT },
       sources: [],
-      tracks: [{ id: "v", lane: "visual", items: [
-        { id: "grp", at: 0, duration: 1, source: { kind: "group" }, items: [
-          { id: "frag", at: 0, duration: 1, source: { kind: "html", path: "overlays/frag.html" } },
+      tracks: [
+        { id: "v", lane: "visual", items: [
+          { id: "board", at: 0, duration: 1, source: { kind: "html", path: "overlays/board.html" } },
         ] },
-      ] }],
-      overlays: [{ id: "frag", html: "overlays/frag.html", start: 0, duration: 1 }],
+        { id: "group-track", lane: "visual", items: [
+          { id: "grp", at: 0, duration: 1, source: { kind: "group" }, items: [
+            { id: "frag", at: 0, duration: 1, source: { kind: "html", path: "overlays/frag.html" } },
+          ] },
+        ] },
+      ],
+      // edit-lint の予告と同じ形: overlays にはトラック直下の html しか積まれない。
+      overlays: [{ id: "board", html: "overlays/board.html", start: 0, duration: 1 }],
     };
     const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
     assert.equal(gate.engine, "osr");
+    assert.ok(gate.eligibility.entries.some((entry) => entry.id === "frag" && entry.classification === "degraded"));
     assert.deepEqual(gate.bake.candidates, []);
     assert.deepEqual(gate.bake.excluded.map(({ id, reason }) => ({ id, reason })), [
       { id: "frag", reason: "nested-in-group" },
