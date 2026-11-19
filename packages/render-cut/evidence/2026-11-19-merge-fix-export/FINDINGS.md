@@ -3,6 +3,49 @@
 環境: macOS（arm64）・Node v26.3.0・Electron 39.8.7・ffmpeg 8.1.1。
 アプリ（shell）の窓は起こさず、`render-cut` の headless Electron だけで確認した。
 
+## N1（r2）: グループの子の焼き対象断片が完成映像に写る（2026-11-20 追記）
+
+- 目的: 2 回目レビューで一致した blocker（グループ内の部品ベイクで断片が消える）の修正を、
+  `--engine auto` の実書き出しと画素で確かめる。対象は `n1-group-child/project/`。
+- edit: v2・320x180 / 30fps・2 秒。白い板（`board`）の上のトラックにグループ
+  （`card-group`・0.5〜1.5 秒）を置き、その子に backface の裏返しカード（`frag`・赤 `#dc2626` の
+  FRONT / 緑の BACK・静的 `rotateY(32deg)`）を置く。子の断片は単体なら
+  `css-3d-transform` / `css-3d-backface-hidden` で degraded = 焼き対象。
+- 実行: `node packages/render-cut/bin/render-cut.mjs <project> --engine auto --out .akari/out/n1.mp4 --progress`
+  → **PASS**（`n1-run.txt`）。
+  - `PROGRESS stage=bake overlay=frag status=skipped reason=nested-in-group`
+  - `PROGRESS stage=render status=start engine=osr`（焼かずに全体 OSR）
+  - `render-cut warning: GPU part bake skipped; keeping whole OSR: frag (nested-in-group; parent card-group)`
+  - receipt（`n1-receipt.json`・repo root は `<repo>` に置換）: `provenance.engine = "osr"`、
+    `provenance.bake` は無し、`provenance.bake_skipped = [{ overlayId: "frag",
+    reason: "nested-in-group", parentId: "card-group" }]`。
+- 画素（`n1-pixel-counts.txt`・RGB24 の生フレームを数えた）:
+  - 0.2 秒（グループ開始前）: 赤 `#dc2626` 相当 **0** / 57600 画素（`n1-frame-0.2s.png`）。
+  - 1.0 秒（グループ表示中）: 赤相当 **12078** / 57600 画素（`n1-frame-1.0s.png`）。
+  - つまり、グループの子の断片は焼かれず、完成 mp4 に写っている。
+- 対照（`n1-gate-check.mjs` → `n1-gate.txt`・Electron は起こさない）:
+  - `nested-in-group`: `engine: osr` / `candidates: []` / `excluded: [{ id: "frag",
+    reason: "nested-in-group", parentId: "card-group" }]`
+  - `track-top-level`（同じ断片をグループの外・板より前へ）: `engine: gpu` /
+    `candidates: ["frag"]`（conditions は `css-3d-transform`, `css-3d-backface-hidden`）。
+    断片そのものは焼ける対象で、外した理由が入れ子だけであることを示す。
+  - `track-top-level-after-earlier-html`（板を先に描く順）: `engine: osr` /
+    `excluded: [{ id: "frag", reason: "overlay-order", blockedBy: "board" }]`。N1b の確認。
+- `edit-lint` の予告も同じ project で `engine: osr（理由: overlay frag: css-3d-transform,
+  css-3d-backface-hidden）` を返す。edit-lint は `edit.overlays` にトラック直下の html しか
+  積まないため、`withNestedHtmlOverlays` が子孫の html 宣言を補ってから eligibility を引く
+  （書き出し側の判定と揃える）。
+- N1b（同一トラックの兄弟順）: OSR は overlay 配列順（後ろが前面）、GPU の単一バンドは
+  engine canvas（`z-index: 0`）の上に overlay iframe（`z-index: 1`）を重ねる。焼いた断片は
+  canvas 側の media 平面へ移るため、配列で前（背面）の HTML と時間が重なる断片を焼くと、
+  全体 OSR では前面だった断片が背面へ回る。上の対照のとおり**逆転する**ので、選別で
+  `overlay-order` として外し、全体 OSR へ退避するよう直した（`part-bake-select.mjs`、
+  `test/export-gate.test.mjs` と `test/part-bake.test.mjs` で固定）。焼く断片が配列の先頭
+  （全体 OSR でも最背面）なら焼ける。
+- `buildBakedRuntimeEdit` は、選別を通り抜けた入れ子 id に対してもトラック直下以外は
+  置き換えず layer を足さない（`test/part-bake.test.mjs` の
+  「runtime edit leaves a degraded fragment inside a v2 group untouched」）。
+
 ## E1: HEVC 10bit + 字幕 1 件を `--engine auto` で書き出す
 
 - 素材: `ffmpeg` の `libx265` で 2 秒・640x360・30fps・`yuv420p10le`・`color_range=tv`
@@ -48,4 +91,13 @@ node packages/render-cut/bin/render-cut.mjs <project> --engine auto --out .akari
 node -e '/* buildBakedRuntimeEdit(...) で edit-correct / edit-buggy を作る */'
 node packages/render-cut/bin/render-cut.mjs <project> --engine osr --out .akari/out/e5.mp4
 ffmpeg -ss 1 -i <out.mp4> -frames:v 1 -f rawvideo -pix_fmt rgb24 - | <blue/red pixel count>
+```
+
+```
+# N1 / N1b（n1-group-child/project/）
+node packages/render-cut/bin/render-cut.mjs packages/render-cut/evidence/2026-11-19-merge-fix-export/n1-group-child/project \
+  --engine auto --out .akari/out/n1.mp4 --progress
+node packages/render-cut/evidence/2026-11-19-merge-fix-export/n1-group-child/n1-gate-check.mjs
+# 赤画素の数え方（0.2 秒 = 0、1.0 秒 = 12078）
+ffmpeg -v error -i <out.mp4> -ss 1.0 -frames:v 1 -f rawvideo -pix_fmt rgb24 - | <red count>
 ```

@@ -1,0 +1,2 @@
+0.2 {"pixels":57600,"red":0,"green":0,"light":57600}
+1.0 {"pixels":57600,"red":12078,"green":0,"light":44415}

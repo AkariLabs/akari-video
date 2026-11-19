@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "output": { "width": 320, "height": 180, "fps": 30 },
+  "sources": [],
+  "tracks": [
+    {
+      "id": "background",
+      "lane": "visual",
+      "items": [
+        { "id": "board", "at": 0, "duration": 60, "source": { "kind": "html", "path": "overlays/board.html" } }
+      ]
+    },
+    {
+      "id": "group-track",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "card-group",
+          "at": 15,
+          "duration": 30,
+          "source": { "kind": "group" },
+          "items": [
+            { "id": "frag", "at": 0, "duration": 30, "source": { "kind": "html", "path": "overlays/frag.html" } }
+          ]
+        }
+      ]
+    }
+  ]
+}
