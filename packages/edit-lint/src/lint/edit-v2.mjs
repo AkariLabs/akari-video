@@ -714,7 +714,7 @@ export async function validateV2ObjectTreeFiles(edit, findings, paths) {
         addFinding(findings, {
           severity: "error",
           check: "v2.slot-standin-missing",
-          message: lintText("lint-messages.slot.standinMissing", { path: item.source.standin }),
+          message: lintText("lint-messages.slot.v1.standinMissing", { path: item.source.standin }),
           path: `${itemPath}.source.standin`,
         });
       }
@@ -726,7 +726,7 @@ export async function validateV2ObjectTreeFiles(edit, findings, paths) {
           addFinding(findings, {
             severity: "warning",
             check: "v2.slot-draft-missing",
-            message: lintText("lint-messages.slot.draftMissing", { path: draft.ref }),
+            message: lintText("lint-messages.slot.v1.draftMissing", { path: draft.ref }),
             path: `${itemPath}.slot.drafts.${route}.ref`,
           });
         }

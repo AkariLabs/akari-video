@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {
   bindSlot, deriveSlotGeometry, planSlotDrop, replaceMaterial, resolveSlotTiming,
-  slotExpectsKind, slotState, unbindSlot,
+  slotExpectsKind, slotState, swapPlannedSlot, unbindSlot,
 } from '../lib/slot.js';
 import { readEditV2 } from '../lib/edit-v2.js';
 import { readInternalEdit } from '../lib/internal-model.js';
@@ -186,22 +186,228 @@ test('planSlotDrop prefers expects.kind over the name suffix', () => {
   assert.equal(planSlotDrop(draft, 'slot-1', 'video').action, 'swap');
 });
 
-test('replaceMaterial routes through bindSlot and stops overwriting in with 0', () => {
+// 分岐点 567dbf132 の `replaceMaterial`（apps/shell/extensions/akari-annotations/src/common/
+// material-replacement.ts）をテスト内へ写したもの。仮枠を使わない差し替えが同じ結果になることを
+// 実装同士の突き合わせで固定する（fixture は下の replacementFixture）。
+const BASELINE_IMAGE = /\.(png|jpe?g|webp|gif|avif|bmp|tiff?)$/i;
+const BASELINE_VIDEO = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
+const BASELINE_BROLL = /(?:^|\/)assets\/(broll|still)\//;
+
+function baselineLocate(doc, itemId) {
+  for (const track of doc.tracks ?? []) {
+    const visit = (items, offset) => {
+      for (const item of items) {
+        if (item.id === itemId) return { item, track, siblings: items, at: offset + item.at };
+        if (Array.isArray(item.items)) {
+          const found = visit(item.items, offset + item.at);
+          if (found) return found;
+        }
+      }
+    };
+    const found = visit(track.items ?? [], 0);
+    if (found) return found;
+  }
+}
+
+function baselinePlanReplacement({ actualDurationS, cutsDurationS }) {
+  const round = value => Number(value.toFixed(6));
+  const shorter = actualDurationS < cutsDurationS;
+  return { in: 0, out: round(shorter ? actualDurationS : cutsDurationS),
+    freeze: shorter ? { at_sec: round(actualDurationS), duration_sec: round(cutsDurationS - actualDurationS) } : null };
+}
+
+/** updateItem（merge patch）と同じ適用。この patch は source と duration だけを持つ。 */
+function baselineApply(doc, itemId, patch) {
+  const next = structuredClone(doc);
+  const found = baselineLocate(next, itemId);
+  const merged = { ...found.item.source };
+  for (const [key, value] of Object.entries(patch.source)) {
+    if (value === null || value === undefined) delete merged[key];
+    else merged[key] = structuredClone(value);
+  }
+  found.item.source = merged;
+  if (Object.prototype.hasOwnProperty.call(patch, 'duration')) found.item.duration = patch.duration;
+  return next;
+}
+
+function baselineReplaceMaterial(doc, options) {
+  const found = baselineLocate(doc, options.itemId);
+  const path = doc.sources.find(source => source.id === found.item.source.src)?.path;
+  const target = found.track.lane === 'audio'
+    ? (found.item.role === 'bgm' ? undefined : { kind: 'audio' })
+    : found.track.lane === 'visual' && typeof path === 'string'
+      && (BASELINE_IMAGE.test(path) || (BASELINE_VIDEO.test(path) && BASELINE_BROLL.test(path)))
+      ? { kind: 'visual' } : undefined;
+  if (!target || (target.kind === 'audio') !== (options.kind === 'audio')) throw new Error('invalid target');
+  if (found.track.locked) throw new Error('locked');
+  if (!options.relativePath) throw new Error('missing path');
+  const fps = Number(doc.output?.fps ?? 30);
+  if (!Number.isFinite(fps) || fps <= 0) throw new Error('invalid fps');
+  const sources = [...doc.sources];
+  let source = sources.find(entry => entry.path === options.relativePath);
+  if (!source) {
+    let serial = 1;
+    while (sources.some(entry => entry.id === `src-${serial}`)) serial++;
+    source = { id: `src-${serial}`, path: options.relativePath };
+    sources.push(source);
+  }
+  const patch = { source: { src: source.id, in: 0, freeze: null } };
+  if (options.kind === 'image') {
+    Object.assign(patch.source, { out: found.item.duration / fps, mute: null, speed: null });
+  } else if (options.kind === 'audio') {
+    const starts = [];
+    const visit = (items, offset) => {
+      for (const item of items) {
+        const at = offset + item.at;
+        if (Array.isArray(item.items)) visit(item.items, at);
+        else if (item.id !== options.itemId && at >= found.at) starts.push(at);
+      }
+    };
+    visit(found.track.items, 0);
+    const nextStart = Math.min(Infinity, ...starts);
+    const frames = Math.min(Math.max(1, Math.floor(options.actualDurationS * fps)), nextStart - found.at);
+    if (frames <= 0) throw new Error('overlap');
+    patch.duration = frames;
+    patch.source.out = Math.min(options.actualDurationS, frames / fps);
+  } else {
+    const plan = baselinePlanReplacement({
+      actualDurationS: options.actualDurationS,
+      cutsDurationS: found.item.duration / fps
+    });
+    Object.assign(patch.source, { out: plan.out, freeze: plan.freeze });
+  }
+  return baselineApply({ ...doc, sources }, options.itemId, patch);
+}
+
+function replacementFixture() {
+  return {
+    version: 2, output: { width: 1920, height: 1080, fps },
+    sources: [{ id: 'br', path: 'assets/broll/old/a.mp4' }, { id: 'au', path: 'audio/old.wav' }],
+    tracks: [
+      { id: 'v1', lane: 'visual', items: [{
+        id: 'broll', at: 0, duration: 180, audio: false, transform: { scale: 1.5 },
+        source: { kind: 'media', src: 'br', in: 8, out: 11, framing: { fit: 'cover' },
+          transition_out: { type: 'dissolve', duration: 0.5 }, mute: false },
+      }, {
+        id: 'cut-img', at: 180, duration: 60,
+        source: { kind: 'media', src: 'br', in: 2, out: 4, speed: 1.2 },
+      }] },
+      { id: 'a1', lane: 'audio', items: [{
+        id: 'vo', at: 0, duration: 60, gain_db: -3,
+        source: { kind: 'media', src: 'au', in: 1, out: 3 },
+      }, {
+        id: 'vo2', at: 90, duration: 30,
+        source: { kind: 'media', src: 'au', in: 0, out: 1 },
+      }] },
+    ],
+  };
+}
+
+test('replaceMaterial on a non-slot item matches the branch-point result exactly', () => {
+  const cases = [
+    ['audio:false の B-roll を 5 秒素材へ（in 8 秒）', {
+      itemId: 'broll', relativePath: 'assets/broll/new/b.mp4', kind: 'video', actualDurationS: 5,
+    }],
+    ['画像への差し替え（mute / speed / freeze を消す）', {
+      itemId: 'cut-img', relativePath: 'assets/still/new/still.png', kind: 'image',
+    }],
+    ['音声を 4 秒素材へ（次の葉の手前で切る）', {
+      itemId: 'vo', relativePath: 'audio/new.wav', kind: 'audio', actualDurationS: 4,
+    }],
+  ];
+  for (const [name, options] of cases) {
+    const edit = replacementFixture();
+    const expected = baselineReplaceMaterial(structuredClone(edit), options);
+    const actual = replaceMaterial(structuredClone(edit), options);
+    assert.deepEqual(actual, expected, name);
+  }
+});
+
+test('replaceMaterial keeps audio:false, resets in to 0, and clears freeze on a non-slot B-roll', () => {
+  const next = replaceMaterial(replacementFixture(), {
+    itemId: 'broll', relativePath: 'assets/broll/new/b.mp4', kind: 'video', actualDurationS: 5,
+  });
+  const item = next.tracks[0].items[0];
+  assert.equal(item.audio, false);
+  assert.equal(item.duration, 180);
+  assert.equal(item.source.in, 0);
+  assert.equal(item.source.out, 5);
+  assert.deepEqual(item.source.freeze, { at_sec: 5, duration_sec: 1 });
+  assert.deepEqual(item.source.framing, { fit: 'cover' });
+  assert.deepEqual(item.source.transition_out, { type: 'dissolve', duration: 0.5 });
+  assert.equal(item.source.mute, false);
+});
+
+test('bindSlot leaves the existing audio field alone when on_audio is not declared', () => {
+  const edit = baseEdit();
+  edit.tracks[0].items[0].audio = false;
+  const { edit: next } = bindSlot(edit, {
+    itemId: 'slot-1', material: { kind: 'media', path: 'assets/broll/clip.mp4',
+      probe: { durationSeconds: 3, width: 1920, height: 1080, hasAudio: true } },
+  });
+  assert.equal(next.tracks[0].items[0].audio, false);
+  edit.tracks[0].items[0].slot.on_audio = 'keep';
+  const { edit: kept } = bindSlot(edit, {
+    itemId: 'slot-1', material: { kind: 'media', path: 'assets/broll/clip.mp4',
+      probe: { durationSeconds: 3, width: 1920, height: 1080, hasAudio: true } },
+  });
+  assert.equal(Object.hasOwn(kept.tracks[0].items[0], 'audio'), false);
+});
+
+test('swapPlannedSlot updates the media child of an old plan group and keeps the group shape', () => {
   const edit = {
     version: 2, output: { width: 1920, height: 1080, fps },
-    sources: [{ id: 'old', path: 'assets/broll/old/a.mp4' }],
-    tracks: [{ id: 'v', lane: 'visual', items: [{
-      id: 'item', at: 30, duration: 180, transform: { scale: 1.5 },
-      source: { kind: 'media', src: 'old', in: 1, out: 7 },
-    }] }],
+    sources: [{ id: 'old', path: 'assets/broll/old.mp4' }],
+    tracks: [{
+      id: 'v1', lane: 'visual', items: [{
+        id: 'slot', name: 'シーン', at: 30, duration: 90,
+        source: { kind: 'group', canvas: { origin: 'plan', durationMode: 'fixed', intent: 'video' } },
+        items: [{
+          id: 'child', at: 5, duration: 60,
+          source: { kind: 'media', src: 'old', in: 2, out: 4, framing: { fit: 'cover' },
+            transition_out: { type: 'dissolve', duration: 0.5 }, fx: [], gain_db: -3, mute: true,
+            chroma_key: { color: '#00ff00', similarity: 0.2, smoothness: 0.1, spill: 0.1 } },
+        }],
+      }],
+    }],
   };
-  const next = replaceMaterial(edit, {
-    itemId: 'item', relativePath: 'assets/broll/new.mp4', kind: 'video', actualDurationS: 4.9,
+  const { doc: next, short } = swapPlannedSlot(edit, {
+    slotId: 'slot', relativePath: 'assets/broll/new.mp4', kind: 'video', actualDurationS: 2,
   });
-  assert.equal(next.tracks[0].items[0].duration, 180);
-  assert.equal(next.tracks[0].items[0].source.in, 1);
-  assert.equal(next.tracks[0].items[0].source.out, 4.9);
-  assert.deepEqual(next.tracks[0].items[0].source.freeze, { at_sec: 4.9, duration_sec: 2.1 });
+  assert.equal(short, true);
+  const group = next.tracks[0].items[0];
+  assert.equal(group.id, 'slot');
+  assert.equal(group.at, 30);
+  assert.equal(group.duration, 90);
+  assert.equal(group.source.kind, 'group');
+  assert.deepEqual(group.source.canvas,
+    { origin: 'plan', durationMode: 'fixed', intent: 'video' });
+  assert.equal(group.items.length, 1);
+  const child = group.items[0];
+  assert.equal(child.id, 'child');
+  assert.equal(child.at, 0);
+  assert.equal(child.duration, 90);
+  assert.equal(child.source.kind, 'media');
+  assert.equal(child.source.src, 'src-1');
+  assert.equal(child.source.in, 0);
+  assert.equal(child.source.out, 2);
+  assert.deepEqual(child.source.freeze, { at_sec: 2, duration_sec: 1 });
+  assert.deepEqual(child.source.framing, { fit: 'cover' });
+  assert.deepEqual(child.source.transition_out, { type: 'dissolve', duration: 0.5 });
+  assert.deepEqual(child.source.fx, []);
+  assert.equal(child.source.gain_db, -3);
+  assert.equal(child.source.mute, true);
+  assert.deepEqual(child.source.chroma_key,
+    { color: '#00ff00', similarity: 0.2, smoothness: 0.1, spill: 0.1 });
+  // media になった item に items が残らない（旧グループを media で上書きしない）。
+  const visit = items => {
+    for (const item of items) {
+      if (item.source?.kind === 'media') assert.equal(Object.hasOwn(item, 'items'), false);
+      if (Array.isArray(item.items)) visit(item.items);
+    }
+  };
+  visit(next.tracks[0].items);
+  assert.doesNotThrow(() => readEditV2(next));
 });
 
 test('bindSlot carries the slot transition_out to the media source and unbindSlot restores it', () => {

@@ -57,6 +57,10 @@ test('目的とメモ: 状態は導出値、目的とメモは slot 欄へ書き
 
   const note = byName('slot-note-n1');
   assert.equal(note.label, 'メモ（企画）');
+  await note.write(undefined, '右側の余白に寄せる');
+  assert.deepEqual(writes.at(-1), { kind: 'item-field', id: 'slot-1', path: 'slot.notes', value: [
+    { id: 'n1', by: 'plan', text: '右側の余白に寄せる' }
+  ] });
   await note.reset();
   assert.deepEqual(writes.at(-1), { kind: 'item-field', id: 'slot-1', path: 'slot.notes', value: [] });
 

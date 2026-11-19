@@ -71,12 +71,12 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
   → { edit, diagnostics[] }
 ```
 
-純関数。I/O せず、寸法・尺・音声の有無・色は呼び手が `probe` で渡す。UI の drop（`planSlotDrop` / `swapPlannedSlot`）も差し替え（`replaceMaterial`）も内部でこの関数を呼ぶ。
+純関数。I/O せず、寸法・尺・音声の有無・色は呼び手が `probe` で渡す。UI の drop（`planSlotDrop` / `swapPlannedSlot`）と、仮枠の差し替え（`on_audio` を宣言した `replaceMaterial`）はこの関数を通る。仮枠を使わない media item の差し替え（`replaceMaterial`）は、統合前と同じ規則（§3）で `source` だけを差し替える。
 
 1. **適合検査**: `expects` と照合する。種類違いは **error**（source を変えない）。縦横比・最小画素・alpha・音声・色の不一致は **warning** で束縛は続ける。`expects.kind: "audio"` の item は audio lane にだけ置ける。
 2. **時間の解決**: **枠の尺が正**。素材が短ければ `on_short`（既定 `freeze`）、長ければ `on_long`（既定 `trim_start`）。既にある `media.in` を 0 に上書きしない。`speed` を選んだときは `speed = 素材の使える尺 / 枠の尺`。
 3. **空間の解決**: `frame` + `fit` から `transform` / `crop` を導出する。`output.geometry` が無い（fit 互換）ときは contain を fit 基準の scale へ直し、`cover` または `output.geometry: "source"` では素材実寸基準の scale と crop を使う。`frame` が無ければ従来の全面 contain。
-4. **音の関連**: `on_audio` は `mute`（`item.audio: false`）/ `keep`（指定を消す）/ `split-speech`（`cut-audio-split` と同じ形 = 映像 `audio: false` + `role: "speech"` の audio item を `link` で結ぶ）。`slot.audio_defaults` は audio item の既存欄（visual は `source.gain_db` / `source.mute`）へ写す。
+4. **音の関連**: `on_audio` が**宣言されているときだけ**音を変える。`mute`（`item.audio: false`）/ `keep`（指定を消す）/ `split-speech`（`cut-audio-split` と同じ形 = 映像 `audio: false` + `role: "speech"` の audio item を `link` で結ぶ）。未宣言なら item の既存の音の欄（`audio: false` など）を触らない。`slot.audio_defaults` は audio item の既存欄（visual は `source.gain_db` / `source.mute`）へ写す。
 5. **参照更新**: `source` だけを素材へ差し替える。`slot` 欄（`from` を含む）・id・トラック・尺は不変。
 
 `unbindSlot(edit, { itemId })` は素材を抜いて `source.kind: "slot"` に戻す。`slot` 欄はそのまま残す（使い回しの入口。template 拡張は別票）。
@@ -87,9 +87,11 @@ bindSlot(edit, { itemId, material: { kind: "media" | "html" | …, path, probe? 
 (b) generation-v0 の文字カード仮枠（media item + 隣の `.meta.json`）は `slot` 欄を**任意で**持てる。sha256 結線は壊さない。
 既存 fixture（schemas / edit-store / render-cut）は無変更で通る。
 
-`planSlotDrop` / `replaceMaterial` の既存呼び出しはそのまま動くが、意図的に次が変わる。
+`planSlotDrop` / `swapPlannedSlot` / `replaceMaterial` の既存呼び出しはそのまま動くが、意図的に次が変わる。
 
-- 差し替え時に `source.in` を **0 に戻さない**（利用者が決めた in を尊重する）。
+- 仮枠を埋めるときは `source.in` を **0 に戻さない**（利用者が決めた in を尊重する）。
+- 仮枠を使わない media item の差し替え（`replaceMaterial`）は、統合前と同じ結果にする: `source` だけを差し替え、`in: 0`・`freeze: null` に戻し、item の `audio` などは保つ。尺の規則も統合前と同じ（画像=窓の尺 / 動画=実尺と窓の短い方 / 音声=次の葉の手前まで）。
+- `on_audio` による音の変更は、item が仮枠（`slot` 欄）で `slot.on_audio` を明示しているときだけ。
 - 種類の判定は `expects.kind` が先。名前末尾は fallback。
 
 ## 4. 時間軸評価（frame-engine）

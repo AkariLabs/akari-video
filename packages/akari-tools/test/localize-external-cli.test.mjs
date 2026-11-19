@@ -3,9 +3,9 @@ import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -236,4 +236,105 @@ serverTest('akari tools localize-external goes through bin/tools.mjs', async (t)
     const help = await run(process.execPath, [toolsCli, 'localize-external', '--help']);
     assert.match(help.stdout, /akari tools localize-external/u);
   });
+});
+
+// --- 台帳の path 脱出（`..` / 絶対パス / symlink）は assets/external の外へ書かない ---
+
+const CRAFT_EDIT = {
+  version: 2,
+  output: { width: 320, height: 180, fps: 30 },
+  sources: [],
+  tracks: [{
+    id: 'visual', lane: 'visual',
+    items: [{ id: 'part', at: 0, duration: 30, source: { kind: 'html', path: 'overlays/part.html' } }],
+  }],
+};
+
+const craftedEntry = (path) => ({
+  url: 'https://evil.test/x.png',
+  path,
+  sha256: '00'.repeat(32),
+  bytes: 1,
+  content_type: 'image/png',
+  fetched_at: '2026-01-01T00:00:00.000Z',
+  license: 'unknown',
+  note: 'crafted',
+  origin: 'external-url',
+});
+
+async function craftedProject(t, items) {
+  const root = await mkdtemp(join(tmpdir(), 'akari-localize-crafted-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'overlays'), { recursive: true });
+  await writeFile(join(root, 'edit.json'), `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`);
+  await writeFile(join(root, 'overlays', 'part.html'), '<img src="https://evil.test/x.png" alt="">');
+  await mkdir(join(root, 'assets', 'external'), { recursive: true });
+  await writeFile(join(root, 'assets', 'external', 'INDEX.json'),
+    `${JSON.stringify({ version: 1, items }, null, 2)}\n`);
+  return root;
+}
+
+async function applyWithFakeFetch(project) {
+  const out = sink();
+  const err = sink();
+  const code = await runLocalizeExternalCli([project, '--apply', '--json'], {
+    stdout: out, stderr: err,
+    fetchImpl: async () => ({
+      ok: true, status: 200, headers: { get: () => 'image/png' },
+      arrayBuffer: async () => Buffer.from('fetched-bytes'),
+    }),
+  });
+  return { code, summary: JSON.parse(out.chunks.join('')), stderr: err.chunks.join('') };
+}
+
+async function readLedgerPaths(project) {
+  return JSON.parse(await readFile(join(project, 'assets', 'external', 'INDEX.json'), 'utf8'))
+    .items.map((item) => item.path);
+}
+
+test('a ledger path that climbs out with .. never writes outside the project', async (t) => {
+  const victimRoot = await mkdtemp(join(tmpdir(), 'akari-localize-victim-'));
+  t.after(() => rm(victimRoot, { recursive: true, force: true }));
+  const victim = join(victimRoot, 'victim.txt');
+  await writeFile(victim, 'original');
+  const project = await craftedProject(t, [craftedEntry(`../${basename(victimRoot)}/victim.txt`)]);
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  assert.equal(await readFile(victim, 'utf8'), 'original');
+  const paths = await readLedgerPaths(project);
+  assert.equal(paths.length, 1);
+  assert.match(paths[0], /^assets\/external\/evil\.test\/x(?:-[0-9a-f]{8})?\.png$/u);
+  assert.doesNotMatch(paths[0], /\.\./u);
+});
+
+test('an absolute ledger path never writes outside the project', async (t) => {
+  const victimRoot = await mkdtemp(join(tmpdir(), 'akari-localize-victim-'));
+  t.after(() => rm(victimRoot, { recursive: true, force: true }));
+  const victim = join(victimRoot, 'victim.txt');
+  await writeFile(victim, 'original');
+  const project = await craftedProject(t, [craftedEntry(victim)]);
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  assert.equal(await readFile(victim, 'utf8'), 'original');
+  const paths = await readLedgerPaths(project);
+  assert.equal(paths.length, 1);
+  assert.match(paths[0], /^assets\/external\/evil\.test\//u);
+});
+
+test('a symlinked ledger target is not followed outside and is reassigned', async (t) => {
+  const outsideRoot = await mkdtemp(join(tmpdir(), 'akari-localize-outside-'));
+  t.after(() => rm(outsideRoot, { recursive: true, force: true }));
+  const victim = join(outsideRoot, 'victim.png');
+  await writeFile(victim, 'original');
+  const project = await craftedProject(t, [craftedEntry('assets/external/evil.test/x.png')]);
+  await mkdir(join(project, 'assets', 'external', 'evil.test'), { recursive: true });
+  await symlink(victim, join(project, 'assets', 'external', 'evil.test', 'x.png'));
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  assert.equal(await readFile(victim, 'utf8'), 'original');
+  const paths = await readLedgerPaths(project);
+  assert.equal(paths.length, 1);
+  assert.notEqual(paths[0], 'assets/external/evil.test/x.png');
+  assert.match(paths[0], /^assets\/external\/evil\.test\/x-[0-9a-f]{8}\.png$/u);
+  assert.equal(await readFile(join(project, ...paths[0].split('/')), 'utf8'), 'fetched-bytes');
 });

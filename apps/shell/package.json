@@ -216,6 +216,7 @@
           "bin/eye-bar.mjs",
           "bin/finger-frame.mjs",
           "bin/finger-frame/**/*",
+          "bin/localize-external.mjs",
           "bin/avatar-vrm/find-chrome.mjs",
           "bin/media.mjs",
           "bin/speakers.mjs",

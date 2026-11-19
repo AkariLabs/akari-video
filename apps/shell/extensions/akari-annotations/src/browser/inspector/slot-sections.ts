@@ -90,6 +90,8 @@ export function slotSections(
             }),
             inputKind: 'text' as const,
             getValue: () => note.text, getEditValue: () => note.text,
+            // 「メモを足す」で置いた空の本文を、この欄から書ける。
+            write: async (_snapshot: unknown, next: string) => writeSlot('slot.notes', takeNotes(note.id, next)),
             // 行の右クリック →「既定に戻す」でこのメモを消す。
             reset: () => writeSlot('slot.notes', takeNotesRemoved(notes, note.id))
         })),

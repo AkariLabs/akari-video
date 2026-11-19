@@ -17652,7 +17652,7 @@ var require_slot = __commonJS({
       }
       const visualItem = item;
       if (track.lane === "visual" && (materialKind === "video" || materialKind === "image")) {
-        const onAudio = slot.on_audio ?? "keep";
+        const onAudio = slot.on_audio;
         if (onAudio === "split-speech") {
           if (materialKind === "image") {
             diagnostics.push(diagnostic("warning", "slot.split-image", "\u753B\u50CF\u7D20\u6750\u306F\u97F3\u58F0\u3092\u5206\u96E2\u3067\u304D\u307E\u305B\u3093", item.id));
@@ -17667,7 +17667,7 @@ var require_slot = __commonJS({
           }
         } else if (onAudio === "mute") {
           visualItem.audio = false;
-        } else {
+        } else if (onAudio === "keep") {
           delete visualItem.audio;
         }
       }
@@ -17783,7 +17783,41 @@ var require_slot = __commonJS({
     function swapPlannedSlot(doc, options) {
       if (planSlotDrop(doc, options.slotId, options.kind).action !== "swap")
         throw new Error("slot kind mismatch");
-      const frameSeconds = locateSwapItem(doc, options.slotId).item.duration / Number(doc.output.fps);
+      const found = locateSwapItem(doc, options.slotId);
+      if (!found)
+        throw new Error("slot kind mismatch");
+      const item = found.item;
+      const source = item.source;
+      if (source?.kind === "group" && source.canvas?.origin === "plan") {
+        const next = structuredClone(doc);
+        const slot = locateSwapItem(next, options.slotId).item;
+        const fps = Number(next.output.fps);
+        if (!(fps > 0))
+          throw new Error("fps \u304C\u4E0D\u6B63\u3067\u3059");
+        const sources = next.sources;
+        let replacement = sources.find((entry) => entry.path === options.relativePath);
+        if (!replacement) {
+          let serial = 1;
+          while (sources.some((entry) => entry.id === `src-${serial}`))
+            serial++;
+          replacement = { id: `src-${serial}`, path: options.relativePath };
+          sources.push(replacement);
+        }
+        const child = slot.items[0];
+        const seconds = Number(slot.duration) / fps;
+        const short2 = options.kind === "video" && Number.isFinite(options.actualDurationS) && options.actualDurationS < seconds;
+        child.at = 0;
+        child.duration = slot.duration;
+        child.source = {
+          ...child.source,
+          src: replacement.id,
+          in: 0,
+          out: options.kind === "image" ? seconds : Math.min(options.actualDurationS ?? seconds, seconds),
+          freeze: short2 ? { at_sec: options.actualDurationS, duration_sec: seconds - options.actualDurationS } : null
+        };
+        return { doc: next, short: short2 };
+      }
+      const frameSeconds = Number(found.item.duration) / Number(doc.output.fps);
       const result = bindSlot(doc, {
         itemId: options.slotId,
         material: {
@@ -17797,11 +17831,11 @@ var require_slot = __commonJS({
     }
     function replaceMaterial(doc, options) {
       const target = materialSwapTarget(doc, options.itemId);
-      if (!target || target.kind === "audio" !== (options.kind === "audio")) {
+      const found = locateSwapItem(doc, options.itemId);
+      if (!target || !found || target.kind === "audio" !== (options.kind === "audio")) {
         throw new Error("\u5DEE\u3057\u66FF\u3048\u306E\u5BFE\u8C61\u3067\u306F\u3042\u308A\u307E\u305B\u3093");
       }
-      const found = locateSwapItem(doc, options.itemId);
-      if (found?.track.locked)
+      if (found.track.locked)
         throw new Error("\u30ED\u30C3\u30AF\u3055\u308C\u305F\u30C8\u30E9\u30C3\u30AF\u306F\u5DEE\u3057\u66FF\u3048\u3067\u304D\u307E\u305B\u3093");
       if (!options.relativePath)
         throw new Error("\u7D20\u6750\u30D1\u30B9\u304C\u3042\u308A\u307E\u305B\u3093");
@@ -17813,50 +17847,84 @@ var require_slot = __commonJS({
         if (!Number.isFinite(actual) || actual <= 0)
           throw new Error("\u7D20\u6750\u306E\u5C3A\u304C\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093");
       }
-      const result = bindSlot(doc, {
-        itemId: options.itemId,
-        material: {
-          kind: "media",
-          path: options.relativePath,
-          probe: { durationSeconds: options.actualDurationS }
-        }
-      });
-      const error = result.diagnostics.find((entry) => entry.severity === "error");
-      if (error)
-        throw new Error(error.message);
-      const next = result.edit;
-      if (options.kind === "audio")
-        clampAudioToNextLeaf(next, options.itemId, options.actualDurationS, fps);
+      const slot = found.item.slot;
+      if (slot !== void 0 && Object.prototype.hasOwnProperty.call(slot, "on_audio")) {
+        const result = bindSlot(doc, {
+          itemId: options.itemId,
+          material: {
+            kind: "media",
+            path: options.relativePath,
+            probe: { durationSeconds: options.actualDurationS }
+          }
+        });
+        const error = result.diagnostics.find((entry) => entry.severity === "error");
+        if (error)
+          throw new Error(error.message);
+        return result.edit;
+      }
+      return replaceMaterialLikeBaseline(doc, options, fps);
+    }
+    function replaceMaterialLikeBaseline(doc, options, fps) {
+      const next = structuredClone(doc);
+      const found = locateSwapItem(next, options.itemId);
+      const sources = next.sources;
+      let source = sources.find((entry) => entry.path === options.relativePath);
+      if (!source) {
+        let serial = 1;
+        while (sources.some((entry) => entry.id === `src-${serial}`))
+          serial++;
+        source = { id: `src-${serial}`, path: options.relativePath };
+        sources.push(source);
+      }
+      const patchSource = { src: source.id, in: 0, freeze: null };
+      let duration;
+      if (options.kind === "image") {
+        patchSource.out = Number(found.item.duration) / fps;
+        patchSource.mute = null;
+        patchSource.speed = null;
+      } else if (options.kind === "audio") {
+        const foundAt = absoluteItemAt(found);
+        const starts = [];
+        const visit = (items, offset) => {
+          for (const entry of items) {
+            const at2 = offset + Number(entry.at ?? 0);
+            if (Array.isArray(entry.items))
+              visit(entry.items, at2);
+            else if (entry.id !== options.itemId && at2 >= foundAt)
+              starts.push(at2);
+          }
+        };
+        visit(found.track.items, 0);
+        const nextStart = Math.min(Infinity, ...starts);
+        const frames = Math.min(Math.max(1, Math.floor(options.actualDurationS * fps)), nextStart - foundAt);
+        if (frames <= 0)
+          throw new Error("\u6B21\u306E\u30AF\u30EA\u30C3\u30D7\u3068\u91CD\u306A\u308A\u307E\u3059");
+        duration = frames;
+        patchSource.out = Math.min(options.actualDurationS, frames / fps);
+      } else {
+        const plan = planReplacement({
+          actualDurationS: options.actualDurationS,
+          cutsDurationS: Number(found.item.duration) / fps
+        });
+        patchSource.out = plan.out;
+        patchSource.freeze = plan.freeze;
+      }
+      const target = found.item;
+      const previousSource = target.source ?? {};
+      const merged = { ...previousSource };
+      for (const [key, value] of Object.entries(patchSource)) {
+        if (value === null || value === void 0)
+          delete merged[key];
+        else
+          merged[key] = structuredClone(value);
+      }
+      target.source = merged;
+      if (duration !== void 0)
+        target.duration = duration;
       return next;
     }
-    function clampAudioToNextLeaf(edit, itemId, actualDurationS, fps) {
-      const found = locateSwapItem(edit, itemId);
-      if (!found)
-        return;
-      const absoluteAt = (location2) => location2.ancestors.reduce((sum, parent) => sum + Number(parent.at ?? 0), 0) + Number(location2.item.at ?? 0);
-      const foundAt = absoluteAt(found);
-      const starts = [];
-      const visit = (items, offset) => {
-        for (const item of items) {
-          const at2 = offset + Number(item.at ?? 0);
-          if (Array.isArray(item.items))
-            visit(item.items, at2);
-          else if (item.id !== itemId && at2 >= foundAt)
-            starts.push(at2);
-        }
-      };
-      visit(found.track.items, 0);
-      const nextStart = Math.min(Infinity, ...starts);
-      const actualFrames = Math.max(1, Math.floor(actualDurationS * fps));
-      const maximum = Math.min(actualFrames, nextStart - foundAt);
-      if (!(maximum > 0))
-        return;
-      found.item.duration = maximum;
-      const source = found.item.source;
-      if (source?.kind === "media") {
-        const inSeconds = typeof source.in === "number" ? source.in : 0;
-        source.out = Math.min(actualDurationS, inSeconds + maximum / fps);
-      }
+    function absoluteItemAt(location2) {
+      return location2.ancestors.reduce((sum, parent) => sum + Number(parent.at ?? 0), 0) + Number(location2.item.at ?? 0);
     }
     function materialSwapTarget(doc, itemId) {
       if (!doc || !itemId)

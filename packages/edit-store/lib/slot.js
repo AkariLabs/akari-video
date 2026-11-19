@@ -370,9 +370,11 @@ function bindSlot(edit, input) {
         return { edit: document, diagnostics };
     }
     // 音の関連。visual の埋め込み音声は audio:false で止め、分離は cut-audio-split と同じ形にする。
+    // `on_audio` が宣言されていない仮枠では、item の既存の音の欄（audio:false など）を触らない。
+    // 宣言があるときだけ、その方針で音を変える（非仮枠の差し替えは replaceMaterial が別経路で守る）。
     const visualItem = item;
     if (track.lane === 'visual' && (materialKind === 'video' || materialKind === 'image')) {
-        const onAudio = slot.on_audio ?? 'keep';
+        const onAudio = slot.on_audio;
         if (onAudio === 'split-speech') {
             if (materialKind === 'image') {
                 diagnostics.push(diagnostic('warning', 'slot.split-image', '画像素材は音声を分離できません', item.id));
@@ -391,7 +393,7 @@ function bindSlot(edit, input) {
         else if (onAudio === 'mute') {
             visualItem.audio = false;
         }
-        else {
+        else if (onAudio === 'keep') {
             delete visualItem.audio;
         }
     }
@@ -501,7 +503,45 @@ function planSlotDrop(doc, slotId, kind) {
 function swapPlannedSlot(doc, options) {
     if (planSlotDrop(doc, options.slotId, options.kind).action !== 'swap')
         throw new Error('slot kind mismatch');
-    const frameSeconds = (locateSwapItem(doc, options.slotId).item.duration) / Number(doc.output.fps);
+    const found = locateSwapItem(doc, options.slotId);
+    if (!found)
+        throw new Error('slot kind mismatch');
+    const item = found.item;
+    const source = item.source;
+    if (source?.kind === 'group' && source.canvas?.origin === 'plan') {
+        // 旧 plan 枠（group + canvas.origin plan、子 1 件 media）は、分岐点と同じく
+        // グループを保ったまま子の media だけを差し替える。グループ自身を media にしない。
+        const next = structuredClone(doc);
+        const slot = locateSwapItem(next, options.slotId).item;
+        const fps = Number(next.output.fps);
+        if (!(fps > 0))
+            throw new Error('fps が不正です');
+        const sources = next.sources;
+        let replacement = sources.find(entry => entry.path === options.relativePath);
+        if (!replacement) {
+            let serial = 1;
+            while (sources.some(entry => entry.id === `src-${serial}`))
+                serial++;
+            replacement = { id: `src-${serial}`, path: options.relativePath };
+            sources.push(replacement);
+        }
+        const child = slot.items[0];
+        const seconds = Number(slot.duration) / fps;
+        const short = options.kind === 'video' && Number.isFinite(options.actualDurationS)
+            && options.actualDurationS < seconds;
+        child.at = 0;
+        child.duration = slot.duration;
+        child.source = {
+            ...child.source,
+            src: replacement.id, in: 0,
+            out: options.kind === 'image' ? seconds : Math.min(options.actualDurationS ?? seconds, seconds),
+            freeze: short
+                ? { at_sec: options.actualDurationS, duration_sec: seconds - options.actualDurationS }
+                : null
+        };
+        return { doc: next, short };
+    }
+    const frameSeconds = Number(found.item.duration) / Number(doc.output.fps);
     const result = bindSlot(doc, {
         itemId: options.slotId,
         material: { kind: 'media', path: options.relativePath,
@@ -511,14 +551,22 @@ function swapPlannedSlot(doc, options) {
         && options.actualDurationS < frameSeconds;
     return { doc: result.edit, short };
 }
-/** 既存 UI の差し替え入口。planSlotDrop / swapPlannedSlot と同じ bindSlot を通る。 */
+/**
+ * 既存 UI の差し替え入口。
+ *
+ * - 仮枠（`slot` 欄）で `on_audio` を明示している item だけ `bindSlot` を通し、その音の方針を適用する。
+ * - それ以外（仮枠を使わない既存の media item と、`on_audio` 未宣言の仮枠）は、統合前の
+ *   `replaceMaterial` と同じ結果にする: `source` だけを差し替え、`in: 0`・`freeze: null` に戻し、
+ *   item の `audio` などは保つ。尺の規則も分岐点と同じ（画像=窓の尺 / 動画=実尺と窓の短い方 /
+ *   音声=次の葉の手前まで）。
+ */
 function replaceMaterial(doc, options) {
     const target = materialSwapTarget(doc, options.itemId);
-    if (!target || (target.kind === 'audio') !== (options.kind === 'audio')) {
+    const found = locateSwapItem(doc, options.itemId);
+    if (!target || !found || (target.kind === 'audio') !== (options.kind === 'audio')) {
         throw new Error('差し替えの対象ではありません');
     }
-    const found = locateSwapItem(doc, options.itemId);
-    if (found?.track.locked)
+    if (found.track.locked)
         throw new Error('ロックされたトラックは差し替えできません');
     if (!options.relativePath)
         throw new Error('素材パスがありません');
@@ -530,51 +578,85 @@ function replaceMaterial(doc, options) {
         if (!Number.isFinite(actual) || actual <= 0)
             throw new Error('素材の尺が取得できません');
     }
-    const result = bindSlot(doc, {
-        itemId: options.itemId,
-        material: { kind: 'media', path: options.relativePath,
-            probe: { durationSeconds: options.actualDurationS } }
-    });
-    const error = result.diagnostics.find(entry => entry.severity === 'error');
-    if (error)
-        throw new Error(error.message);
-    const next = result.edit;
-    if (options.kind === 'audio')
-        clampAudioToNextLeaf(next, options.itemId, options.actualDurationS, fps);
+    const slot = found.item.slot;
+    if (slot !== undefined && Object.prototype.hasOwnProperty.call(slot, 'on_audio')) {
+        const result = bindSlot(doc, {
+            itemId: options.itemId,
+            material: { kind: 'media', path: options.relativePath,
+                probe: { durationSeconds: options.actualDurationS } }
+        });
+        const error = result.diagnostics.find(entry => entry.severity === 'error');
+        if (error)
+            throw new Error(error.message);
+        return result.edit;
+    }
+    return replaceMaterialLikeBaseline(doc, options, fps);
+}
+/** 分岐点 `567dbf132` の `replaceMaterial` と同じ結果にする（非仮枠の差し替え）。 */
+function replaceMaterialLikeBaseline(doc, options, fps) {
+    const next = structuredClone(doc);
+    const found = locateSwapItem(next, options.itemId);
+    const sources = next.sources;
+    let source = sources.find(entry => entry.path === options.relativePath);
+    if (!source) {
+        let serial = 1;
+        while (sources.some(entry => entry.id === `src-${serial}`))
+            serial++;
+        source = { id: `src-${serial}`, path: options.relativePath };
+        sources.push(source);
+    }
+    const patchSource = { src: source.id, in: 0, freeze: null };
+    let duration;
+    if (options.kind === 'image') {
+        patchSource.out = Number(found.item.duration) / fps;
+        patchSource.mute = null;
+        patchSource.speed = null;
+    }
+    else if (options.kind === 'audio') {
+        const foundAt = absoluteItemAt(found);
+        const starts = [];
+        const visit = (items, offset) => {
+            for (const entry of items) {
+                const at = offset + Number(entry.at ?? 0);
+                if (Array.isArray(entry.items))
+                    visit(entry.items, at);
+                else if (entry.id !== options.itemId && at >= foundAt)
+                    starts.push(at);
+            }
+        };
+        visit(found.track.items, 0);
+        const nextStart = Math.min(Infinity, ...starts);
+        const frames = Math.min(Math.max(1, Math.floor(options.actualDurationS * fps)), nextStart - foundAt);
+        if (frames <= 0)
+            throw new Error('次のクリップと重なります');
+        duration = frames;
+        patchSource.out = Math.min(options.actualDurationS, frames / fps);
+    }
+    else {
+        const plan = planReplacement({
+            actualDurationS: options.actualDurationS,
+            cutsDurationS: Number(found.item.duration) / fps
+        });
+        patchSource.out = plan.out;
+        patchSource.freeze = plan.freeze;
+    }
+    const target = found.item;
+    const previousSource = (target.source ?? {});
+    const merged = { ...previousSource };
+    for (const [key, value] of Object.entries(patchSource)) {
+        if (value === null || value === undefined)
+            delete merged[key];
+        else
+            merged[key] = structuredClone(value);
+    }
+    target.source = merged;
+    if (duration !== undefined)
+        target.duration = duration;
     return next;
 }
-/**
- * 既存の差し替え UI の音の扱いを保つ: 素材の実尺と同じトラックの次の葉の手前までで切る。
- * bindSlot 自身は尺を変えない（contract §2.5）。in は尊重し、out はその in からの残りにする。
- */
-function clampAudioToNextLeaf(edit, itemId, actualDurationS, fps) {
-    const found = locateSwapItem(edit, itemId);
-    if (!found)
-        return;
-    const absoluteAt = (location) => location.ancestors.reduce((sum, parent) => sum + Number(parent.at ?? 0), 0) + Number(location.item.at ?? 0);
-    const foundAt = absoluteAt(found);
-    const starts = [];
-    const visit = (items, offset) => {
-        for (const item of items) {
-            const at = offset + Number(item.at ?? 0);
-            if (Array.isArray(item.items))
-                visit(item.items, at);
-            else if (item.id !== itemId && at >= foundAt)
-                starts.push(at);
-        }
-    };
-    visit(found.track.items, 0);
-    const nextStart = Math.min(Infinity, ...starts);
-    const actualFrames = Math.max(1, Math.floor(actualDurationS * fps));
-    const maximum = Math.min(actualFrames, nextStart - foundAt);
-    if (!(maximum > 0))
-        return;
-    found.item.duration = maximum;
-    const source = found.item.source;
-    if (source?.kind === 'media') {
-        const inSeconds = typeof source.in === 'number' ? source.in : 0;
-        source.out = Math.min(actualDurationS, inSeconds + maximum / fps);
-    }
+function absoluteItemAt(location) {
+    return location.ancestors.reduce((sum, parent) => sum + Number(parent.at ?? 0), 0)
+        + Number(location.item.at ?? 0);
 }
 function materialSwapTarget(doc, itemId) {
     if (!doc || !itemId)

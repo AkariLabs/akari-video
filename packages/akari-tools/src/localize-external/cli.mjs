@@ -9,7 +9,7 @@ import { toolsText } from '../i18n.mjs';
 import { FETCH_LIMITS, fetchExternal, resolveFetchUrl, sha256Hex } from './fetch.mjs';
 import {
   EXTERNAL_ORIGIN, LEDGER_RELATIVE, LocalizeLedgerError, appendLedgerItem, assignExternalPath,
-  findLedgerItem, readLedger, writeLedger,
+  findLedgerItem, normalizeExternalAssetPath, readLedger, resolveExternalAssetFile, writeLedger,
 } from './ledger.mjs';
 import { applyReferenceRewrites, relativeAssetReference } from './rewrite.mjs';
 import {
@@ -60,6 +60,7 @@ const REASON_KEYS = new Map([
   ['html', 'html'],
   ['too-large', 'tooLarge'],
   ['total-too-large', 'totalTooLarge'],
+  ['unsafe-path', 'unsafePath'],
 ]);
 
 function reasonText(reason) {
@@ -181,7 +182,12 @@ export async function runLocalizeExternalCli(argv, {
     const url = target.url;
     if (resolved.has(url)) return resolved.get(url);
     const existing = findLedgerItem(ledger, url);
-    if (existing && await fileMatchesEntry(projectRoot, existing)) {
+    // 台帳の path は assets/external の中だけ。形が不正な項目は readLedger が落とし、
+    // symlink など実体が外へ出る項目はここで使わず、取得後に安全なパスへ振り直す。
+    const existingPath = existing ? normalizeExternalAssetPath(existing.path) : null;
+    const existingTarget = existingPath ? await resolveExternalAssetFile(projectRoot, existingPath)
+      .catch(() => null) : null;
+    if (existing && existingTarget && await fileMatchesEntry(projectRoot, existing)) {
       resolved.set(url, existing);
       summary.items.push({ ...existing, reused: true });
       return existing;
@@ -195,8 +201,13 @@ export async function runLocalizeExternalCli(argv, {
     if (!fetched.ok) return fail(unit, reference, fetched.reason, fetched.status ? { status: fetched.status } : {});
     const sha256 = sha256Hex(fetched.bytes);
     const assignment = assignExternalPath({
-      url: new URL(url), sha256, ledger, contentType: fetched.contentType,
-      exists: (candidate) => existingAssets.has(candidate),
+      url: new URL(url), sha256, ledger: existingPath !== null && existingTarget === null
+        // 実体が外を指す既存項目は、その path を予約から外して安全な別名を作る。
+        ? { ...ledger, items: ledger.items.filter((item) => item !== existing) } : ledger,
+      contentType: fetched.contentType,
+      // 既存の安全でない path と同じ名前は避ける（symlink の先へ書きに行かない）。
+      exists: (candidate) => existingAssets.has(candidate)
+        || (existingPath !== null && existingTarget === null && candidate === existingPath),
     });
     existingAssets.add(assignment.path);
     const entry = {
@@ -211,16 +222,27 @@ export async function runLocalizeExternalCli(argv, {
       origin: EXTERNAL_ORIGIN,
     };
     if (existing) {
-      Object.assign(existing, { sha256: entry.sha256, bytes: entry.bytes, content_type: entry.content_type,
-        fetched_at: entry.fetched_at, license: 'unknown', origin: EXTERNAL_ORIGIN });
+      const destination = existingPath !== null && existingTarget !== null ? existingPath : assignment.path;
+      Object.assign(existing, { path: destination, sha256: entry.sha256, bytes: entry.bytes,
+        content_type: entry.content_type, fetched_at: entry.fetched_at, license: 'unknown', origin: EXTERNAL_ORIGIN });
       summary.items.push({ ...existing });
       resolved.set(url, existing);
-      await writeAsset(projectRoot, existing.path, fetched.bytes);
+      try {
+        await writeAsset(projectRoot, destination, fetched.bytes);
+      } catch (error) {
+        if (error instanceof LocalizeLedgerError) return fail(unit, reference, 'unsafe-path');
+        throw error;
+      }
       fetchedBytes += fetched.bytes.length;
       ledgerChanged = true;
       return existing;
     }
-    await writeAsset(projectRoot, entry.path, fetched.bytes);
+    try {
+      await writeAsset(projectRoot, entry.path, fetched.bytes);
+    } catch (error) {
+      if (error instanceof LocalizeLedgerError) return fail(unit, reference, 'unsafe-path');
+      throw error;
+    }
     appendLedgerItem(ledger, entry);
     ledgerChanged = true;
     fetchedBytes += fetched.bytes.length;
@@ -340,7 +362,13 @@ async function listExistingAssets(projectRoot) {
 }
 
 async function fileMatchesEntry(projectRoot, entry) {
-  const file = join(projectRoot, ...String(entry.path).split('/'));
+  let file;
+  try {
+    // 読み取りにも書き込みと同じ実体検査を通す（symlink で外を読まない）。
+    file = await resolveExternalAssetFile(projectRoot, entry.path);
+  } catch {
+    return false;
+  }
   try {
     const bytes = await fs.readFile(file);
     return createHash('sha256').update(bytes).digest('hex') === entry.sha256;
@@ -350,7 +378,7 @@ async function fileMatchesEntry(projectRoot, entry) {
 }
 
 async function writeAsset(projectRoot, relativePath, bytes) {
-  const destination = join(projectRoot, ...relativePath.split('/'));
+  const destination = await resolveExternalAssetFile(projectRoot, relativePath);
   await fs.mkdir(dirname(destination), { recursive: true });
   await fs.writeFile(destination, bytes);
 }

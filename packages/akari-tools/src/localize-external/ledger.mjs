@@ -4,7 +4,7 @@
 // `license` は取得しただけでは分からないので常に `"unknown"` で置き、edit-lint が
 // `assets.external-license-unknown` として知らせ続ける（配布・出品の門では error）。
 import { promises as fs } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix, sep } from 'node:path';
 
 export const EXTERNAL_ROOT = 'assets/external';
 export const LEDGER_RELATIVE = 'assets/external/INDEX.json';
@@ -16,6 +16,76 @@ export class LocalizeLedgerError extends Error {
     this.name = 'LocalizeLedgerError';
     this.code = code;
   }
+}
+
+/**
+ * 台帳の `path` として受け付ける形は、`assets/external/` 配下の正規化済み相対パスだけ。
+ * `..`・絶対パス・バックスラッシュ・空セグメント・`.` は受け付けない（脱出の入り口を閉じる）。
+ * 実体（symlink）の検査は `resolveExternalAssetFile` が行う。
+ */
+export function normalizeExternalAssetPath(value) {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  if (value.includes('\0') || value.includes('\\')) return null;
+  if (value.startsWith('/') || /^[A-Za-z]:/u.test(value)) return null;
+  if (posix.normalize(value) !== value) return null;
+  const segments = value.split('/');
+  if (segments.length < 3) return null;
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return null;
+  if (segments[0] !== 'assets' || segments[1] !== 'external') return null;
+  return value;
+}
+
+function isWithin(root, candidate) {
+  return candidate === root || candidate.startsWith(`${root}${sep}`);
+}
+
+/** 存在しない末尾を許して realpath を解決する（既存の祖先は実体で見る）。 */
+async function realpathAllowMissing(target) {
+  const missing = [];
+  let current = target;
+  for (;;) {
+    try {
+      return join(await fs.realpath(current), ...missing.reverse());
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    const parent = dirname(current);
+    if (parent === current) throw new LocalizeLedgerError('ledger-path-unsafe');
+    missing.push(current.slice(parent.length).replace(/^[\\/]/u, ''));
+    current = parent;
+  }
+}
+
+/**
+ * `assets/external/` 配下の実体パスを返す。次のどちらかに当たれば `ledger-path-unsafe`:
+ * - 形が `normalizeExternalAssetPath` を通らない
+ * - 既存の祖先（ファイル自身を含む）が symlink でプロジェクト外・external 外へ出ている
+ */
+export async function resolveExternalAssetFile(projectRoot, relativePath) {
+  const normalized = normalizeExternalAssetPath(relativePath);
+  if (!normalized) throw new LocalizeLedgerError('ledger-path-unsafe');
+  const realRoot = await fs.realpath(projectRoot);
+  const realExternal = await realpathAllowMissing(join(realRoot, EXTERNAL_ROOT));
+  if (!isWithin(realRoot, realExternal)) throw new LocalizeLedgerError('ledger-path-unsafe');
+  const destination = join(realRoot, ...normalized.split('/'));
+  let probe = destination;
+  for (;;) {
+    try {
+      await fs.lstat(probe);
+      break;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    const parent = dirname(probe);
+    if (parent === probe) throw new LocalizeLedgerError('ledger-path-unsafe');
+    probe = parent;
+  }
+  const realProbe = await fs.realpath(probe);
+  // 既存の祖先は external の中か、まだ作られていない external の手前まで。
+  if (!isWithin(realExternal, realProbe) && !isWithin(realProbe, realExternal)) {
+    throw new LocalizeLedgerError('ledger-path-unsafe');
+  }
+  return destination;
 }
 
 export function createLedger() {
@@ -37,7 +107,11 @@ export async function readLedger(projectRoot) {
   } catch {
     throw new LocalizeLedgerError('ledger-invalid');
   }
-  const items = Array.isArray(value?.items) ? value.items.filter((item) => item && typeof item === 'object') : [];
+  const items = Array.isArray(value?.items)
+    // 形の不正な `path`（`..`・絶対パスなど）は台帳から落とし、取得時に振り直す。
+    ? value.items.filter((item) => item && typeof item === 'object'
+      && normalizeExternalAssetPath(item.path) !== null)
+    : [];
   return { ledger: { version: 1, items }, exists: true };
 }
 
@@ -122,7 +196,8 @@ export function appendLedgerItem(ledger, item) {
 }
 
 export async function writeLedger(projectRoot, ledger) {
-  const destination = join(projectRoot, ...LEDGER_RELATIVE.split('/'));
+  // 台帳自身も assets/external の実体検査を通す（親の symlink で外へ書かない）。
+  const destination = await resolveExternalAssetFile(projectRoot, LEDGER_RELATIVE);
   await fs.mkdir(dirname(destination), { recursive: true });
   const temp = `${destination}.tmp-${process.pid}`;
   try {
