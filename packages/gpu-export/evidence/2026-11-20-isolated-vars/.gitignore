@@ -1,0 +1,6 @@
+# 実機の生成物（PNG・受領書の生データ・差分画像）。数値は compare.json / FINDINGS に残す。
+diffs/
+fixture-work/
+logs/
+project/exports/
+project/.akari/

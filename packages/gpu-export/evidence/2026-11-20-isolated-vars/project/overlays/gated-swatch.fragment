@@ -1,0 +1,43 @@
+<!-- 断片の入場アニメの規約 `[data-akari-active] .x, [data-no-timeline] .x { animation: … }` を
+     使う断片。OSR のシートは #stage に data-no-timeline を持つので常に成立し、GPU の DOM 層は
+     container の data-akari-active で成立する。iframe では container が文書の外なので、同じ 2 つを
+     文書要素へ写さないとアニメが 1 本も存在せず、0% の姿勢（不透明 0.2）で止まる。 -->
+<div class="gate-root">
+  <style>
+    .gate-root {
+      position: absolute;
+      inset: 0;
+    }
+    .gate-root .gate {
+      position: absolute;
+      left: 320px;
+      top: 40px;
+      width: 160px;
+      height: 160px;
+      background: #101820;
+    }
+    .gate-root .gate__box {
+      position: absolute;
+      inset: 0;
+      background: #00ff00;
+      opacity: 0.2;
+    }
+    @keyframes gate-in {
+      from { opacity: 0.2; transform: translateX(0); }
+      to { opacity: 1; transform: translateX(120px); }
+    }
+    [data-akari-active] .gate-root .gate__box,
+    [data-no-timeline] .gate-root .gate__box {
+      animation: gate-in 1s linear both;
+    }
+  </style>
+  <div class="gate">
+    <div class="gate__box"></div>
+  </div>
+  <script>
+    (function () {
+      var script = document.currentScript;
+      if (script && script.parentElement) script.parentElement.setAttribute('data-gate-script', 'ran');
+    })();
+  </script>
+</div>

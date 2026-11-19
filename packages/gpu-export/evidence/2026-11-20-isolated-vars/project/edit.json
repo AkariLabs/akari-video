@@ -1,0 +1,45 @@
+{
+  "version": 2,
+  "output": {
+    "width": 640,
+    "height": 360,
+    "fps": 30
+  },
+  "sources": [],
+  "tracks": [
+    {
+      "id": "v-vars",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "vars-swatch",
+          "at": 0,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/vars-swatch.fragment",
+            "vars": {
+              "--accent": "#00ff00",
+              "--size": "200px"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "v-gate",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "gated-swatch",
+          "at": 0,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/gated-swatch.fragment"
+          }
+        }
+      ]
+    }
+  ]
+}

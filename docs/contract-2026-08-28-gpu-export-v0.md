@@ -530,6 +530,11 @@ fixture 側のシムを置き、ホスト（シート自身）の rAF / タイ�
 2026-10-21 の実測は全 270 コマを同じ順で進めた lossless PNG 同士で、既存 4 つの自走時計の矩形 MAD は
 最大 0.000202、iframe 内に CSS アニメーションを持つ `clock-css-mix` は最大 0.055793（閾値 0.1。
 差は動く箱の輪郭の subpixel AA で、2 走の mp4 は全コマ画素一致だった）。
+2026-11-20 の実測（Electron 39.8.7・640×360・30 コマ・5 コマを比較）は、`source.vars` の
+`--accent` / `--size` を持つ断片で色差 0・一辺の差 0px、矩形 MAD はスウォッチ 0 / ゲート 0.1524、
+全画面 0.037。`[data-akari-active]` ゲート付きの断片は箱の左端が全コマで一致した。
+証跡は `packages/gpu-export/evidence/2026-11-20-isolated-vars/`（修正前は一辺 80px・色 `#ff0000`・
+全画面 MAD 26.80）。
 
 
 次の条件は fail-closed のまま `degraded` とし、receipt に overlay id、理由、検出条件を全件残す。
