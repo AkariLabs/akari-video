@@ -1,0 +1,14 @@
+GPU part-bake attempt on this machine (E5 real-machine check)
+=============================================================
+The bake itself succeeds (PROGRESS stage=bake overlay=frag status=end), but the GPU child cannot
+decode the generated alpha companion `frag.color.mp4`:
+
+  Error: layer bake-frag を描けないため書き出しを中止します（層を抜いた出力は作りません）:
+  decoder error: Unsupported configuration. Check isConfigSupported() prior to calling configure().
+
+`frag.color.mp4` is H.264 High 4:4:4 Predictive (yuv444p), which the Chromium/Electron build on
+this machine reports as unsupported. The same failure is present in the baseline (the existing
+part-bake integration test fails there too), so it is an environment limitation, not a regression
+from this task. The stacking invariant is therefore shown with a decodable stand-in baked mov
+rendered through OSR: `e5-correct-frame.png` keeps the caption above the baked fragment, while the
+old "append the baked track last" order (`e5-runtime-edit-buggy.json`) hides it completely.
