@@ -474,7 +474,9 @@ overlay HTML 内の project 相対資源は、書き出し（GPU・OSR）とプ�
 
 1. `scene-content` の中に `<iframe>` を 1 つ作る。`width` / `height` は断片のフレーム（出力サイズ）に
    合わせ、`border:0; background:transparent; allowtransparency` とし、`sandbox` は付けない
-   （同一オリジンで `contentWindow` を触る）。`srcdoc` は「仮想時計の script → 断片 HTML」の順。
+   （同一オリジンで `contentWindow` を触る）。`srcdoc` は「仮想時計の script → 外側の状態（`:root`）→
+   リセット CSS → 断片 HTML」の順。断片の `<style>` は後ろに来るので、同じ詳細度なら断片側が勝つ
+   （OSR の container と同じ「外側が先」の順序）。
 2. 仮想時計は iframe の window の `requestAnimationFrame` / `setTimeout` / `setInterval` /
    `performance.now` / `Date.now` / `new Date()` を、断片のどの script よりも先に差し替える。
    `window.__akariClock = { seek(ms), now(), stats() }` を公開する。`seek` は現在時刻から 1/fps 刻みで
@@ -499,6 +501,27 @@ overlay HTML 内の project 相対資源は、書き出し（GPU・OSR）とプ�
    `animation` は固定の診断で、最後に固定した iframe 内 animation の
    `{ overlayId, count, playState, currentTimeMs, localMs }`（無ければ `null`）。
    `playState: "paused"` と `currentTimeMs === localMs` が固定の証拠になる。
+7. **断片から見える外側の状態は OSR の container と同じものにする**（2026-11-20 追記）。
+   `dom-isolated` の断片は `container` の子孫ではないので、`container` に置いた値は届かない。
+   分岐点の OSR（`render-cut/src/rasterize.mjs` の `renderOverlayNode`）が
+   `div.akari-overlay-container` の `style` 属性へ書く集合だけを写す。
+   - カスタムプロパティ: `overlay.vars`（= `source.vars`）と `--x` / `--y` / `--scale` /
+     `--scale-x` / `--scale-y` / `--rotate`。`srcdoc` の先頭の `<style>`
+     （`:root{…}`）に、container に載せたのと同じ値で置く。値からは `;` `{` `}` を落とし、
+     `</` は `<\/` に退避して style 要素を閉じさせない。カスタムプロパティ名は
+     `--[A-Za-z0-9_-]+` だけを通す（`:root` を乗っ取る宣言を入れない）。
+   - 外側の `transform` / `opacity` / `clip-path` は **container 側だけ**に効かせる
+     （`:root` へ写さない。写すと二重に掛かる）。`--x` などの値は断片が読めるだけで、
+     位置決めは container の `transform` が持つ（OSR と同じ）。
+   - `data-no-timeline` を iframe の文書要素に、`data-akari-active` をコマごとに同じ文書要素へ
+     写す。断片の規約 `[data-akari-active] .x, [data-no-timeline] .x { animation: … }` は
+     OSR のシートでは `#stage`（`data-no-timeline`）と container（`data-akari-active`）が
+     祖先に居ることで成立するため、iframe でも同じ 2 つを祖先に置く。
+   - `data-akari-params` / `data-akari-keyframes` / `data-akari-item-motion` / `data-start` /
+     `data-duration` は **断片のスクリプトが読む口ではない**（OSR はシート自身の後処理
+     （`rasterize.mjs` の text slot と `__akariSyncAnimations`）が container から読むだけ。
+     GPU は同じ情報を `config.edit.overlays` から読む）。よって iframe へは写さない。
+     `params` は従来どおりホスト側の `applyTextSlotParams` が断片 HTML へ適用してから `srcdoc` に入れる。
 
 パリティの測定: 製品 OSR は断片の自走時計を仮想化しない（`render-cut/src/rasterize.mjs` は CSS
 アニメーションだけを seek する）。GPU と OSR を同じ時刻で比べるときは、同じ断片 HTML の先頭に
