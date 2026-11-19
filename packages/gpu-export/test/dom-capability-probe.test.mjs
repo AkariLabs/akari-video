@@ -153,6 +153,8 @@ test("probe page measures both attributes and the backface card fills its region
   assert.match(html, /content="drawable"/u);
   assert.match(html, /backface-visibility:hidden/u);
   assert.match(html, /data:video\/mp4;base64,/u);
+  // phase1 の draw() が失敗しても state.errors.* の代入で TypeError にならない（E9）。
+  assert.match(html, /errors: \{\}/u);
   assert.match(html, new RegExp(`width:${DOM_PROBE_SIZE}px`, "u"));
   assert.deepEqual(DOM_PROBE_REGIONS.backface, { x: 0, y: DOM_PROBE_REGION, width: DOM_PROBE_REGION, height: DOM_PROBE_REGION });
   const url = domCapabilityProbeDataUrl();

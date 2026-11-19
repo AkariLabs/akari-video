@@ -11,6 +11,7 @@ import {
   buildBakeDerivedEdit,
   buildBakedRuntimeEdit,
   framesForWindow,
+  reevaluateAfterBake,
   selectBakeCandidates,
 } from "../src/part-bake.mjs";
 import { renderProject } from "../src/render-cut.mjs";

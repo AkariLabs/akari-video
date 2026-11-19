@@ -222,6 +222,7 @@ export async function preparePartBake({
   launcher = null,
   bakeRunner = exportWithOsr,
   onProgress = null,
+  capabilities = undefined,
 } = {}) {
   const selection = selectBakeCandidates({ eligibility, overlays });
   if (force || !["gpu", "auto"].includes(engineRequested)) {
@@ -426,6 +427,8 @@ export async function preparePartBake({
     defaultTextStyle,
     emphasisWords,
     bakedIds: bakes.map((bake) => bake.overlayId),
+    // 能力キャッシュで許可される overlay を誤って degraded に戻さない（E9）。
+    ...(capabilities !== undefined ? { capabilities } : {}),
   });
   if (after.eligible !== true) {
     return {
