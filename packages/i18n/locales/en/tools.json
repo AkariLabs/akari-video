@@ -310,5 +310,6 @@
   "tools.localizeExternal.cli.reason.html": "text/html (a page) is not imported so pages are not mistaken for assets",
   "tools.localizeExternal.cli.reason.tooLarge": "the 25 MB per-file limit was exceeded",
   "tools.localizeExternal.cli.reason.totalTooLarge": "the 200 MB total limit was exceeded",
+  "tools.localizeExternal.cli.reason.unsafePath": "the destination points outside assets/external, so nothing was written",
   "tools.localizeExternal.cli.reason.unknown": "could not be fetched ({reason})"
 }

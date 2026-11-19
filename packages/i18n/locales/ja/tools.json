@@ -310,5 +310,6 @@
   "tools.localizeExternal.cli.reason.html": "text/html（ページ）は素材と誤認しないため取り込まない",
   "tools.localizeExternal.cli.reason.tooLarge": "1 件の上限（25 MB）を超えた",
   "tools.localizeExternal.cli.reason.totalTooLarge": "合計の上限（200 MB）を超えた",
+  "tools.localizeExternal.cli.reason.unsafePath": "保存先が assets/external の外を指すため書き込まない",
   "tools.localizeExternal.cli.reason.unknown": "取得できなかった（{reason}）"
 }
