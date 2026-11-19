@@ -1,6 +1,7 @@
 /**
- * 互換層。仮枠の drop / 差し替えの実体は edit-store の `bindSlot` 1 本へ移した
- * （contract-2026-10-21-placeholder-v1.md §2）。既存の呼び出し側（widget / selection）は
+ * 互換層。仮枠の drop と、`on_audio` を宣言した仮枠の差し替えは edit-store の `bindSlot` を通す
+ * （contract-2026-10-21-placeholder-v1.md §2）。仮枠を使わない media の差し替えは、統合前と同じ
+ * 規則で `source` だけを差し替える（§3）。既存の呼び出し側（widget / selection）は
  * このファイルの名前をそのまま使う。
  *
  * shell 側の文書型は `Record<string, unknown>` の緩いスナップショットなので、
