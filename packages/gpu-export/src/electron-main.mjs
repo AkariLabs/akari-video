@@ -185,7 +185,23 @@ export async function runGpuExport(options) {
     recordTiming("gpu_info", gpuInfoStarted);
     return value;
   });
-  const built = await builtPromise;
+  // ページ構築（と eligibility）の失敗は、run.json を書く本体の catch より前に起きる。
+  // 親（render-cut）が退避理由と原因を読めるよう、失敗をここで掴んで最小の run.json を残す。
+  // フィールド名は本体の catch（status / error / eligibility）と揃える。
+  const runPath = captureMode ? out : join(dirname(out), "run.json");
+  let built = null;
+  try {
+    built = await builtPromise;
+  } catch (error) {
+    await mkdir(dirname(runPath), { recursive: true }).catch(() => {});
+    await writeFile(runPath, `${JSON.stringify({
+      status: "failed",
+      error: describeError(error),
+      eligibility: null,
+      output_scale: outputScale,
+    }, null, 2)}\n`).catch(() => {});
+    throw error;
+  }
   recordTiming("page_build", pageBuildStarted);
   if (!built.eligibility.eligible && !(forceEligibility && built.eligibility.summary?.unsupported === 0)) {
     throw new Error(`GPU eligibility failed: ${formatEligibilityFailures(built.eligibility)}`);
@@ -217,7 +233,6 @@ export async function runGpuExport(options) {
     onWarning: (bytes) => memoryWarnings.push(`RSS warning: ${bytes} bytes`),
     onHardStop: (bytes) => { fatalMemoryError = memoryHardStopError(bytes); },
   });
-  const runPath = captureMode ? out : join(dirname(out), "run.json");
   const runtimeConfig = {
     decoder: resolveDecoderOptions(process.env),
     frames,
@@ -565,7 +580,7 @@ export async function runGpuExport(options) {
         ...(previewDisabledReason ? { disabledReason: previewDisabledReason } : {}),
       },
       memory: { ...memorySampler.stop("failed"), decoderSessions: lastDecoderSessions },
-      eligibility: built.eligibility,
+      eligibility: built?.eligibility ?? null,
       viewport: viewport ?? error?.viewport ?? null,
       output_scale: outputScale,
     };
