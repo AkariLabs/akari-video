@@ -909,6 +909,13 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   判定は `packages/gpu-export/src/flip-card.mjs` の `detectFlipCard` が行い、`edit-lint` の予告も
   B の形なら「gpu（ベイク 1 件: A）」のようにベイク対象から外れる（2026-10-22・Station 2-c）。
 - `--plan-only` は焼けないので対象外。`AKARI_FORCE_GPU=1` の強制経路でも焼かない。
+- **トラック直下の item だけを焼く**（2026-11-20 追記・合流前レビュー r2）。グループ
+  （`source.kind: "group"`）の子と HTML 部品袋の子（`parentId` を持つ射影レコードを含む）は
+  対象外。焼いて `telop` に置き換えると、GPU 側の投影（`internal-render.mjs` は子孫の
+  media 以外を落とす）にも OSR 側の展開（`overlay-runtime/src/parts.mjs` は telop を拾わない）
+  にも載らず、完成映像から黙って消えるため。除外は選別で行い、`nested-in-group` /
+  `nested-in-parts-bag` を receipt と進捗に残して全体 OSR へ退避する。グループ内のベイク
+  （親の時刻・変形・不透明度・クリップ窓込み）は将来の課題（§14.5）。
 - **外部 URL は作者の操作で取り込んでから解消する**（2026-10-22 追加・Station 10）。書き出し・
   lint・プレビューがネットへ出ない方針は変えない。代わりに、作者が明示に実行する
   `akari tools localize-external <project> [--apply]` が、断片の `http(s):` / `//` の参照を
@@ -976,8 +983,15 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 - `declaredInputs` / `inputSnapshot` に role `bake:<overlayId>` で mov の SHA-256 を足す
   （`render-inputs.mjs` の role 語彙）。ヒットでもミスでも「レンダが消費した実体」として残す。
 - 焼きに失敗したときは `provenance.bake_failures`（`overlayId` / `reason`）。
+- 選別で外した断片は `provenance.bake_skipped = [{ overlayId, reason, parentId? }]`
+  （`reason` は `nested-in-group` / `nested-in-parts-bag`）。焼きは行わず全体 OSR で出す
+  （2026-11-20 追記）。
 
 ### 14.5 限界
+
+- **グループ / 部品袋の子は焼かない**（2026-11-20 追記）。焼くには親の時刻・変形・不透明度・
+  クリップ窓を子へ反映したうえで、実行時 edit では元グループのトラック直下へ絶対時刻で
+  展開する必要がある。今回は全体 OSR へ退避する（§14.1）。
 
 - **取り込み時の色**: 書き出しではタグなし H.264（`color_range` が `tv` と分かるものだけ）を
   `.akari/cache/media` のタグ付きサイドカー（`-c copy`・再圧縮なし）へ差し替える。HEVC / ProRes /

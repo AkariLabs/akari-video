@@ -303,8 +303,10 @@ test("runtime edit keeps the whole-OSR stacking order when a lower fragment is b
   assert.equal(runtime.edit.tracks.length, stacked.tracks.length);
 });
 
-// v2 のグループ子は `items`。`children` だけを見るとグループ内の断片を焼けない（Neon 非 blocker 1）。
-test("runtime edit replaces a degraded fragment inside a v2 group and keeps the group", () => {
+// N1: グループ内の子は焼き対象から外す（司令塔裁定）。焼いて `telop` に置き換えると
+// GPU 側の投影（internal-render は子孫の media 以外を落とす）でどちらの配列にも載らず、
+// 完成映像から黙って消える。焼かない・置き換えない・layer も足さない、を固定する。
+test("runtime edit leaves a degraded fragment inside a v2 group untouched", () => {
   const grouped = {
     version: 2,
     output: { width: 320, height: 180, fps: 30 },
@@ -327,7 +329,47 @@ test("runtime edit replaces a degraded fragment inside a v2 group and keeps the 
   });
   const group = runtime.edit.tracks[0].items[0];
   assert.equal(group.id, "grp");
-  assert.deepEqual(group.items.map((item) => item.id), ["bake-frag", "sibling"]);
+  assert.deepEqual(group.items.map((item) => item.id), ["frag", "sibling"]);
+  assert.deepEqual(runtime.layers, [], "焼かなかった子の layer を足さない");
+});
+
+test("bake selection excludes items nested in a group or a parts bag", () => {
+  const nested = {
+    version: 2,
+    output: { width: 320, height: 180, fps: 30 },
+    sources: [],
+    tracks: [
+      { id: "v", lane: "visual", items: [
+        { id: "grp", at: 0, duration: 60, source: { kind: "group" }, items: [
+          { id: "frag", at: 0, duration: 60, source: { kind: "html", path: "overlays/frag.html" } },
+        ] },
+        { id: "bag", at: 0, duration: 60, source: { kind: "html", path: "overlays/bag.html" }, items: [
+          { id: "bagfrag", at: 0, duration: 30, source: { kind: "html", path: "overlays/bag.html", part: "a" } },
+        ] },
+      ] },
+    ],
+  };
+  const selection = selectBakeCandidates({
+    edit: nested,
+    eligibility: { eligible: false, entries: [
+      entry("frag", "css-3d-backface-hidden", ["css-3d-backface-hidden"]),
+      entry("bagfrag", "media-element", ["media-element"]),
+      entry("bag#a", "media-element", ["media-element"]),
+    ] },
+    overlays: [
+      { id: "frag", start: 0, duration: 2, html: "<div>frag</div>" },
+      { id: "bagfrag", start: 0, duration: 1, html: "<div>bag</div>" },
+      // `data-akari-part` から射影された子は item を持たず、parentId だけを持つ。
+      { id: "bag#a", parentId: "bag", start: 0, duration: 1, html: "<div>part</div>" },
+    ],
+  });
+  assert.deepEqual(selection.candidates, []);
+  assert.deepEqual(selection.excluded.map(({ id, reason }) => ({ id, reason })), [
+    { id: "frag", reason: "nested-in-group" },
+    { id: "bagfrag", reason: "nested-in-parts-bag" },
+    { id: "bag#a", reason: "nested-in-parts-bag" },
+  ]);
+  assert.match(selection.reason, /nested-in-group/u);
 });
 
 // E9: 焼いた後の再判定にも最初の判定と同じ能力キャッシュを渡す。渡さないと、能力で
@@ -353,4 +395,45 @@ test("reevaluateAfterBake passes capabilities to the GPU eligibility re-evaluati
   const rem = withCapabilities.entries.find((entry) => entry.id === "rem");
   assert.equal(rem.classification, "dom");
   assert.deepEqual(rem.capabilityUsed, ["backfaceHidden"]);
+});
+
+// N1: グループの子に置いた焼き対象の断片は焼かず、auto は全体 OSR へ退避する。
+// receipt には選別で外した理由（nested-in-group）を残す。
+test("--engine auto keeps a group-nested degraded fragment on the whole-OSR path", {
+  skip: electronSkip,
+  timeout: 300_000,
+}, async (t) => {
+  const fixtureRoot = join(import.meta.dirname, "fixtures", "part-bake", ".akari");
+  const scratch = join(fixtureRoot, `nested-${process.pid}-${Date.now()}`);
+  const projectRoot = join(scratch, "project");
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await cp(FIXTURE_PROJECT, projectRoot, { recursive: true });
+  await mkdir(join(projectRoot, ".akari"), { recursive: true });
+  await writeFile(join(projectRoot, ".akari", "lint.json"), '{"version":1,"verdict":"pass"}\n');
+  await writeFile(join(projectRoot, "edit.json"), `${JSON.stringify({
+    version: 2,
+    output: { width: 320, height: 180, fps: 30 },
+    sources: [],
+    tracks: [{ id: "v", lane: "visual", items: [
+      { id: "grp", at: 0, duration: 30, source: { kind: "group" }, items: [
+        { id: "frag", at: 0, duration: 30, source: { kind: "html", path: "overlays/backface.html" } },
+      ] },
+    ] }],
+  }, null, 2)}\n`);
+
+  const env = { ...process.env };
+  delete env.AKARI_FORCE_GPU;
+  delete env.AKARI_OSR_ELECTRON;
+  delete env.AKARI_EXPORT_ALLOW_DESKTOP;
+  const state = await renderProject(projectRoot, {
+    engine: "auto",
+    out: ".akari/out/nested.mp4",
+    writeState: false,
+    progress: false,
+    env,
+  }, { log: () => {}, error: () => {} });
+
+  assert.equal(state.provenance.engine, "osr");
+  assert.equal(state.provenance.bake, undefined);
+  assert.deepEqual(state.provenance.bake_skipped, [{ overlayId: "frag", reason: "nested-in-group", parentId: "grp" }]);
 });

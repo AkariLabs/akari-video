@@ -79,6 +79,34 @@ test("predictExportEngine: an external URL blocks the bake and predicts osr", as
   }
 });
 
+test("predictExportEngine: a degraded fragment nested in a group predicts osr and is not baked", async () => {
+  const root = await createProject({
+    "overlays/frag.html": '<div style="position:absolute;inset:0;backface-visibility:hidden;transform:rotateY(20deg);transform-style:preserve-3d"></div>',
+  });
+  try {
+    const edit = {
+      version: 2,
+      output: { ...OUTPUT },
+      sources: [],
+      tracks: [{ id: "v", lane: "visual", items: [
+        { id: "grp", at: 0, duration: 1, source: { kind: "group" }, items: [
+          { id: "frag", at: 0, duration: 1, source: { kind: "html", path: "overlays/frag.html" } },
+        ] },
+      ] }],
+      overlays: [{ id: "frag", html: "overlays/frag.html", start: 0, duration: 1 }],
+    };
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
+    assert.equal(gate.engine, "osr");
+    assert.deepEqual(gate.bake.candidates, []);
+    assert.deepEqual(gate.bake.excluded.map(({ id, reason }) => ({ id, reason })), [
+      { id: "frag", reason: "nested-in-group" },
+    ]);
+    assert.equal(gate.effectiveEligibility.eligible, false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("predictExportEngine: an unsupported caption predicts osr and a gpu refusal", async () => {
   const files = {
     "captions.json": `${JSON.stringify([

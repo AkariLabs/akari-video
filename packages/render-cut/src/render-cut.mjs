@@ -648,6 +648,23 @@ export async function renderProject(input, options = {}, io = console) {
   if (bakeResult.attempted && bakeResult.bakes.length === 0 && bakeResult.reason) {
     addWarning(state, `GPU part bake was not used; using OSR: ${bakeResult.reason}`);
   }
+  // 選別で外した断片は焼かずに全体 OSR へ退避する。理由を receipt と進捗に残す（N1）。
+  const bakeExcluded = gate.bake?.excluded ?? [];
+  if (bakeExcluded.length > 0) {
+    state.provenance.bake_skipped = bakeExcluded.map((entry) => ({
+      overlayId: String(entry.id),
+      reason: String(entry.reason),
+      ...(entry.parentId !== undefined ? { parentId: String(entry.parentId) } : {}),
+      ...(entry.blockedBy !== undefined && entry.blockedBy !== "" ? { blockedBy: String(entry.blockedBy) } : {}),
+    }));
+    for (const entry of bakeExcluded) {
+      const label = entry.parentId !== undefined
+        ? `${entry.id} (${entry.reason}; parent ${entry.parentId})`
+        : `${entry.id} (${entry.reason})`;
+      addWarning(state, `GPU part bake skipped; keeping whole OSR: ${label}`);
+      if (options.progress === true) io.log(`PROGRESS stage=bake overlay=${entry.id} status=skipped reason=${entry.reason}`);
+    }
+  }
   if (bakeResult.bakes.length > 0) {
     state.provenance.bake = bakeReceiptRecords(bakeResult.bakes);
   }

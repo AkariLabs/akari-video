@@ -191,8 +191,8 @@ export async function evaluateExportGate({
   // 契約 §14: degraded の部品だけを OSR で焼き、実行時 edit の baked レイヤーへ差し替えて
   // GPU を続行する。plan-only は焼けないので従来どおり（eligibility のまま engine を決める）。
   const bakeSelection = shouldEvaluateGpu && !planOnly
-    ? selectBakeCandidates({ eligibility, overlays: embeddedOverlays })
-    : { candidates: [], reason: null };
+    ? selectBakeCandidates({ eligibility, overlays: embeddedOverlays, edit })
+    : { candidates: [], reason: null, excluded: [] };
   const candidates = bakeSelection.candidates.map(({ entry, overlay }) => ({
     id: String(overlay.id),
     kind: entry.kind,
@@ -248,6 +248,9 @@ export async function evaluateExportGate({
     bake: {
       candidates: candidates.map((candidate) => candidate.id),
       details: candidates,
+      // 選別で外した断片（nested-in-group / nested-in-parts-bag / overlay-order）。
+      // receipt の bake_skipped と進捗にそのまま残す。
+      excluded: bakeSelection.excluded ?? [],
       blocked,
       reason: bakeSelection.reason ?? null,
     },
