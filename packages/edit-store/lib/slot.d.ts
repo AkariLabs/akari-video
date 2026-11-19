@@ -147,7 +147,15 @@ export declare function swapPlannedSlot(doc: EditV2, options: {
     doc: EditV2;
     short: boolean;
 };
-/** 既存 UI の差し替え入口。planSlotDrop / swapPlannedSlot と同じ bindSlot を通る。 */
+/**
+ * 既存 UI の差し替え入口。
+ *
+ * - 仮枠（`slot` 欄）で `on_audio` を明示している item だけ `bindSlot` を通し、その音の方針を適用する。
+ * - それ以外（仮枠を使わない既存の media item と、`on_audio` 未宣言の仮枠）は、統合前の
+ *   `replaceMaterial` と同じ結果にする: `source` だけを差し替え、`in: 0`・`freeze: null` に戻し、
+ *   item の `audio` などは保つ。尺の規則も分岐点と同じ（画像=窓の尺 / 動画=実尺と窓の短い方 /
+ *   音声=次の葉の手前まで）。
+ */
 export declare function replaceMaterial(doc: EditV2, options: {
     itemId: string;
     relativePath: string;
