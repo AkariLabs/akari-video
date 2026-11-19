@@ -498,7 +498,9 @@ export async function renderProject(input, options = {}, io = console) {
     try {
       const backgroundBase = await buildOverlayOnlyRuntimeEdit({
         parsedEdit,
-        normalizedEdit,
+        // 色の取り込みで差し替えた `sources[]` を土台にする。ここで差し替え前の edit を渡すと、
+        // GPU が読む part-bake-edit.json と receipt が一致しなくなる（E3）。
+        normalizedEdit: renderEdit,
         projectRoot,
         temporaryDirectory: tempDirectory,
         frames: Math.round(timelineDurationSeconds(internalEdit).seconds * edit.output.fps),
@@ -513,8 +515,9 @@ export async function renderProject(input, options = {}, io = console) {
         defaultTextStyle: plannedCaptions.defaultTextStyle,
         emphasisWords: plannedCaptions.emphasisWords,
         parsedEdit,
-        normalizedEdit,
-        baseRuntimeEdit: backgroundBase ?? normalizedEdit,
+        normalizedEdit: renderEdit,
+        baseRuntimeEdit: backgroundBase ?? renderEdit,
+        capabilities: gate.capabilities ?? undefined,
         projectRoot,
         temporaryDirectory: tempDirectory,
         fps: edit.output.fps,
