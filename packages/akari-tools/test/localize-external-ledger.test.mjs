@@ -165,3 +165,24 @@ test('resolveExternalAssetFile accepts a real external directory and a missing o
   const existing = await resolveExternalAssetFile(root, 'assets/external/a.test/logo.png');
   assert.equal(existing, join(await realpath(root), 'assets', 'external', 'a.test', 'logo.png'));
 });
+
+test('resolveExternalAssetFile accepts an on-disk external whose casing differs from the ledger spelling', async (t) => {
+  const root = await scratch(t);
+  // macOS（大文字小文字を区別しない FS）では `Assets/External` が実在し、字句上の
+  // `assets/external` の realpath は `.../Assets/External` を返す。文字列比較はこれを
+  // 「外を指す symlink」と誤判定していた（台帳の取り込みが全部 ledger-path-unsafe になる）。
+  await mkdir(join(root, 'assets', 'External'), { recursive: true });
+  const realExternal = await realpath(join(root, 'assets', 'External'));
+  const sameDirectory = await realpath(join(root, 'assets', 'external'))
+    .then((value) => value === realExternal, () => false);
+  if (!sameDirectory) {
+    t.skip('case-sensitive filesystem: assets/external and Assets/External are different paths');
+    return;
+  }
+  const resolved = await resolveExternalAssetFile(root, 'assets/external/a.test/logo.png');
+  assert.equal(resolved, join(realExternal, 'a.test', 'logo.png'));
+  // 台帳の書き込みも同じ解決を通る（実在する External の中に置く）。
+  await writeLedger(root, { version: 1, items: [] });
+  assert.equal(await readFile(join(realExternal, 'INDEX.json'), 'utf8').then(JSON.parse)
+    .then((value) => value.version), 1);
+});
