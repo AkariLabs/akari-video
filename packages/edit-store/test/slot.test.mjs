@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {
   bindSlot, deriveSlotGeometry, planSlotDrop, replaceMaterial, resolveSlotTiming,
-  slotExpectsKind, slotState, unbindSlot,
+  slotExpectsKind, slotState, swapPlannedSlot, unbindSlot,
 } from '../lib/slot.js';
 import { readEditV2 } from '../lib/edit-v2.js';
 import { readInternalEdit } from '../lib/internal-model.js';
@@ -352,6 +352,62 @@ test('bindSlot leaves the existing audio field alone when on_audio is not declar
       probe: { durationSeconds: 3, width: 1920, height: 1080, hasAudio: true } },
   });
   assert.equal(Object.hasOwn(kept.tracks[0].items[0], 'audio'), false);
+});
+
+test('swapPlannedSlot updates the media child of an old plan group and keeps the group shape', () => {
+  const edit = {
+    version: 2, output: { width: 1920, height: 1080, fps },
+    sources: [{ id: 'old', path: 'assets/broll/old.mp4' }],
+    tracks: [{
+      id: 'v1', lane: 'visual', items: [{
+        id: 'slot', name: 'シーン', at: 30, duration: 90,
+        source: { kind: 'group', canvas: { origin: 'plan', durationMode: 'fixed', intent: 'video' } },
+        items: [{
+          id: 'child', at: 5, duration: 60,
+          source: { kind: 'media', src: 'old', in: 2, out: 4, framing: { fit: 'cover' },
+            transition_out: { type: 'dissolve', duration: 0.5 }, fx: [], gain_db: -3, mute: true,
+            chroma_key: { color: '#00ff00', similarity: 0.2, smoothness: 0.1, spill: 0.1 } },
+        }],
+      }],
+    }],
+  };
+  const { doc: next, short } = swapPlannedSlot(edit, {
+    slotId: 'slot', relativePath: 'assets/broll/new.mp4', kind: 'video', actualDurationS: 2,
+  });
+  assert.equal(short, true);
+  const group = next.tracks[0].items[0];
+  assert.equal(group.id, 'slot');
+  assert.equal(group.at, 30);
+  assert.equal(group.duration, 90);
+  assert.equal(group.source.kind, 'group');
+  assert.deepEqual(group.source.canvas,
+    { origin: 'plan', durationMode: 'fixed', intent: 'video' });
+  assert.equal(group.items.length, 1);
+  const child = group.items[0];
+  assert.equal(child.id, 'child');
+  assert.equal(child.at, 0);
+  assert.equal(child.duration, 90);
+  assert.equal(child.source.kind, 'media');
+  assert.equal(child.source.src, 'src-1');
+  assert.equal(child.source.in, 0);
+  assert.equal(child.source.out, 2);
+  assert.deepEqual(child.source.freeze, { at_sec: 2, duration_sec: 1 });
+  assert.deepEqual(child.source.framing, { fit: 'cover' });
+  assert.deepEqual(child.source.transition_out, { type: 'dissolve', duration: 0.5 });
+  assert.deepEqual(child.source.fx, []);
+  assert.equal(child.source.gain_db, -3);
+  assert.equal(child.source.mute, true);
+  assert.deepEqual(child.source.chroma_key,
+    { color: '#00ff00', similarity: 0.2, smoothness: 0.1, spill: 0.1 });
+  // media になった item に items が残らない（旧グループを media で上書きしない）。
+  const visit = items => {
+    for (const item of items) {
+      if (item.source?.kind === 'media') assert.equal(Object.hasOwn(item, 'items'), false);
+      if (Array.isArray(item.items)) visit(item.items);
+    }
+  };
+  visit(next.tracks[0].items);
+  assert.doesNotThrow(() => readEditV2(next));
 });
 
 test('bindSlot carries the slot transition_out to the media source and unbindSlot restores it', () => {

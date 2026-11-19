@@ -503,7 +503,45 @@ function planSlotDrop(doc, slotId, kind) {
 function swapPlannedSlot(doc, options) {
     if (planSlotDrop(doc, options.slotId, options.kind).action !== 'swap')
         throw new Error('slot kind mismatch');
-    const frameSeconds = (locateSwapItem(doc, options.slotId).item.duration) / Number(doc.output.fps);
+    const found = locateSwapItem(doc, options.slotId);
+    if (!found)
+        throw new Error('slot kind mismatch');
+    const item = found.item;
+    const source = item.source;
+    if (source?.kind === 'group' && source.canvas?.origin === 'plan') {
+        // 旧 plan 枠（group + canvas.origin plan、子 1 件 media）は、分岐点と同じく
+        // グループを保ったまま子の media だけを差し替える。グループ自身を media にしない。
+        const next = structuredClone(doc);
+        const slot = locateSwapItem(next, options.slotId).item;
+        const fps = Number(next.output.fps);
+        if (!(fps > 0))
+            throw new Error('fps が不正です');
+        const sources = next.sources;
+        let replacement = sources.find(entry => entry.path === options.relativePath);
+        if (!replacement) {
+            let serial = 1;
+            while (sources.some(entry => entry.id === `src-${serial}`))
+                serial++;
+            replacement = { id: `src-${serial}`, path: options.relativePath };
+            sources.push(replacement);
+        }
+        const child = slot.items[0];
+        const seconds = Number(slot.duration) / fps;
+        const short = options.kind === 'video' && Number.isFinite(options.actualDurationS)
+            && options.actualDurationS < seconds;
+        child.at = 0;
+        child.duration = slot.duration;
+        child.source = {
+            ...child.source,
+            src: replacement.id, in: 0,
+            out: options.kind === 'image' ? seconds : Math.min(options.actualDurationS ?? seconds, seconds),
+            freeze: short
+                ? { at_sec: options.actualDurationS, duration_sec: seconds - options.actualDurationS }
+                : null
+        };
+        return { doc: next, short };
+    }
+    const frameSeconds = Number(found.item.duration) / Number(doc.output.fps);
     const result = bindSlot(doc, {
         itemId: options.slotId,
         material: { kind: 'media', path: options.relativePath,
