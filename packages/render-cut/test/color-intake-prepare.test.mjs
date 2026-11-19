@@ -34,6 +34,8 @@ async function makeProject({ untagged = false, tagged = false } = {}) {
     runFfmpeg([
       "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
       "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+      // color_range だけ tv で matrix / transfer / primaries が無い H.264（サイドカー対象）。
+      "-x264-params", "colorprim=bt709",
       join(root, "assets", "untagged.mp4"),
     ]);
   }

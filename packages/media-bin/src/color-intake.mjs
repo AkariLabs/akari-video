@@ -357,12 +357,12 @@ function assertCompatibleTimeline(source, output, label) {
   }
 }
 
-function assertColorTags(probe, label) {
+function assertColorTags(probe, label, expectedRange = EXPECTED_COLOR.range) {
   if (probe.color_space !== EXPECTED_COLOR.matrix
     || probe.color_primaries !== EXPECTED_COLOR.primaries
     || probe.color_transfer !== EXPECTED_COLOR.trc
-    || probe.color_range !== EXPECTED_COLOR.range) {
-    throw new Error(`${label} の色タグが BT.709 limited になっていません`
+    || probe.color_range !== expectedRange) {
+    throw new Error(`${label} の色タグが BT.709 ${expectedRange} になっていません`
       + ` (${probe.color_space}/${probe.color_primaries}/${probe.color_transfer}/${probe.color_range})`);
   }
 }
@@ -405,6 +405,19 @@ function ensureTaggedSidecarSync(input, output, options) {
     }
     if (classification.tagged) {
       return { ...base, ok: true, applied: false, skipped: true, reason: "already-tagged", classification, elapsedMs: performance.now() - startedAt };
+    }
+    // video_full_range_flag は元の range を保つ。pc（フルレンジ）と不明の素材に limited の
+    // 印を書くと、画素の解釈が変わってコントラストが崩れる。tv と分かっているものだけが対象。
+    if (classification.range !== EXPECTED_COLOR.range) {
+      return {
+        ...base,
+        ok: true,
+        applied: false,
+        skipped: true,
+        reason: classification.range === null ? "range-unknown" : "range-not-limited",
+        classification,
+        elapsedMs: performance.now() - startedAt,
+      };
     }
     fs.mkdirSync(path.dirname(output), { recursive: true });
     const metaPath = metaPathFor(output);

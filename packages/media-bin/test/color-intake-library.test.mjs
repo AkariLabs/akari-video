@@ -64,7 +64,8 @@ async function makeLibrary(file, name) {
 }
 
 function untaggedArgs() {
-  return ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"];
+  // color_range だけ tv で matrix / transfer / primaries が無い H.264（サイドカー対象）。
+  return ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-x264-params", "colorprim=bt709"];
 }
 
 function proresArgs() {
@@ -198,6 +199,7 @@ test("ライブラリ実体の中身が変わればキャッシュを作り直�
   runFfmpeg([
     "-f", "lavfi", "-i", "testsrc=s=160x90:r=30:d=2",
     "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    "-x264-params", "colorprim=bt709",
     absolute,
   ]);
   const second = await applyColorIntakeToEdit(libraryEdit("assets/video/intro/S3.mp4"), { projectRoot, resolveInput });
