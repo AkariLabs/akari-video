@@ -11,7 +11,7 @@
 // どちらも mtime + 入力 sha256 でキャッシュし、atomic write（temp → rename）で置く。
 
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -47,6 +47,22 @@ const BROWSER_PIX_FMTS = new Map([
   ["vp9", new Set(["yuv420p", "yuv420p10le"])],
   ["av1", new Set(["yuv420p", "yuv420p10le"])],
 ]);
+
+// frame-engine の codec プローブ（moov から fourcc を読み WebCodecs で実力判定）に任せられる
+// コーデック。これらは「ブラウザが復号できる」表とは別で、10bit H.264 / HEVC も含む。
+// プレビューは分岐点どおり元素材を渡し、復号できないときだけ frame-engine / preview-server の
+// 既存 proxy 経路へ落とす（color-intake が先回りして非可逆 proxy に差し替えない）。
+const PROBE_CODECS = new Set(["h264", "hevc", "vp8", "vp9", "av1"]);
+
+// `proxyPolicy`:
+// - "always"（既定・従来）: ブラウザが復号できない形式は color-intake の H.264 proxy にする。
+// - "probe-aware"（プレビュー）: codec プローブに任せられる形式は元素材のまま。
+// - "never"（書き出し）: proxy を作らない（許すのはタグ付き H.264 のサイドカーだけ）。
+export const PROXY_POLICIES = Object.freeze(["always", "probe-aware", "never"]);
+
+function normalizeProxyPolicy(value) {
+  return PROXY_POLICIES.includes(value) ? value : "always";
+}
 
 const inFlight = new Map();
 
@@ -221,52 +237,119 @@ function runFfmpeg(args, ffmpeg, label) {
 /**
  * H.264 の Annex B ストリームから、パラメータセット（SPS / PPS）を除いた NAL の sha256。
  * VUI は SPS にだけ入るので、これが一致すれば「画の NAL は同じで VUI だけ違う」と言える。
+ *
+ * 512MB を超える入力でも `maxBuffer` で失敗しないよう、ffmpeg の stdout を読みながら
+ * ストリームで NAL を切り出して hash する（2026-11-19・E8）。
  */
-export function nalPayloadSha256(filePath, { ffmpeg } = {}) {
+export function nalPayloadSha256(filePath, { ffmpeg, spawnImpl = spawn } = {}) {
   const command = ffmpeg ?? resolveFfmpeg();
-  const result = spawnSync(command, [
-    "-hide_banner", "-nostdin", "-loglevel", "error",
-    "-i", filePath,
-    "-map", "0:v:0",
-    "-c:v", "copy",
-    "-bsf:v", "h264_mp4toannexb",
-    "-f", "h264",
-    "pipe:1",
-  ], { maxBuffer: 512 * 1024 * 1024 });
-  if (result.error || result.status !== 0) {
-    throw new Error(summarize(result.stderr?.toString?.() || result.error?.message, "H.264 の NAL 抽出に失敗しました"));
-  }
-  return sha256(concatParameterSetFreeNals(result.stdout));
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawnImpl(command, [
+      "-hide_banner", "-nostdin", "-loglevel", "error",
+      "-i", filePath,
+      "-map", "0:v:0",
+      "-c:v", "copy",
+      "-bsf:v", "h264_mp4toannexb",
+      "-f", "h264",
+      "pipe:1",
+    ], { stdio: ["ignore", "pipe", "pipe"] });
+    const hasher = createNalPayloadHasher();
+    let stderr = "";
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      rejectPromise(error);
+    };
+    child.stdout?.on("data", (chunk) => hasher.update(chunk));
+    child.stderr?.on("data", (chunk) => { stderr += chunk.toString(); });
+    child.once("error", (error) => fail(error));
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      if (code !== 0) {
+        rejectPromise(new Error(summarize(stderr, "H.264 の NAL 抽出に失敗しました")));
+        return;
+      }
+      resolvePromise(hasher.digest());
+    });
+  });
 }
 
-function concatParameterSetFreeNals(buffer) {
-  const parts = [];
-  let index = 0;
-  let current = null;
-  const push = (end) => {
-    if (current === null) return;
-    const start = current;
-    if (end > start) {
-      const header = buffer[start];
-      const type = header & 0x1f;
-      if (type !== 7 && type !== 8) parts.push(buffer.subarray(start, end));
+/**
+ * Annex B の chunk を逐次受け取り、SPS / PPS を除いた NAL を 4 バイト長 + 本体で
+ * sha256 に流す。start code が chunk 境界をまたいでも同じ結果になる。
+ */
+export function createNalPayloadHasher() {
+  const hash = createHash("sha256");
+  let pending = Buffer.alloc(0);
+  let started = false;
+  let nalChunks = [];
+  let nalBytes = 0;
+
+  const flushNal = () => {
+    if (nalBytes > 0) {
+      const nal = Buffer.concat(nalChunks, nalBytes);
+      const type = nal[0] & 0x1f;
+      // type 7 = SPS / 8 = PPS。VUI は SPS に入るので、ここを除いた画の NAL だけを比べる。
+      if (type !== 7 && type !== 8) {
+        const length = Buffer.allocUnsafe(4);
+        length.writeUInt32BE(nal.length, 0);
+        hash.update(length);
+        hash.update(nal);
+      }
     }
-    current = null;
+    nalChunks = [];
+    nalBytes = 0;
   };
-  while (index + 2 < buffer.length) {
-    const isStartCode = buffer[index] === 0 && buffer[index + 1] === 0
-      && (buffer[index + 2] === 1 || (buffer[index + 2] === 0 && index + 3 < buffer.length && buffer[index + 3] === 1));
-    if (isStartCode) {
-      const length = buffer[index + 2] === 0 ? 4 : 3;
-      push(index);
-      current = index + length;
-      index += length;
-      continue;
+  const append = (chunk) => {
+    if (chunk.length === 0) return;
+    nalChunks.push(chunk);
+    nalBytes += chunk.length;
+  };
+  const findStartCode = (buffer, from) => {
+    for (let index = from; index + 2 < buffer.length; index += 1) {
+      if (buffer[index] !== 0 || buffer[index + 1] !== 0) continue;
+      if (buffer[index + 2] === 1) return { index, length: 3 };
+      if (buffer[index + 2] === 0 && index + 3 < buffer.length && buffer[index + 3] === 1) {
+        return { index, length: 4 };
+      }
     }
-    index += 1;
-  }
-  push(buffer.length);
-  return Buffer.concat(parts.map((part) => Buffer.concat([Buffer.from([part.length >>> 24, part.length >>> 16, part.length >>> 8, part.length]), part])));
+    return null;
+  };
+  const consume = () => {
+    let offset = 0;
+    for (;;) {
+      const start = findStartCode(pending, offset);
+      if (start === null) break;
+      if (start.index > offset) {
+        if (started) append(pending.subarray(offset, start.index));
+      }
+      if (started) flushNal();
+      started = true;
+      offset = start.index + start.length;
+    }
+    // start code は最大 4 バイト。末尾 3 バイトは次の chunk と結合して判定する。
+    const keepFrom = Math.max(offset, pending.length - 3);
+    if (started && keepFrom > offset) append(pending.subarray(offset, keepFrom));
+    pending = pending.subarray(keepFrom);
+  };
+
+  return {
+    update(chunk) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      pending = pending.length === 0 ? buffer : Buffer.concat([pending, buffer]);
+      consume();
+    },
+    digest() {
+      if (pending.length > 0) {
+        if (started) append(pending);
+        pending = Buffer.alloc(0);
+      }
+      flushNal();
+      return hash.digest("hex");
+    },
+  };
 }
 
 function acquireFileLock(lockPath) {
@@ -357,12 +440,12 @@ function assertCompatibleTimeline(source, output, label) {
   }
 }
 
-function assertColorTags(probe, label) {
+function assertColorTags(probe, label, expectedRange = EXPECTED_COLOR.range) {
   if (probe.color_space !== EXPECTED_COLOR.matrix
     || probe.color_primaries !== EXPECTED_COLOR.primaries
     || probe.color_transfer !== EXPECTED_COLOR.trc
-    || probe.color_range !== EXPECTED_COLOR.range) {
-    throw new Error(`${label} の色タグが BT.709 limited になっていません`
+    || probe.color_range !== expectedRange) {
+    throw new Error(`${label} の色タグが BT.709 ${expectedRange} になっていません`
       + ` (${probe.color_space}/${probe.color_primaries}/${probe.color_transfer}/${probe.color_range})`);
   }
 }
@@ -386,7 +469,7 @@ export async function ensureTaggedSidecar(inputPath, options = {}) {
   return pending;
 }
 
-function ensureTaggedSidecarSync(input, output, options) {
+async function ensureTaggedSidecarSync(input, output, options) {
   const startedAt = performance.now();
   const base = { input, outputPath: output, inputSha256: null, sidecar: output };
   try {
@@ -405,6 +488,19 @@ function ensureTaggedSidecarSync(input, output, options) {
     }
     if (classification.tagged) {
       return { ...base, ok: true, applied: false, skipped: true, reason: "already-tagged", classification, elapsedMs: performance.now() - startedAt };
+    }
+    // video_full_range_flag は元の range を保つ。pc（フルレンジ）と不明の素材に limited の
+    // 印を書くと、画素の解釈が変わってコントラストが崩れる。tv と分かっているものだけが対象。
+    if (classification.range !== EXPECTED_COLOR.range) {
+      return {
+        ...base,
+        ok: true,
+        applied: false,
+        skipped: true,
+        reason: classification.range === null ? "range-unknown" : "range-not-limited",
+        classification,
+        elapsedMs: performance.now() - startedAt,
+      };
     }
     fs.mkdirSync(path.dirname(output), { recursive: true });
     const metaPath = metaPathFor(output);
@@ -455,9 +551,11 @@ function ensureTaggedSidecarSync(input, output, options) {
           "-y", temporary,
         ], ffmpeg, "タグ付きサイドカーの作成");
         outputProbe = probeVideoColor(temporary, { ffprobe });
-        assertColorTags(outputProbe, "タグ付きサイドカー");
+        assertColorTags(outputProbe, "タグ付きサイドカー", classification.range);
         assertCompatibleTimeline(source, outputProbe, "タグ付きサイドカー");
-        if (nalPayloadSha256(input, { ffmpeg }) !== nalPayloadSha256(temporary, { ffmpeg })) {
+        const inputNal = await nalPayloadSha256(input, { ffmpeg });
+        const outputNal = await nalPayloadSha256(temporary, { ffmpeg });
+        if (inputNal !== outputNal) {
           throw new Error("タグ付きサイドカーの画の NAL が入力と一致しません");
         }
         fs.renameSync(temporary, output);
@@ -652,7 +750,7 @@ export async function ensureColorIntake(inputPath, options = {}) {
   const ffprobe = options.ffprobe ?? resolveFfprobe();
   const ffmpeg = options.ffmpeg ?? resolveFfmpeg();
   const input = path.resolve(inputPath);
-  const noop = reason => ({
+  const noop = (reason, classification = null) => ({
     ok: true,
     action: "none",
     applied: false,
@@ -662,7 +760,7 @@ export async function ensureColorIntake(inputPath, options = {}) {
     outputPath: input,
     inputSha256: null,
     reason,
-    classification: null,
+    classification,
     elapsedMs: 0,
   });
   // 宣言だけで実体が無い（未取得のライブラリ参照・これから作る素材）ものは、この段では触らない。
@@ -683,6 +781,15 @@ export async function ensureColorIntake(inputPath, options = {}) {
     };
   }
   if (!classification.browserDecodable) {
+    const proxyPolicy = normalizeProxyPolicy(options.proxyPolicy);
+    // 書き出しは非可逆 proxy を作らない。プレビューも codec プローブに任せられる形式
+    // （HEVC・10bit H.264 など）は元素材のまま渡す（分岐点と同じ経路）。
+    if (proxyPolicy === "never") {
+      return noop("proxy-disabled", classification);
+    }
+    if (proxyPolicy === "probe-aware" && PROBE_CODECS.has(classification.codec)) {
+      return noop("delegated-to-codec-probe", classification);
+    }
     const result = await ensureBrowserProxy(inputPath, { ...options, ffmpeg, ffprobe });
     return {
       ...result,
@@ -754,6 +861,7 @@ export async function applyColorIntakeToEdit(edit, {
   logger = null,
   target = "path",
   resolveInput = null,
+  proxyPolicy = "always",
 } = {}) {
   const copy = structuredClone(edit);
   const root = path.resolve(projectRoot);
@@ -802,6 +910,7 @@ export async function applyColorIntakeToEdit(edit, {
       ...(ffmpeg ? { ffmpeg } : {}),
       ...(ffprobe ? { ffprobe } : {}),
       force,
+      proxyPolicy,
     });
     const record = {
       ...result,

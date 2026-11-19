@@ -208,6 +208,8 @@ export async function evaluateExportGate({
         defaultTextStyle: plannedCaptions.defaultTextStyle,
         emphasisWords: plannedCaptions.emphasisWords,
         bakedIds: [...candidateIds],
+        // 最初の判定と同じ能力キャッシュを使う（E9）。
+        ...(capabilities !== null ? { capabilities } : {}),
       })
     : eligibility;
 

@@ -85,6 +85,8 @@ ${patch("solid")}${patch("back")}${patch("video")}${patch("spare")}
   const VIDEO_URL = ${JSON.stringify(videoDataUrl)};
   const state = {
     phase: 0, ready: false, error: null,
+    // phase1 の draw() が例外を投げても後続の判定を止めないよう、器を先に作る（E9）。
+    errors: {},
     api: { layoutSubtree: false, drawable: false, video: false },
     requestPaint: false, settlePolicy: "sync-layout", videoState: "none",
   };

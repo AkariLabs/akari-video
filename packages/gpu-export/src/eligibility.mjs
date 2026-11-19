@@ -12,6 +12,9 @@ const require = createRequire(import.meta.url);
 const { captionRunHasOutsideEffect } = require('../../edit-store/lib/index.js');
 
 export const CAPTION_MEASURE_UNSTABLE_REASON = "caption-measure-unstable";
+// 分岐点では全体 OSR だった断片（script / canvas / srcdoc）を DOM 層で描くようになった。
+// その実行時失敗は auto で OSR に退避して書き出しを終える（E7）。
+export const DOM_FRAGMENT_RUNTIME_REASON = "dom-fragment-runtime";
 
 function hasBackfaceHiddenWithDepthTransform(html) {
   return /backface-visibility\s*:\s*hidden/iu.test(html) && hasDepthTransform(html);

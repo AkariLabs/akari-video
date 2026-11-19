@@ -1,7 +1,7 @@
 import { settleDecisionLog } from "../../akari-tools/src/decision-log/settle.mjs";
 import { renderText } from './i18n.mjs';
 import { randomBytes } from "node:crypto";
-import { constants as fsConstants, existsSync } from "node:fs";
+import { constants as fsConstants, existsSync, realpathSync } from "node:fs";
 import {
   access,
   copyFile,
@@ -436,6 +436,10 @@ export async function renderProject(input, options = {}, io = console) {
     ? { edit: normalizedEdit, results: [], warnings: [] }
     : await applyColorIntakeToEdit(normalizedEdit, {
       projectRoot,
+      // 書き出しは非可逆の proxy に `sources[].path` を差し替えない。許すのはタグなし H.264 に
+      // VUI だけを書いたサイドカー（再圧縮なし）だけ。HEVC / ProRes / 10bit H.264 などは
+      // 分岐点と同じく元素材から書き出す（復号の可否は OSR / GPU の codec プローブが決める）。
+      proxyPolicy: "never",
       // 宣言済み入力と同じ規則で実体を解決してから分類する（ライブラリ参照は project の外）。
       resolveInput: createDeclaredMediaResolver(projectRoot, { env }),
       ...(env.FFMPEG ? { ffmpeg: env.FFMPEG } : {}),
@@ -494,7 +498,9 @@ export async function renderProject(input, options = {}, io = console) {
     try {
       const backgroundBase = await buildOverlayOnlyRuntimeEdit({
         parsedEdit,
-        normalizedEdit,
+        // 色の取り込みで差し替えた `sources[]` を土台にする。ここで差し替え前の edit を渡すと、
+        // GPU が読む part-bake-edit.json と receipt が一致しなくなる（E3）。
+        normalizedEdit: renderEdit,
         projectRoot,
         temporaryDirectory: tempDirectory,
         frames: Math.round(timelineDurationSeconds(internalEdit).seconds * edit.output.fps),
@@ -509,8 +515,9 @@ export async function renderProject(input, options = {}, io = console) {
         defaultTextStyle: plannedCaptions.defaultTextStyle,
         emphasisWords: plannedCaptions.emphasisWords,
         parsedEdit,
-        normalizedEdit,
-        baseRuntimeEdit: backgroundBase ?? normalizedEdit,
+        normalizedEdit: renderEdit,
+        baseRuntimeEdit: backgroundBase ?? renderEdit,
+        capabilities: gate.capabilities ?? undefined,
         projectRoot,
         temporaryDirectory: tempDirectory,
         fps: edit.output.fps,
@@ -571,7 +578,8 @@ export async function renderProject(input, options = {}, io = console) {
   resolvedEngine = resolveEngineChoice(engineRequested, process.platform, effectiveGpuEligibility);
   const explicitOutput = options.out ? resolveOutput(projectRoot, options.out) : null;
   const outputPath = explicitOutput ?? selectDefaultOutput(projectRoot, edit, existsSync, codec);
-  ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath);
+  // 原本（宣言済み入力）と派生物の両方を、出力の削除より前に衝突検査へ入れる（E4）。
+  ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, declaredInputs);
 
   // Concurrency isolation (render-tmp-isolation の設計に基づく): a plan-only
   // preview never touches disk, so it keeps using the flat, deterministic render-tmp path (stable
@@ -593,7 +601,7 @@ export async function renderProject(input, options = {}, io = console) {
       ...item, path: bgmBindings.get(resolve(projectRoot, item.path)) ?? item.path,
     }));
   }
-  ensureOutputDoesNotReplaceInput(projectRoot, planningEdit, outputPath);
+  ensureOutputDoesNotReplaceInput(projectRoot, planningEdit, outputPath, declaredInputs);
 
   const plan = buildPlan({
     edit: planningEdit,
@@ -1415,7 +1423,7 @@ function resolveOutput(projectRoot, value) {
   return isAbsolute(value) ? value : resolve(projectRoot, value);
 }
 
-function ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath) {
+export function ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, declaredInputs = []) {
   const inputs = [
     resolve(projectRoot, "edit.json"),
     ...usedSources(edit).map((source) => resolve(projectRoot, source.path)),
@@ -1438,8 +1446,30 @@ function ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath) {
   for (const layer of edit.layers ?? []) {
     if (typeof layer?.src === "string" && layer.src !== "") inputs.push(resolve(projectRoot, layer.src));
   }
-  if (inputs.includes(outputPath)) {
-    throw new RefusalError("--out must not replace an input file");
+  // 色の取り込み後の edit だけを見ると、差し替え前の原本（宣言済み入力）を見落とす。
+  // receipt と同じ列挙（原本 + 派生物 + bake mov）を衝突検査にも使う。
+  for (const input of declaredInputs) {
+    if (typeof input?.lexical_path === "string" && input.lexical_path !== "") {
+      inputs.push(resolve(input.lexical_path));
+    }
+    if (typeof input?.absolute_path === "string" && input.absolute_path !== "") {
+      inputs.push(resolve(input.absolute_path));
+    }
+  }
+  const resolvedInputs = new Set(inputs.map((value) => resolve(value)));
+  for (const value of inputs) {
+    try {
+      resolvedInputs.add(realpathSync(value));
+    } catch {}
+  }
+  const outputs = new Set([resolve(outputPath)]);
+  try {
+    outputs.add(realpathSync(outputPath));
+  } catch {}
+  for (const candidate of outputs) {
+    if (resolvedInputs.has(resolve(candidate))) {
+      throw new RefusalError("--out must not replace an input file");
+    }
   }
 }
 

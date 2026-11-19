@@ -51,9 +51,11 @@ async function makeLibraryProject() {
   const library = join(home, "assets", "video", "intro");
   await mkdir(join(projectRoot, ".akari"), { recursive: true });
   await mkdir(library, { recursive: true });
+  // color_range だけ tv で matrix / transfer / primaries が無い H.264（サイドカー対象）。
   runFfmpeg([
     "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
     "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    "-x264-params", "colorprim=bt709",
     join(library, "S3.mp4"),
   ]);
   runFfmpeg([

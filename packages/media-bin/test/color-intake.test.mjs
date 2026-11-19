@@ -11,6 +11,7 @@ import {
   applyColorIntakeToEdit,
   browserProxyPathFor,
   classifyVideoColor,
+  createNalPayloadHasher,
   ensureBrowserProxy,
   ensureColorIntake,
   ensureTaggedSidecar,
@@ -42,9 +43,35 @@ function runFfmpeg(args) {
 async function makeFixture(root, name, codec) {
   const out = join(root, name);
   if (codec === "untagged") {
+    // color_range だけ tv で、matrix / transfer / primaries が無い H.264。
+    // ffmpeg は範囲だけを書かないので、x264 の colorprim で VUI の range を tv にする。
     runFfmpeg([
       "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
       "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+      "-x264-params", "colorprim=bt709",
+      "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", out,
+    ]);
+  } else if (codec === "fullrange") {
+    // フルレンジ（pc）で、matrix / transfer / primaries が無い H.264。
+    runFfmpeg([
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+      "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuvj420p",
+      "-color_range", "pc",
+      "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", out,
+    ]);
+  } else if (codec === "unknown-range") {
+    // 色タグが 1 つも無い（range も不明）H.264。
+    runFfmpeg([
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+      "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+      "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", out,
+    ]);
+  } else if (codec === "hevc") {
+    runFfmpeg([
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+      "-an", "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
+      "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+      "-x265-params", "log-level=error",
       "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", out,
     ]);
   } else if (codec === "tagged") {
@@ -149,7 +176,7 @@ test("ensureTaggedSidecar: VUI だけを変え、画の NAL と元ファイル�
   assert.equal(output.color_range, "tv");
   assert.equal(output.width, 160);
   assert.equal(output.height, 90);
-  assert.equal(nalPayloadSha256(input), nalPayloadSha256(result.outputPath));
+  assert.equal(await nalPayloadSha256(input), await nalPayloadSha256(result.outputPath));
   assert.equal(sha256File(input), before, "元ファイルを書き換えない");
 
   const second = await ensureTaggedSidecar(input, { cacheDir });
@@ -323,4 +350,129 @@ test("applyColorIntakeToEdit: target=proxy は path を変えず proxy に派生
   assert.equal(result.edit.sources[0].path, "assets/untagged.mp4");
   assert.match(result.edit.sources[0].proxy, /^\.akari\/cache\/media\/untagged\.[0-9a-f]{12}\.tagged\.mp4$/u);
   assert.equal(edit.sources[0].proxy, undefined);
+});
+
+// E2: video_full_range_flag は元の range を保つ。pc / 不明には limited の印を書かない。
+test("ensureTaggedSidecar: フルレンジと range 不明の H.264 には limited を書かない", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-range-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cacheDir = join(root, ".akari", "cache", "media");
+  const full = await makeFixture(root, "fullrange.mp4", "fullrange");
+  const unknown = await makeFixture(root, "unknown.mp4", "unknown-range");
+  assert.equal((await probeVideoColor(full)).color_range, "pc");
+  assert.equal((await probeVideoColor(unknown)).color_range, undefined);
+
+  const fullResult = await ensureTaggedSidecar(full, { cacheDir });
+  assert.equal(fullResult.ok, true, fullResult.reason);
+  assert.equal(fullResult.applied, false);
+  assert.equal(fullResult.reason, "range-not-limited");
+  assert.equal(await stat(fullResult.outputPath).catch(() => null), null);
+
+  const unknownResult = await ensureTaggedSidecar(unknown, { cacheDir });
+  assert.equal(unknownResult.ok, true, unknownResult.reason);
+  assert.equal(unknownResult.applied, false);
+  assert.equal(unknownResult.reason, "range-unknown");
+  assert.equal(await stat(unknownResult.outputPath).catch(() => null), null);
+});
+
+// E1: 書き出しは proxy に差し替えない。HEVC / ProRes は元素材のまま、タグ付き H.264
+// サイドカーだけを許す。
+test("applyColorIntakeToEdit: proxyPolicy=never は HEVC / ProRes を元素材のまま残す", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 180_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-export-policy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "assets"), { recursive: true });
+  await makeFixture(root, join("assets", "untagged.mp4"), "untagged");
+  await makeFixture(root, join("assets", "prores.mov"), "prores");
+  await makeFixture(root, join("assets", "hevc.mp4"), "hevc");
+  await makeFixture(root, join("assets", "fullrange.mp4"), "fullrange");
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [
+      { id: "u", path: "assets/untagged.mp4" },
+      { id: "p", path: "assets/prores.mov" },
+      { id: "h", path: "assets/hevc.mp4" },
+      { id: "f", path: "assets/fullrange.mp4" },
+    ],
+    tracks: [],
+  };
+  const result = await applyColorIntakeToEdit(edit, { projectRoot: root, proxyPolicy: "never" });
+  const byId = new Map(result.results.map(entry => [entry.id, entry]));
+  assert.equal(byId.get("u").action, "tagged");
+  assert.equal(byId.get("p").action, "none");
+  assert.equal(byId.get("p").reason, "proxy-disabled");
+  assert.equal(byId.get("h").action, "none");
+  assert.equal(byId.get("h").reason, "proxy-disabled");
+  // range 不明の素材に limited の印を書かない（E2）。
+  assert.equal(byId.get("f").action, "none");
+  assert.equal(byId.get("f").reason, "range-not-limited");
+  const sources = new Map(result.edit.sources.map(source => [source.id, source]));
+  assert.match(sources.get("u").path, /\.tagged\.mp4$/u);
+  assert.equal(sources.get("p").path, "assets/prores.mov");
+  assert.equal(sources.get("h").path, "assets/hevc.mp4");
+  assert.equal(sources.get("f").path, "assets/fullrange.mp4");
+  assert.equal([...byId.values()].some(entry => entry.role === "proxy:p" || entry.role === "proxy:h"), false);
+});
+
+test("applyColorIntakeToEdit: proxyPolicy=probe-aware は HEVC を元素材のまま codec プローブへ渡す", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 180_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-probe-policy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "assets"), { recursive: true });
+  await makeFixture(root, join("assets", "untagged.mp4"), "untagged");
+  await makeFixture(root, join("assets", "prores.mov"), "prores");
+  await makeFixture(root, join("assets", "hevc.mp4"), "hevc");
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [
+      { id: "u", path: "assets/untagged.mp4" },
+      { id: "p", path: "assets/prores.mov" },
+      { id: "h", path: "assets/hevc.mp4" },
+    ],
+    tracks: [],
+  };
+  const result = await applyColorIntakeToEdit(edit, { projectRoot: root, target: "proxy", proxyPolicy: "probe-aware" });
+  const byId = new Map(result.results.map(entry => [entry.id, entry]));
+  assert.equal(byId.get("h").action, "none");
+  assert.equal(byId.get("h").reason, "delegated-to-codec-probe");
+  assert.equal(byId.get("p").action, "proxy", "分岐点で proxy 経路だった形式は従来どおり");
+  const sources = new Map(result.edit.sources.map(source => [source.id, source]));
+  assert.equal(sources.get("h").proxy, undefined);
+  assert.match(sources.get("u").proxy, /\.tagged\.mp4$/u);
+  assert.match(sources.get("p").proxy, /\.color-proxy\.mp4$/u);
+});
+
+// E8: 512MB を超える入力でも maxBuffer で落ちないよう、NAL はストリームで hash する。
+// start code が chunk 境界をまたいでも同じ値になることを固定する。
+test("createNalPayloadHasher: chunk 境界をまたぐ start code でも同じ NAL 列を hash する", () => {
+  const nal = (type, bytes) => Buffer.concat([Buffer.from([0, 0, 0, 1, type]), Buffer.from(bytes)]);
+  const sps = nal(0x67, [1, 2, 3]);
+  const pps = nal(0x68, [4, 5]);
+  const idr = Buffer.concat([Buffer.from([0, 0, 1, 0x65]), Buffer.from([9, 8, 7, 6])]);
+  const slice = Buffer.concat([Buffer.from([0, 0, 1, 0x41]), Buffer.from([5, 4, 3])]);
+  const stream = Buffer.concat([sps, pps, idr, slice]);
+  const expectedHash = createHash("sha256");
+  for (const part of [idr.subarray(3), slice.subarray(3)]) {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(part.length, 0);
+    expectedHash.update(length);
+    expectedHash.update(part);
+  }
+  const expected = expectedHash.digest("hex");
+  for (const size of [1, 2, 3, 4, 5, 7, stream.length]) {
+    const hasher = createNalPayloadHasher();
+    for (let offset = 0; offset < stream.length; offset += size) {
+      hasher.update(stream.subarray(offset, offset + size));
+    }
+    assert.equal(hasher.digest(), expected, `chunk size ${size}`);
+  }
 });

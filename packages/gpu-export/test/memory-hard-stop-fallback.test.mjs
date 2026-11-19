@@ -4,6 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { memoryHardStopError, MEMORY_HARD_STOP_REASON } from "../../osr-export/src/memory.mjs";
+import { DOM_FRAGMENT_RUNTIME_REASON } from "../src/eligibility.mjs";
 import { gpuFailureReasonCode } from "../src/electron-main.mjs";
 import { FALLBACK_REASONS, gpuRuntimeFallbackReason } from "../src/index.mjs";
 
@@ -40,4 +41,20 @@ test("書き出しランタイムは plan を組んだ後・評価する前に�
     const evaluateIndex = source.indexOf("FE.evaluateFrame(plan");
     assert.ok(planIndex >= 0 && reapIndex > planIndex && evaluateIndex > reapIndex, `reap ordering in ${path}`);
   }
+});
+
+test("DOM 断片（script / canvas / srcdoc）の実行時失敗は auto で OSR へ退避する", () => {
+  const error = new Error("layer bake-script を描けないため書き出しを中止します");
+  for (const classification of ["dom", "dom-isolated"]) {
+    const reason = gpuFailureReasonCode(error, {
+      eligibility: { entries: [{ kind: "overlay", id: "frag", classification }] },
+    });
+    assert.equal(reason, DOM_FRAGMENT_RUNTIME_REASON, classification);
+    assert.ok(FALLBACK_REASONS.includes(reason));
+    assert.equal(gpuRuntimeFallbackReason({ reasonCode: reason }), reason);
+  }
+  // 分岐点から GPU だった overlay（same）だけなら、従来どおり reasonCode を付けない。
+  assert.equal(gpuFailureReasonCode(error, {
+    eligibility: { entries: [{ kind: "overlay", id: "ok", classification: "same" }] },
+  }), null);
 });

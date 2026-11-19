@@ -948,13 +948,18 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   - 0 秒に詰めない理由: `<video>` の `currentTime` や自走時計は composition 秒を絶対時刻として
     読む。詰めると OSR と 1 秒ずれる（実測: video-part の矩形 MAD 10 前後）。
   - 焼くコマ数は `start + window`。開始前の区間は透明（overlay は元の窓の外では非表示）。
-- 実行時 edit（`buildBakedRuntimeEdit`）: 元 item を tracks から外し、visual トラックの末尾に
-  `{ kind: "telop", preset: "part-bake", baked: <mov の project 相対パス> }` の item を足す。
+- 実行時 edit（`buildBakedRuntimeEdit`）: 元 item を**元のトラック・兄弟位置のまま**、
+  `{ kind: "telop", preset: "part-bake", baked: <mov の project 相対パス> }` の item へ置き換える
+  （2026-11-19 改訂。末尾のトラックへ移すと、全体 OSR の積み順である tracks の配列順 →
+  同一トラック内の兄弟順と変わり、上の段の字幕・HTML・映像を焼いた断片が覆う）。
+  v2 のグループ子は `items`（旧形は `children`）も辿る。
   baked レイヤーは `t: 0`・`duration: start + window`・`z` は元の段・`opacity` / `blend` は元の
   宣言のまま。開始前はアルファ 0 なので他レイヤーを隠さない。
   - v2 の `TelopSourceV2.baked` は既存の `internal-render.mjs` の `kind: "baked"` 経路に載る。
   - `prepareAlphaLayers` が色 + マスクに分ける既存の matte 合成を使う（GPU 側に新しい入力型は
     作らない）。
+  - 色の取り込み後は `normalizedEdit` ではなく差し替え後の `renderEdit` を土台にする
+    （2026-11-19 改訂。GPU 子プロセスが読む `part-bake-edit.json` と receipt を一致させる）。
 - 実行時 edit で eligibility を**再評価**し、`eligible === true` を確認してから engine を決める。
   GPU 子プロセスも同じ edit を読むので再判定が一致する。
 - 失敗したら焼けた分も捨てて全体 OSR に落とし、`provenance.bake_failures` と警告に理由を残す。
@@ -974,8 +979,9 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 
 ### 14.5 限界
 
-- **取り込み時の色**: タグなし H.264 とブラウザが復号できない形式は、`media-bin` の `color-intake` が
-  `.akari/cache/media` の派生物（タグ付きサイドカー / H.264 proxy）へ差し替える。元ファイルは不変
+- **取り込み時の色**: 書き出しではタグなし H.264（`color_range` が `tv` と分かるものだけ）を
+  `.akari/cache/media` のタグ付きサイドカー（`-c copy`・再圧縮なし）へ差し替える。HEVC / ProRes /
+  10bit H.264 は差し替えず元素材のまま渡す（分岐点と同じ）。元ファイルは不変
   （preview-parity §2.12）。
 - **全画面サイズ**で焼く（部品の矩形に切り詰める最適化は後続）。1080p の 8–11 秒で 15–27 MB /
   1 部品、所要 17–23 秒（本機実測）を、2 走目以降はキャッシュヒットで数百 ms に短縮する（§14.6）。

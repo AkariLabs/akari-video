@@ -68,6 +68,8 @@ test("GPU runtime fallback reasons are a closed shared set", () => {
     "memory-hard-stop",
     // DOM 層の属性がどの版でも効かないときは auto を OSR で完走させる（§15）。
     "dom-layer-unavailable",
+    // script / canvas / srcdoc は分岐点では全体 OSR。DOM 層の実行時失敗も auto は OSR（E7）。
+    "dom-fragment-runtime",
   ]);
   assert.equal(Object.isFrozen(FALLBACK_REASONS), true);
 });

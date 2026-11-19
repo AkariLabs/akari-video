@@ -190,3 +190,82 @@ test("GPU receipt carries provenance.sink and gpu.sink only for the readback sin
   assert.equal(webcodecs.provenance.sink, "webcodecs");
   assert.equal(webcodecs.gpu.sink, null);
 });
+
+// E6: 書き込み途中の失敗・abort で、生成直後の Promise が未処理拒否になって
+// Electron の main を落とさない。finish() は元のエラーを返す。
+test("png readback sink aborts a failed writer without unhandled rejections", async () => {
+  const root = await mkdtemp(join(tmpdir(), "png-sink-abort-"));
+  const width = 32;
+  const height = 16;
+  const unhandled = [];
+  const listener = (error) => unhandled.push(error);
+  process.on("unhandledRejection", listener);
+  let finallyReached = false;
+  try {
+    const sink = await startReadbackSink({
+      codec: "png",
+      width,
+      height,
+      fps: 30,
+      outputPath: root,
+      pngEncodeWorkers: 2,
+      queueDepth: 1,
+      writeFileImpl: async (pngPath) => {
+        if (pngPath.endsWith("frame-00002.png")) throw new Error("disk full");
+      },
+    });
+    await sink.write(Buffer.alloc(width * height * 4, 3), 0);
+    await sink.write(Buffer.alloc(width * height * 4, 4), 1);
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+    await assert.rejects(sink.abort(new Error("original readback failure")), /original readback failure/u);
+    await assert.rejects(sink.finish(), /original readback failure/u);
+    finallyReached = true;
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", listener);
+    await rm(root, { recursive: true, force: true });
+  }
+  assert.equal(finallyReached, true);
+});
+
+test("prores422 readback sink surfaces a pipe failure from finish after swallowing the background rejection", async () => {
+  const { EventEmitter } = await import("node:events");
+  const root = await mkdtemp(join(tmpdir(), "prores-sink-abort-"));
+  const unhandled = [];
+  const listener = (error) => unhandled.push(error);
+  process.on("unhandledRejection", listener);
+  let finallyReached = false;
+  try {
+    const spawnImpl = () => {
+      const child = new EventEmitter();
+      child.stdin = Object.assign(new EventEmitter(), {
+        write() { throw new Error("EPIPE from fake ffmpeg"); },
+        end() {},
+        destroy() {},
+      });
+      child.stderr = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.kill = () => {};
+      return child;
+    };
+    const sink = await startReadbackSink({
+      codec: "prores422",
+      width: 32,
+      height: 16,
+      fps: 30,
+      outputPath: join(root, "out.mov"),
+      spawnImpl,
+    });
+    await sink.write(Buffer.alloc(32 * 16 * 4, 5), 0);
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+    await assert.rejects(sink.finish(), /EPIPE from fake ffmpeg/u);
+    finallyReached = true;
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", listener);
+    await rm(root, { recursive: true, force: true });
+  }
+  assert.equal(finallyReached, true);
+});

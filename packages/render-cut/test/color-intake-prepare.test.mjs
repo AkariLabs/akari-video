@@ -8,6 +8,7 @@ import test from "node:test";
 import { applyColorIntakeToEdit } from "../../media-bin/src/color-intake.mjs";
 import {
   applyColorIntakeDeclaredInputs,
+  ensureOutputDoesNotReplaceInput,
   writeColorIntakeRuntimeEdit,
 } from "../src/render-cut.mjs";
 import { enumerateDeclaredRenderInputs } from "../src/render-inputs.mjs";
@@ -34,6 +35,8 @@ async function makeProject({ untagged = false, tagged = false } = {}) {
     runFfmpeg([
       "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
       "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+      // color_range だけ tv で matrix / transfer / primaries が無い H.264（サイドカー対象）。
+      "-x264-params", "colorprim=bt709",
       join(root, "assets", "untagged.mp4"),
     ]);
   }
@@ -146,3 +149,60 @@ test("prepare: 実行時 edit は差し替え後のパスを持ち、プロジ�
 function substitutedPath(edit) {
   return edit.sources[0].path.split("/").join("/");
 }
+
+// E4: 色の取り込み後の edit だけを見ると、差し替え前の原本を見落とす。宣言済み入力
+// （原本 + 派生物）の両方を出力の衝突検査に入れる。
+test("ensureOutputDoesNotReplaceInput: 原本と派生物のどちらも --out にできない", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const { root, edit } = await makeProject({ untagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const original = join(root, "assets", "untagged.mp4");
+  const before = await readFile(original);
+  const intake = await applyColorIntakeToEdit(edit, { projectRoot: root, proxyPolicy: "never" });
+  const declaredInputs = await enumerateDeclaredRenderInputs({
+    projectRoot: root,
+    edit: { cuts: [{ src: "u" }], sources: edit.sources, overlays: [] },
+    editText: JSON.stringify(edit),
+  });
+  applyColorIntakeDeclaredInputs(declaredInputs, intake, { projectRoot: root });
+  // render-cut が衝突検査に渡すのは互換ビュー（cuts / overlays）。sources[].path だけが
+  // 派生物へ差し替わり、原本は declaredInputs に残っている状態を再現する。
+  const compatibilityEdit = { cuts: [{ src: "u" }], sources: intake.edit.sources, overlays: [] };
+  // 原本（差し替え前）を --out に指定しても拒否する。
+  assert.throws(
+    () => ensureOutputDoesNotReplaceInput(root, compatibilityEdit, original, declaredInputs),
+    /--out must not replace an input file/u,
+  );
+  // 派生物（サイドカー）も入力なので拒否する。
+  const derivative = join(root, intake.edit.sources[0].path);
+  assert.throws(
+    () => ensureOutputDoesNotReplaceInput(root, compatibilityEdit, derivative, declaredInputs),
+    /--out must not replace an input file/u,
+  );
+  // 入力でない出力は通る。
+  assert.doesNotThrow(() => ensureOutputDoesNotReplaceInput(
+    root, compatibilityEdit, join(root, ".akari", "out", "final.mp4"), declaredInputs,
+  ));
+  assert.deepEqual(await readFile(original), before, "検査は原本を書き換えない");
+});
+
+// E3: 部品ベイクと色の取り込みが同時に起きても、GPU へ渡る edit と receipt が一致する。
+// bake の土台（派生 edit / baseRuntimeEdit）は差し替え前の normalizedEdit ではなく、
+// 取り込み後の renderEdit を使う。行の結線なのでソースで固定する。
+test("part bake の土台は色の取り込み後の renderEdit を使う", async () => {
+  const source = await readFile(new URL("../src/render-cut.mjs", import.meta.url), "utf8");
+  const bakeCall = source.slice(source.indexOf("const backgroundBase = await buildOverlayOnlyRuntimeEdit"));
+  assert.match(bakeCall, /normalizedEdit: renderEdit/u);
+  assert.match(bakeCall, /baseRuntimeEdit: backgroundBase \?\? renderEdit/u);
+  assert.doesNotMatch(bakeCall.slice(0, 1200), /normalizedEdit,\n\s+baseRuntimeEdit: backgroundBase \?\? normalizedEdit/u);
+});
+
+// E1: 書き出しの経路は分岐点と同じ。非可逆 proxy に sources[].path を差し替えず、
+// タグ付き H.264 / HEVC / ProRes は元素材のまま子プロセスへ渡す。
+test("render-cut の色の取り込みは proxy を作らない（proxyPolicy=never）", async () => {
+  const source = await readFile(new URL("../src/render-cut.mjs", import.meta.url), "utf8");
+  const call = source.slice(source.indexOf("applyColorIntakeToEdit(normalizedEdit"));
+  assert.match(call.slice(0, 600), /proxyPolicy: "never"/u);
+});

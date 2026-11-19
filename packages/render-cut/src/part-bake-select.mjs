@@ -51,7 +51,9 @@ export function selectBakeCandidates({ eligibility, overlays = [] } = {}) {
 
 // 焼いた overlay を除いた edit で eligibility を引き直す。GPU 子プロセスが読む実行時 edit と
 // 同じ入力（残りの overlay + 字幕）で判定する。
-export function reevaluateAfterBake({ edit, captions, defaultTextStyle, emphasisWords, bakedIds, forceDegraded }) {
+export function reevaluateAfterBake({
+  edit, captions, defaultTextStyle, emphasisWords, bakedIds, forceDegraded, capabilities = undefined,
+}) {
   const removed = new Set([...bakedIds].map(String));
   const overlays = (edit?.overlays ?? []).filter((overlay) => !removed.has(String(overlay?.id)));
   return evaluateGpuEligibility({
@@ -60,5 +62,6 @@ export function reevaluateAfterBake({ edit, captions, defaultTextStyle, emphasis
     defaultTextStyle: defaultTextStyle ?? null,
     emphasisWords: emphasisWords ?? [],
     forceDegraded: forceDegraded === true,
+    ...(capabilities !== undefined ? { capabilities } : {}),
   });
 }

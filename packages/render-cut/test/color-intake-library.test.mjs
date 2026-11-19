@@ -65,7 +65,7 @@ async function makeLibraryProject({ untagged = true } = {}) {
   runFfmpeg([
     "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
     "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-    ...(untagged ? [] : [
+    ...(untagged ? ["-x264-params", "colorprim=bt709"] : [
       "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
       "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
     ]),

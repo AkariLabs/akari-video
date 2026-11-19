@@ -203,6 +203,9 @@ export async function startReadbackSink({
         bytes += frameBytes;
       }
     })();
+    // 生成直後から拒否を捕捉する。finish() まで await されない Promise が未処理拒否になり、
+    // Electron の main ごと落ちるのを防ぐ（E6）。元のエラーは finish() が投げ直す。
+    void writer.catch(() => {});
     return {
       codec,
       args: null,
@@ -224,12 +227,14 @@ export async function startReadbackSink({
       },
       async finish({ readbackMs = [] } = {}) {
         if (finished) return finished;
+        if (failure) throw failure;
         try {
           await pool.close();
           await writer;
         } catch (error) {
+          failure ??= error;
           await pool.abort(error).catch(() => {});
-          throw error;
+          throw failure;
         }
         return finalize(readbackMs);
       },
@@ -292,6 +297,7 @@ export async function startReadbackSink({
       }
       child.stdin.end();
     })();
+    void pipeWriter.catch(() => {});
     const frameWriter = (async () => {
       for await (const frame of pool) {
         const started = performance.now();
@@ -302,6 +308,7 @@ export async function startReadbackSink({
         bytes += frameBytes;
       }
     })();
+    void frameWriter.catch(() => {});
     const reader = (async () => {
       let buffer = Buffer.alloc(0);
       let frameNumber = 0;
@@ -318,6 +325,7 @@ export async function startReadbackSink({
         throw new Error(`readback sink received a partial frame (${buffer.length} bytes)`);
       }
     })();
+    void reader.catch(() => {});
     return {
       codec,
       args,
@@ -336,6 +344,7 @@ export async function startReadbackSink({
       },
       async finish({ readbackMs = [] } = {}) {
         if (finished) return finished;
+        if (failure) throw failure;
         queue.close();
         try {
           await pipeWriter;
@@ -343,10 +352,11 @@ export async function startReadbackSink({
           await pool.close();
           await frameWriter;
         } catch (error) {
+          failure ??= error;
           child.stdin.destroy();
           child.kill("SIGTERM");
           await pool.abort(error).catch(() => {});
-          throw error;
+          throw failure;
         }
         const [code, signal] = await closed;
         if (childError) throw childError;
@@ -411,6 +421,7 @@ export async function startReadbackSink({
     }
     child.stdin.end();
   })();
+  void writer.catch(() => {});
   return {
     codec,
     args,
@@ -431,8 +442,14 @@ export async function startReadbackSink({
     },
     async finish({ readbackMs = [] } = {}) {
       if (finished) return finished;
+      if (failure) throw failure;
       queue.close();
-      await writer;
+      try {
+        await writer;
+      } catch (error) {
+        failure ??= error;
+        throw failure;
+      }
       const [code, signal] = await closed;
       if (childError) throw childError;
       if (code !== 0) throw new Error(`ffmpeg readback sink exited ${code} (${signal ?? "no signal"}): ${stderr.trim()}`);
