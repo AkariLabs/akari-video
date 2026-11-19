@@ -51,6 +51,15 @@ async function makeFixture(root, name, codec) {
       "-x264-params", "colorprim=bt709",
       "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", out,
     ]);
+  } else if (codec === "partial-601") {
+    // range だけ tv で、matrix は smpte170m。primaries / transfer は無い。
+    // bt709 limited を書くと matrix が書き換わり、色行列が変わる。
+    runFfmpeg([
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+      "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+      "-colorspace", "smpte170m", "-color_range", "tv",
+      "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", out,
+    ]);
   } else if (codec === "fullrange") {
     // フルレンジ（pc）で、matrix / transfer / primaries が無い H.264。
     runFfmpeg([
@@ -376,6 +385,29 @@ test("ensureTaggedSidecar: フルレンジと range 不明の H.264 には limit
   assert.equal(unknownResult.applied, false);
   assert.equal(unknownResult.reason, "range-unknown");
   assert.equal(await stat(unknownResult.outputPath).catch(() => null), null);
+});
+
+// N3: 部分タグの H.264 は、既にある matrix / primaries / transfer が bt709 と食い違うなら
+// サイドカーを作らない（range が tv でも bt709 を書くと色行列が書き換わる）。
+test("ensureTaggedSidecar: bt709 と食い違う部分タグには何も書かない", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-partial-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cacheDir = join(root, ".akari", "cache", "media");
+  const partial = await makeFixture(root, "partial.mp4", "partial-601");
+  const probed = await probeVideoColor(partial);
+  assert.equal(probed.color_space, "smpte170m");
+  assert.equal(probed.color_primaries, undefined);
+  assert.equal(probed.color_transfer, undefined);
+  assert.equal(probed.color_range, "tv");
+
+  const result = await ensureTaggedSidecar(partial, { cacheDir });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.applied, false);
+  assert.equal(result.reason, "color-tags-conflict");
+  assert.equal(await stat(result.outputPath).catch(() => null), null);
 });
 
 // E1: 書き出しは proxy に差し替えない。HEVC / ProRes は元素材のまま、タグ付き H.264
