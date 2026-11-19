@@ -29,6 +29,25 @@ test("auto falls back from a recognized GPU runtime failure to OSR", async () =>
   assert.equal(result.engine, "osr");
   assert.deepEqual(result.result.receipt, { engine: "osr" });
   assert.equal(result.fallback.from, "gpu");
+  assert.equal(result.fallback.reason, FALLBACK_REASONS[0]);
+  assert.equal(result.fallback.message, "GPU unavailable");
+});
+
+// N4: 退避の理由コードだけでは実際の原因が分からない。元の GPU 失敗メッセージを
+// 短く切って receipt の engine_fallback に残す（退避の条件は変えない）。
+test("auto fallback records the original GPU failure message, shortened", async () => {
+  const error = new Error(`page runtime failed: ${"detail ".repeat(80)}end`);
+  error.reasonCode = FALLBACK_REASONS[0];
+  const result = await runGpuWithRuntimeFallback({
+    engineRequested: "auto",
+    runGpu: async () => { throw error; },
+    runOsr: async () => ({ receipt: { engine: "osr" } }),
+  });
+  assert.equal(result.fallback.reason, FALLBACK_REASONS[0]);
+  assert.equal(result.fallback.from, "gpu");
+  assert.match(result.fallback.message, /^page runtime failed: detail/u);
+  assert.ok(result.fallback.message.length <= 200, `message was ${result.fallback.message.length} chars`);
+  assert.match(result.fallback.message, /\.\.\.$/u);
 });
 
 test("explicit gpu remains fail-closed", async () => {

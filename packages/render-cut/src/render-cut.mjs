@@ -126,6 +126,18 @@ platforms ignore it.
 
 Exit codes: 0 verified pass (or plan complete), 1 refusal/verify fail, 2 execution error`;
 
+// N4: 退避の理由コード（engine_fallback.reason）だけでは実際の原因が分からない。
+// 元の GPU 失敗メッセージを 1 行に潰して短く切り、receipt に併記する。退避の条件は変えない。
+const GPU_FALLBACK_MESSAGE_MAX = 200;
+
+export function shortGpuFallbackMessage(error) {
+  const text = messageOf(error).replace(/\s+/gu, " ").trim();
+  if (text === "") return null;
+  return text.length <= GPU_FALLBACK_MESSAGE_MAX
+    ? text
+    : `${text.slice(0, GPU_FALLBACK_MESSAGE_MAX - 3)}...`;
+}
+
 export async function runGpuWithRuntimeFallback({ engineRequested, runGpu, runOsr }) {
   try {
     return { engine: "gpu", result: await runGpu() };
@@ -136,10 +148,11 @@ export async function runGpuWithRuntimeFallback({ engineRequested, runGpu, runOs
       throw new RefusalError(renderText('render.gpu.error.hevcUnsupported'));
     }
     if (engineRequested !== "auto" || reason === null) throw error;
+    const message = shortGpuFallbackMessage(error);
     return {
       engine: "osr",
       result: await runOsr(reason),
-      fallback: { from: "gpu", reason },
+      fallback: { from: "gpu", reason, ...(message === null ? {} : { message }) },
       gpuFailureRunPath: error?.gpuFailureRunPath ?? null,
     };
   }
