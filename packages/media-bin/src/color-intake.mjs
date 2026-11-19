@@ -11,7 +11,7 @@
 // どちらも mtime + 入力 sha256 でキャッシュし、atomic write（temp → rename）で置く。
 
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -221,52 +221,119 @@ function runFfmpeg(args, ffmpeg, label) {
 /**
  * H.264 の Annex B ストリームから、パラメータセット（SPS / PPS）を除いた NAL の sha256。
  * VUI は SPS にだけ入るので、これが一致すれば「画の NAL は同じで VUI だけ違う」と言える。
+ *
+ * 512MB を超える入力でも `maxBuffer` で失敗しないよう、ffmpeg の stdout を読みながら
+ * ストリームで NAL を切り出して hash する（2026-11-19・E8）。
  */
-export function nalPayloadSha256(filePath, { ffmpeg } = {}) {
+export function nalPayloadSha256(filePath, { ffmpeg, spawnImpl = spawn } = {}) {
   const command = ffmpeg ?? resolveFfmpeg();
-  const result = spawnSync(command, [
-    "-hide_banner", "-nostdin", "-loglevel", "error",
-    "-i", filePath,
-    "-map", "0:v:0",
-    "-c:v", "copy",
-    "-bsf:v", "h264_mp4toannexb",
-    "-f", "h264",
-    "pipe:1",
-  ], { maxBuffer: 512 * 1024 * 1024 });
-  if (result.error || result.status !== 0) {
-    throw new Error(summarize(result.stderr?.toString?.() || result.error?.message, "H.264 の NAL 抽出に失敗しました"));
-  }
-  return sha256(concatParameterSetFreeNals(result.stdout));
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawnImpl(command, [
+      "-hide_banner", "-nostdin", "-loglevel", "error",
+      "-i", filePath,
+      "-map", "0:v:0",
+      "-c:v", "copy",
+      "-bsf:v", "h264_mp4toannexb",
+      "-f", "h264",
+      "pipe:1",
+    ], { stdio: ["ignore", "pipe", "pipe"] });
+    const hasher = createNalPayloadHasher();
+    let stderr = "";
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      rejectPromise(error);
+    };
+    child.stdout?.on("data", (chunk) => hasher.update(chunk));
+    child.stderr?.on("data", (chunk) => { stderr += chunk.toString(); });
+    child.once("error", (error) => fail(error));
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      if (code !== 0) {
+        rejectPromise(new Error(summarize(stderr, "H.264 の NAL 抽出に失敗しました")));
+        return;
+      }
+      resolvePromise(hasher.digest());
+    });
+  });
 }
 
-function concatParameterSetFreeNals(buffer) {
-  const parts = [];
-  let index = 0;
-  let current = null;
-  const push = (end) => {
-    if (current === null) return;
-    const start = current;
-    if (end > start) {
-      const header = buffer[start];
-      const type = header & 0x1f;
-      if (type !== 7 && type !== 8) parts.push(buffer.subarray(start, end));
+/**
+ * Annex B の chunk を逐次受け取り、SPS / PPS を除いた NAL を 4 バイト長 + 本体で
+ * sha256 に流す。start code が chunk 境界をまたいでも同じ結果になる。
+ */
+export function createNalPayloadHasher() {
+  const hash = createHash("sha256");
+  let pending = Buffer.alloc(0);
+  let started = false;
+  let nalChunks = [];
+  let nalBytes = 0;
+
+  const flushNal = () => {
+    if (nalBytes > 0) {
+      const nal = Buffer.concat(nalChunks, nalBytes);
+      const type = nal[0] & 0x1f;
+      // type 7 = SPS / 8 = PPS。VUI は SPS に入るので、ここを除いた画の NAL だけを比べる。
+      if (type !== 7 && type !== 8) {
+        const length = Buffer.allocUnsafe(4);
+        length.writeUInt32BE(nal.length, 0);
+        hash.update(length);
+        hash.update(nal);
+      }
     }
-    current = null;
+    nalChunks = [];
+    nalBytes = 0;
   };
-  while (index + 2 < buffer.length) {
-    const isStartCode = buffer[index] === 0 && buffer[index + 1] === 0
-      && (buffer[index + 2] === 1 || (buffer[index + 2] === 0 && index + 3 < buffer.length && buffer[index + 3] === 1));
-    if (isStartCode) {
-      const length = buffer[index + 2] === 0 ? 4 : 3;
-      push(index);
-      current = index + length;
-      index += length;
-      continue;
+  const append = (chunk) => {
+    if (chunk.length === 0) return;
+    nalChunks.push(chunk);
+    nalBytes += chunk.length;
+  };
+  const findStartCode = (buffer, from) => {
+    for (let index = from; index + 2 < buffer.length; index += 1) {
+      if (buffer[index] !== 0 || buffer[index + 1] !== 0) continue;
+      if (buffer[index + 2] === 1) return { index, length: 3 };
+      if (buffer[index + 2] === 0 && index + 3 < buffer.length && buffer[index + 3] === 1) {
+        return { index, length: 4 };
+      }
     }
-    index += 1;
-  }
-  push(buffer.length);
-  return Buffer.concat(parts.map((part) => Buffer.concat([Buffer.from([part.length >>> 24, part.length >>> 16, part.length >>> 8, part.length]), part])));
+    return null;
+  };
+  const consume = () => {
+    let offset = 0;
+    for (;;) {
+      const start = findStartCode(pending, offset);
+      if (start === null) break;
+      if (start.index > offset) {
+        if (started) append(pending.subarray(offset, start.index));
+      }
+      if (started) flushNal();
+      started = true;
+      offset = start.index + start.length;
+    }
+    // start code は最大 4 バイト。末尾 3 バイトは次の chunk と結合して判定する。
+    const keepFrom = Math.max(offset, pending.length - 3);
+    if (started && keepFrom > offset) append(pending.subarray(offset, keepFrom));
+    pending = pending.subarray(keepFrom);
+  };
+
+  return {
+    update(chunk) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      pending = pending.length === 0 ? buffer : Buffer.concat([pending, buffer]);
+      consume();
+    },
+    digest() {
+      if (pending.length > 0) {
+        if (started) append(pending);
+        pending = Buffer.alloc(0);
+      }
+      flushNal();
+      return hash.digest("hex");
+    },
+  };
 }
 
 function acquireFileLock(lockPath) {
@@ -386,7 +453,7 @@ export async function ensureTaggedSidecar(inputPath, options = {}) {
   return pending;
 }
 
-function ensureTaggedSidecarSync(input, output, options) {
+async function ensureTaggedSidecarSync(input, output, options) {
   const startedAt = performance.now();
   const base = { input, outputPath: output, inputSha256: null, sidecar: output };
   try {
@@ -468,9 +535,11 @@ function ensureTaggedSidecarSync(input, output, options) {
           "-y", temporary,
         ], ffmpeg, "タグ付きサイドカーの作成");
         outputProbe = probeVideoColor(temporary, { ffprobe });
-        assertColorTags(outputProbe, "タグ付きサイドカー");
+        assertColorTags(outputProbe, "タグ付きサイドカー", classification.range);
         assertCompatibleTimeline(source, outputProbe, "タグ付きサイドカー");
-        if (nalPayloadSha256(input, { ffmpeg }) !== nalPayloadSha256(temporary, { ffmpeg })) {
+        const inputNal = await nalPayloadSha256(input, { ffmpeg });
+        const outputNal = await nalPayloadSha256(temporary, { ffmpeg });
+        if (inputNal !== outputNal) {
           throw new Error("タグ付きサイドカーの画の NAL が入力と一致しません");
         }
         fs.renameSync(temporary, output);

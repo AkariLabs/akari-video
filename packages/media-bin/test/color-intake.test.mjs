@@ -11,6 +11,7 @@ import {
   applyColorIntakeToEdit,
   browserProxyPathFor,
   classifyVideoColor,
+  createNalPayloadHasher,
   ensureBrowserProxy,
   ensureColorIntake,
   ensureTaggedSidecar,
@@ -175,7 +176,7 @@ test("ensureTaggedSidecar: VUI だけを変え、画の NAL と元ファイル�
   assert.equal(output.color_range, "tv");
   assert.equal(output.width, 160);
   assert.equal(output.height, 90);
-  assert.equal(nalPayloadSha256(input), nalPayloadSha256(result.outputPath));
+  assert.equal(await nalPayloadSha256(input), await nalPayloadSha256(result.outputPath));
   assert.equal(sha256File(input), before, "元ファイルを書き換えない");
 
   const second = await ensureTaggedSidecar(input, { cacheDir });
