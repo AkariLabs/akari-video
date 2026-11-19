@@ -45,6 +45,13 @@ async function makeProject() {
     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
     join(root, "assets", "prores.mov"),
   ]);
+  runFfmpeg([
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+    "-an", "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
+    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+    "-x265-params", "log-level=error",
+    join(root, "assets", "hevc.mp4"),
+  ]);
   return root;
 }
 
@@ -56,6 +63,7 @@ function previewEdit() {
       { id: "u", path: "assets/untagged.mp4" },
       { id: "t", path: "assets/tagged.mp4" },
       { id: "p", path: "assets/prores.mov" },
+      { id: "h", path: "assets/hevc.mp4" },
     ],
     tracks: [],
   };
@@ -76,6 +84,10 @@ test("preview: タグなし H.264 と ProRes の sources[].path を派生物へ�
   assert.match(byId.get("p").proxy, /^\.akari\/cache\/media\/prores\.[0-9a-f]{12}\.color-proxy\.mp4$/u);
   assert.equal(byId.get("t").path, "assets/tagged.mp4");
   assert.equal(byId.get("t").proxy, undefined);
+  // HEVC は分岐点どおり元素材のまま frame-engine の codec プローブへ渡す（E1）。
+  assert.equal(byId.get("h").path, "assets/hevc.mp4");
+  assert.equal(byId.get("h").proxy, undefined);
+  assert.equal(intake.results.find(entry => entry.id === "h").reason, "delegated-to-codec-probe");
   assert.equal(source.sources[0].path, "assets/untagged.mp4", "渡された edit を書き換えない");
   assert.equal(intake.warnings.length, 0);
 

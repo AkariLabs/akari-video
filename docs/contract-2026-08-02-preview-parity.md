@@ -199,16 +199,23 @@ BT.709 と解釈し、`direct` でも 6.0 ずれる。ProRes 422 は WebCodecs �
 したがって intake の正規化（BT.709 limited + タグ）を前提とし、frame-engine 側の色変換は
 変えない。プレビューの色一致は「同じ intake 済み素材を `direct` で読む」条件で判定する。
 
-### 2.12 取り込み時の色の揃え方（2026-10-22 追加・Station 10-b）
+### 2.12 取り込み時の色の揃え方（2026-10-22 追加・Station 10-b／2026-11-19 改訂）
 
-元ファイルは書き換えない。描く前に `media-bin` の `color-intake` が `.akari/cache/media/` へ派生物を作り、
-`render-cut` の prepare と `preview-server` の frame-engine 読み込みが `sources[].path` をそこへ差し替える。
+元ファイルは書き換えない。描く前に `media-bin` の `color-intake` が `.akari/cache/media/` へ派生物を作る。
+**書き出し（`render-cut`）とプレビュー（`preview-server`）で差し替えの方針を分ける**（`proxyPolicy`）。
 
 - **タグなし H.264** → `h264_metadata`（`colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0`）を
   `-c copy` で当てた `<name>.<hash>.tagged.mp4`。画の NAL は変えず VUI だけを書く（SPS/PPS を除いた NAL の
-  sha256 一致で確認する）。
-- **ブラウザが復号できない形式**（ProRes / DNxHR / HEVC 10bit 等）→ 既存 proxy レシピ（GOP 1 秒）で
-  H.264 yuv420p BT.709 limited の `<name>.<hash>.color-proxy.mp4`。
+  sha256 一致で確認する）。ただし **`color_range` が `tv` と分かっている素材だけ**を対象にし、`pc`（フルレンジ）
+  または不明の素材には limited の印を書かない（`video_full_range_flag` は元の range を保つ）。
+- **書き出し（`proxyPolicy: "never"`）**: 非可逆の proxy に `sources[].path` を差し替えない。許すのは上の
+  タグ付きサイドカー（再圧縮なし）だけ。HEVC・ProRes・10bit H.264 などは分岐点と同じく**元素材のまま**
+  OSR / GPU へ渡し、復号可否は各出口の codec プローブに任せる。receipt の `provenance.color_intake` は
+  実際に使ったパス（サイドカーだけ）と一致する。
+- **プレビュー（`proxyPolicy: "probe-aware"`）**: HEVC・10bit H.264・VP9 / AV1 は分岐点どおり**元素材のまま**
+  frame-engine の codec プローブに任せる。分岐点で既に proxy 経路だった形式（ProRes / DNxHR など）だけ、
+  既存 proxy レシピ（GOP 1 秒）で H.264 yuv420p BT.709 limited の
+  `<name>.<hash>.color-proxy.mp4` を作り、`sources[].proxy` に入れる（`path` は変えない）。
 - どちらも mtime + 入力 sha256 でキャッシュし、temp → rename の atomic write。**元ファイルは一切変更しない**。
 - 既にタグ付きの素材・既に `proxy` を宣言した素材・画像は対象外（既存の経路と出力は byte 不変）。
 - `edit-lint` は描く前に `media.color-untagged` / `media.color.browserUndecodable` を warning で知らせる。

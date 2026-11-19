@@ -48,6 +48,22 @@ const BROWSER_PIX_FMTS = new Map([
   ["av1", new Set(["yuv420p", "yuv420p10le"])],
 ]);
 
+// frame-engine の codec プローブ（moov から fourcc を読み WebCodecs で実力判定）に任せられる
+// コーデック。これらは「ブラウザが復号できる」表とは別で、10bit H.264 / HEVC も含む。
+// プレビューは分岐点どおり元素材を渡し、復号できないときだけ frame-engine / preview-server の
+// 既存 proxy 経路へ落とす（color-intake が先回りして非可逆 proxy に差し替えない）。
+const PROBE_CODECS = new Set(["h264", "hevc", "vp8", "vp9", "av1"]);
+
+// `proxyPolicy`:
+// - "always"（既定・従来）: ブラウザが復号できない形式は color-intake の H.264 proxy にする。
+// - "probe-aware"（プレビュー）: codec プローブに任せられる形式は元素材のまま。
+// - "never"（書き出し）: proxy を作らない（許すのはタグ付き H.264 のサイドカーだけ）。
+export const PROXY_POLICIES = Object.freeze(["always", "probe-aware", "never"]);
+
+function normalizeProxyPolicy(value) {
+  return PROXY_POLICIES.includes(value) ? value : "always";
+}
+
 const inFlight = new Map();
 
 function summarize(value, fallback) {
@@ -734,7 +750,7 @@ export async function ensureColorIntake(inputPath, options = {}) {
   const ffprobe = options.ffprobe ?? resolveFfprobe();
   const ffmpeg = options.ffmpeg ?? resolveFfmpeg();
   const input = path.resolve(inputPath);
-  const noop = reason => ({
+  const noop = (reason, classification = null) => ({
     ok: true,
     action: "none",
     applied: false,
@@ -744,7 +760,7 @@ export async function ensureColorIntake(inputPath, options = {}) {
     outputPath: input,
     inputSha256: null,
     reason,
-    classification: null,
+    classification,
     elapsedMs: 0,
   });
   // 宣言だけで実体が無い（未取得のライブラリ参照・これから作る素材）ものは、この段では触らない。
@@ -765,6 +781,15 @@ export async function ensureColorIntake(inputPath, options = {}) {
     };
   }
   if (!classification.browserDecodable) {
+    const proxyPolicy = normalizeProxyPolicy(options.proxyPolicy);
+    // 書き出しは非可逆 proxy を作らない。プレビューも codec プローブに任せられる形式
+    // （HEVC・10bit H.264 など）は元素材のまま渡す（分岐点と同じ経路）。
+    if (proxyPolicy === "never") {
+      return noop("proxy-disabled", classification);
+    }
+    if (proxyPolicy === "probe-aware" && PROBE_CODECS.has(classification.codec)) {
+      return noop("delegated-to-codec-probe", classification);
+    }
     const result = await ensureBrowserProxy(inputPath, { ...options, ffmpeg, ffprobe });
     return {
       ...result,
@@ -836,6 +861,7 @@ export async function applyColorIntakeToEdit(edit, {
   logger = null,
   target = "path",
   resolveInput = null,
+  proxyPolicy = "always",
 } = {}) {
   const copy = structuredClone(edit);
   const root = path.resolve(projectRoot);
@@ -884,6 +910,7 @@ export async function applyColorIntakeToEdit(edit, {
       ...(ffmpeg ? { ffmpeg } : {}),
       ...(ffprobe ? { ffprobe } : {}),
       force,
+      proxyPolicy,
     });
     const record = {
       ...result,

@@ -84,6 +84,10 @@ export async function applyPreviewColorIntake(edit, { projectRoot, ffmpeg, ffpro
     // 元の `sources[].path` は変えず、`proxy` に派生物を入れる（timeline の clips[].src は
     // 原本 path のままなので、path を変えると frame-engine が原本へ戻してしまう）。
     target: "proxy",
+    // HEVC / 10bit H.264 / VP9 / AV1 は分岐点どおり元素材のまま frame-engine の codec プローブへ
+    // 任せる（復号できないときは frame-engine / preview-server の既存 proxy 経路が拾う）。
+    // ProRes / DNxHR など分岐点で既に proxy 経路だった形式は従来どおり color-intake が作る。
+    proxyPolicy: "probe-aware",
     ...(ffmpeg ? { ffmpeg } : {}),
     ...(ffprobe ? { ffprobe } : {}),
   });
