@@ -372,6 +372,47 @@ test("bake selection excludes items nested in a group or a parts bag", () => {
   assert.match(selection.reason, /nested-in-group/u);
 });
 
+test("bake selection leaves a fragment that would be covered by an earlier HTML sibling on OSR", () => {
+  const siblings = {
+    version: 2,
+    output: { width: 320, height: 180, fps: 30 },
+    sources: [],
+    tracks: [
+      { id: "v", lane: "visual", items: [
+        { id: "html-a", at: 0, duration: 60, source: { kind: "html", path: "overlays/a.html" } },
+        { id: "frag", at: 0, duration: 60, source: { kind: "html", path: "overlays/frag.html" } },
+      ] },
+    ],
+  };
+  const earlier = selectBakeCandidates({
+    edit: siblings,
+    eligibility: { eligible: false, entries: [entry("frag", "css-3d-backface-hidden", ["css-3d-backface-hidden"])] },
+    overlays: [
+      { id: "html-a", start: 0, duration: 2, html: "<div>a</div>" },
+      { id: "frag", start: 0, duration: 2, html: "<div>frag</div>" },
+    ],
+  });
+  assert.deepEqual(earlier.candidates, []);
+  assert.deepEqual(earlier.excluded.map(({ id, reason }) => ({ id, reason })), [
+    { id: "frag", reason: "overlay-order" },
+  ]);
+
+  // 焼く断片が先（背面）なら、後ろの HTML は焼いた後も前面のまま。焼いてよい。
+  const behind = selectBakeCandidates({
+    edit: { ...siblings, tracks: [{ id: "v", lane: "visual", items: [
+      { id: "frag", at: 0, duration: 60, source: { kind: "html", path: "overlays/frag.html" } },
+      { id: "html-a", at: 0, duration: 60, source: { kind: "html", path: "overlays/a.html" } },
+    ] }] },
+    eligibility: { eligible: false, entries: [entry("frag", "css-3d-backface-hidden", ["css-3d-backface-hidden"])] },
+    overlays: [
+      { id: "frag", start: 0, duration: 2, html: "<div>frag</div>" },
+      { id: "html-a", start: 0, duration: 2, html: "<div>a</div>" },
+    ],
+  });
+  assert.deepEqual(behind.candidates.map(({ overlay }) => overlay.id), ["frag"]);
+  assert.deepEqual(behind.excluded, []);
+});
+
 // E9: 焼いた後の再判定にも最初の判定と同じ能力キャッシュを渡す。渡さないと、能力で
 // DOM 層に許可される overlay を誤って degraded に戻してしまう。
 test("reevaluateAfterBake passes capabilities to the GPU eligibility re-evaluation", () => {

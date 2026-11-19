@@ -51,10 +51,24 @@ function indexEditItems(edit) {
   return index;
 }
 
+function finiteWindow(record) {
+  const start = Number(record?.start);
+  const duration = Number(record?.duration);
+  return Number.isFinite(start) && Number.isFinite(duration) ? { start, duration } : null;
+}
+
+// 重なりが読めないときは「重なる」に倒す（安全側）。
+function windowsOverlap(left, right) {
+  const a = finiteWindow(left);
+  const b = finiteWindow(right);
+  if (a === null || b === null) return true;
+  return a.start < b.start + b.duration && b.start < a.start + a.duration;
+}
+
 // eligibility の entries から「この断片だけ OSR で焼けば GPU が続行できるか」を判定する。
 // 1 つでも焼けない degraded / unsupported があれば候補は空（従来どおり全体 OSR）。
-// 入れ子の除外は理由つき（nested-in-group / nested-in-parts-bag）で返し、receipt と進捗に
-// 残す。1 件でも除外があれば焼きは成立しないので全体を空にする。
+// 除外は理由つき（nested-in-group / nested-in-parts-bag / overlay-order）で返し、
+// receipt と進捗に残す。1 件でも除外があれば焼きは成立しないので全体を空にする。
 export function selectBakeCandidates({ eligibility, overlays = [], edit = undefined } = {}) {
   const none = (reason = null, excluded = []) => ({ candidates: [], reason, excluded });
   if (!eligibility || eligibility.eligible === true) return none();
@@ -101,10 +115,36 @@ export function selectBakeCandidates({ eligibility, overlays = [], edit = undefi
     }
     selected.push({ entry, overlay });
   }
+  // N1b: 焼いた断片は GPU では canvas（media 平面）へ移り、残った HTML overlay は
+  // その上に載る。全体 OSR で「後ろ（前面）」だった断片を焼くと、先に描かれる HTML の
+  // 下へ回って兄弟順が逆転する。焼く断片より前に描かれる overlay と時間が重なるなら
+  // 焼かない（全体 OSR のまま）。
+  const ordered = selected
+    .map((candidate) => ({ ...candidate, index: overlays.indexOf(candidate.overlay) }))
+    .sort((left, right) => left.index - right.index);
+  const bakedIds = new Set();
+  const candidates = [];
+  for (const candidate of ordered) {
+    const earlier = candidate.index < 0 ? undefined : overlays.slice(0, candidate.index)
+      .find((other) => other?.enabled !== false
+        && !bakedIds.has(String(other?.id))
+        && windowsOverlap(candidate.overlay, other));
+    if (earlier) {
+      excluded.push({
+        id: String(candidate.entry.id),
+        kind: "overlay",
+        reason: "overlay-order",
+        blockedBy: String(earlier.id ?? ""),
+      });
+      continue;
+    }
+    bakedIds.add(String(candidate.entry.id));
+    candidates.push({ entry: candidate.entry, overlay: candidate.overlay });
+  }
   if (excluded.length > 0) {
     return none(`not baked: ${excluded.map((entry) => `${entry.id}:${entry.reason}`).join(", ")}`, excluded);
   }
-  return { candidates: selected, reason: null, excluded: [] };
+  return { candidates, reason: null, excluded: [] };
 }
 
 // 焼いた overlay を除いた edit で eligibility を引き直す。GPU 子プロセスが読む実行時 edit と

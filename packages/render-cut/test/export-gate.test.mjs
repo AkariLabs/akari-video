@@ -107,6 +107,57 @@ test("predictExportEngine: a degraded fragment nested in a group predicts osr an
   }
 });
 
+test("predictExportEngine: a fragment in front of an earlier HTML sibling is not baked", async () => {
+  const root = await createProject({
+    "overlays/a.html": '<div style="position:absolute;inset:0;background:#fff"></div>',
+    "overlays/frag.html": '<div style="position:absolute;inset:0;backface-visibility:hidden;transform:rotateY(20deg);transform-style:preserve-3d"></div>',
+  });
+  try {
+    const base = {
+      version: 2,
+      output: { ...OUTPUT },
+      sources: [],
+      overlays: [
+        { id: "html-a", html: "overlays/a.html", start: 0, duration: 1 },
+        { id: "frag", html: "overlays/frag.html", start: 0, duration: 1 },
+      ],
+    };
+    const crossed = {
+      ...base,
+      tracks: [{ id: "v", lane: "visual", items: [
+        { id: "html-a", at: 0, duration: 1, source: { kind: "html", path: "overlays/a.html" } },
+        { id: "frag", at: 0, duration: 1, source: { kind: "html", path: "overlays/frag.html" } },
+      ] }],
+    };
+    const gate = await predictExportEngine({ projectRoot: root, edit: crossed, editText: "{}" });
+    assert.equal(gate.engine, "osr");
+    assert.deepEqual(gate.bake.candidates, []);
+    assert.deepEqual(gate.bake.excluded.map(({ id, reason }) => ({ id, reason })), [
+      { id: "frag", reason: "overlay-order" },
+    ]);
+
+    // 焼く断片が先（背面）なら、後ろの HTML は焼いた後も前面のまま。
+    const safe = {
+      ...base,
+      overlays: [
+        { id: "frag", html: "overlays/frag.html", start: 0, duration: 1 },
+        { id: "html-a", html: "overlays/a.html", start: 0, duration: 1 },
+      ],
+      tracks: [{ id: "v", lane: "visual", items: [
+        { id: "frag", at: 0, duration: 1, source: { kind: "html", path: "overlays/frag.html" } },
+        { id: "html-a", at: 0, duration: 1, source: { kind: "html", path: "overlays/a.html" } },
+      ] }],
+    };
+    const baked = await predictExportEngine({ projectRoot: root, edit: safe, editText: "{}" });
+    assert.equal(baked.engine, "gpu");
+    assert.deepEqual(baked.bake.candidates, ["frag"]);
+    assert.deepEqual(baked.bake.excluded, []);
+    assert.equal(baked.effectiveEligibility.eligible, true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("predictExportEngine: an unsupported caption predicts osr and a gpu refusal", async () => {
   const files = {
     "captions.json": `${JSON.stringify([

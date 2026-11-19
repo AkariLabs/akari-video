@@ -916,6 +916,11 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   にも載らず、完成映像から黙って消えるため。除外は選別で行い、`nested-in-group` /
   `nested-in-parts-bag` を receipt と進捗に残して全体 OSR へ退避する。グループ内のベイク
   （親の時刻・変形・不透明度・クリップ窓込み）は将来の課題（§14.5）。
+- **配列で前にあって時間が重なる HTML overlay がある断片は焼かない**（同じ追記・N1b）。
+  OSR は overlay 配列順に描くので前にあるものは背面。焼いた断片は GPU では canvas（media
+  平面）へ移り、残った HTML overlay はすべてその上に載る。前にある HTML と重なる断片を
+  焼くと、全体 OSR では前面だった断片が背面へ回って兄弟順が逆転する。選別は `overlay-order`
+  として除外し、全体 OSR へ退避する。
 - **外部 URL は作者の操作で取り込んでから解消する**（2026-10-22 追加・Station 10）。書き出し・
   lint・プレビューがネットへ出ない方針は変えない。代わりに、作者が明示に実行する
   `akari tools localize-external <project> [--apply]` が、断片の `http(s):` / `//` の参照を
@@ -983,9 +988,9 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 - `declaredInputs` / `inputSnapshot` に role `bake:<overlayId>` で mov の SHA-256 を足す
   （`render-inputs.mjs` の role 語彙）。ヒットでもミスでも「レンダが消費した実体」として残す。
 - 焼きに失敗したときは `provenance.bake_failures`（`overlayId` / `reason`）。
-- 選別で外した断片は `provenance.bake_skipped = [{ overlayId, reason, parentId? }]`
-  （`reason` は `nested-in-group` / `nested-in-parts-bag`）。焼きは行わず全体 OSR で出す
-  （2026-11-20 追記）。
+- 選別で外した断片は `provenance.bake_skipped = [{ overlayId, reason, parentId?, blockedBy? }]`
+  （`reason` は `nested-in-group` / `nested-in-parts-bag` / `overlay-order`）。焼きは行わず
+  全体 OSR で出す（2026-11-20 追記）。
 
 ### 14.5 限界
 
