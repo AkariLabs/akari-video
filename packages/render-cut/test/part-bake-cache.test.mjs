@@ -603,3 +603,49 @@ test("preparePartBake takes the cap from AKARI_BAKE_CACHE_MAX_BYTES when the fla
   assert.equal(result.bakeCache.maxBytes, 1);
   assert.equal(result.bakeCache.removed, 1);
 });
+
+test("preparePartBake returns bakes on every early exit so callers can read .length", async (t) => {
+  const { root, edit, overlay, temporaryDirectory } = await prepareContext(t);
+  const common = {
+    engineRequested: "auto",
+    eligibility: degradedEligibility(),
+    eligibilityEdit: edit,
+    overlays: [overlay],
+    parsedEdit: edit,
+    normalizedEdit: edit,
+    projectRoot: root,
+    temporaryDirectory,
+    fps: 30,
+    env: {},
+    resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
+    bakeRunner: async ({ out }) => {
+      await writeFile(out, "fake-mov");
+      return { receipt: { provenance: { launcher_tier: 2 } } };
+    },
+  };
+
+  // ① engine が osr / gpu-auto 以外（bake しない）。
+  const skipped = await preparePartBake({ ...common, engineRequested: "osr" });
+  assert.equal(skipped.attempted, false);
+  assert.deepEqual(skipped.bakes, []);
+  // render-cut.mjs は `bakeResult.bakes.length` を無条件に読む（undefined だと警告が TypeError になる）。
+  assert.equal(skipped.bakes.length, 0);
+
+  // ② 候補が無い。
+  const noCandidates = await preparePartBake({
+    ...common,
+    eligibility: { eligible: false, entries: [] },
+    overlays: [],
+  });
+  assert.equal(noCandidates.attempted, false);
+  assert.deepEqual(noCandidates.bakes, []);
+
+  // ③ OSR の launcher を解決できない。
+  const noLauncher = await preparePartBake({
+    ...common,
+    resolveLauncher: async () => { throw new Error("no electron"); },
+  });
+  assert.equal(noLauncher.attempted, true);
+  assert.deepEqual(noLauncher.bakes, []);
+  assert.match(noLauncher.reason, /OSR launcher could not be resolved/u);
+});
