@@ -48,6 +48,12 @@ async function realpathAllowMissing(target) {
       return join(await fs.realpath(current), ...missing.reverse());
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
+      // 実体が無いだけなら親へ。lstat が通るのに realpath が ENOENT なら壊れた symlink。
+      const stat = await fs.lstat(current).catch((lstatError) => {
+        if (lstatError?.code === 'ENOENT') return null;
+        throw lstatError;
+      });
+      if (stat) throw new LocalizeLedgerError('ledger-path-unsafe');
     }
     const parent = dirname(current);
     if (parent === current) throw new LocalizeLedgerError('ledger-path-unsafe');
@@ -57,32 +63,25 @@ async function realpathAllowMissing(target) {
 }
 
 /**
- * `assets/external/` 配下の実体パスを返す。次のどちらかに当たれば `ledger-path-unsafe`:
+ * `assets/external/` 配下の実体パスを返す。次のどれかに当たれば `ledger-path-unsafe`:
  * - 形が `normalizeExternalAssetPath` を通らない
- * - 既存の祖先（ファイル自身を含む）が symlink でプロジェクト外・external 外へ出ている
+ * - `assets` / `assets/external` 自身が symlink で、実体が字句上の `projectRoot/assets/external` と違う
+ * - 保存先の既存の祖先（ファイル自身を含む）が symlink で external の実体の外へ出ている
+ *
+ * 許可する範囲は `realpath(projectRoot)/assets/external` の実体の中だけ。external がまだ無いときは、
+ * 字句上 `projectRoot` から `assets/external` までの間だけを祖先として許す（それ以外は作らない）。
  */
 export async function resolveExternalAssetFile(projectRoot, relativePath) {
   const normalized = normalizeExternalAssetPath(relativePath);
   if (!normalized) throw new LocalizeLedgerError('ledger-path-unsafe');
   const realRoot = await fs.realpath(projectRoot);
-  const realExternal = await realpathAllowMissing(join(realRoot, EXTERNAL_ROOT));
-  if (!isWithin(realRoot, realExternal)) throw new LocalizeLedgerError('ledger-path-unsafe');
-  const destination = join(realRoot, ...normalized.split('/'));
-  let probe = destination;
-  for (;;) {
-    try {
-      await fs.lstat(probe);
-      break;
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    const parent = dirname(probe);
-    if (parent === probe) throw new LocalizeLedgerError('ledger-path-unsafe');
-    probe = parent;
-  }
-  const realProbe = await fs.realpath(probe);
-  // 既存の祖先は external の中か、まだ作られていない external の手前まで。
-  if (!isWithin(realExternal, realProbe) && !isWithin(realProbe, realExternal)) {
+  const lexicalExternal = join(realRoot, ...EXTERNAL_ROOT.split('/'));
+  const realExternal = await realpathAllowMissing(lexicalExternal);
+  // `assets` や `assets/external` の symlink で許可範囲を広げない（プロジェクト直下も含む）。
+  if (realExternal !== lexicalExternal) throw new LocalizeLedgerError('ledger-path-unsafe');
+  const destination = join(realExternal, ...normalized.split('/').slice(2));
+  const realDestination = await realpathAllowMissing(destination);
+  if (realDestination === realExternal || !isWithin(realExternal, realDestination)) {
     throw new LocalizeLedgerError('ledger-path-unsafe');
   }
   return destination;

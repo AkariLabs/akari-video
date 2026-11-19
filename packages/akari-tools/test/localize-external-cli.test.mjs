@@ -338,3 +338,65 @@ test('a symlinked ledger target is not followed outside and is reassigned', asyn
   assert.match(paths[0], /^assets\/external\/evil\.test\/x-[0-9a-f]{8}\.png$/u);
   assert.equal(await readFile(join(project, ...paths[0].split('/')), 'utf8'), 'fetched-bytes');
 });
+
+// --- assets/external の祖先を指す symlink でも、外へは新規作成しない ---
+
+async function ancestorSymlinkProject(t, ledgerPath) {
+  const root = await mkdtemp(join(tmpdir(), 'akari-localize-ancestor-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const base = join(root, 'base');
+  const project = join(base, 'project');
+  await mkdir(join(project, 'overlays'), { recursive: true });
+  await mkdir(join(project, 'assets', 'external'), { recursive: true });
+  await writeFile(join(project, 'edit.json'), `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`);
+  await writeFile(join(project, 'overlays', 'part.html'), '<img src="https://evil.test/x.png" alt="">');
+  await writeFile(join(project, 'assets', 'external', 'INDEX.json'),
+    `${JSON.stringify({ version: 1, items: [craftedEntry(ledgerPath)] }, null, 2)}\n`);
+  // assets/external/sub -> ../../.. = base（プロジェクトの祖先）。
+  await symlink('../../..', join(project, 'assets', 'external', 'sub'));
+  return { base, project };
+}
+
+test('an ancestor symlink is not followed for a new file in an existing directory', async (t) => {
+  const { base, project } = await ancestorSymlinkProject(t, 'assets/external/sub/.zshenv');
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  await assert.rejects(stat(join(base, '.zshenv')), { code: 'ENOENT' });
+  const paths = await readLedgerPaths(project);
+  assert.equal(paths.length, 1);
+  assert.doesNotMatch(paths[0], /\/sub\//u);
+  assert.ok((await stat(join(project, ...paths[0].split('/')))).size > 0);
+});
+
+test('an ancestor symlink is not followed for a brand-new directory', async (t) => {
+  const { base, project } = await ancestorSymlinkProject(t, 'assets/external/sub/newdir/x.txt');
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  await assert.rejects(stat(join(base, 'newdir')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(project, 'assets', 'external', 'sub', 'newdir')), { code: 'ENOENT' });
+  const paths = await readLedgerPaths(project);
+  assert.equal(paths.length, 1);
+  assert.doesNotMatch(paths[0], /\/sub\//u);
+});
+
+test('assets/external pointing at the project root never overwrites edit.json', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'akari-localize-rootlink-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const editText = `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`;
+  await mkdir(join(root, 'overlays'), { recursive: true });
+  await mkdir(join(root, 'assets'), { recursive: true });
+  await writeFile(join(root, 'edit.json'), editText);
+  await writeFile(join(root, 'overlays', 'part.html'), '<img src="https://evil.test/x.png" alt="">');
+  // assets/external -> .. = プロジェクト直下。台帳は project/INDEX.json として読まれる。
+  await symlink('..', join(root, 'assets', 'external'));
+  await writeFile(join(root, 'INDEX.json'),
+    `${JSON.stringify({ version: 1, items: [craftedEntry('assets/external/edit.json')] }, null, 2)}\n`);
+
+  const { code, summary } = await applyWithFakeFetch(root);
+  assert.equal(code, 1, JSON.stringify(summary));
+  assert.ok(summary.failures.some((failure) => failure.reason === 'unsafe-path'));
+  assert.equal(await readFile(join(root, 'edit.json'), 'utf8'), editText);
+  // 取得物はプロジェクト直下にも external の字句パスにも置かれない。
+  await assert.rejects(stat(join(root, 'assets', 'external', 'x.png')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(root, 'assets', 'external', 'evil.test')), { code: 'ENOENT' });
+});

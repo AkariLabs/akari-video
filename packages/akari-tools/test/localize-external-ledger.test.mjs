@@ -118,3 +118,50 @@ test('resolveExternalAssetFile rejects a symlinked parent that escapes the proje
   await assert.rejects(resolveExternalAssetFile(root, 'assets/external/escape/logo.png'),
     (error) => error instanceof LocalizeLedgerError && error.code === 'ledger-path-unsafe');
 });
+
+const unsafe = (error) => error instanceof LocalizeLedgerError && error.code === 'ledger-path-unsafe';
+
+test('resolveExternalAssetFile rejects a child symlink that points at an ancestor', async (t) => {
+  const base = await scratch(t);
+  const root = join(base, 'project');
+  await mkdir(join(root, 'assets', 'external'), { recursive: true });
+  // external/sub -> ../../.. = project の祖先（base）。
+  await symlink('../../..', join(root, 'assets', 'external', 'sub'));
+  await assert.rejects(resolveExternalAssetFile(root, 'assets/external/sub/.zshenv'), unsafe);
+  await assert.rejects(resolveExternalAssetFile(root, 'assets/external/sub/newdir/x.txt'), unsafe);
+  await assert.rejects(resolveExternalAssetFile(root, 'assets/external/sub/project/edit.json'), unsafe);
+});
+
+test('resolveExternalAssetFile rejects assets/external itself being a symlink to the project', async (t) => {
+  const root = await scratch(t);
+  await mkdir(join(root, 'assets'), { recursive: true });
+  // assets/external -> .. = project 直下（edit.json を指せる）。
+  await symlink('..', join(root, 'assets', 'external'));
+  await assert.rejects(resolveExternalAssetFile(root, 'assets/external/edit.json'), unsafe);
+  await assert.rejects(resolveExternalAssetFile(root, 'assets/external/x.png'), unsafe);
+});
+
+test('resolveExternalAssetFile rejects an assets symlink even when external exists below its target', async (t) => {
+  const root = await scratch(t);
+  const elsewhere = await scratch(t);
+  await mkdir(join(elsewhere, 'external'), { recursive: true });
+  await symlink(elsewhere, join(root, 'assets'));
+  await assert.rejects(resolveExternalAssetFile(root, 'assets/external/x.png'), unsafe);
+});
+
+test('resolveExternalAssetFile rejects a dangling symlink instead of writing through it', async (t) => {
+  const root = await scratch(t);
+  await mkdir(join(root, 'assets'), { recursive: true });
+  await symlink(join(root, 'missing-target'), join(root, 'assets', 'external'));
+  await assert.rejects(resolveExternalAssetFile(root, 'assets/external/x.png'), unsafe);
+});
+
+test('resolveExternalAssetFile accepts a real external directory and a missing one', async (t) => {
+  const root = await scratch(t);
+  // まだ無い external は字句上の project/assets/external の下に作る。
+  const missing = await resolveExternalAssetFile(root, 'assets/external/a.test/new/logo.png');
+  assert.equal(missing, join(await realpath(root), 'assets', 'external', 'a.test', 'new', 'logo.png'));
+  await mkdir(join(root, 'assets', 'external'), { recursive: true });
+  const existing = await resolveExternalAssetFile(root, 'assets/external/a.test/logo.png');
+  assert.equal(existing, join(await realpath(root), 'assets', 'external', 'a.test', 'logo.png'));
+});
