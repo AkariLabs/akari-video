@@ -400,3 +400,79 @@ test('assets/external pointing at the project root never overwrites edit.json', 
   await assert.rejects(stat(join(root, 'assets', 'external', 'x.png')), { code: 'ENOENT' });
   await assert.rejects(stat(join(root, 'assets', 'external', 'evil.test')), { code: 'ENOENT' });
 });
+
+// --- 書き換え対象の HTML / CSS が symlink のときは、プロジェクト外を読まない・書かない ---
+
+async function outsideFile(t, contents, name = 'outside.html') {
+  const outside = await mkdtemp(join(tmpdir(), 'akari-localize-outside-'));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const file = join(outside, name);
+  await writeFile(file, contents);
+  return { outside, file };
+}
+
+test('a fragment that is a symlink to a file outside the project is neither read nor rewritten', async (t) => {
+  const original = '<img src="https://evil.test/x.png" alt="">';
+  const { file: victim } = await outsideFile(t, original);
+  const project = await mkdtemp(join(tmpdir(), 'akari-localize-link-html-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await mkdir(join(project, 'overlays'), { recursive: true });
+  await writeFile(join(project, 'edit.json'), `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`);
+  await symlink(victim, join(project, 'overlays', 'part.html'));
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 1, JSON.stringify(summary));
+  assert.ok(summary.failures.some((failure) => failure.file === 'overlays/part.html'
+    && failure.reason === 'project-path-unsafe'), JSON.stringify(summary.failures));
+  assert.equal(await readFile(victim, 'utf8'), original);
+  await assert.rejects(stat(join(project, 'assets')), { code: 'ENOENT' });
+});
+
+test('a fragment directory that is a symlink outside the project is not followed', async (t) => {
+  const original = '<img src="https://evil.test/x.png" alt="">';
+  const { outside } = await outsideFile(t, original, 'part.html');
+  const project = await mkdtemp(join(tmpdir(), 'akari-localize-link-dir-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await writeFile(join(project, 'edit.json'), `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`);
+  await symlink(outside, join(project, 'overlays'));
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 1, JSON.stringify(summary));
+  assert.ok(summary.failures.some((failure) => failure.file === 'overlays/part.html'
+    && failure.reason === 'project-path-unsafe'), JSON.stringify(summary.failures));
+  assert.equal(await readFile(join(outside, 'part.html'), 'utf8'), original);
+  await assert.rejects(stat(join(project, 'assets')), { code: 'ENOENT' });
+});
+
+test('a stylesheet that is a symlink outside the project is neither read nor rewritten', async (t) => {
+  const css = '@font-face{font-family:T;src:url(https://evil.test/t.woff2)}\n';
+  const { file: victim } = await outsideFile(t, css, 'theme.css');
+  const project = await mkdtemp(join(tmpdir(), 'akari-localize-link-css-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await mkdir(join(project, 'overlays'), { recursive: true });
+  await writeFile(join(project, 'edit.json'), `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`);
+  await writeFile(join(project, 'overlays', 'part.html'),
+    '<img src="https://evil.test/x.png" alt=""><link rel="stylesheet" href="theme.css">');
+  await symlink(victim, join(project, 'overlays', 'theme.css'));
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 1, JSON.stringify(summary));
+  assert.ok(summary.failures.some((failure) => failure.file === 'overlays/theme.css'
+    && failure.reason === 'project-path-unsafe'), JSON.stringify(summary.failures));
+  assert.equal(await readFile(victim, 'utf8'), css);
+  assert.doesNotMatch(await readFile(victim, 'utf8'), /assets\/external/u);
+});
+
+test('a symlink that stays inside the project is still read and rewritten', async (t) => {
+  const project = await mkdtemp(join(tmpdir(), 'akari-localize-link-inside-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await mkdir(join(project, 'overlays'), { recursive: true });
+  await writeFile(join(project, 'edit.json'), `${JSON.stringify(CRAFT_EDIT, null, 2)}\n`);
+  await writeFile(join(project, 'overlays', 'real.html'), '<img src="https://evil.test/x.png" alt="">');
+  await symlink(join(project, 'overlays', 'real.html'), join(project, 'overlays', 'part.html'));
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  assert.match(await readFile(join(project, 'overlays', 'real.html'), 'utf8'),
+    /src="\.\.\/assets\/external\/evil\.test\/x(?:-[0-9a-f]{8})?\.png"/u);
+});

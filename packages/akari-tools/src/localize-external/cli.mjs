@@ -12,6 +12,7 @@ import {
   findLedgerItem, normalizeExternalAssetPath, readLedger, resolveExternalAssetFile, writeLedger,
 } from './ledger.mjs';
 import { applyReferenceRewrites, relativeAssetReference } from './rewrite.mjs';
+import { ProjectPathError, resolveProjectFile } from './paths.mjs';
 import {
   collectFragmentPaths, isExternalUrl, localStylesheetReferences, projectRelativePath,
   scanCssExternalReferences, scanHtmlExternalReferences,
@@ -61,6 +62,7 @@ const REASON_KEYS = new Map([
   ['too-large', 'tooLarge'],
   ['total-too-large', 'totalTooLarge'],
   ['unsafe-path', 'unsafePath'],
+  ['project-path-unsafe', 'projectPathUnsafe'],
 ]);
 
 function reasonText(reason) {
@@ -138,10 +140,24 @@ export async function runLocalizeExternalCli(argv, {
 
   const units = [];
   const queued = new Set();
+  // プロジェクト外を指す symlink の断片は、読む前・書く前にここで止めて失敗報告する。
+  const reportUnsafeFile = (rel) => {
+    summary.failures.push({ url: null, file: rel, element: null, reason: 'project-path-unsafe' });
+    write(stderr, toolsText('tools.localizeExternal.cli.fragmentUnsafe', { path: rel }));
+  };
   const queueHtml = async (rel) => {
     if (queued.has(rel)) return;
     queued.add(rel);
-    const text = await readTextIfPresent(join(projectRoot, ...rel.split('/')));
+    let resolved;
+    try {
+      resolved = await resolveProjectFile(projectRoot, rel);
+    } catch (error) {
+      if (!(error instanceof ProjectPathError)) throw error;
+      summary.fragments.push({ path: rel, missing: false, outsideProject: true });
+      reportUnsafeFile(rel);
+      return;
+    }
+    const text = resolved.exists ? await readTextIfPresent(resolved.file) : null;
     if (text === null) {
       summary.fragments.push({ path: rel, missing: true });
       write(stderr, toolsText('tools.localizeExternal.cli.fragmentMissing', { path: rel }));
@@ -269,7 +285,7 @@ export async function runLocalizeExternalCli(argv, {
     }
     if (!options.apply) {
       // CSS は 1 段だけ中を見る（dry-run でも一覧に出す）。
-      await enqueueLocalStylesheets(unit, projectRoot, processedCss, units);
+      await enqueueLocalStylesheets(unit, projectRoot, processedCss, units, reportUnsafeFile);
       continue;
     }
     const replacements = new Map();
@@ -284,12 +300,21 @@ export async function runLocalizeExternalCli(argv, {
         return { replacement, url: reference.raw };
       });
       if (result.text !== unit.text) {
-        await fs.writeFile(join(projectRoot, ...unit.rel.split('/')), result.text, 'utf8');
-        summary.rewritten.push(unit.rel);
-        write(stdout, toolsText('tools.localizeExternal.cli.rewrote', { file: unit.rel }));
+        // 書き込み直前にも実体を検査する（読み取り後に symlink へ差し替えられても書かない）。
+        const target = await resolveProjectFile(projectRoot, unit.rel).catch((error) => {
+          if (error instanceof ProjectPathError) return null;
+          throw error;
+        });
+        if (!target?.exists) {
+          reportUnsafeFile(unit.rel);
+        } else {
+          await fs.writeFile(target.file, result.text, 'utf8');
+          summary.rewritten.push(unit.rel);
+          write(stdout, toolsText('tools.localizeExternal.cli.rewrote', { file: unit.rel }));
+        }
       }
     }
-    await enqueueLocalStylesheets(unit, projectRoot, processedCss, units);
+    await enqueueLocalStylesheets(unit, projectRoot, processedCss, units, reportUnsafeFile);
   }
 
   if (options.apply && ledgerChanged) {
@@ -323,7 +348,7 @@ export async function runLocalizeExternalCli(argv, {
   return summary.failures.length > 0 ? 1 : 0;
 }
 
-async function enqueueLocalStylesheets(unit, projectRoot, processedCss, units) {
+async function enqueueLocalStylesheets(unit, projectRoot, processedCss, units, reportUnsafeFile) {
   if (unit.kind !== 'html') return;
   for (const href of localStylesheetReferences(unit.text)) {
     if (isExternalUrl(href)) continue;
@@ -332,7 +357,16 @@ async function enqueueLocalStylesheets(unit, projectRoot, processedCss, units) {
     const rel = projectRelativePath(declared.replace(/[?#].*$/u, ''));
     if (rel === null || processedCss.has(rel)) continue;
     processedCss.add(rel);
-    const text = await readTextIfPresent(join(projectRoot, ...rel.split('/')));
+    let resolved;
+    try {
+      resolved = await resolveProjectFile(projectRoot, rel);
+    } catch (error) {
+      if (!(error instanceof ProjectPathError)) throw error;
+      reportUnsafeFile(rel);
+      continue;
+    }
+    if (!resolved.exists) continue;
+    const text = await readTextIfPresent(resolved.file);
     if (text === null) continue;
     units.push({ rel, kind: 'css', text });
   }
