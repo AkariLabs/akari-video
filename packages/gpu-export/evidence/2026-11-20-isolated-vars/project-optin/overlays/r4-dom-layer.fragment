@@ -1,0 +1,36 @@
+<!-- I4: iframe でない DOM 層（`dom`）が同じ 3 条件で OSR と違わないかを見る断片。
+     script を持たず、静的な奥行き transform（translateZ）で `css-3d-transform` を立てるので
+     この統合線では `dom` に回る（分岐点では degraded = 全体 OSR だった形）。
+     `:root` 既定値 / `source.vars` / box-sizing 省略の padding / var(--ease-smooth) を全部持つ。 -->
+<div class="r4-dom">
+  <style>
+    :root {
+      --r4d-accent: #0000ff;
+      --r4d-size: 60px;
+    }
+    .r4-dom {
+      position: absolute;
+      left: 300px;
+      top: 250px;
+      width: var(--r4d-size, 60px);
+      height: 90px;
+      padding: 10px;
+      background: var(--r4d-accent, #0000ff);
+      transform: translateZ(40px);
+    }
+    .r4-dom__marker {
+      position: absolute;
+      left: 10px;
+      top: 10px;
+      width: 16px;
+      height: 16px;
+      background: #00e5ff;
+      animation: r4d-slide 1s var(--ease-smooth) both;
+    }
+    @keyframes r4d-slide {
+      from { transform: translateX(0); }
+      to { transform: translateX(70px); }
+    }
+  </style>
+  <div class="r4-dom__marker" data-r4d-marker></div>
+</div>
