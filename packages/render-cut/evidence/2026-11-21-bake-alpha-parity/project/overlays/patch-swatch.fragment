@@ -1,0 +1,39 @@
+<!-- 焼いた部品の半透明を測るためのパッチ。不透明度 0.25 / 0.5 / 0.75 ×
+     白 #ffffff / #00ff00 / 中間灰 #808080 の 9 枚を、透明なページの上へ直接置く
+     （背後に不透明な板を敷くと焼いた時点で alpha が 255 になり、半透明にならない）。
+     script を持つので既定の auto では部品ベイクへ回る。 -->
+<div class="patch-root">
+  <style>
+    .patch-root {
+      position: absolute;
+      inset: 0;
+    }
+    .patch-root .patch {
+      position: absolute;
+      width: 80px;
+      height: 80px;
+    }
+    .patch-root .patch-white { background: #ffffff; }
+    .patch-root .patch-green { background: #00ff00; }
+    .patch-root .patch-gray { background: #808080; }
+    .patch-root .patch-a25 { opacity: 0.25; }
+    .patch-root .patch-a50 { opacity: 0.5; }
+    .patch-root .patch-a75 { opacity: 0.75; }
+  </style>
+  <div class="patch patch-white patch-a25" style="left:16px;top:20px"></div>
+  <div class="patch patch-green patch-a25" style="left:120px;top:20px"></div>
+  <div class="patch patch-gray patch-a25" style="left:224px;top:20px"></div>
+  <div class="patch patch-white patch-a50" style="left:16px;top:120px"></div>
+  <div class="patch patch-green patch-a50" style="left:120px;top:120px"></div>
+  <div class="patch patch-gray patch-a50" style="left:224px;top:120px"></div>
+  <div class="patch patch-white patch-a75" style="left:16px;top:220px"></div>
+  <div class="patch patch-green patch-a75" style="left:120px;top:220px"></div>
+  <div class="patch patch-gray patch-a75" style="left:224px;top:220px"></div>
+  <script>
+    (function () {
+      var script = document.currentScript;
+      var root = script ? script.parentElement : document.body;
+      if (root) root.setAttribute('data-patch-script', 'ran');
+    })();
+  </script>
+</div>

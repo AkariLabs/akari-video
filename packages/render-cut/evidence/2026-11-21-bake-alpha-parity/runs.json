@@ -1,0 +1,56 @@
+{
+  "generatedAt": "2026-11-21T03:20:03.897Z",
+  "electron": "39.8.7",
+  "chromium": "142.0.7444.265",
+  "lint": {
+    "verdict": "pass"
+  },
+  "runs": {
+    "auto": {
+      "ms": 8144,
+      "engine": "gpu",
+      "engineRequested": "auto",
+      "bake": [
+        {
+          "overlayId": "patch-swatch",
+          "reason": "script-runtime",
+          "conditions": [
+            "script-runtime"
+          ],
+          "frames": 30,
+          "cache": "off",
+          "cacheKey": "94b33540e937eae7",
+          "osrLauncherTier": 2
+        },
+        {
+          "overlayId": "gated-swatch",
+          "reason": "script-runtime, animation-timing",
+          "conditions": [
+            "script-runtime",
+            "animation-timing"
+          ],
+          "frames": 30,
+          "cache": "off",
+          "cacheKey": "31015aab74173240",
+          "osrLauncherTier": 2
+        }
+      ],
+      "bakeSkipped": null,
+      "warnings": []
+    },
+    "osr": {
+      "ms": 2577,
+      "engine": "osr",
+      "verify": "pass"
+    }
+  },
+  "compare": {
+    "patchChannelDelta": 1,
+    "patchRegionMad": 0.0682,
+    "gateRegionMad": 0.4063,
+    "gateInteriorChannelDelta": 4,
+    "gateLeftDelta": 0,
+    "fullScreenMad": 0.143
+  },
+  "pass": true
+}

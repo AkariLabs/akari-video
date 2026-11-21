@@ -413,6 +413,13 @@ CSS 3D は次の 3 群に分けて判定する。
   焼きのまま（mp4 復号の矩形 MAD 1.6742）だった。`backface-visibility` の判定（`css-3d-backface-hidden`）
   は不変。
 
+DOM 層へ埋め込むモーション語彙（`motion-vocab.css`）は、OSR のシートと同じく「語彙を参照する
+断片があるときだけ」渡し、参照しないページのバイトは変えない。参照は断片 HTML だけでなく、
+container へ実際に置く `source.vars` の値も見る（2026-11-21 追記・Astra 5 回目 B1）。例:
+`source.vars` が `{"--anim-easing":"var(--ease-smooth)"}` で、断片が `var(--anim-easing)` だけを
+参照する形。OSR は vars を container の `style` 属性へ書いた後の nodes を検査するので拾えるが、
+GPU は `entry.html` だけを見ていたため語彙が供給されず、animation 宣言が無効になっていた。
+
 vgpu の理由語彙は `vgpu-scene-canvas-direct`、`vgpu-stateful-unsupported`、`vgpu-invalid-declaration`、`vgpu-condition:<条件をカンマ連結>`（[vgpu v0 契約](./contract-2026-09-06-vgpu-layer-v0.md)）。
 `vgpu-scene-stateful-direct` は妥当な `mode: "stateful"` 宣言を表し、状態を持つ WebGPU 効果を固定ステップ replay で canvas 直結する。
 
@@ -576,6 +583,12 @@ OSR と色差 0・寸法差 0px・アニメーション途中のマーカー重�
   インライン script・素の canvas を含む断片は、既定では `dom-isolated` を分類しないため
   分岐点（`567dbf132`）と同じ degraded（部品ベイクの候補）になる。`AKARI_GPU_DOM_ISOLATED=1`
   のときだけ、§9.1 の条件を満たすものが `dom-isolated` になる。
+  ただし **`item-keyframes` を持つ断片は script の有無より先に `dom` へ分類される**
+  （2026-11-21 追記・Astra 5 回目 B1 の非 blocker）。`packages/gpu-export/src/eligibility.mjs` は
+  `threeScene` でなく conditions に `item-keyframes` があれば、ランタイム分類より前に `dom` を
+  返す。アイテムの keyframes / motion はホスト側が適用するので DOM 層で描ける。この優先順は
+  分岐点 `567dbf132` から変わっていない。したがって「JSON 以外の script を持つ断片はすべて
+  焼く」ではない（焼き対象の例外は §14.1 にも書く）。
 - `file:///` の絶対 URL と `http(s)://` の外部 resource。project 相対の font/image/background は
   `embedFragmentAssets` が `data:` に取り込むため external にしない。`background(-image)` の `url(` 走査は
   宣言の区切り（`;` `}`）に加えて引用符とタグ境界（`"` `'` `<` `>`）で止め、`url(#id)` の同一文書内フラグメント参照は
@@ -969,6 +982,9 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   `flipCard`）。1 つでも外れれば従来どおり degraded として焼く（A の `backface-visibility` は不変）。
   判定は `packages/gpu-export/src/flip-card.mjs` の `detectFlipCard` が行い、`edit-lint` の予告も
   B の形なら「gpu（ベイク 1 件: A）」のようにベイク対象から外れる（2026-10-22・Station 2-c）。
+- **`item-keyframes` を持つ断片は焼き対象にならない**（2026-11-21 追記・Astra 5 回目）。
+  Eligibility が script の有無より先に `dom` へ分類するため（§9.1 の例外）、degraded に
+  ならない。スクリプト入りというだけで焼かれるわけではない。
 - `--plan-only` は焼けないので対象外。`AKARI_FORCE_GPU=1` の強制経路でも焼かない。
 - **トラック直下の item だけを焼く**（2026-11-20 追記・合流前レビュー r2）。グループ
   （`source.kind: "group"`）の子と HTML 部品袋の子（`parentId` を持つ射影レコードを含む）は
@@ -1009,6 +1025,17 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   開始コマで前の paint を掴み、同じ入力の 2 回で mov が一致しない（実測: frame 60 の 156,496 画素）。
 - 符号化は bgra パイプのまま `prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0`（mov）。
   `encode-preset.mjs` は変えない。出力は `<temp>/bake/<overlayId>.mov`・音声なし。
+- **アルファは乗算前（straight）で書く**（2026-11-21 追記）。Electron の capture bitmap
+  （`NativeImage.toBitmap()`）は Chromium の **乗算済み** BGRA で、ProRes 4444 の alpha は
+  **乗算前**（unassociated）。GPU 側の合成は色 mp4 に mask を 1 回だけ掛ける
+  （`packages/frame-engine/src/compositor/webgl2.ts` の layer fragment の
+  `mix(dst, src, mask * opacity)`）。乗算済みのまま書くと alpha が二重に掛かり、半透明の画素が
+  全体 OSR より暗くなる（実測: 不透明度 0.75 の `#00ff00` が OSR 191 / 焼いた部品 143）。
+  bake モードだけ `unpremultiplyBgraInPlace`（`packages/osr-export/src/premultiplied.mjs`）で
+  `round(v * 255 / a)` により乗算前へ戻してから符号化する。alpha 255 の画素は 1 バイトも
+  変えない。8bit の量子化により復元誤差は `255 / (2a)` 以下（a = 0.25 で 2、0.5 / 0.75 で 1）。
+  既定の OSR 出力（不透明）は 1 バイトも変えない。実測と段ごとの表は
+  `packages/render-cut/evidence/2026-11-21-bake-alpha-parity/`。
 - 出口検証 `verifyBakedAlphaVideo` は `codec_name = prores` / profile 4 / アルファ付き 4:4:4
   10–12 bit（`yuva444p10le|yuva444p12le`）/ コマ数 / 寸法 / 尺を見る。ffmpeg 8 の 4444 デコーダは
   仕様どおり 12-bit を返すため、符号化引数の 10le とデコーダの 12le の両方を受ける。
@@ -1150,7 +1177,9 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   sidecar の version は 1 のまま。`lastUsedAt` が無い v1 は `createdAt` を「最後に使った時刻」に
   使う。**このディレクトリはいつ消してよい**（消しても次回ミスとして焼き直すだけ）。
 - キー（`packages/render-cut/src/part-bake-cache.mjs` の `bakeCacheKey`）は次を正規化した JSON の sha256:
-  - `BAKE_CACHE_VERSION`（焼き器・派生 edit の作り方を変えたら上げる。現在 1）
+  - `BAKE_CACHE_VERSION`（焼き器・派生 edit の作り方を変えたら上げる。現在 2）。
+    2 は焼く前の capture bitmap を乗算前へ戻した版（§14.2）。1 で焼いた mov は半透明が暗いので
+    使わない（キーが変わるため自動でミスになる）。
   - 派生 edit（`buildBakeDerivedEdit` の戻り値。overlay の html 参照・transform・vars・keyframes・
     motion・at・duration・output の width / height / fps を含む）
   - `embeddedOverlays` のその overlay の `html`（相対資源の取り込み + `<script src>` の取り込み後）

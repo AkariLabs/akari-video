@@ -1,0 +1,41 @@
+{
+  "version": 2,
+  "output": {
+    "width": 640,
+    "height": 360,
+    "fps": 30
+  },
+  "sources": [],
+  "tracks": [
+    {
+      "id": "v-patch",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "patch-swatch",
+          "at": 0,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/patch-swatch.fragment"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v-gate",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "gated-swatch",
+          "at": 0,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/gated-swatch.fragment"
+          }
+        }
+      ]
+    }
+  ]
+}

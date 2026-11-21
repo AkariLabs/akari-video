@@ -1,0 +1,1634 @@
+{
+  "generatedAt": "2026-11-21T03:00:54.436Z",
+  "label": "before",
+  "inputs": {
+    "width": 640,
+    "height": 360,
+    "frames": [
+      1,
+      8,
+      15,
+      22,
+      30
+    ],
+    "auto": "project/exports/auto-before",
+    "osr": "project/exports/osr"
+  },
+  "floors": {
+    "patchChannelDelta": 3,
+    "regionMad": 1,
+    "gateEdgeDeltaPx": 1
+  },
+  "worst": {
+    "patchChannelDelta": 64,
+    "patchRegionMad": 18.3612,
+    "gateRegionMad": 4.0038,
+    "gateInteriorChannelDelta": 63,
+    "gateLeftDelta": 0,
+    "fullScreenMad": 9.1949
+  },
+  "pass": false,
+  "failures": [
+    "frame 1 white@0.25: center channel delta 48 > 3 (auto 16,16,16 / osr 64,64,64)",
+    "frame 1 white@0.25: region channel delta 48 > 3 at 16,20",
+    "frame 1 green@0.25: center channel delta 48 > 3 (auto 0,16,0 / osr 0,64,0)",
+    "frame 1 green@0.25: region channel delta 48 > 3 at 120,20",
+    "frame 1 gray@0.25: center channel delta 24 > 3 (auto 8,8,8 / osr 32,32,32)",
+    "frame 1 gray@0.25: region channel delta 24 > 3 at 224,20",
+    "frame 1 white@0.5: center channel delta 64 > 3 (auto 64,64,64 / osr 128,128,128)",
+    "frame 1 white@0.5: region channel delta 64 > 3 at 16,120",
+    "frame 1 green@0.5: center channel delta 64 > 3 (auto 1,64,1 / osr 0,128,0)",
+    "frame 1 green@0.5: region channel delta 64 > 3 at 120,120",
+    "frame 1 gray@0.5: center channel delta 32 > 3 (auto 32,32,32 / osr 64,64,64)",
+    "frame 1 gray@0.5: region channel delta 32 > 3 at 224,120",
+    "frame 1 white@0.75: center channel delta 48 > 3 (auto 143,143,143 / osr 191,191,191)",
+    "frame 1 white@0.75: region channel delta 49 > 3 at 16,240",
+    "frame 1 green@0.75: center channel delta 48 > 3 (auto 0,143,0 / osr 0,191,0)",
+    "frame 1 green@0.75: region channel delta 48 > 3 at 120,220",
+    "frame 1 gray@0.75: center channel delta 25 > 3 (auto 71,71,71 / osr 96,96,96)",
+    "frame 1 gray@0.75: region channel delta 25 > 3 at 224,220",
+    "frame 1: patch region MAD 18.3612 > 1",
+    "frame 8 white@0.25: center channel delta 48 > 3 (auto 16,16,16 / osr 64,64,64)",
+    "frame 8 white@0.25: region channel delta 48 > 3 at 16,20",
+    "frame 8 green@0.25: center channel delta 48 > 3 (auto 0,16,0 / osr 0,64,0)",
+    "frame 8 green@0.25: region channel delta 48 > 3 at 120,20",
+    "frame 8 gray@0.25: center channel delta 24 > 3 (auto 8,8,8 / osr 32,32,32)",
+    "frame 8 gray@0.25: region channel delta 24 > 3 at 224,20",
+    "frame 8 white@0.5: center channel delta 64 > 3 (auto 64,64,64 / osr 128,128,128)",
+    "frame 8 white@0.5: region channel delta 64 > 3 at 16,120",
+    "frame 8 green@0.5: center channel delta 64 > 3 (auto 1,64,1 / osr 0,128,0)",
+    "frame 8 green@0.5: region channel delta 64 > 3 at 120,120",
+    "frame 8 gray@0.5: center channel delta 32 > 3 (auto 32,32,32 / osr 64,64,64)",
+    "frame 8 gray@0.5: region channel delta 32 > 3 at 224,120",
+    "frame 8 white@0.75: center channel delta 48 > 3 (auto 143,143,143 / osr 191,191,191)",
+    "frame 8 white@0.75: region channel delta 49 > 3 at 16,240",
+    "frame 8 green@0.75: center channel delta 48 > 3 (auto 0,143,0 / osr 0,191,0)",
+    "frame 8 green@0.75: region channel delta 48 > 3 at 120,220",
+    "frame 8 gray@0.75: center channel delta 25 > 3 (auto 71,71,71 / osr 96,96,96)",
+    "frame 8 gray@0.75: region channel delta 25 > 3 at 224,220",
+    "frame 8: patch region MAD 18.3612 > 1",
+    "frame 8: gate region MAD 2.0561 > 1",
+    "frame 15 white@0.25: center channel delta 48 > 3 (auto 16,16,16 / osr 64,64,64)",
+    "frame 15 white@0.25: region channel delta 48 > 3 at 16,20",
+    "frame 15 green@0.25: center channel delta 48 > 3 (auto 0,16,0 / osr 0,64,0)",
+    "frame 15 green@0.25: region channel delta 48 > 3 at 120,20",
+    "frame 15 gray@0.25: center channel delta 24 > 3 (auto 8,8,8 / osr 32,32,32)",
+    "frame 15 gray@0.25: region channel delta 24 > 3 at 224,20",
+    "frame 15 white@0.5: center channel delta 64 > 3 (auto 64,64,64 / osr 128,128,128)",
+    "frame 15 white@0.5: region channel delta 64 > 3 at 16,120",
+    "frame 15 green@0.5: center channel delta 64 > 3 (auto 1,64,1 / osr 0,128,0)",
+    "frame 15 green@0.5: region channel delta 64 > 3 at 120,120",
+    "frame 15 gray@0.5: center channel delta 32 > 3 (auto 32,32,32 / osr 64,64,64)",
+    "frame 15 gray@0.5: region channel delta 32 > 3 at 224,120",
+    "frame 15 white@0.75: center channel delta 48 > 3 (auto 143,143,143 / osr 191,191,191)",
+    "frame 15 white@0.75: region channel delta 49 > 3 at 16,240",
+    "frame 15 green@0.75: center channel delta 48 > 3 (auto 0,143,0 / osr 0,191,0)",
+    "frame 15 green@0.75: region channel delta 48 > 3 at 120,220",
+    "frame 15 gray@0.75: center channel delta 25 > 3 (auto 71,71,71 / osr 96,96,96)",
+    "frame 15 gray@0.75: region channel delta 25 > 3 at 224,220",
+    "frame 15: patch region MAD 18.3612 > 1",
+    "frame 15: gate region MAD 3.4547 > 1",
+    "frame 22 white@0.25: center channel delta 48 > 3 (auto 16,16,16 / osr 64,64,64)",
+    "frame 22 white@0.25: region channel delta 48 > 3 at 16,20",
+    "frame 22 green@0.25: center channel delta 48 > 3 (auto 0,16,0 / osr 0,64,0)",
+    "frame 22 green@0.25: region channel delta 48 > 3 at 120,20",
+    "frame 22 gray@0.25: center channel delta 24 > 3 (auto 8,8,8 / osr 32,32,32)",
+    "frame 22 gray@0.25: region channel delta 24 > 3 at 224,20",
+    "frame 22 white@0.5: center channel delta 64 > 3 (auto 64,64,64 / osr 128,128,128)",
+    "frame 22 white@0.5: region channel delta 64 > 3 at 16,120",
+    "frame 22 green@0.5: center channel delta 64 > 3 (auto 1,64,1 / osr 0,128,0)",
+    "frame 22 green@0.5: region channel delta 64 > 3 at 120,120",
+    "frame 22 gray@0.5: center channel delta 32 > 3 (auto 32,32,32 / osr 64,64,64)",
+    "frame 22 gray@0.5: region channel delta 32 > 3 at 224,120",
+    "frame 22 white@0.75: center channel delta 48 > 3 (auto 143,143,143 / osr 191,191,191)",
+    "frame 22 white@0.75: region channel delta 49 > 3 at 16,240",
+    "frame 22 green@0.75: center channel delta 48 > 3 (auto 0,143,0 / osr 0,191,0)",
+    "frame 22 green@0.75: region channel delta 48 > 3 at 120,220",
+    "frame 22 gray@0.75: center channel delta 25 > 3 (auto 71,71,71 / osr 96,96,96)",
+    "frame 22 gray@0.75: region channel delta 25 > 3 at 224,220",
+    "frame 22: patch region MAD 18.3612 > 1",
+    "frame 22: gate region MAD 4.0038 > 1",
+    "frame 30 white@0.25: center channel delta 48 > 3 (auto 16,16,16 / osr 64,64,64)",
+    "frame 30 white@0.25: region channel delta 48 > 3 at 16,20",
+    "frame 30 green@0.25: center channel delta 48 > 3 (auto 0,16,0 / osr 0,64,0)",
+    "frame 30 green@0.25: region channel delta 48 > 3 at 120,20",
+    "frame 30 gray@0.25: center channel delta 24 > 3 (auto 8,8,8 / osr 32,32,32)",
+    "frame 30 gray@0.25: region channel delta 24 > 3 at 224,20",
+    "frame 30 white@0.5: center channel delta 64 > 3 (auto 64,64,64 / osr 128,128,128)",
+    "frame 30 white@0.5: region channel delta 64 > 3 at 16,120",
+    "frame 30 green@0.5: center channel delta 64 > 3 (auto 1,64,1 / osr 0,128,0)",
+    "frame 30 green@0.5: region channel delta 64 > 3 at 120,120",
+    "frame 30 gray@0.5: center channel delta 32 > 3 (auto 32,32,32 / osr 64,64,64)",
+    "frame 30 gray@0.5: region channel delta 32 > 3 at 224,120",
+    "frame 30 white@0.75: center channel delta 48 > 3 (auto 143,143,143 / osr 191,191,191)",
+    "frame 30 white@0.75: region channel delta 49 > 3 at 16,240",
+    "frame 30 green@0.75: center channel delta 48 > 3 (auto 0,143,0 / osr 0,191,0)",
+    "frame 30 green@0.75: region channel delta 48 > 3 at 120,220",
+    "frame 30 gray@0.75: center channel delta 25 > 3 (auto 71,71,71 / osr 96,96,96)",
+    "frame 30 gray@0.75: region channel delta 25 > 3 at 224,220",
+    "frame 30: patch region MAD 18.3612 > 1",
+    "frame 30: gate region MAD 1.2062 > 1"
+  ],
+  "perFrame": [
+    {
+      "frame": 1,
+      "patchRegionMad": 18.3612,
+      "gateRegionMad": 0.4133,
+      "fullScreenMad": 8.1976,
+      "patches": [
+        {
+          "name": "white@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 60
+          },
+          "auto": [
+            16,
+            16,
+            16
+          ],
+          "osr": [
+            64,
+            64,
+            64
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            16,
+            20
+          ]
+        },
+        {
+          "name": "green@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 60
+          },
+          "auto": [
+            0,
+            16,
+            0
+          ],
+          "osr": [
+            0,
+            64,
+            0
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            120,
+            20
+          ]
+        },
+        {
+          "name": "gray@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 60
+          },
+          "auto": [
+            8,
+            8,
+            8
+          ],
+          "osr": [
+            32,
+            32,
+            32
+          ],
+          "centerChannelDelta": 24,
+          "regionMaxChannelDelta": 24,
+          "regionMaxAt": [
+            224,
+            20
+          ]
+        },
+        {
+          "name": "white@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 160
+          },
+          "auto": [
+            64,
+            64,
+            64
+          ],
+          "osr": [
+            128,
+            128,
+            128
+          ],
+          "centerChannelDelta": 64,
+          "regionMaxChannelDelta": 64,
+          "regionMaxAt": [
+            16,
+            120
+          ]
+        },
+        {
+          "name": "green@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 160
+          },
+          "auto": [
+            1,
+            64,
+            1
+          ],
+          "osr": [
+            0,
+            128,
+            0
+          ],
+          "centerChannelDelta": 64,
+          "regionMaxChannelDelta": 64,
+          "regionMaxAt": [
+            120,
+            120
+          ]
+        },
+        {
+          "name": "gray@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 160
+          },
+          "auto": [
+            32,
+            32,
+            32
+          ],
+          "osr": [
+            64,
+            64,
+            64
+          ],
+          "centerChannelDelta": 32,
+          "regionMaxChannelDelta": 32,
+          "regionMaxAt": [
+            224,
+            120
+          ]
+        },
+        {
+          "name": "white@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 260
+          },
+          "auto": [
+            143,
+            143,
+            143
+          ],
+          "osr": [
+            191,
+            191,
+            191
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 49,
+          "regionMaxAt": [
+            16,
+            240
+          ]
+        },
+        {
+          "name": "green@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 260
+          },
+          "auto": [
+            0,
+            143,
+            0
+          ],
+          "osr": [
+            0,
+            191,
+            0
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            120,
+            220
+          ]
+        },
+        {
+          "name": "gray@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 260
+          },
+          "auto": [
+            71,
+            71,
+            71
+          ],
+          "osr": [
+            96,
+            96,
+            96
+          ],
+          "centerChannelDelta": 25,
+          "regionMaxChannelDelta": 25,
+          "regionMaxAt": [
+            224,
+            220
+          ]
+        }
+      ],
+      "gate": {
+        "auto": {
+          "pixels": 25600,
+          "left": 320,
+          "right": 479,
+          "top": 40,
+          "bottom": 199,
+          "centroidX": 399.5
+        },
+        "osr": {
+          "pixels": 25600,
+          "left": 320,
+          "right": 479,
+          "top": 40,
+          "bottom": 199,
+          "centroidX": 399.5
+        },
+        "leftDelta": 0,
+        "centroidDelta": 0,
+        "interior": {
+          "x": 324,
+          "y": 44,
+          "width": 151,
+          "height": 151,
+          "maxChannelDelta": 1,
+          "maxAt": [
+            324,
+            44
+          ]
+        }
+      }
+    },
+    {
+      "frame": 8,
+      "patchRegionMad": 18.3612,
+      "gateRegionMad": 2.0561,
+      "fullScreenMad": 8.6539,
+      "patches": [
+        {
+          "name": "white@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 60
+          },
+          "auto": [
+            16,
+            16,
+            16
+          ],
+          "osr": [
+            64,
+            64,
+            64
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            16,
+            20
+          ]
+        },
+        {
+          "name": "green@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 60
+          },
+          "auto": [
+            0,
+            16,
+            0
+          ],
+          "osr": [
+            0,
+            64,
+            0
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            120,
+            20
+          ]
+        },
+        {
+          "name": "gray@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 60
+          },
+          "auto": [
+            8,
+            8,
+            8
+          ],
+          "osr": [
+            32,
+            32,
+            32
+          ],
+          "centerChannelDelta": 24,
+          "regionMaxChannelDelta": 24,
+          "regionMaxAt": [
+            224,
+            20
+          ]
+        },
+        {
+          "name": "white@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 160
+          },
+          "auto": [
+            64,
+            64,
+            64
+          ],
+          "osr": [
+            128,
+            128,
+            128
+          ],
+          "centerChannelDelta": 64,
+          "regionMaxChannelDelta": 64,
+          "regionMaxAt": [
+            16,
+            120
+          ]
+        },
+        {
+          "name": "green@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 160
+          },
+          "auto": [
+            1,
+            64,
+            1
+          ],
+          "osr": [
+            0,
+            128,
+            0
+          ],
+          "centerChannelDelta": 64,
+          "regionMaxChannelDelta": 64,
+          "regionMaxAt": [
+            120,
+            120
+          ]
+        },
+        {
+          "name": "gray@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 160
+          },
+          "auto": [
+            32,
+            32,
+            32
+          ],
+          "osr": [
+            64,
+            64,
+            64
+          ],
+          "centerChannelDelta": 32,
+          "regionMaxChannelDelta": 32,
+          "regionMaxAt": [
+            224,
+            120
+          ]
+        },
+        {
+          "name": "white@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 260
+          },
+          "auto": [
+            143,
+            143,
+            143
+          ],
+          "osr": [
+            191,
+            191,
+            191
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 49,
+          "regionMaxAt": [
+            16,
+            240
+          ]
+        },
+        {
+          "name": "green@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 260
+          },
+          "auto": [
+            0,
+            143,
+            0
+          ],
+          "osr": [
+            0,
+            191,
+            0
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            120,
+            220
+          ]
+        },
+        {
+          "name": "gray@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 260
+          },
+          "auto": [
+            71,
+            71,
+            71
+          ],
+          "osr": [
+            96,
+            96,
+            96
+          ],
+          "centerChannelDelta": 25,
+          "regionMaxChannelDelta": 25,
+          "regionMaxAt": [
+            224,
+            220
+          ]
+        }
+      ],
+      "gate": {
+        "auto": {
+          "pixels": 21120,
+          "left": 348,
+          "right": 479,
+          "top": 40,
+          "bottom": 199,
+          "centroidX": 413.5
+        },
+        "osr": {
+          "pixels": 25600,
+          "left": 348,
+          "right": 507,
+          "top": 40,
+          "bottom": 199,
+          "centroidX": 427.5
+        },
+        "leftDelta": 0,
+        "centroidDelta": 14,
+        "interior": {
+          "x": 352,
+          "y": 44,
+          "width": 123,
+          "height": 151,
+          "maxChannelDelta": 3,
+          "maxAt": [
+            355,
+            97
+          ]
+        }
+      }
+    },
+    {
+      "frame": 15,
+      "patchRegionMad": 18.3612,
+      "gateRegionMad": 3.4547,
+      "fullScreenMad": 9.0424,
+      "patches": [
+        {
+          "name": "white@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 60
+          },
+          "auto": [
+            16,
+            16,
+            16
+          ],
+          "osr": [
+            64,
+            64,
+            64
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            16,
+            20
+          ]
+        },
+        {
+          "name": "green@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 60
+          },
+          "auto": [
+            0,
+            16,
+            0
+          ],
+          "osr": [
+            0,
+            64,
+            0
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            120,
+            20
+          ]
+        },
+        {
+          "name": "gray@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 60
+          },
+          "auto": [
+            8,
+            8,
+            8
+          ],
+          "osr": [
+            32,
+            32,
+            32
+          ],
+          "centerChannelDelta": 24,
+          "regionMaxChannelDelta": 24,
+          "regionMaxAt": [
+            224,
+            20
+          ]
+        },
+        {
+          "name": "white@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 160
+          },
+          "auto": [
+            64,
+            64,
+            64
+          ],
+          "osr": [
+            128,
+            128,
+            128
+          ],
+          "centerChannelDelta": 64,
+          "regionMaxChannelDelta": 64,
+          "regionMaxAt": [
+            16,
+            120
+          ]
+        },
+        {
+          "name": "green@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 160
+          },
+          "auto": [
+            1,
+            64,
+            1
+          ],
+          "osr": [
+            0,
+            128,
+            0
+          ],
+          "centerChannelDelta": 64,
+          "regionMaxChannelDelta": 64,
+          "regionMaxAt": [
+            120,
+            120
+          ]
+        },
+        {
+          "name": "gray@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 160
+          },
+          "auto": [
+            32,
+            32,
+            32
+          ],
+          "osr": [
+            64,
+            64,
+            64
+          ],
+          "centerChannelDelta": 32,
+          "regionMaxChannelDelta": 32,
+          "regionMaxAt": [
+            224,
+            120
+          ]
+        },
+        {
+          "name": "white@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 260
+          },
+          "auto": [
+            143,
+            143,
+            143
+          ],
+          "osr": [
+            191,
+            191,
+            191
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 49,
+          "regionMaxAt": [
+            16,
+            240
+          ]
+        },
+        {
+          "name": "green@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 260
+          },
+          "auto": [
+            0,
+            143,
+            0
+          ],
+          "osr": [
+            0,
+            191,
+            0
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            120,
+            220
+          ]
+        },
+        {
+          "name": "gray@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 260
+          },
+          "auto": [
+            71,
+            71,
+            71
+          ],
+          "osr": [
+            96,
+            96,
+            96
+          ],
+          "centerChannelDelta": 25,
+          "regionMaxChannelDelta": 25,
+          "regionMaxAt": [
+            224,
+            220
+          ]
+        }
+      ],
+      "gate": {
+        "auto": {
+          "pixels": 25600,
+          "left": 376,
+          "right": 535,
+          "top": 40,
+          "bottom": 199,
+          "centroidX": 455.5
+        },
+        "osr": {
+          "pixels": 25600,
+          "left": 376,
+          "right": 535,
+          "top": 40,
+          "bottom": 199,
+          "centroidX": 455.5
+        },
+        "leftDelta": 0,
+        "centroidDelta": 0,
+        "interior": {
+          "x": 380,
+          "y": 44,
+          "width": 151,
+          "height": 151,
+          "maxChannelDelta": 63,
+          "maxAt": [
+            481,
+            49
+          ]
+        }
+      }
+    },
+    {
+      "frame": 22,
+      "patchRegionMad": 18.3612,
+      "gateRegionMad": 4.0038,
+      "fullScreenMad": 9.1949,
+      "patches": [
+        {
+          "name": "white@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 60
+          },
+          "auto": [
+            16,
+            16,
+            16
+          ],
+          "osr": [
+            64,
+            64,
+            64
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            16,
+            20
+          ]
+        },
+        {
+          "name": "green@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 60
+          },
+          "auto": [
+            0,
+            16,
+            0
+          ],
+          "osr": [
+            0,
+            64,
+            0
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            120,
+            20
+          ]
+        },
+        {
+          "name": "gray@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 60
+          },
+          "auto": [
+            8,
+            8,
+            8
+          ],
+          "osr": [
+            32,
+            32,
+            32
+          ],
+          "centerChannelDelta": 24,
+          "regionMaxChannelDelta": 24,
+          "regionMaxAt": [
+            224,
+            20
+          ]
+        },
+        {
+          "name": "white@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 160
+          },
+          "auto": [
+            64,
+            64,
+            64
+          ],
+          "osr": [
+            128,
+            128,
+            128
+          ],
+          "centerChannelDelta": 64,
+          "regionMaxChannelDelta": 64,
+          "regionMaxAt": [
+            16,
+            120
+          ]
+        },
+        {
+          "name": "green@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 160
+          },
+          "auto": [
+            1,
+            64,
+            1
+          ],
+          "osr": [
+            0,
+            128,
+            0
+          ],
+          "centerChannelDelta": 64,
+          "regionMaxChannelDelta": 64,
+          "regionMaxAt": [
+            120,
+            120
+          ]
+        },
+        {
+          "name": "gray@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 160
+          },
+          "auto": [
+            32,
+            32,
+            32
+          ],
+          "osr": [
+            64,
+            64,
+            64
+          ],
+          "centerChannelDelta": 32,
+          "regionMaxChannelDelta": 32,
+          "regionMaxAt": [
+            224,
+            120
+          ]
+        },
+        {
+          "name": "white@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 260
+          },
+          "auto": [
+            143,
+            143,
+            143
+          ],
+          "osr": [
+            191,
+            191,
+            191
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 49,
+          "regionMaxAt": [
+            16,
+            240
+          ]
+        },
+        {
+          "name": "green@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 260
+          },
+          "auto": [
+            0,
+            143,
+            0
+          ],
+          "osr": [
+            0,
+            191,
+            0
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            120,
+            220
+          ]
+        },
+        {
+          "name": "gray@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 260
+          },
+          "auto": [
+            71,
+            71,
+            71
+          ],
+          "osr": [
+            96,
+            96,
+            96
+          ],
+          "centerChannelDelta": 25,
+          "regionMaxChannelDelta": 25,
+          "regionMaxAt": [
+            224,
+            220
+          ]
+        }
+      ],
+      "gate": {
+        "auto": {
+          "pixels": 25600,
+          "left": 404,
+          "right": 563,
+          "top": 40,
+          "bottom": 199,
+          "centroidX": 483.5
+        },
+        "osr": {
+          "pixels": 25600,
+          "left": 404,
+          "right": 563,
+          "top": 40,
+          "bottom": 199,
+          "centroidX": 483.5
+        },
+        "leftDelta": 0,
+        "centroidDelta": 0,
+        "interior": {
+          "x": 408,
+          "y": 44,
+          "width": 151,
+          "height": 151,
+          "maxChannelDelta": 48,
+          "maxAt": [
+            480,
+            44
+          ]
+        }
+      }
+    },
+    {
+      "frame": 30,
+      "patchRegionMad": 18.3612,
+      "gateRegionMad": 1.2062,
+      "fullScreenMad": 8.4178,
+      "patches": [
+        {
+          "name": "white@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 60
+          },
+          "auto": [
+            16,
+            16,
+            16
+          ],
+          "osr": [
+            64,
+            64,
+            64
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            16,
+            20
+          ]
+        },
+        {
+          "name": "green@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 60
+          },
+          "auto": [
+            0,
+            16,
+            0
+          ],
+          "osr": [
+            0,
+            64,
+            0
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            120,
+            20
+          ]
+        },
+        {
+          "name": "gray@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 60
+          },
+          "auto": [
+            8,
+            8,
+            8
+          ],
+          "osr": [
+            32,
+            32,
+            32
+          ],
+          "centerChannelDelta": 24,
+          "regionMaxChannelDelta": 24,
+          "regionMaxAt": [
+            224,
+            20
+          ]
+        },
+        {
+          "name": "white@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 160
+          },
+          "auto": [
+            64,
+            64,
+            64
+          ],
+          "osr": [
+            128,
+            128,
+            128
+          ],
+          "centerChannelDelta": 64,
+          "regionMaxChannelDelta": 64,
+          "regionMaxAt": [
+            16,
+            120
+          ]
+        },
+        {
+          "name": "green@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 160
+          },
+          "auto": [
+            1,
+            64,
+            1
+          ],
+          "osr": [
+            0,
+            128,
+            0
+          ],
+          "centerChannelDelta": 64,
+          "regionMaxChannelDelta": 64,
+          "regionMaxAt": [
+            120,
+            120
+          ]
+        },
+        {
+          "name": "gray@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 160
+          },
+          "auto": [
+            32,
+            32,
+            32
+          ],
+          "osr": [
+            64,
+            64,
+            64
+          ],
+          "centerChannelDelta": 32,
+          "regionMaxChannelDelta": 32,
+          "regionMaxAt": [
+            224,
+            120
+          ]
+        },
+        {
+          "name": "white@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "center": {
+            "x": 56,
+            "y": 260
+          },
+          "auto": [
+            143,
+            143,
+            143
+          ],
+          "osr": [
+            191,
+            191,
+            191
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 49,
+          "regionMaxAt": [
+            16,
+            240
+          ]
+        },
+        {
+          "name": "green@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "center": {
+            "x": 160,
+            "y": 260
+          },
+          "auto": [
+            0,
+            143,
+            0
+          ],
+          "osr": [
+            0,
+            191,
+            0
+          ],
+          "centerChannelDelta": 48,
+          "regionMaxChannelDelta": 48,
+          "regionMaxAt": [
+            120,
+            220
+          ]
+        },
+        {
+          "name": "gray@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "center": {
+            "x": 264,
+            "y": 260
+          },
+          "auto": [
+            71,
+            71,
+            71
+          ],
+          "osr": [
+            96,
+            96,
+            96
+          ],
+          "centerChannelDelta": 25,
+          "regionMaxChannelDelta": 25,
+          "regionMaxAt": [
+            224,
+            220
+          ]
+        }
+      ],
+      "gate": {
+        "auto": {
+          "pixels": 25600,
+          "left": 436,
+          "right": 595,
+          "top": 40,
+          "bottom": 199,
+          "centroidX": 515.5
+        },
+        "osr": {
+          "pixels": 25600,
+          "left": 436,
+          "right": 595,
+          "top": 40,
+          "bottom": 199,
+          "centroidX": 515.5
+        },
+        "leftDelta": 0,
+        "centroidDelta": 0,
+        "interior": {
+          "x": 440,
+          "y": 44,
+          "width": 151,
+          "height": 151,
+          "maxChannelDelta": 8,
+          "maxAt": [
+            528,
+            44
+          ]
+        }
+      }
+    }
+  ]
+}

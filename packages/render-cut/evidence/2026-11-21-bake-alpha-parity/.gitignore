@@ -1,0 +1,6 @@
+# 実機の生成物（PNG 連番・ProRes・色 mp4 / mask mp4・生 receipt）。数値は compare*.json /
+# stages-*.json / runs.json / FINDINGS.md に残す。
+project/exports/
+project/.akari/
+stages/
+receipts-raw/

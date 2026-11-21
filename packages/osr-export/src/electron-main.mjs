@@ -7,6 +7,7 @@ import { existsSync, realpathSync } from "node:fs";
 import electron from "electron";
 
 import { startRawVideoEncoder } from "./encode.mjs";
+import { unpremultiplyBgraInPlace } from "./premultiplied.mjs";
 import { verifyBakedAlphaVideo, verifyEncodedVideo } from "./ffprobe.mjs";
 import { collectGpuDevices, summarizeGpuAdapters } from "./gpu-adapters.mjs";
 import { createMemorySampler, resolveMemoryBudget, memoryHardStopError } from "./memory.mjs";
@@ -286,6 +287,9 @@ export async function runOsrExport(options) {
 
       const writeStarted = performance.now();
       const videoFrame = stripStampRow(bitmap, width, height);
+      // ベイクだけ: Chromium の bitmap は乗算済み、ProRes 4444 の alpha は乗算前。
+      // 戻さずに書くと GPU 側で mask がもう一度掛かり、半透明が OSR より暗くなる。
+      if (bakeMode) unpremultiplyBgraInPlace(videoFrame);
       frameHashes.push(sha256(videoFrame));
       if (dumpFrameNumbers.has(frame)) {
         const rawDirectory = join(dirname(out), "raw");
