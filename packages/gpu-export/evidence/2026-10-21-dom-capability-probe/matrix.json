@@ -3,7 +3,7 @@
   "versions": [
     {
       "version": "39.8.7",
-      "executable": "<home>/_edit/30_products/akari-video-wt/2026-10-21-gpu-dom-capability-probe/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
+      "executable": "<WORKTREE>/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
       "chromium": "142.0.7444.265",
       "failures": {},
       "capabilities": {

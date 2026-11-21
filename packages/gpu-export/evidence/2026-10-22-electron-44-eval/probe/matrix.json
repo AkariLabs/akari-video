@@ -3,7 +3,7 @@
   "versions": [
     {
       "version": "39.8.7",
-      "executable": "<home>/_edit/30_products/akari-video-wt/2026-10-22-electron-44-eval/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
+      "executable": "<WORKTREE>/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
       "chromium": "142.0.7444.265",
       "failures": {},
       "capabilities": {
@@ -108,7 +108,7 @@
     },
     {
       "version": "44.4.5",
-      "executable": "<home>/_edit/30_products/akari-video-wt/2026-10-22-electron-44-eval/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/electron-44/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
+      "executable": "<WORKTREE>/packages/gpu-export/evidence/2026-10-22-electron-44-eval/fixture-work/electron-44/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron",
       "chromium": "152.0.7977.130",
       "failures": {},
       "capabilities": {

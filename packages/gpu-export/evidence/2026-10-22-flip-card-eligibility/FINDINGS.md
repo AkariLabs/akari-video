@@ -116,7 +116,7 @@ npm install --ignore-scripts
 node node_modules/electron/install.js     # ネットワークが無い場合は electron-v39.8.7-darwin-arm64.zip を
                                           # dist へ展開し、printf '%s' 'Electron.app/Contents/MacOS/Electron' > path.txt
 node packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/scripts/run.mjs \
-  --lab /path/to/akari-video-internal-wt/2026-10-22-flip-card-eligibility/lab/backface-authoring
+  --lab <backface-authoring の lab ディレクトリ>
 node packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/scripts/compare.mjs
 node packages/gpu-export/evidence/2026-10-22-flip-card-eligibility/scripts/sanitize-receipts.mjs
 ```
