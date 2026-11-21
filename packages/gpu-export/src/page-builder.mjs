@@ -222,8 +222,12 @@ export function buildGpuPage({
   const dom = buildDomRuns(indexedOverlays, classifications, compositeIds, interleaved ? stackZByOverlay : null);
   // OSR（render-cut/src/rasterize.mjs）と同じ条件: DOM 層に載る断片が語彙を参照するときだけ
   // motion-vocab.css を埋め込む。参照しないページのバイトは変えない。
+  // 参照は断片 HTML だけでなく、container へ実際に置く `entry.vars` の値にもあり得る
+  // （例: source.vars の `--anim-easing: var(--ease-smooth)` を断片が `var(--anim-easing)` で
+  // 参照する形）。OSR は vars を style へ書いた後の nodes を検査するので拾える。
   const domMotionVocabulary = /var\(\s*--(?:ease-|anim-duration-)/u.test(
-    dom.flatMap((run) => run.entries.map((entry) => entry.html)).join("\n"),
+    dom.flatMap((run) => run.entries.map((entry) =>
+      [entry.html, ...Object.values(entry.vars ?? {})].join("\n"))).join("\n"),
   );
   const motionVocabularyStyle = domMotionVocabulary
     ? `\n  <style>\n${readFileSync(MOTION_VOCAB_CSS, "utf8")}  </style>`
