@@ -7,6 +7,15 @@ import test from "node:test";
 import { loadAndBuildGpuPage } from "../../gpu-export/src/page-builder.mjs";
 import { renderProject } from "../src/render-cut.mjs";
 
+// dom-isolated は既定で無効（契約 2026-08-28 §9.1）。このテストはフラグ有効時の
+// 従来経路（相対 script の取り込みと iframe 隔離）を固定する。
+const previousDomIsolated = process.env.AKARI_GPU_DOM_ISOLATED;
+process.env.AKARI_GPU_DOM_ISOLATED = "1";
+test.after(() => {
+  if (previousDomIsolated === undefined) delete process.env.AKARI_GPU_DOM_ISOLATED;
+  else process.env.AKARI_GPU_DOM_ISOLATED = previousDomIsolated;
+});
+
 // render-cut の collectRenderInputs は、embedFragmentAssets の直後で page-builder と同じ
 // inlineFragmentScripts を通す。相対 `<script src>` の断片が planOnly で拒否されず、
 // page-builder 側でも同じ分類（dom-isolated）になることを固定する。

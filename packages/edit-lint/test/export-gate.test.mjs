@@ -29,6 +29,8 @@ const VIDEO_HTML = '<div style="position:absolute;inset:0"><video autoplay muted
 const EXTERNAL_HTML = '<div style="position:absolute;inset:0"><img src="https://example.invalid/x.png"></div>';
 // backface の作者側の回避（表裏を別要素・90 度で visibility）を案内する対象。
 const BACKFACE_HTML = '<div style="position:absolute;inset:0"><style>@keyframes flip{from{transform:rotateY(0deg)}to{transform:rotateY(180deg)}}</style><div style="position:absolute;inset:0;perspective:900px"><div style="position:absolute;inset:0;transform-style:preserve-3d;animation:flip 4s linear both"><div style="position:absolute;inset:0;backface-visibility:hidden;background:#dc2626">FRONT</div><div style="position:absolute;inset:0;backface-visibility:hidden;background:#16a34a;transform:rotateY(180deg)">BACK</div></div></div></div>';
+// インライン script + CSS animation。既定では iframe 隔離にせず部品ベイクの候補になる。
+const SCRIPT_HTML = '<div class="x" style="position:absolute;inset:0"><style>@keyframes pop{from{opacity:0}to{opacity:1}}</style><div style="animation:pop 1s linear both">A</div><script>document.body.dataset.ready="1"</script></div>';
 
 function baseEdit(overlay = null, captions = false) {
   const tracks = [];
@@ -132,6 +134,34 @@ test("engine gpu (bake): a degraded overlay that can be baked is predicted as gp
     assert.match(degraded.message, /overlay clip: degraded/u);
     assert.match(degraded.message, /ベイクで GPU 続行/u);
     assert.equal(degraded.details.outcome, "bake");
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});
+
+test("default: an inline-script fragment is predicted as bake, not dom-isolated", async () => {
+  const project = await createProject({ overlay: { id: "scripted" }, html: SCRIPT_HTML });
+  try {
+    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja" }));
+    assert.equal(result.verdict, "pass");
+    assert.equal(result.exportGate.engine, "gpu");
+    assert.deepEqual(result.exportGate.bake.candidates, ["scripted"]);
+    const line = exportFindings(result).find((finding) => finding.check === "v2.export-engine");
+    assert.equal(line.message, "engine: gpu（ベイク 1 件: scripted）");
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});
+
+test("AKARI_GPU_DOM_ISOLATED=1: the same fragment predicts gpu without bake", async () => {
+  const project = await createProject({ overlay: { id: "scripted" }, html: SCRIPT_HTML });
+  try {
+    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja", AKARI_GPU_DOM_ISOLATED: "1" }));
+    assert.equal(result.verdict, "pass");
+    assert.equal(result.exportGate.engine, "gpu");
+    assert.deepEqual(result.exportGate.bake.candidates, []);
+    const line = exportFindings(result).find((finding) => finding.check === "v2.export-engine");
+    assert.equal(line.message, "engine: gpu");
   } finally {
     await rm(project, { recursive: true, force: true });
   }

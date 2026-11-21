@@ -34,9 +34,17 @@ const skip = electronAvailable() ? false : "Electron is unavailable in this envi
 // soft でも 2 走の png SHA と capture 経路との画素一致は同じ契約として検査する。
 const SOFT = process.env.AKARI_GPU_SOFT === "1";
 
+// この fixture はインライン script / 素の canvas の断片で、既定では dom-isolated に分類しない
+// （= 部品ベイクが要る）。このテストが見るのは GPU の readback sink の同一性なので、
+// 従来の iframe 経路（R1）をフラグで有効にして fixture を描く。
+const previousDomIsolated = process.env.AKARI_GPU_DOM_ISOLATED;
+process.env.AKARI_GPU_DOM_ISOLATED = "1";
+
 // exportWithGpu は .akari/gpu-run.json を残す。他の fixture 走査テスト（force-eligibility は
 // test/fixtures 配下の *.html を列挙する）を汚さないよう、このファイルのテスト後に消す。
 after(async () => {
+  if (previousDomIsolated === undefined) delete process.env.AKARI_GPU_DOM_ISOLATED;
+  else process.env.AKARI_GPU_DOM_ISOLATED = previousDomIsolated;
   await rm(join(PROJECT_ROOT, ".akari"), { recursive: true, force: true });
   await rm(join(PROJECT_ROOT, "exports"), { recursive: true, force: true });
 });

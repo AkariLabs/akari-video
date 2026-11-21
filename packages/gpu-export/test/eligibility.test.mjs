@@ -12,6 +12,15 @@ import { evaluateGpuEligibility } from "../src/eligibility.mjs";
 import { inlineFragmentScripts } from "../src/inline-fragment-scripts.mjs";
 import { buildGpuPage } from '../src/page-builder.mjs';
 
+// このファイルは dom-isolated の従来動作（R1）を固定する。既定は無効なので、
+// フラグ有効時の分類をここで見る。既定側は dom-isolated-optin.test.mjs が持つ。
+const previousDomIsolated = process.env.AKARI_GPU_DOM_ISOLATED;
+process.env.AKARI_GPU_DOM_ISOLATED = "1";
+test.after(() => {
+  if (previousDomIsolated === undefined) delete process.env.AKARI_GPU_DOM_ISOLATED;
+  else process.env.AKARI_GPU_DOM_ISOLATED = previousDomIsolated;
+});
+
 const require = createRequire(import.meta.url);
 const { applyCaptionStylePresets, planCaptionLookMigration, TEXTSTYLE_CATALOG } = require("../../edit-store/lib/index.js");
 
