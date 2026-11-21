@@ -7,6 +7,8 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
+import * as runner from "../src/runner.mjs";
+
 import {
   buildElectronArguments,
   appendExportDisabledFeatures,
@@ -1046,4 +1048,285 @@ test("win32: OSR 出口（exit osr）の auto は registry に書かず、記録
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+
+function gpuDllStderr(code = -1073741515, marker = "") {
+  return `[123:ERROR:content\\browser\\gpu\\gpu_process_host.cc:999] GPU process exited unexpectedly: exit_code=${code}\r\n`
+    + `[123:FATAL:content\\browser\\gpu\\gpu_data_manager_impl_private.cc:415] GPU process isn't usable. Goodbye. ${marker}\r\n`;
+}
+
+test("GPU sandbox retry predicate accepts only Windows GPU DLL load failures without the switch", () => {
+  for (const code of [-1073741515, -1073741790]) {
+    const input = { platform: "win32", stderrTail: gpuDllStderr(code), args: ["main.mjs", "--render"] };
+    assert.equal(runner.shouldRetryGpuSandbox(input), true);
+    for (const platform of ["darwin", "linux"]) assert.equal(runner.shouldRetryGpuSandbox({ ...input, platform }), false);
+    assert.equal(runner.shouldRetryGpuSandbox({ ...input, args: ["--disable-gpu-sandbox"] }), false);
+  }
+  for (const stderrTail of ["", "VGPU-DEVICE-LOST\r\n", "exit_code=-1073741515\r\n", gpuDllStderr(-10737415150)]) {
+    assert.equal(runner.shouldRetryGpuSandbox({ platform: "win32", stderrTail, args: [] }), false);
+  }
+});
+
+for (const tier of [1, 2]) {
+  for (const soft of [false, true]) {
+    test(`Windows GPU DLL failure retries once with Chromium switch (tier ${tier}, soft ${soft})`, async () => {
+      const root = await mkdtemp(join(tmpdir(), "osr-gpu-sandbox-"));
+      try {
+        const out = join(root, "video.mp4");
+        const mocks = gpuPreferenceMocks();
+        const calls = [];
+        const warnings = [];
+        const forwarded = [];
+        const result = await launchElectronExport({ tier, executable: WINDOWS_ELECTRON }, {
+          ...exportOptions(out), soft, exit: "gpu", gpuPreference: "auto",
+          mainScript: "/repo/packages/gpu-export/src/electron-main.mjs",
+          onStderr: (line) => forwarded.push(line),
+        }, {
+          ...mocks, stderr: { write: (line) => warnings.push(line) },
+          env: { AKARI_HOME: root }, platform: "win32", temporaryDirectory: () => root,
+          spawnImpl: (...args) => {
+            mocks.log.push(["spawn"]);
+            const retry = calls.length === 1;
+            return spawnMock({ calls, code: retry ? 0 : 2147483651,
+              stderr: retry ? [] : [gpuDllStderr(soft ? -1073741790 : -1073741515)],
+              beforeClose: async () => {
+                const userData = args[1].find((arg) => arg.startsWith("--user-data-dir=")).split("=")[1];
+                assert.equal(existsSync(userData), true);
+                if (retry) await writeFile(out, "video");
+              },
+            })(...args);
+          },
+        });
+        assert.equal(calls.length, 2);
+        const firstArgs = calls[0].args;
+        const retryArgs = calls[1].args;
+        assert.equal(firstArgs.includes("--disable-gpu-sandbox"), false);
+        assert.equal(retryArgs.filter((arg) => arg === "--disable-gpu-sandbox").length, 1);
+        assert.deepEqual(retryArgs.filter((arg) => arg !== "--disable-gpu-sandbox"), firstArgs);
+        const switchIndex = retryArgs.indexOf("--disable-gpu-sandbox");
+        if (tier === 1) assert.ok(switchIndex < retryArgs.indexOf("--akari-main"));
+        else assert.ok(switchIndex > 0 && switchIndex < retryArgs.indexOf("--render"));
+        assert.equal(retryArgs.includes("--no-sandbox"), false);
+        assert.equal(retryArgs.includes("--disable-gpu"), soft);
+        assert.equal(retryArgs.includes("--use-angle=swiftshader"), soft);
+        assert.deepEqual(result.gpuSandbox, { disabled: true, reason: "dll-load-failed" });
+        assert.equal(warnings.length, 1);
+        assert.match(warnings[0], /^osr-export warning: .*GPU サンドボックス.*再試行.*\n$/u);
+        assert.equal(warnings[0].trim().includes("\n"), false);
+        assert.equal(forwarded.join(""), gpuDllStderr(soft ? -1073741790 : -1073741515));
+        assert.deepEqual(mocks.log.map(([action]) => action), soft ? ["spawn", "spawn"] : ["read", "sidecar", "write", "spawn", "spawn", "remove"]);
+        assert.equal(mocks.sidecar.record, null);
+        assert.deepEqual(mocks.values, {});
+        const userData = firstArgs.find((arg) => arg.startsWith("--user-data-dir=")).split("=")[1];
+        assert.equal(existsSync(userData), false);
+      } finally { await rm(root, { recursive: true, force: true }); }
+    });
+  }
+}
+
+test("Windows retry failure stops after two children, restores once, and keeps the second stderr tail and hint", async () => {
+  const root = await mkdtemp(join(tmpdir(), "osr-gpu-sandbox-"));
+  try {
+    const calls = [];
+    const warnings = [];
+    const mocks = gpuPreferenceMocks();
+    await assert.rejects(launchElectronExport({ tier: 2, executable: WINDOWS_ELECTRON }, {
+      ...exportOptions(join(root, "video.mp4")), exit: "gpu", gpuPreference: "auto",
+      onStderr: (line) => warnings.push(line),
+    }, {
+      ...mocks, stderr: undefined, platform: "win32", env: { AKARI_HOME: root }, temporaryDirectory: () => root,
+      spawnImpl: (...args) => {
+        mocks.log.push(["spawn"]);
+        return spawnMock({ calls, code: 2147483651,
+          stderr: ["old log\r\n".repeat(1000), gpuDllStderr(-1073741515, `attempt-${calls.length + 1}`)],
+        })(...args);
+      },
+    }), (error) => {
+      assert.match(error.message, /GPU サンドボックスを外しても、GPU プロセスがシステムの DLL を読み込めませんでした/u);
+      assert.doesNotMatch(error.message, /サンドボックス）の中で/u);
+      assert.match(error.message, /セキュリティソフトや権限変更ツール/u);
+      assert.ok(error.message.includes("C:\\Windows\\System32"));
+      assert.match(error.message, /attempt-2/);
+      assert.doesNotMatch(error.message, /attempt-1/);
+      assert.ok(Buffer.byteLength(error.electronExit.stderrTail) <= 4096);
+      assert.equal(error.gpuPreference.restored, true);
+      assert.match(error.message, /GPU サンドボックスを外した再試行も失敗しました/u);
+      assert.deepEqual(error.gpuSandbox, {
+        disabled: true, reason: "dll-load-failed",
+        firstAttempt: {
+          code: 2147483651, signal: null,
+          stderrTail: Buffer.from("old log\r\n".repeat(1000) + gpuDllStderr(-1073741515, "attempt-1")).subarray(-4096).toString("utf8"),
+        },
+      });
+      return true;
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(warnings.filter((line) => line.startsWith("osr-export warning:")).length, 1);
+    assert.deepEqual(mocks.log.map(([action]) => action), ["read", "sidecar", "write", "spawn", "spawn", "remove"]);
+    assert.equal(mocks.sidecar.record, null);
+    const userData = calls[0].args.find((arg) => arg.startsWith("--user-data-dir=")).split("=")[1];
+    assert.equal(existsSync(userData), false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+for (const scenario of [
+  { platform: "darwin", stderrTail: gpuDllStderr() },
+  { platform: "linux", stderrTail: gpuDllStderr() },
+  { platform: "win32", stderrTail: "VGPU-DEVICE-LOST\r\n" },
+  { platform: "win32", stderrTail: "unrelated failure\r\n", signal: "SIGABRT" },
+  { platform: "win32", stderrTail: gpuDllStderr(), disabled: true },
+]) {
+  test(`GPU sandbox failure does not retry ${JSON.stringify(scenario)}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), "osr-gpu-sandbox-"));
+    try {
+      const calls = [];
+      await assert.rejects(launchElectronExport({ tier: 2, executable: WINDOWS_ELECTRON }, {
+        ...exportOptions(join(root, "video.mp4")),
+        extraArgs: scenario.disabled ? ["--disable-gpu-sandbox"] : [],
+      }, {
+        ...gpuPreferenceMocks(), platform: scenario.platform, env: { AKARI_HOME: root }, guiSession: { probe: () => "Aqua" },
+        spawnImpl: spawnMock({ calls, code: 2147483651, signal: scenario.signal, stderr: [scenario.stderrTail] }),
+      }), (error) => {
+        assert.equal(error.message.includes("GPU サンドボックスを外しても"), Boolean(scenario.disabled));
+        assert.equal(error.message.includes("Windows の保護機能"), false);
+        return true;
+      });
+      assert.equal(calls.length, 1);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+}
+
+test("exit zero without output does not retry even when stderr contains the DLL failure", async () => {
+  const root = await mkdtemp(join(tmpdir(), "osr-gpu-sandbox-"));
+  try {
+    const calls = [];
+    await assert.rejects(launchElectronExport({ tier: 2, executable: WINDOWS_ELECTRON }, exportOptions(join(root, "out.mp4")), {
+      ...gpuPreferenceMocks(), platform: "win32", env: { AKARI_HOME: root },
+      spawnImpl: spawnMock({ calls, stderr: [gpuDllStderr()] }),
+    }), /出力がありません/u);
+    assert.equal(calls.length, 1);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+for (const code of [-1073741515, -1073741790]) {
+  test(`Windows DLL failure hint remains available without a retry (${code})`, () => {
+    const message = describeElectronExit({ platform: "win32", code: 2147483651, stderrTail: gpuDllStderr(code) });
+    assert.match(message, /GPU プロセスがシステムの DLL を読み込めず/u);
+    assert.match(message, /アクセス権/u);
+  });
+}
+
+
+for (const [name, chunks] of [
+  ["more than 4KB after the GPU line", [gpuDllStderr(), "later log\r\n".repeat(1000)]],
+  ["GPU message split across chunks", ["[123:ERROR] GPU process exited unexp", "ectedly: exit_code=-1073741790\r\n"]],
+  ["NTSTATUS split across chunks", ["GPU process exited unexpectedly: exit_code=-10737", "41515\r\n"]],
+]) {
+  test(`Windows retry detection retains ${name}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), "osr-gpu-sandbox-"));
+    try {
+      const calls = [];
+      const out = join(root, "video.mp4");
+      const result = await launchElectronExport({ tier: 2, executable: WINDOWS_ELECTRON }, exportOptions(out), {
+        ...gpuPreferenceMocks(), platform: "win32", env: { AKARI_HOME: root },
+        spawnImpl: (...args) => spawnMock(calls.length === 0
+          ? { calls, code: 2147483651, stderr: chunks }
+          : { calls, beforeClose: () => writeFile(out, "video") })(...args),
+      });
+      assert.equal(calls.length, 2);
+      assert.deepEqual(result.gpuSandbox, { disabled: true, reason: "dll-load-failed" });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+}
+
+test("retry resets stdout fragments so the second completion starts the exit grace timer", async () => {
+  const root = await mkdtemp(join(tmpdir(), "osr-gpu-sandbox-"));
+  try {
+    const calls = [];
+    const warnings = [];
+    const state = { kills: [] };
+    const out = join(root, "video.mp4");
+    const forwarded = [];
+    await launchElectronExport({ tier: 2, executable: WINDOWS_ELECTRON }, {
+      ...exportOptions(out), onStdout: (text) => forwarded.push(text),
+    }, {
+      ...gpuPreferenceMocks(), stderr: { write: (text) => warnings.push(text) },
+      platform: "win32", env: { AKARI_HOME: root }, exitGraceMs: 20,
+      spawnImpl: (...args) => {
+        if (calls.length === 0) return spawnMock({ calls, code: 2147483651,
+          stdout: ["PROGRESS timing name=init ms="], stderr: [gpuDllStderr()],
+        })(...args);
+        calls.push({ args: args[1] });
+        return lingeringSpawn({ state, chunks: ["PROGRESS exit code=0\n"],
+          beforeOutput: () => writeFile(out, "video"), closeAfterMs: 100, closeCode: 0,
+        })(...args);
+      },
+    });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(state.kills, [undefined]);
+    assert.equal(warnings.filter((text) => text.includes("終了しないため停止しました")).length, 1);
+    assert.deepEqual(forwarded, ["PROGRESS timing name=init ms=", "PROGRESS exit code=0\n"]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("retry resets progress counts used in the final missing-output diagnostic", async () => {
+  const root = await mkdtemp(join(tmpdir(), "osr-gpu-sandbox-"));
+  try {
+    const calls = [];
+    await assert.rejects(launchElectronExport({ tier: 2, executable: WINDOWS_ELECTRON }, exportOptions(join(root, "video.mp4")), {
+      ...gpuPreferenceMocks(), platform: "win32", env: { AKARI_HOME: root },
+      spawnImpl: (...args) => spawnMock(calls.length === 0
+        ? { calls, code: 2147483651, stdout: ["PROGRESS frame=0\n"], stderr: [gpuDllStderr()] }
+        : { calls })(...args),
+    }), /出力がありません（PROGRESS 行 0）/u);
+    assert.equal(calls.length, 2);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a retry with a different failure keeps its own error and the first DLL failure diagnostics", async () => {
+  const root = await mkdtemp(join(tmpdir(), "osr-gpu-sandbox-"));
+  try {
+    const calls = [];
+    await assert.rejects(launchElectronExport({ tier: 2, executable: WINDOWS_ELECTRON }, exportOptions(join(root, "video.mp4")), {
+      ...gpuPreferenceMocks(), platform: "win32", env: { AKARI_HOME: root },
+      spawnImpl: (...args) => spawnMock(calls.length === 0
+        ? { calls, code: 2147483651, signal: "SIGTRAP", stderr: [gpuDllStderr()] }
+        : { calls, code: 7, stderr: ["VGPU-DEVICE-LOST\r\n"] })(...args),
+    }), (error) => {
+      assert.equal(error.electronExit.code, 7);
+      assert.equal(error.electronExit.hint, null);
+      assert.equal(error.electronExit.stderrTail, "VGPU-DEVICE-LOST\r\n");
+      assert.match(error.message, /VGPU-DEVICE-LOST/u);
+      assert.match(error.message, /GPU サンドボックスを外した再試行も失敗しました/u);
+      assert.deepEqual(error.gpuSandbox, {
+        disabled: true, reason: "dll-load-failed",
+        firstAttempt: { code: 2147483651, signal: "SIGTRAP", stderrTail: gpuDllStderr() },
+      });
+      return true;
+    });
+    assert.equal(calls.length, 2);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+for (const stderrTail of ["ffmpeg exited: -1073741515\r\n", "ffmpeg exited: -1073741790\r\n"]) {
+  test(`non-GPU NTSTATUS does not produce a GPU sandbox hint: ${stderrTail.trim()}`, () => {
+    const message = describeElectronExit({ platform: "win32", code: 1, stderrTail });
+    assert.doesNotMatch(message, /GPU サンドボックス|システムの DLL|アクセス権/u);
+  });
+}
+
+test("a longer NTSTATUS split after the matching prefix does not trigger retry or hint", async () => {
+  const root = await mkdtemp(join(tmpdir(), "osr-gpu-sandbox-"));
+  try {
+    const calls = [];
+    await assert.rejects(launchElectronExport({ tier: 2, executable: WINDOWS_ELECTRON }, exportOptions(join(root, "video.mp4")), {
+      ...gpuPreferenceMocks(), platform: "win32", env: { AKARI_HOME: root },
+      spawnImpl: spawnMock({ calls, code: 1, stderr: ["GPU process exited unexpectedly: exit_code=-1073741515", "0\r\n"] }),
+    }), (error) => {
+      assert.equal(error.electronExit.hint, null);
+      return true;
+    });
+    assert.equal(calls.length, 1);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
