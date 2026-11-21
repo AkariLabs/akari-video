@@ -423,7 +423,8 @@ sentinel 13 コマ一致で、クラッシュも無かった。`src` を持つ i
 `srcdoc` 経路（`dom`）は iframe の中に断片を置くだけで、DOM 層の settle 時計（実 rAF /
 `performance.now`）は変えない。Station 0 は `AKARI_FORCE_GPU=1` で製品と同じ DOM 層を通して一致を
 確認している。2026-10-21 の Station 3 で追加した `dom-isolated` だけが、mount / captureRun に
-iframe と仮想時計の分岐を持つ（§9.1）。
+iframe と仮想時計の分岐を持つ（§9.1）。ただし **既定では分類しない**（`AKARI_GPU_DOM_ISOLATED=1`
+のときだけ。§9.1）。
 
 overlay HTML 内の project 相対資源は、書き出し（GPU・OSR）とプレビューが共有する
 `packages/render-cut/src/fragment-assets.mjs` の `embedFragmentAssets` が、ページを組む前に
@@ -435,10 +436,19 @@ overlay HTML 内の project 相対資源は、書き出し（GPU・OSR）とプ�
 `<iframe src>` と `<link rel="stylesheet" href>` の取り込みはこの票では行わない（前者は `degraded`。
 後者の相対 href は現状の条件表では検出しない）。取り込みは書き出しの入力だけに使い、`edit.json` は書き換えない。
 
-### 9.1 `dom-isolated` — 同一オリジン iframe と仮想時計（2026-10-21 追記）
+### 9.1 `dom-isolated` — 同一オリジン iframe と仮想時計（2026-10-21 追記 / 2026-11-21 既定無効）
 
-`dom` の許可条件に加えて、次の 3 つを **`dom-isolated`** として適格化する。描画は DOM 層のまま、
+**既定では無効**。環境変数 `AKARI_GPU_DOM_ISOLATED=1` を明示したときだけ、`dom` の許可条件に
+加えて、次の 3 つを **`dom-isolated`** として適格化する。描画は DOM 層のまま、
 断片ごとの同一オリジン `<iframe srcdoc>` の中で行う。
+
+判定の入口は `packages/overlay-runtime/runtimes.mjs` の `classifyIsolated` 1 か所だけで、
+`AKARI_GPU_DOM_ISOLATED === "1"` のとき以外は `null` を返す。`null` は呼び出し側の従来の
+`classify` へ落ち、分岐点 `567dbf132` と同じ **degraded**（理由 = 検出条件名の列。例:
+`script-runtime, animation-timing`）になる。degraded は部品ベイク（§14）の候補に入る。
+`gpu-export` の Eligibility と、書き出し前の予告（`packages/render-cut/src/export-gate.mjs`・
+`packages/edit-lint` の export-gate）は同じ `classifyIsolated` を呼ぶので、予告と書き出しの
+エンジンは一致する。焼いた後の再判定（`reevaluateAfterBake`）も同じ条件で eligible になる。
 
 - インライン `<script>` 本体を持つ `self-driving-clock` / `script-runtime` の断片（project 内の
   相対パス classic script を本文として取り込んだ `<script src>` を含む）。
@@ -536,13 +546,36 @@ fixture 側のシムを置き、ホスト（シート自身）の rAF / タイ�
 証跡は `packages/gpu-export/evidence/2026-11-20-isolated-vars/`（修正前は一辺 80px・色 `#ff0000`・
 全画面 MAD 26.80）。
 
+既定（フラグなし）では、上の 3 条件を満たす断片も `dom-isolated` にしない。分岐点と同じ
+degraded になり、部品ベイクの候補になる。2026-11-21 の実測（Electron 39.8.7・640×360・
+30 コマ・5 コマを比較）は、3 条件を 1 つにした断片（インライン script + `source.vars` +
+`:root` 既定値 + `box-sizing` 省略の padding + `animation: … var(--ease-smooth)`）を
+`--engine auto` が焼き（receipt の `provenance.bake` に 3 件・`domLayer.isolated.count: 0`）、
+OSR と色差 0・寸法差 0px・アニメーション途中のマーカー重心差 0px（矩形 MAD 最大 0.1541）で
+一致した。証跡は同ディレクトリ §6（`runs-optin.json`・`compare-optin-default.json`）。
+
+フラグ有効時の既知の差（2026-11-21・直さない。iframe の中で OSR の描画環境を作り直すのは後の票）:
+
+- **B1**: 断片自身の `:root` 既定値が `source.vars` に勝つ。`:root` へのツマミ注入が断片の
+  `<style>` より先に来るため、同じ詳細度では断片側が勝つ（OSR は container のインライン style
+  なのでツマミが勝つ）。
+- **B2**: `box-sizing` の既定が無い。`srcdoc` のリセット CSS に `* { box-sizing: border-box }` が
+  無いので、`width: 60px; padding: 10px` は 80px になる（OSR は border-box で 60px）。
+- **B3**: モーション語彙（`--ease-*` / `--anim-duration-*`）が無い。`motion-vocab.css` を iframe へ
+  供給しないので、`animation: … var(--ease-smooth)` の宣言が無効になる。
+
+実測（同 evidence §6.3）は 1 つの断片で B1 = 色差 255、B2 = 外寸 10px、B3 = マーカー 46.25px
+（22 コマ目）。フラグ有効時の R1（ツマミが auto と osr で一致）は別途緑である。
 
 次の条件は fail-closed のまま `degraded` とし、receipt に overlay id、理由、検出条件を全件残す。
 
 - `srcdoc` を持たない `iframe`、`object`、`embed` の埋め込み context。
 - `requestAnimationFrame`、`setTimeout`、`setInterval`、`Date.now`、`performance.now` で自走する時計、
   または JSON 以外の script を持つが、inline script 本体を持たない（`src` 付き等）断片。
-- `video`、`audio`、canvas/宣言型 3D 以外の runtime、および `dom-isolated` の条件を満たさない JSON 以外の script。
+- `video`、`audio`、canvas/宣言型 3D 以外の runtime、および JSON 以外の script。
+  インライン script・素の canvas を含む断片は、既定では `dom-isolated` を分類しないため
+  分岐点（`567dbf132`）と同じ degraded（部品ベイクの候補）になる。`AKARI_GPU_DOM_ISOLATED=1`
+  のときだけ、§9.1 の条件を満たすものが `dom-isolated` になる。
 - `file:///` の絶対 URL と `http(s)://` の外部 resource。project 相対の font/image/background は
   `embedFragmentAssets` が `data:` に取り込むため external にしない。`background(-image)` の `url(` 走査は
   宣言の区切り（`;` `}`）に加えて引用符とタグ境界（`"` `'` `<` `>`）で止め、`url(#id)` の同一文書内フラグメント参照は

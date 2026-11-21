@@ -41,8 +41,8 @@ interface RuntimeEntry {
   conditions?: {
     eligibility?: { name: string; test: RegExp; kind: "external" | "dynamic"; rank?: number }[];
     layer?: string[];                          // DOM 層が許す条件
-    isolated?: string[];                       // 同一オリジン iframe + 仮想時計で描ける条件
-    isolatedSignals?: string[];                // 隔離を選ぶ合図
+    isolated?: string[];                       // 同一オリジン iframe + 仮想時計で描ける条件（既定は未使用・下記）
+    isolatedSignals?: string[];                // 隔離を選ぶ合図（同じくフラグ有効時だけ）
     sampled?: string[];                        // 3D を毎コマ標本化できる条件
     composite?: string[];                      // 断片全体を転写できる条件
   };
@@ -66,6 +66,11 @@ interface RuntimeEntry {
   条件 `css-3d-transform` だけでは degraded になる動く depth transform でも、裏返しカードの 8 条
   （`packages/gpu-export/src/flip-card.mjs` の `detectFlipCard`）を満たすときだけ `dom` +
   `flipCard: { cards }` を返す（2026-10-22・Station 2-c）。
+- **`isolated` / `isolatedSignals` は既定で使わない**（2026-11-21）。`dom` の `classifyIsolated` は
+  環境変数 `AKARI_GPU_DOM_ISOLATED=1` のときだけ隔離を返し、それ以外は `null` を返して従来の
+  `classify`（分岐点 `567dbf132` と同じ degraded = 部品ベイクの候補）へ落とす。理由と既知の差は
+  [gpu-export 契約 §9.1](./contract-2026-08-28-gpu-export-v0.md) が正本。Eligibility と書き出し前の
+  予告は同じ関数を呼ぶので、予告と書き出しのエンジンは一致する。
 - **`conditions` が条件表の正本**。ランタイム固有の正規表現と、DOM 層が使う条件集合はここにだけ書く。
   `conditions.eligibility` を省略したエントリは、`declaration.attr` から `<id>-runtime` を自動で作る。
 - **`dom` は `declaration: "default"`**。断片から宣言を読まず、ブラウザへスクリプトも配らない
