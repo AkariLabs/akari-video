@@ -11,6 +11,7 @@ import {
   buildBakeDerivedEdit,
   buildBakedRuntimeEdit,
   framesForWindow,
+  preparePartBake,
   reevaluateAfterBake,
   selectBakeCandidates,
 } from "../src/part-bake.mjs";
@@ -130,6 +131,110 @@ test("runtime edit orders multiple baked layers by z and keeps other layers belo
   const track = runtime.edit.tracks.find((entry) => entry.id === "v");
   assert.deepEqual(track.items.map((item) => item.id), ["bake-o1", "bake-o2"]);
   assert.equal(runtime.edit.tracks.length, edit.tracks.length, "トラックを増やさない");
+});
+
+// 正規化後の stem が同じになる別 ID（`panel` / `-panel`、`card 1` / `card-1`、
+// 半角 `ｶｰﾄﾞ` / `カード`）でも、保存先（MOV・派生 edit）と実行時 edit の item / layer id が
+// 衝突しないことを固定する。直す前は 3 組の後勝ちで MOV が上書きされ、両方の layer が
+// 後の絵を参照していた（合流前レビュー r6 の P1）。
+test("bake paths and runtime layers stay unique for IDs that normalize to the same stem", async (t) => {
+  const pairs = [
+    ["panel", "-panel"],
+    ["card 1", "card-1"],
+    ["ｶｰﾄﾞ", "カード"],
+  ];
+  const ids = pairs.flat();
+  const scratch = join(import.meta.dirname, "fixtures", "part-bake", ".akari", `unique-${process.pid}-${Date.now()}`);
+  const projectRoot = join(scratch, "project");
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await mkdir(projectRoot, { recursive: true });
+  const fps = 30;
+  const overlays = ids.map((id, index) => ({
+    id,
+    start: index * 2,
+    duration: 1,
+    z: index,
+    opacity: 1,
+    blend: "normal",
+    html: `<div>${index}</div>`,
+  }));
+  const edit = {
+    version: 2,
+    output: { width: 320, height: 180, fps },
+    sources: [],
+    overlays,
+    tracks: [{
+      id: "v",
+      lane: "visual",
+      items: ids.map((id, index) => ({
+        id,
+        at: index * 2 * fps,
+        duration: fps,
+        source: { kind: "html", path: `overlays/${index}.html` },
+      })),
+    }],
+  };
+  const eligibility = {
+    eligible: false,
+    entries: ids.map((id) => entry(id, "css-3d-backface-hidden", ["css-3d-backface-hidden"])),
+  };
+  const requests = [];
+  const bakeRunner = async (request) => {
+    requests.push(request);
+    await writeFile(request.out, `mov:${request.bake.overlayId}`);
+    return { receipt: { provenance: { launcher_tier: 2 } } };
+  };
+  const temporaryDirectory = join(projectRoot, ".akari", "render-tmp", "unit");
+  const result = await preparePartBake({
+    engineRequested: "auto",
+    eligibility,
+    eligibilityEdit: edit,
+    overlays,
+    parsedEdit: edit,
+    normalizedEdit: edit,
+    projectRoot,
+    temporaryDirectory,
+    fps,
+    bakeCache: "off",
+    env: {},
+    launcher: { tier: 2, executable: join(scratch, "electron") },
+    bakeRunner,
+  });
+
+  assert.equal(result.reason, null);
+  assert.equal(result.bakes.length, ids.length);
+  // 保存先（MOV・派生 edit）がすべて別。名前は読める stem を残し、元 ID の短い hash が付く。
+  assert.equal(new Set(requests.map((request) => request.out)).size, ids.length);
+  assert.equal(new Set(requests.map((request) => request.editPath)).size, ids.length);
+  assert.equal(new Set(result.bakes.map((bake) => bake.src)).size, ids.length);
+  // item / layer の id もすべて別。`bake-<stem>` が同じでも uniqueItemId が一意にする。
+  assert.equal(new Set(result.layers.map((layer) => layer.id)).size, ids.length);
+  assert.equal(new Set(result.layers.map((layer) => layer.src)).size, ids.length);
+
+  const runtime = JSON.parse(await readFile(result.runtimeEditPath, "utf8"));
+  const replaced = runtime.tracks.flatMap((track) => track.items ?? [])
+    .filter((item) => item?.source?.kind === "telop" && item.source.preset === "part-bake");
+  assert.equal(replaced.length, ids.length);
+  for (const bake of result.bakes) {
+    assert.match(bake.src, /\/bake\/[^/]+-[0-9a-f]{8}\.mov$/u);
+    assert.equal(await readFile(join(projectRoot, bake.src), "utf8"), `mov:${bake.overlayId}`);
+    const layer = result.layers.find((candidate) => candidate.src === bake.src);
+    assert.ok(layer, `${bake.overlayId} must have its own layer`);
+    const item = replaced.find((candidate) => candidate.source.baked === bake.src);
+    assert.ok(item, `${bake.overlayId} must reference its own MOV in the runtime edit`);
+    assert.equal(item.id, layer.id);
+    const request = requests.find((candidate) => candidate.bake.overlayId === bake.overlayId);
+    const derived = JSON.parse(await readFile(request.editPath, "utf8"));
+    assert.equal(derived.tracks[0].items[0].id, bake.overlayId);
+  }
+  for (const [left, right] of pairs) {
+    const leftBake = result.bakes.find((bake) => bake.overlayId === left);
+    const rightBake = result.bakes.find((bake) => bake.overlayId === right);
+    assert.notEqual(leftBake.src, rightBake.src, `${left} / ${right} must not share a MOV`);
+    const leftLayer = result.layers.find((layer) => layer.src === leftBake.src);
+    const rightLayer = result.layers.find((layer) => layer.src === rightBake.src);
+    assert.notEqual(leftLayer.id, rightLayer.id, `${left} / ${right} must not share a layer id`);
+  }
 });
 
 test("bake declared inputs use role bake:<overlayId>", async (t) => {

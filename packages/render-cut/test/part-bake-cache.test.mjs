@@ -277,7 +277,7 @@ test("preparePartBake saves on a miss, then hits without calling the bake runner
   assert.equal(first.bakes.length, 1);
   assert.equal(first.bakes[0].cache, "miss");
   assert.match(first.bakes[0].cacheKey, /^[0-9a-f]{16}$/u);
-  assert.match(first.bakes[0].src, /\.akari\/render-tmp\/unit\/bake\/o1\.mov$/u);
+  assert.match(first.bakes[0].src, /\.akari\/render-tmp\/unit\/bake\/o1-[0-9a-f]{8}\.mov$/u);
   assert.equal(calls, 1);
   assert.equal((await readdir(join(root, ".akari", "cache", "part-bake"))).length, 2);
 

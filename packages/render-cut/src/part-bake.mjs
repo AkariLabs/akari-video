@@ -4,6 +4,7 @@
 // ここは判断を持たない純関数と、焼き器（osr-export の bake モード）を順に呼ぶ段でできている。
 // 対象の選別は gpu-export の eligibility 条件表をそのまま読み、条件名で「焼いてよいもの」を決める。
 // 外部 URL 系だけは OSR でも取得できない（ネットワークを引かない方針）ため対象外にする。
+import { createHash } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 
@@ -60,6 +61,16 @@ function safeStem(value) {
     .replace(/[^\p{Letter}\p{Number}._-]+/gu, "-")
     .replace(/^-+|-+$/gu, "");
   return text || "overlay";
+}
+
+// 保存先（MOV・派生 edit）の stem。読める形は safeStem のまま残し、正規化前の ID の
+// 短い hash を足す。`panel` / `-panel`、`card 1` / `card-1`、半角 `ｶｰﾄﾞ` / `カード` の
+// ように NFKC・空白の畳み込みで別 ID が同じ stem になっても、後から焼いた部品が先の
+// MOV を上書きしない（合流前レビュー r6 の P1）。
+export function bakeStem(value) {
+  const id = String(value ?? "overlay");
+  const digest = createHash("sha256").update(id).digest("hex").slice(0, 8);
+  return `${safeStem(id)}-${digest}`;
 }
 
 export function buildBakeDerivedEdit({ edit, overlay, fps, frames, startFrames = 0 }) {
@@ -269,7 +280,7 @@ export async function preparePartBake({
     const startFrames = Math.max(0, Math.round(Number(overlay.start ?? 0) * fps));
     const totalFrames = startFrames + durationFrames;
     const derived = buildBakeDerivedEdit({ edit: normalizedEdit, overlay, fps, frames: durationFrames, startFrames });
-    const stem = safeStem(overlay.id);
+    const stem = bakeStem(overlay.id);
     const derivedPath = join(bakeDirectory, `bake-${stem}-edit.json`);
     const movPath = join(bakeDirectory, `${stem}.mov`);
     // 焼く前に入力の hash でキーを作り、キャッシュを引く。参照を 1 つでも解決できなければ
