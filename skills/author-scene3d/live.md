@@ -55,7 +55,7 @@ A fragment has one root, a transparent canvas, an optional static fallback, and 
 </div>
 ```
 
-Only these top-level keys are supported: `model` / `camera` / `environment` / `fog` / `background` / `lights` / `animationClip` / `materialOverrides` / `finishes` / `shadows` / `texts` / `physics` / `renderer`. When `texts[]` exists, `model` is optional (see the 3D text section). `physics` gives `texts[]` falling physics (see its section).
+Only these top-level keys are supported: `model` / `camera` / `environment` / `fog` / `background` / `lights` / `animationClip` / `materialOverrides` / `finishes` / `shadows` / `texts` / `physics` / `terrain` / `lines` / `renderer`. When `texts[]`, `terrain`, or `lines[]` exists, `model` is optional (see their sections). `physics` gives `texts[]` falling physics (see its section).
 
 - `model` is a `.glb` path relative to the directory containing edit.json. Never use a URL or CDN.
 - `renderer` is `"webgl"` (default) or `"webgpu"`; omit it for the existing look. This is a per-scene opt-in: only a scene that declares `"webgpu"` uses `WebGPURenderer`. The preview, `render-cut --engine gpu`, and `render-cut --engine osr` all honor it. On a machine without WebGPU, the renderer automatically falls back to its WebGL2 backend, so the declaration still works (check `inspect().renderer.backend` to see which backend actually ran). **Do not change the default for production scenes until you have compared both backends on real footage** (owner decision, 2026-10-21).
@@ -427,6 +427,91 @@ An element inside the 3D fragment with `data-akari-3d-anchor="x,y,z"` is project
 - `data-akari-3d-anchor-occlude="true"` raycasts against the loaded model and hides the label when terrain or geometry is in front. Leave it off for labels that should draw through the model (cheaper, and no self-occlusion surprises).
 - An anchor outside a fragment with `data-akari-3d-scene` does nothing; lint warns. The value must be three comma-separated finite numbers; lint errors otherwise.
 - GPU export routes anchored 3D fragments through the composite path because the labels live in the DOM layer, not in the canvas texture. Preview, `akari capture`, OSR, and GPU therefore share the projected positions.
+
+## terrain and lines (height-map terrain and growing 3D polylines; introduced 2026-10-21)
+
+`terrain` builds a mesh from a PNG height map and `lines[]` draws screen-width polylines. Neither needs a GLB or a Blender bake. The user guide carries the full prose and the same examples: [Motion parts and captions — 3D](https://github.com/AkariLabs/akari-video/blob/main/docs/guides/overlays-and-captions.md#3d).
+
+```json
+{
+  "terrain": {
+    "heightmap": "overlays/3d/height.png",
+    "texture": "overlays/3d/photo.jpg",
+    "encoding": "grayscale",
+    "exaggeration": 1.5,
+    "size": [12, 8],
+    "segments": 256
+  }
+}
+```
+
+- `heightmap` is a PNG path. Declare it from the project root (for example `overlays/3d/height.png`) so preview and export resolve the same file; lint also accepts a path next to the fragment. `encoding` is `"grayscale"` (default; luminance = height) or `"gsi-dem"` (GSI elevation tiles). For `x = R*65536 + G*256 + B`: `x < 2^23` is `x*0.01` metres, `x = 2^23` (RGB `128,0,0`) is invalid, and `x > 2^23` is `(x - 2^24)*0.01` metres. The runtime turns invalid pixels into 0 m and warns when every pixel is invalid.
+- `size` is `[width, depth]` in world units (default `[10, 10]`). `meters: [width_m, depth_m]` is the real-world extent: elevation is scaled by `size[0] / meters[0]` first, then by `exaggeration` (default 1, 0.01–100), so vertical and horizontal distances share one scale. `baseline` picks what sits at `y = 0`: `"min"` (default, lowest elevation) or `"sea"` (0 m). Grayscale maps ignore `meters` / `baseline` and keep their previous heights. `segments` (1–512) sets the grid; omitted, it follows the image resolution capped at 512.
+- `texture` pastes a still photo. Without it the terrain is a single color shaded by height. The runtime waits for both images before `status: "ready"`, so capture and export never see a partially loaded terrain. Check `inspect().terrain` (image size, `segments`, `minHeight`, `maxHeight`, `meters`, `baseline`, `validSamples`). The runtime warns when the height map cannot be read, when all elevation pixels are invalid, or when the terrain misses the camera view on the first draw. Those `[akari-three]` warnings reach `akari capture` stderr and `capture.json` `warnings`, and OSR / GPU export run.json `warnings`, once each.
+- Keep the height map inside the project. A `data:` PNG is also accepted when the file must travel with the declaration.
+
+### From `akari geo terrain` to lines and labels
+
+`akari geo terrain` writes `heightmap.png`, `texture.png`, and a ready-to-paste `declaration` in
+`terrain.json`. When `--out` is inside an AKARI project (walking up finds `edit.json`), the
+declaration already uses project-root paths such as `overlays/3d/sagamihara/heightmap.png`; paste it
+unchanged. Outside a project it stays bare file names, so add the path you use:
+
+```sh
+akari geo terrain --bbox 139.3445,35.5960,139.3555,35.6050 --zoom 14 --out overlays/3d/sagamihara
+```
+
+```json
+{
+  "terrain": {
+    "heightmap": "overlays/3d/sagamihara/heightmap.png",
+    "texture": "overlays/3d/sagamihara/texture.png",
+    "encoding": "gsi-dem",
+    "size": [10.02, 10.1],
+    "meters": [1002.2, 1009.9],
+    "baseline": "min"
+  }
+}
+```
+
+Then convert each place with `akari geo point` and paste the array into `lines[].points` or
+`data-akari-3d-anchor`. A third number overrides the height sampled from the height map. If the
+scene overrides `exaggeration`, pass the same value with `--exaggeration` so the label y matches the
+surface:
+
+```sh
+akari geo point --terrain overlays/3d/sagamihara/terrain.json --lonlat 139.3500,35.6000
+# [0, 13.42, -0.5]
+akari geo point --terrain overlays/3d/sagamihara/terrain.json --lonlat 139.3500,35.6000,120
+akari geo point --terrain overlays/3d/sagamihara/terrain.json --lonlat 139.3500,35.6000 --exaggeration 2
+```
+
+The image's first row is north and its first column is west, matching the mesh. If a `gsi-dem`
+terrain omits `meters` while its height range is more than 10× `size`, lint warns that elevations
+and map distances use different scales. A line can skip the y calculation entirely with
+`drape: true`; the runtime then samples the drawn surface (including `exaggeration`, `meters`, and
+`baseline`) and adds `lift` (world units, default `0.01`).
+
+```json
+{
+  "lines": [{
+    "points": [[-4, 1, 0], [0, 3, 0], [4, 1, 0]],
+    "color": "#ff3366",
+    "width": 4,
+    "drape": true,
+    "keys": [
+      { "t": 0, "progress": 0 },
+      { "t": 2, "progress": 1, "ease": "easeInOut" }
+    ]
+  }]
+}
+```
+
+- `points` needs 2 or more `[x, y, z]` finite numbers. `width` is in screen pixels and stays constant with distance (the runtime expands each segment in screen space; no `LineMaterial` dependency).
+- `drape: true` uses only each point's x / z and takes y from the terrain surface the scene draws, plus `lift` (world units, default `0.01`). Segments are subdivided at the terrain grid so the line follows the surface between points; `progress` / `keys` still grow by fraction of the full length. Without `terrain`, the runtime warns and uses the declared y. `lift` must be 0 or greater.
+- `progress` (0–1) draws from the first point. `keys` (`t` in seconds from the item start, `progress`, optional `ease: "linear" | "easeInOut"`) animates growth; before the first and after the last key the value holds. Keys must be ascending and are not sorted automatically. `keys` wins when both are declared.
+- The geometry is rebuilt inside `draw(localSeconds)` from the final camera, so preview, `akari capture`, and export share the same picture. Check `inspect().lines[]` (`progress`, `vertexCount`) without pixel comparison.
+- `akari lint` (`overlays.three-terrain` / `overlays.three-lines`) checks the image exists and is a PNG, the ranges, point count, colors, widths, progress, `drape` / `lift`, key order, and `drape: true` without `terrain` before export.
 
 ## When export fails with `seeking frame N timeout`
 
