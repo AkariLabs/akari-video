@@ -1024,7 +1024,15 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   `stripStampRow` で 1 行落とすので出力は `width × height` の透明 mov。stamp を切ると overlay の
   開始コマで前の paint を掴み、同じ入力の 2 回で mov が一致しない（実測: frame 60 の 156,496 画素）。
 - 符号化は bgra パイプのまま `prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0`（mov）。
-  `encode-preset.mjs` は変えない。出力は `<temp>/bake/<overlayId>.mov`・音声なし。
+  `encode-preset.mjs` は変えない。出力は `<temp>/bake/<stem>-<sha256(id) の先頭 8 桁>.mov`・音声なし。
+  `<stem>` は ID を NFKC 正規化し、文字・数字・`._-` 以外を `-` に畳み、先頭と末尾の `-` を
+  落としたもの（空なら `overlay`）。**正規化前の ID** の短い hash を必ず付ける（2026-11-21 追記）。
+  `panel` / `-panel`、`card 1` / `card-1`、半角 `ｶｰﾄﾞ` / `カード` のように正規化後に同じ stem に
+  なる別 ID でも、保存先が衝突して後から焼いた MOV が先の MOV を上書きしないため。
+  派生 edit も同じ stem を使う（`<temp>/bake/bake-<stem>-<hash>-edit.json`）。派生先の色 /
+  mask（`<stem>-<hash>.color.mp4` / `<stem>-<hash>.mask.mp4`）は MOV の basename から導かれ、
+  内容アドレスキャッシュのファイル名（`<key>.mov` / `<key>.json`）は元 ID を含むキーの
+  sha256 なので、いずれも衝突しない（`bakeCacheKey` の構成は変えない）。
 - **アルファは乗算前（straight）で書く**（2026-11-21 追記）。Electron の capture bitmap
   （`NativeImage.toBitmap()`）は Chromium の **乗算済み** BGRA で、ProRes 4444 の alpha は
   **乗算前**（unassociated）。GPU 側の合成は色 mp4 に mask を 1 回だけ掛ける
