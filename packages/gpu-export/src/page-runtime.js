@@ -2850,6 +2850,28 @@
     });
   }
 
+  // dom-isolated の断片は別文書（同一オリジン iframe）で走る。CSS カスタムプロパティは
+  // 文書境界を越えて継承されないので、外側の container と同じ集合を iframe の :root に置く。
+  // 集合は分岐点の OSR（rasterize.mjs の renderOverlayNode）が container の style 属性へ書く
+  // ものと揃える: overlay.vars と --x / --y / --scale / --scale-x / --scale-y / --rotate。
+  // style 要素を閉じる `</`・規則を割る `;` `{` `}` は値から落とす。
+  function isolatedRootStyle(vars) {
+    const declarations = Object.entries(vars ?? {})
+      .filter(([name]) => /^--[a-z0-9_-]+$/i.test(name))
+      .map(([name, value]) => `${name}:${String(value).replace(/[;{}]/g, "").replace(/<\//gu, "<\\/")}`)
+      .join(";");
+    return declarations === "" ? "" : `<style>:root{${declarations}}</style>`;
+  }
+
+  // 仮想時計 → 外側の状態（:root）→ リセット CSS → 断片の順に srcdoc を組む。断片の
+  // <style> は後ろに来るので、:root の宣言は断片側の同じ詳細度の宣言に負ける（OSR の
+  // container と同じ「外側が先」の順序）。
+  function isolatedSrcdoc(entry, clockScript, width, height) {
+    const clockMarkup = `<script>${clockScript.replace(/<\/script/giu, "<\\/script")}</script>`;
+    const reset = `<style>html,body{margin:0;padding:0;width:${width}px;height:${height}px;overflow:hidden;background:transparent}</style>`;
+    return `${clockMarkup}${isolatedRootStyle(entry.vars)}${reset}${applyTextSlotParams(entry.html, entry.params)}`;
+  }
+
   class DomLayerRuntime {
     constructor(config, runs, spriteCompositor, verifier = null) {
       this.config = config;
@@ -2963,16 +2985,24 @@
           styleVariables(container, entry.vars);
           const transform = declaration?.transform ?? entry.transform ?? {};
           const background = declaration?.role === "background" || entry.role === "background";
+          // isolated の断片は container の子孫ではないので、container に載せた値と同じものを
+          // :root 用にも控える（OSR の container と同じ集合。値も同じにする）。
+          const isolatedVars = { ...(entry.vars ?? {}) };
           for (const [key, css] of [["scaleX", "--scale-x"], ["scaleY", "--scale-y"]]) {
-            if (background || (transform[key] !== undefined && declaration?.vars?.[css] === undefined)) container.style.setProperty(css, background ? "1" : String(transform[key]));
+            if (background || (transform[key] !== undefined && declaration?.vars?.[css] === undefined)) {
+              const value = background ? "1" : String(transform[key]);
+              container.style.setProperty(css, value);
+              isolatedVars[css] = value;
+            }
           }
           container.style.transform = "translate(var(--x, 0px), var(--y, 0px)) rotate(var(--rotate, 0deg)) scale(var(--scale-x, var(--scale, 1)), var(--scale-y, var(--scale, 1)))";
           const content = document.createElement("div");
           content.className = "scene-content";
           let isolatedFrame = null;
           if (entry.isolated === true) {
-            // 仮想時計 → 断片の順に srcdoc を組む。iframe は sandbox を付けない（同一オリジンで
-            // contentWindow.__akariClock を触る）。load と fonts.ready は mount の完了条件に含める。
+            // 仮想時計 → 外側の状態 → リセット CSS → 断片の順に srcdoc を組む。iframe は sandbox を
+            // 付けない（同一オリジンで contentWindow.__akariClock を触る）。load と fonts.ready は
+            // mount の完了条件に含める。
             const frame = document.createElement("iframe");
             frame.className = "akari-dom-isolated";
             frame.setAttribute("title", `AKARI isolated overlay ${entry.id}`);
@@ -2987,9 +3017,7 @@
               const timer = setTimeout(() => reject(new Error(`GPU DOM isolated overlay load timed out: ${entry.id}`)), 15000);
               frame.addEventListener("load", () => { clearTimeout(timer); resolve(); }, { once: true });
             });
-            const reset = `<style>html,body{margin:0;padding:0;width:${this.config.width}px;height:${this.config.height}px;overflow:hidden;background:transparent}</style>`;
-            const clockMarkup = `<script>${clockScript.replace(/<\/script/giu, "<\\/script")}</script>`;
-            frame.srcdoc = `${clockMarkup}${reset}${applyTextSlotParams(entry.html, entry.params)}`;
+            frame.srcdoc = isolatedSrcdoc({ ...entry, vars: isolatedVars }, clockScript, this.config.width, this.config.height);
             content.appendChild(frame);
             isolatedFrame = frame;
             isolatedMounts.push({ frame, loaded, id: entry.id });
@@ -3029,6 +3057,11 @@
         await loaded;
         const isolatedDocument = frame.contentDocument;
         if (!isolatedDocument) throw new Error(`GPU DOM isolated overlay document is inaccessible: ${id}`);
+        // 断片の規約 `[data-akari-active] .x, [data-no-timeline] .x { animation: … }` は、
+        // OSR のシートでは #stage（data-no-timeline）と container（data-akari-active）が
+        // 祖先に居ることで成立する。iframe では container が文書の外なので、同じ 2 つを
+        // 文書要素へ写す（data-akari-active はコマごとに captureRun が追随する）。
+        isolatedDocument.documentElement.setAttribute("data-no-timeline", "");
         await isolatedDocument.fonts.ready;
         // 最初の layout を確定させる。コマごとの seek 後にも body rect を 1 回読む（settle）。
         void isolatedDocument.body?.getBoundingClientRect();
@@ -3301,6 +3334,11 @@
         container.style.display = active ? "" : "none";
         container.style.visibility = active ? "visible" : "hidden";
         container.toggleAttribute("data-akari-active", active);
+        // iframe の断片は container の子孫ではないので、断片の `[data-akari-active]` ゲートは
+        // 文書要素に同じ状態を写して成立させる（OSR の container と同じ 1 個の真実）。
+        if (isolatedFrame) {
+          try { isolatedFrame.contentDocument?.documentElement.toggleAttribute("data-akari-active", active); } catch {}
+        }
         // 既存の getAnimations の pause + currentTime より前に、iframe の仮想時計を進める。
         // entry の区間外は seek しない（開始前は 0 のまま、終了後は最後の状態を保つ）。
         if (active && isolatedFrame) {
@@ -3455,6 +3493,8 @@
     threeCanvasStateFromStyles, threeCanvasPlacement, syncAnchorElementStyles,
     // DOM 層の <video> seek（単体テストが vm で読む）。純関数と seek 本体を分けて公開する。
     domVideoSeekTarget, domVideoSeekTargetForEntry, domVideoPlaybackRate, seekDomVideo, waitForDomVideoReady,
+    // dom-isolated の srcdoc（単体テストが外側の状態の写しを直接読む）。
+    isolatedRootStyle, isolatedSrcdoc,
   };
 
   // ブレンドがあるフレームだけ使う WebGL パス。SpriteCompositor の通常描画を区切り、

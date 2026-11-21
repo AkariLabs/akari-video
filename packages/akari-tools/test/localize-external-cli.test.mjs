@@ -3,7 +3,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -475,4 +475,30 @@ test('a symlink that stays inside the project is still read and rewritten', asyn
   assert.equal(code, 0, JSON.stringify(summary));
   assert.match(await readFile(join(project, 'overlays', 'real.html'), 'utf8'),
     /src="\.\.\/assets\/external\/evil\.test\/x(?:-[0-9a-f]{8})?\.png"/u);
+});
+
+// --- 台帳の記録と書き込みの順序（保存できたものだけを「取り込んだ」と数える） ---
+
+test('a failed write of an existing ledger entry is not recorded or reused', async (t) => {
+  // 2 か所から同じ URL を参照する断片 + sha の合わない既存台帳項目。`assets/external` を
+  // 実体の違う symlink にすると writeAsset が unsafe-path で失敗する。
+  const project = await craftedProject(t, [craftedEntry('assets/external/evil.test/x.png')]);
+  await writeFile(join(project, 'overlays', 'part.html'),
+    '<img src="https://evil.test/x.png" alt=""><img src="https://evil.test/x.png" alt="">');
+  const original = await readFile(join(project, 'overlays', 'part.html'), 'utf8');
+  await rename(join(project, 'assets', 'external'), join(project, 'assets', 'real-external'));
+  await symlink(join('real-external'), join(project, 'assets', 'external'));
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 1, JSON.stringify(summary));
+  assert.ok(summary.failures.every((failure) => failure.reason === 'unsafe-path'),
+    JSON.stringify(summary.failures));
+  // 保存できていない URL を items / resolved に載せない（載せると 2 件目が実体の無いパスへ書き換わる）。
+  assert.deepEqual(summary.items, []);
+  assert.deepEqual(summary.rewritten, []);
+  assert.equal(await readFile(join(project, 'overlays', 'part.html'), 'utf8'), original);
+  // 台帳も動かさない（path も sha も書き換えない）。
+  const ledger = JSON.parse(await readFile(join(project, 'assets', 'external', 'INDEX.json'), 'utf8'));
+  assert.deepEqual(ledger.items.map((item) => item.path), ['assets/external/evil.test/x.png']);
+  assert.equal(ledger.items[0].sha256, '00'.repeat(32));
 });

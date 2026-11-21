@@ -239,17 +239,21 @@ export async function runLocalizeExternalCli(argv, {
     };
     if (existing) {
       const destination = existingPath !== null && existingTarget !== null ? existingPath : assignment.path;
-      Object.assign(existing, { path: destination, sha256: entry.sha256, bytes: entry.bytes,
-        content_type: entry.content_type, fetched_at: entry.fetched_at, license: 'unknown', origin: EXTERNAL_ORIGIN });
-      summary.items.push({ ...existing });
-      resolved.set(url, existing);
+      // 台帳の更新・記録・resolved への登録は、保存が成功してから（新規項目と同じ順）。
+      // 先に resolved へ載せると、writeAsset が失敗しても 2 件目以降が実体の無いパスへ
+      // 書き換わり、items にも「取り込んだ」扱いが残る。
       try {
         await writeAsset(projectRoot, destination, fetched.bytes);
       } catch (error) {
         if (error instanceof LocalizeLedgerError) return fail(unit, reference, 'unsafe-path');
         throw error;
       }
+      Object.assign(existing, { path: destination, sha256: entry.sha256, bytes: entry.bytes,
+        content_type: entry.content_type, fetched_at: entry.fetched_at, license: 'unknown', origin: EXTERNAL_ORIGIN });
+      summary.items.push({ ...existing });
+      resolved.set(url, existing);
       fetchedBytes += fetched.bytes.length;
+      summary.total_bytes = fetchedBytes;
       ledgerChanged = true;
       return existing;
     }

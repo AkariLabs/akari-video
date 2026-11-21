@@ -65,7 +65,7 @@ async function realpathAllowMissing(target) {
 /**
  * `assets/external/` 配下の実体パスを返す。次のどれかに当たれば `ledger-path-unsafe`:
  * - 形が `normalizeExternalAssetPath` を通らない
- * - `assets` / `assets/external` 自身が symlink で、実体が字句上の `projectRoot/assets/external` と違う
+ * - `assets` / `assets/external` 自身が symlink（実体がどこを指していても許可範囲を広げない）
  * - 保存先の既存の祖先（ファイル自身を含む）が symlink で external の実体の外へ出ている
  *
  * 許可する範囲は `realpath(projectRoot)/assets/external` の実体の中だけ。external がまだ無いときは、
@@ -76,9 +76,18 @@ export async function resolveExternalAssetFile(projectRoot, relativePath) {
   if (!normalized) throw new LocalizeLedgerError('ledger-path-unsafe');
   const realRoot = await fs.realpath(projectRoot);
   const lexicalExternal = join(realRoot, ...EXTERNAL_ROOT.split('/'));
+  // 字句上のパスと realpath の文字列は比べない。macOS（大文字小文字を区別しない FS）では
+  // `Assets/External` のような実在ディレクトリの realpath が字句と大文字小文字だけ違う値を返し、
+  // 正当なプロジェクトを「外を指す symlink」と誤判定する。範囲を広げうる 2 か所が symlink か
+  // どうかを、実体（lstat）で見る。
+  for (const candidate of [join(realRoot, EXTERNAL_ROOT.split('/')[0]), lexicalExternal]) {
+    const stats = await fs.lstat(candidate).catch((error) => {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (stats?.isSymbolicLink()) throw new LocalizeLedgerError('ledger-path-unsafe');
+  }
   const realExternal = await realpathAllowMissing(lexicalExternal);
-  // `assets` や `assets/external` の symlink で許可範囲を広げない（プロジェクト直下も含む）。
-  if (realExternal !== lexicalExternal) throw new LocalizeLedgerError('ledger-path-unsafe');
   const destination = join(realExternal, ...normalized.split('/').slice(2));
   const realDestination = await realpathAllowMissing(destination);
   if (realDestination === realExternal || !isWithin(realExternal, realDestination)) {

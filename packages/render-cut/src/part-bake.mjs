@@ -228,26 +228,30 @@ export async function preparePartBake({
   capabilities = undefined,
 } = {}) {
   const selection = selectBakeCandidates({ eligibility, overlays, edit: parsedEdit });
+  // 早期 return も `bakes: []` を返す。呼び出し側（render-cut.mjs）は bake 段のあと
+  // `bakeResult.bakes.length` を無条件に読むので、欠けると TypeError になり、警告が
+  // 「Cannot read properties of undefined」に化ける。
   if (force || !["gpu", "auto"].includes(engineRequested)) {
-    return { attempted: false, candidates: selection.candidates.length, reason: "bake skipped", eligibility };
+    return { attempted: false, candidates: selection.candidates.length, reason: "bake skipped", bakes: [], eligibility };
   }
   if (selection.candidates.length === 0) {
-    return { attempted: false, candidates: 0, reason: selection.reason ?? "no bakeable degraded overlays", eligibility };
+    return { attempted: false, candidates: 0, reason: selection.reason ?? "no bakeable degraded overlays", bakes: [], eligibility };
   }
   if (parsedEdit?.version !== 2) {
-    return { attempted: true, candidates: selection.candidates.length, reason: "part bake requires a version 2 edit", eligibility };
+    return { attempted: true, candidates: selection.candidates.length, reason: "part bake requires a version 2 edit", bakes: [], eligibility };
   }
   let resolvedLauncher = launcher;
   try {
     if (!resolvedLauncher) resolvedLauncher = await resolveLauncher({ env });
   } catch (error) {
-    return { attempted: true, candidates: selection.candidates.length, reason: `OSR launcher could not be resolved: ${messageOf(error)}`, eligibility };
+    return { attempted: true, candidates: selection.candidates.length, reason: `OSR launcher could not be resolved: ${messageOf(error)}`, bakes: [], eligibility };
   }
   if (!resolvedLauncher || resolvedLauncher.tier === 3) {
     return {
       attempted: true,
       candidates: selection.candidates.length,
       reason: `OSR launcher unavailable: ${resolvedLauncher?.reason ?? "Electron unavailable"}`,
+      bakes: [],
       eligibility,
     };
   }
