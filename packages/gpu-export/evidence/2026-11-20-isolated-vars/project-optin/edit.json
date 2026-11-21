@@ -1,0 +1,83 @@
+{
+  "version": 2,
+  "output": {
+    "width": 640,
+    "height": 360,
+    "fps": 30
+  },
+  "sources": [],
+  "tracks": [
+    {
+      "id": "v-vars",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "vars-swatch",
+          "at": 0,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/vars-swatch.fragment",
+            "vars": {
+              "--accent": "#00ff00",
+              "--size": "200px"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "v-gate",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "gated-swatch",
+          "at": 0,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/gated-swatch.fragment"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v-combo",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "r4-combo",
+          "at": 0,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/r4-combo.fragment",
+            "vars": {
+              "--r4-accent": "#00aaff",
+              "--r4-size": "90px"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "v-dom-layer",
+      "lane": "visual",
+      "items": [
+        {
+          "id": "r4-dom-layer",
+          "at": 0,
+          "duration": 30,
+          "source": {
+            "kind": "html",
+            "path": "overlays/r4-dom-layer.fragment",
+            "vars": {
+              "--r4d-accent": "#ff00ff",
+              "--r4d-size": "110px"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

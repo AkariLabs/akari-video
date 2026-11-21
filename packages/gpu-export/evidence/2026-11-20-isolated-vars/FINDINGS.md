@@ -1,6 +1,8 @@
 # dom-isolated の断片へ外側の状態（ツマミ）を渡す — 実機 FINDINGS
 
 - タスク: 2026-11-20-merge-fix-r3 / ブランチ `task/2026-11-20-merge-fix-r3` / 起点 `3f0f49a1b`
+- 追記（2026-11-21）: タスク 2026-11-21-isolated-optin / ブランチ `task/2026-11-21-isolated-optin` /
+  起点 `2123df2f9`。`dom-isolated` を既定で無効にし、焼く経路へ回した結果を §6 に足した。
 - 対象: `packages/gpu-export/src/page-runtime.js` の `DomLayerRuntime`（`dom-isolated`）
 - 実機: Electron **39.8.7**（製品の既定・`packages/gpu-export` の optionalDependency）。加算 env は
   設定していない（`AKARI_OSR_ELECTRON` / `AKARI_EXPORT_ALLOW_DESKTOP` / `AKARI_FORCE_GPU` は未設定）。
@@ -127,3 +129,142 @@ receipt の差（同じ fixture・同じコマ列）:
 - 既存の `dom-isolated` fixture（`test/fixtures/virtual-clock`）の画素は変えていない
   （`[data-akari-active]` / `[data-no-timeline]` を使う断片が入っていないため）。
 - 大きなバイナリ（PNG 列・差分画像・生 receipt）はコミットしていない（`.gitignore`）。
+
+## 6. 既定で `dom-isolated` を無効にし、焼く経路へ回す（2026-11-21 追記）
+
+- タスク: 2026-11-21-isolated-optin / ブランチ `task/2026-11-21-isolated-optin` / 起点 `2123df2f9`
+- 実機: Electron **39.8.7** / chromium **142.0.7444.265**（§1 と同じ環境。
+  `AKARI_OSR_ELECTRON` / `AKARI_EXPORT_ALLOW_DESKTOP` / `AKARI_FORCE_GPU` は未設定）。
+- fixture: `project-optin/`（640×360 / 30fps / 30 コマ・音声なし）。
+  `project/`（§3）の 2 断片に、Astra r4 の 3 条件を 1 つにした `r4-combo` と、
+  iframe でない DOM 層（`dom`）の比較用 `r4-dom-layer` を足した。
+  `r4-dom-layer` は script を持たず静的な `translateZ(40px)` で `css-3d-transform` を立てるため、
+  この統合線では `dom` に回る（分岐点では degraded = 全体 OSR だった形）。
+- 比較: `--engine auto`（既定） / `--engine auto`（`AKARI_GPU_DOM_ISOLATED=1`） / `--engine osr`。
+  数値は `runs-optin.json`・`compare-optin-default.json`・`compare-optin-flag.json`、
+  生 receipt は `receipts-optin/`（絶対パスは `<repo>` / `<project>` / `<home>` に置換）。
+  再現: `node scripts/run-optin.mjs` → `node scripts/sanitize-optin.mjs` →
+  `node scripts/compare-optin.mjs --strict` と
+  `node scripts/compare-optin.mjs --gpu exports/auto-flag --out compare-optin-flag.json --label "AKARI_GPU_DOM_ISOLATED=1"`。
+
+### 6.1 判定の入口（I1）
+
+`dom-isolated` の有効・無効は **`packages/overlay-runtime/runtimes.mjs` の `classifyIsolated` 1 か所**
+で決める（`domIsolatedEnabled()` が `AKARI_GPU_DOM_ISOLATED === "1"` のときだけ true）。
+`eligibility.mjs` は dom エントリと three エントリの両方から同じ関数を呼ぶので、書き出し前の予告
+（`render-cut` の `predictExportEngine` と `edit-lint` の export-gate）も同じ判定になる。
+無効時は `classifyIsolated` が `null` を返し、分岐点 `567dbf132` の `classify` へ落ちる。
+
+| 断片 | 既定（フラグなし） | `AKARI_GPU_DOM_ISOLATED=1` |
+|---|---|---|
+| `vars-swatch` / `gated-swatch` / `r4-combo`（インライン script） | `degraded`（`script-runtime` / `script-runtime, animation-timing`） | `dom-isolated`（`dom-isolated-inline-script`） |
+| `r4-dom-layer`（script なし・静的 depth） | `dom`（`dom-layer-draw-element`） | `dom`（同じ） |
+
+- 既定の `--engine auto` は 3 件を **部品ベイク** し、`r4-dom-layer` だけを DOM 層で描いた。
+  receipt（`runs-optin.json` の R1・`receipts-optin/R1-auto-default-render.json`）:
+  `provenance.engine: "gpu"`、`provenance.bake` に 3 件（各 30 コマ・`osrLauncherTier: 2`・`cache: "miss"`）、
+  `gpu.domLayer.isolated: { count: 0, seeks: 0, errors: [] }`、実行時 edit の再判定は
+  `{ dom: 1, degraded: 0 }`。
+- 書き出し前の予告（`edit-lint --json` の `exportGate.line`）も同じ:
+  `engine: gpu（ベイク 3 件: vars-swatch, gated-swatch, r4-combo）`。
+- フラグ有効時は 3 件が `dom-isolated`（`receipts-optin/R3-auto-flag-gpu-run.json` の
+  `domLayer.isolated: { count: 3, seeks: 90, rewinds: 0, errors: [], animation: { playState: "paused", currentTimeMs: 966.667, localMs: 966.667 } }`）。
+- `selectBakeCandidates` / `reevaluateAfterBake` は変更していない。焼いた後の再判定は
+  R1 のとおり `eligible: true`（`packages/render-cut/test/part-bake-select-optin.test.mjs`）。
+
+### 6.2 I2: 3 条件を持つ断片が焼く経路で OSR と一致する
+
+`r4-combo` はインライン script + `source.vars`（`--r4-accent: #00aaff` / `--r4-size: 90px`）+
+断片自身の `:root` 既定値（`#ff0000` / `60px`）+ `box-sizing` 省略の `padding: 10px` +
+`animation: r4-slide 1s var(--ease-smooth) both` を持つ。
+
+既定の `--engine auto` と `osr` の可逆 PNG 比較（`compare-optin-default.json`）:
+
+| コマ | combo 矩形 MAD | 色 auto / osr | 外寸 auto / osr | マーカー重心 x auto / osr |
+|---:|---:|---|---|---|
+| 1 | 0.1401 | `#00aaff` / `#00aaff` | 90 / 90 | 74.63 / 74.63 |
+| 8 | 0.1493 | 同上 | 90 / 90 | 87.58 / 87.58 |
+| 15 | 0.1511 | 同上 | 90 / 90 | 110.96 / 110.96 |
+| 22 | 0.1509 | 同上 | 90 / 90 | 116.77 / 116.77 |
+| 30 | 0.1541 | 同上 | 90 / 90 | 118.07 / 118.07 |
+
+最大 MAD 0.1541（床 0.5）、色差 0、寸法差 0px、マーカー重心差 0px。
+`source.vars` が `:root` 既定値に勝ち、`box-sizing` は省略でも border-box で 90px になり、
+アニメーションは途中のコマ（8 / 15 / 22）でも一致した。焼く経路（OSR で部品だけ焼く）なので
+構造的に OSR と同じ絵になる。
+
+`r4-dom-layer`（I4 の比較用・既定でも DOM 層）も同じ比較で矩形 MAD 0・色差 0・寸法差 0px・
+マーカー重心差 0px（全 5 コマ）。
+
+既存 R1 の `vars-swatch` は最大 MAD 0.2694・色差 1・寸法差 0px で一致した（スクリプトが足す
+白マーカーは焼いた部品の中にあり、両方に出る）。
+
+残る差（この票の範囲外・報告のみ）: `gated-swatch`（`opacity 0.2 → 1` の半透明の箱）は
+焼いた部品の半透明画素が OSR とわずかにずれる（矩形 MAD 最大 3.7238、箱の左端の差 0px。
+例: 22 コマ目の箱の中の G が auto 145 / osr 193）。部品ベイクの合成は読み取りのみの
+`packages/render-cut/**` 側で、この票では直していない。フラグ有効時（iframe）は同じ断片が
+MAD 0.1333・左端差 0px で一致するため、従来の R1 のパリティは保たれている。
+
+### 6.3 I3: フラグ有効時は従来どおり（R1）と、フラグ有効時の既知の差
+
+`AKARI_GPU_DOM_ISOLATED=1` の `--engine auto` と `osr` の比較（`compare-optin-flag.json`）:
+
+| 断片 | 矩形 MAD | 色差 | 寸法差 | その他 |
+|---|---:|---:|---:|---|
+| `vars-swatch` | 0 | 0 | 0px | 一辺 200px が両方（ツマミが届く） |
+| `gated-swatch` | 0.1333 | — | — | 箱の左端の差 0px（全 5 コマ） |
+| `r4-dom-layer` | 0 | 0 | 0px | マーカー重心差 0px |
+
+`r4-combo` だけはフラグ有効時に **既知の差** として一致しない。Astra r4 の 3 条件が
+1 つの断片で同時に出ている:
+
+| 条件 | 既定（焼く経路 = OSR） | フラグ有効（iframe） | 差 |
+|---|---|---|---|
+| B1: 断片の `:root` 既定値が `source.vars` に勝つ | 背景 `#00aaff`（ツマミ） | 背景 `#ff0000`（`:root` 既定値） | 色差 255 |
+| B2: `box-sizing` の既定が無い | 外寸 90px（border-box） | 外寸 80px（60px + padding 20px = content-box） | 10px |
+| B3: モーション語彙が無い | マーカーが 74.63 → 118.07 と動く | 71.83 で止まる（animation 宣言が無効） | 22 コマ目で 46.25px |
+
+契約 `docs/contract-2026-08-28-gpu-export-v0.md` §9.1 に「フラグ有効時の既知の差」として
+この 3 件を書いた（直さない）。フラグ有効時の R1（ツマミが auto と osr で一致）は上の表の
+`vars-swatch` / `gated-swatch` で緑。
+
+### 6.4 I4: iframe でない DOM 層（`dom`）の同じ 3 条件
+
+| 条件 | DOM 層の扱い | 差 |
+|---|---|---|
+| `source.vars`（ツマミ） | `mountDom` が `entry.vars` を container のインライン style に置く。断片の `:root` は文書ルートなので、より近い container が勝つ（OSR の `renderOverlayNode` と同じ） | なし（既定・フラグ有効とも `r4-dom-layer` の色差 0・寸法差 0px） |
+| `box-sizing` 省略 + padding | `#akari-dom-stage, #akari-dom-stage * { box-sizing: border-box; }` が既にある（分岐点 `567dbf132` の時点で存在）。OSR は `fragmentNeedsBoxSizingDefault` が真のときだけ `* { box-sizing: border-box; }` を足す。width/height + padding の形では両方 border-box | なし（`r4-dom-layer` は外寸 110px が両方） |
+| モーション語彙 `var(--ease-*)` | **無かった**。OSR は語彙を参照するシートにだけ `motion-vocab.css` を埋め込むが、GPU ページは DOM 層へ供給していなかった | あり → 直した（下記） |
+
+直した内容: `packages/gpu-export/src/page-builder.mjs` が、DOM 層に載る断片
+（`dom` runs）のどれかが `var(--ease-` / `var(--anim-duration-` を参照するときだけ、
+OSR と同じ条件で `overlay-runtime/src/motion-vocab.css` をページの `<head>` へ埋め込む。
+参照しないページのバイトは変えない（`test/page-dom-motion-vocab.test.mjs` が両方を固定）。
+
+実機の前後（`r4-dom-layer` の矩形・マーカー）:
+
+| コマ | 修正前の矩形 MAD | 修正前のマーカー重心 auto / osr | 修正後の矩形 MAD | 修正後のマーカー重心 auto / osr |
+|---:|---:|---|---:|---|
+| 1 | 0 | 317.5 / 317.5 | 0 | 317.5 / 317.5 |
+| 8 | 4.589 | 317.5 / 338.5 | 0 | 338.5 / 338.5 |
+| 15 | 4.589 | 317.5 / 376.0 | 0 | 376.0 / 376.0 |
+| 22 | 4.589 | 317.5 / 386.0 | 0 | 386.0 / 386.0 |
+| 30 | 4.589 | 317.5 / 387.5 | 0 | 387.5 / 387.5 |
+
+修正前は `animation: r4d-slide 1s var(--ease-smooth) both` が無効でマーカーが初期位置に止まり、
+修正後は OSR と同じ位置・同じ MAD 0 になった。
+
+残る差（分岐点から既に `dom` だった形・報告のみ）: `#akari-dom-stage *` は ID 詳細度なので、
+断片が子孫に `box-sizing: content-box` を **明示** した場合は GPU が勝つ（OSR の `*` は
+詳細度 0 なので断片側が勝つ）。width/height + padding で `box-sizing` を省略する形
+（Astra B2）は両方 border-box で差が無い。この規則は分岐点にもあるため、この票では変えていない。
+
+### 6.5 この追記でやらなかったこと
+
+- `dom-isolated` の iframe 実装（`page-runtime.js`）は変えていない。Astra r4 の 3 条件は
+  フラグ有効時の既知の差として契約に書き、直していない（環境の作り直しは後の票）。
+- `gated-swatch` の焼いた半透明画素の差（§6.2 の残る差）は部品ベイクの合成側で、この票の
+  読み取り範囲外。数値だけ残した。
+- DOM 層の `box-sizing` 明示 content-box の詳細度差（§6.4 の残る差）は分岐点からの既存挙動。
+- 大きなバイナリ（PNG 列・生 receipt）はコミットしていない（`.gitignore`）。
+  `compare-optin-*.json` の `diffs` は生成していない（数値と配置で足りるため）。

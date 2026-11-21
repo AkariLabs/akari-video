@@ -102,17 +102,32 @@ test("static depth transforms and nested preserve-3d use the DOM layer", () => {
 });
 
 test("depth transforms that change over time stay degraded", () => {
+  // script が transform を書く形は、既定（dom-isolated 無効）では分岐点と同じ理由コード
+  // （検出条件名の列）になる。フラグ有効時は隔離判定の後に depth の後処理が走り
+  // `css-3d-transform` になる（下の 2 つ目のテスト）。
   const cases = {
-    "keyframes rotateY": '<style>@keyframes turn{to{transform:rotateY(180deg)}}.x{transform:rotateY(0deg);animation:turn 2s both}</style><div class="x">x</div>',
-    "transition transform": '<style>.x{transform:translateZ(60px);transition:transform 300ms ease}</style><div class="x">x</div>',
-    "animation declared on a depth element": '<div style="transform:rotateX(20deg);animation:spin 2s linear infinite">x</div>',
-    "script writes transform": '<div>x</div><script>document.querySelector("div").style.transform = "rotateY(30deg)"</script>',
+    "keyframes rotateY": ['<style>@keyframes turn{to{transform:rotateY(180deg)}}.x{transform:rotateY(0deg);animation:turn 2s both}</style><div class="x">x</div>', "css-3d-transform"],
+    "transition transform": ['<style>.x{transform:translateZ(60px);transition:transform 300ms ease}</style><div class="x">x</div>', "css-3d-transform"],
+    "animation declared on a depth element": ['<div style="transform:rotateX(20deg);animation:spin 2s linear infinite">x</div>', "css-3d-transform"],
+    "script writes transform": ['<div>x</div><script>document.querySelector("div").style.transform = "rotateY(30deg)"</script>', "css-3d-transform, script-runtime"],
   };
-  for (const [label, html] of Object.entries(cases)) {
+  for (const [label, [html, reason]] of Object.entries(cases)) {
     const entry = evaluate(html);
     assert.equal(entry.classification, "degraded", label);
-    assert.equal(entry.reason, "css-3d-transform", label);
+    assert.equal(entry.reason, reason, label);
     assert.ok(entry.conditions.includes("css-3d-transform"), label);
+  }
+  // フラグ有効時（R1）は iframe 隔離の判定が先に走り、その後の depth の後処理が
+  // 理由コードを `css-3d-transform` に置き換える。
+  const previous = process.env.AKARI_GPU_DOM_ISOLATED;
+  process.env.AKARI_GPU_DOM_ISOLATED = "1";
+  try {
+    const entry = evaluate(cases["script writes transform"][0]);
+    assert.equal(entry.classification, "degraded");
+    assert.equal(entry.reason, "css-3d-transform");
+  } finally {
+    if (previous === undefined) delete process.env.AKARI_GPU_DOM_ISOLATED;
+    else process.env.AKARI_GPU_DOM_ISOLATED = previous;
   }
 });
 

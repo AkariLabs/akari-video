@@ -1,0 +1,48 @@
+<!-- Astra r4 の 3 条件を 1 つにした断片（I2）。インライン script（= script-runtime）+ `source.vars`
+     のツマミ + 断片自身の `:root` 既定値 + `box-sizing` を省略した padding + モーション語彙
+     `var(--ease-smooth)` を持つ。既定（フラグなし）では部品ベイクへ回るので、OSR と同じ絵になる。
+     フラグ有効時は iframe に入るため、`:root` 既定値がツマミに勝つ（既知の差・契約 §9.1）。 -->
+<div class="r4-combo">
+  <style>
+    :root {
+      --r4-accent: #ff0000;
+      --r4-size: 60px;
+    }
+    .r4-combo {
+      position: absolute;
+      left: 40px;
+      top: 250px;
+      width: var(--r4-size, 60px);
+      height: var(--r4-size, 60px);
+      /* box-sizing は意図的に省略する（Astra B2 と同じ条件）。 */
+      padding: 10px;
+      background: var(--r4-accent, #ff0000);
+    }
+    .r4-combo__marker {
+      position: absolute;
+      left: 10px;
+      top: 10px;
+      width: 16px;
+      height: 16px;
+      background: #ffffff;
+      animation: r4-slide 1s var(--ease-smooth) both;
+    }
+    @keyframes r4-slide {
+      from { transform: translateX(0); }
+      to { transform: translateX(60px); }
+    }
+  </style>
+  <div class="r4-combo__marker" data-r4-marker></div>
+  <script>
+    (function () {
+      var script = document.currentScript;
+      var root = script ? script.parentElement : document.body;
+      if (!root) return;
+      root.setAttribute('data-r4-script', 'ran');
+      var dot = document.createElement('div');
+      dot.setAttribute('data-r4-script-dot', 'ran');
+      dot.style.cssText = 'position:absolute;right:6px;top:6px;width:10px;height:10px;background:#ffffff';
+      root.appendChild(dot);
+    })();
+  </script>
+</div>

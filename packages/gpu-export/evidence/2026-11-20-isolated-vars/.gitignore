@@ -1,6 +1,9 @@
-# 実機の生成物（PNG・受領書の生データ・差分画像）。数値は compare.json / FINDINGS に残す。
+# 実機の生成物（PNG・受領書の生データ・差分画像）。数値は compare*.json / FINDINGS に残す。
 diffs/
 fixture-work/
+fixture-work-optin/
 logs/
 project/exports/
 project/.akari/
+project-optin/exports/
+project-optin/.akari/

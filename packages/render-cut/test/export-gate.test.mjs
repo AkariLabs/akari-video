@@ -63,6 +63,49 @@ test("predictExportEngine: a baked-only degraded overlay predicts gpu + bake ids
   }
 });
 
+const SCRIPT_HTML = '<div class="x" style="position:absolute;inset:0">'
+  + '<style>@keyframes pop{from{opacity:0}to{opacity:1}}</style>'
+  + '<div style="animation:pop 1s linear both">A</div>'
+  + '<script>document.body.dataset.ready="1"</script></div>';
+
+test("predictExportEngine: an inline-script fragment is baked by default (not dom-isolated)", async () => {
+  const root = await createProject({ "overlays/scripted.html": SCRIPT_HTML });
+  const previous = process.env.AKARI_GPU_DOM_ISOLATED;
+  delete process.env.AKARI_GPU_DOM_ISOLATED;
+  try {
+    const edit = editWithOverlay("scripted", "overlays/scripted.html");
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
+    assert.equal(gate.engine, "gpu");
+    assert.equal(gate.eligibility.eligible, false);
+    assert.equal(gate.eligibility.entries[0].classification, "degraded");
+    assert.equal(gate.eligibility.entries[0].reason, "script-runtime, animation-timing");
+    assert.deepEqual(gate.bake.candidates, ["scripted"]);
+    assert.equal(gate.effectiveEligibility.eligible, true);
+  } finally {
+    if (previous === undefined) delete process.env.AKARI_GPU_DOM_ISOLATED;
+    else process.env.AKARI_GPU_DOM_ISOLATED = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("predictExportEngine: AKARI_GPU_DOM_ISOLATED=1 keeps the same fragment dom-isolated", async () => {
+  const root = await createProject({ "overlays/scripted.html": SCRIPT_HTML });
+  const previous = process.env.AKARI_GPU_DOM_ISOLATED;
+  process.env.AKARI_GPU_DOM_ISOLATED = "1";
+  try {
+    const edit = editWithOverlay("scripted", "overlays/scripted.html");
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
+    assert.equal(gate.engine, "gpu");
+    assert.equal(gate.eligibility.eligible, true);
+    assert.equal(gate.eligibility.entries[0].classification, "dom-isolated");
+    assert.deepEqual(gate.bake.candidates, []);
+  } finally {
+    if (previous === undefined) delete process.env.AKARI_GPU_DOM_ISOLATED;
+    else process.env.AKARI_GPU_DOM_ISOLATED = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("predictExportEngine: an external URL blocks the bake and predicts osr", async () => {
   const root = await createProject({
     "overlays/external.html": '<div style="position:absolute;inset:0"><img src="https://example.invalid/x.png"></div>',

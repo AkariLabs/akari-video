@@ -1,0 +1,49 @@
+<!-- インライン script 入り（= dom-isolated の適格条件 `script-runtime`）で、色と寸法を
+     `source.vars` のツマミ（--accent / --size）で決める断片。分岐点の OSR では container の
+     style 属性から var() が解けるが、iframe の中は別文書なので :root へ写さないと既定値
+     （--accent の fallback #ff0000 / --size の fallback 80px）に落ちる。 -->
+<div class="swatch-root">
+  <style>
+    .swatch-root {
+      position: absolute;
+      inset: 0;
+    }
+    .swatch-root .swatch,
+    .swatch-root .swatch * {
+      box-sizing: border-box;
+    }
+    .swatch-root .swatch {
+      position: absolute;
+      left: 40px;
+      top: 40px;
+      width: var(--size, 80px);
+      height: var(--size, 80px);
+      background: var(--accent, #ff0000);
+      border: 8px solid var(--accent, #ff0000);
+    }
+    .swatch-root .swatch__label {
+      position: absolute;
+      left: 8px;
+      top: 8px;
+      font: 700 24px/1 system-ui, sans-serif;
+      color: #000000;
+    }
+  </style>
+  <div class="swatch">
+    <span class="swatch__label">VAR</span>
+  </div>
+  <script>
+    // script-runtime を立てるための実行されるインライン script。走ったことが画素で分かるよう、
+    // 左上 24x24 を白で塗る（OSR も同じ script を実行する）。
+    (function () {
+      var script = document.currentScript;
+      var root = script ? script.parentElement : document.body;
+      var swatch = root.querySelector('.swatch');
+      if (!swatch) return;
+      var marker = document.createElement('div');
+      marker.setAttribute('data-swatch-script', 'ran');
+      marker.style.cssText = 'position:absolute;left:0;top:0;width:24px;height:24px;background:#ffffff';
+      swatch.appendChild(marker);
+    })();
+  </script>
+</div>

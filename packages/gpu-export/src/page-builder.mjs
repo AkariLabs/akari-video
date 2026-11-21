@@ -42,6 +42,10 @@ const PAGE_RUNTIME = join(PACKAGE_ROOT, "src", "page-runtime.js");
 const SLOT_PARAMS_RUNTIME = join(PACKAGE_ROOT, "..", "overlay-runtime", "src", "slot-params.js");
 const ITEM_KEYFRAMES_RUNTIME = join(PACKAGE_ROOT, "..", "overlay-runtime", "src", "keyframes.mjs");
 const ITEM_MOTION_RUNTIME = join(PACKAGE_ROOT, "..", "overlay-runtime", "src", "item-motion.js");
+// モーション語彙（イージング名 + 対象別既定尺の CSS 変数）。OSR は語彙を参照するシートに
+// だけ埋め込む（render-cut/src/rasterize.mjs）。GPU の DOM 層（iframe でない `dom`）も
+// 同じ条件で供給しないと、`animation: … var(--ease-smooth)` が無効になり OSR と食い違う。
+const MOTION_VOCAB_CSS = join(PACKAGE_ROOT, "..", "overlay-runtime", "src", "motion-vocab.css");
 
 function normalizeInlinedScripts(value) {
   const count = Number(value?.count);
@@ -216,6 +220,14 @@ export function buildGpuPage({
     .filter((entry) => entry.kind === "overlay" && entry.reason === "three-scene-sampled-composite")
     .map((entry) => entry.id));
   const dom = buildDomRuns(indexedOverlays, classifications, compositeIds, interleaved ? stackZByOverlay : null);
+  // OSR（render-cut/src/rasterize.mjs）と同じ条件: DOM 層に載る断片が語彙を参照するときだけ
+  // motion-vocab.css を埋め込む。参照しないページのバイトは変えない。
+  const domMotionVocabulary = /var\(\s*--(?:ease-|anim-duration-)/u.test(
+    dom.flatMap((run) => run.entries.map((entry) => entry.html)).join("\n"),
+  );
+  const motionVocabularyStyle = domMotionVocabulary
+    ? `\n  <style>\n${readFileSync(MOTION_VOCAB_CSS, "utf8")}  </style>`
+    : "";
   const hasItemKeyframes = enabledOverlays.some((overlay) => Array.isArray(overlay.keyframes));
   const hasItemMotion = enabledOverlays.some((overlay) => Array.isArray(overlay.keyframes)
     || overlay.motion || overlay.motionSource
@@ -377,7 +389,7 @@ export function buildGpuPage({
     .akari-dom-container { position: absolute; inset: 0; visibility: hidden; pointer-events: none; transform: translate(var(--x, 0px), var(--y, 0px)) rotate(var(--rotate, 0deg)) scale(var(--scale, 1)); transform-origin: center; }
     .akari-dom-container > .scene-content { position: absolute; inset: 0; }
     .akari-dom-sentinel { position: absolute; left: 0; top: 0; width: 8px; height: 8px; z-index: 2147483647; pointer-events: none; }
-  </style>
+  </style>${motionVocabularyStyle}
 </head>
 <body>
   <div id="akari-stage">

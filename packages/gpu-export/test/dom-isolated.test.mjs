@@ -16,6 +16,15 @@ const WORK_ROOT = join(import.meta.dirname, "fixtures", "virtual-clock", "fixtur
 const MAKE_PROJECT = join(import.meta.dirname, "fixtures", "virtual-clock", "scripts", "make-project.mjs");
 const FRAMES = [0, 30, 60, 90, 120, 150, 239, 240, 255, 269, 270, 285, 299];
 
+// dom-isolated は既定で無効（契約 2026-08-28 §9.1）。この R1 テストはフラグを立てて
+// 従来の iframe + 仮想時計の画素一致を見る。既定側は dom-isolated-optin.test.mjs。
+const previousDomIsolated = process.env.AKARI_GPU_DOM_ISOLATED;
+process.env.AKARI_GPU_DOM_ISOLATED = "1";
+test.after(() => {
+  if (previousDomIsolated === undefined) delete process.env.AKARI_GPU_DOM_ISOLATED;
+  else process.env.AKARI_GPU_DOM_ISOLATED = previousDomIsolated;
+});
+
 function electronAvailable() {
   if (process.platform === "linux" && !process.env.DISPLAY) return false;
   try {

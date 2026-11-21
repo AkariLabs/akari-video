@@ -192,6 +192,14 @@ const DOM_ISOLATED_CONDITIONS = Object.freeze([
   ...DOM_LAYER_CONDITIONS,
   ...DOM_ISOLATED_SIGNALS,
 ]);
+// 同一オリジン iframe + 仮想時計の `dom-isolated` は既定で無効（gpu-export 契約 §9.1）。
+// iframe の中で OSR の描画環境を作り直す限り差が 1 件ずつ見つかるため、ベータでは
+// 環境変数 AKARI_GPU_DOM_ISOLATED=1 を明示したときだけ分類する。無効時は classifyIsolated が
+// null を返し、分岐点（567dbf132）と同じ degraded（理由 = 条件名の列）へ落ちる = 部品ベイクの
+// 候補になる。判定は呼び出しごとに読む（テストと子プロセスが同じ env を見る）。
+function domIsolatedEnabled(env = typeof process === "undefined" ? undefined : process.env) {
+  return env?.AKARI_GPU_DOM_ISOLATED === "1";
+}
 const DOM_SAMPLED_CONDITIONS = Object.freeze(["three-or-canvas-runtime", "animation-timing"]);
 const DOM_COMPOSITE_CONDITIONS = Object.freeze([
   "three-or-canvas-runtime",
@@ -344,7 +352,10 @@ export const runtimes = [
       return result;
     },
     // 同一オリジン iframe + 仮想時計で描く断片（Station 3）。適用外は null を返す。
+    // 既定は無効（AKARI_GPU_DOM_ISOLATED=1 のときだけ）。null は呼び出し側で
+    // 従来の classify（= 分岐点と同じ degraded）へ落ちる。
     classifyIsolated(html, names, ctx = {}) {
+      if (!domIsolatedEnabled()) return null;
       if (ctx.threeScene || ctx.hasAnchor) return null;
       if (!names.some((name) => DOM_ISOLATED_SIGNALS.includes(name))) return null;
       if (!names.every((name) => DOM_ISOLATED_CONDITIONS.includes(name))) return null;
