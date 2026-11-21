@@ -88,28 +88,28 @@
   "stages": {
     "seek": {
       "count": 30,
-      "p50": 32.573104500000056,
-      "p95": 32.864531099999965
+      "p50": 31.907749999999965,
+      "p95": 35.37520624999999
     },
     "paint": {
       "count": 30,
-      "p50": 0.050916499999971165,
-      "p95": 0.0700662999999622
+      "p50": 0.04891700000007404,
+      "p95": 0.06480364999994208
     },
     "toBitmap": {
       "count": 30,
-      "p50": 0.09947900000008758,
-      "p95": 0.15424199999990826
+      "p50": 0.10631249999994452,
+      "p95": 0.16512729999997755
     },
     "verify": {
       "count": 30,
-      "p50": 0.01662450000003446,
-      "p95": 0.04782759999997663
+      "p50": 0.017375500000071042,
+      "p95": 0.045716999999990515
     },
     "write": {
       "count": 30,
-      "p50": 0.530603999999812,
-      "p95": 0.5936265999999703
+      "p50": 0.5323124999999891,
+      "p95": 0.5546973999999864
     }
   },
   "bucketMedians": {
@@ -117,50 +117,50 @@
       {
         "startFrame": 0,
         "endFrame": 29,
-        "median": 32.573104500000056
+        "median": 31.907749999999965
       }
     ],
     "paint": [
       {
         "startFrame": 0,
         "endFrame": 29,
-        "median": 0.050916499999971165
+        "median": 0.04891700000007404
       }
     ],
     "toBitmap": [
       {
         "startFrame": 0,
         "endFrame": 29,
-        "median": 0.09947900000008758
+        "median": 0.10631249999994452
       }
     ],
     "verify": [
       {
         "startFrame": 0,
         "endFrame": 29,
-        "median": 0.01662450000003446
+        "median": 0.017375500000071042
       }
     ],
     "write": [
       {
         "startFrame": 0,
         "endFrame": 29,
-        "median": 0.530603999999812
+        "median": 0.5323124999999891
       }
     ]
   },
   "driftRatio": {
-    "seek": 1.0023381676403074,
-    "paint": 0.857348362073452,
-    "toBitmap": 0.7869582897127817,
-    "verify": 0.636359023788381,
-    "write": 0.9894314471739165
+    "seek": 0.9907967192901669,
+    "paint": 0.8327031795784303,
+    "toBitmap": 0.7786617605614465,
+    "verify": 0.7251815309585382,
+    "write": 0.9839987771664915
   },
-  "captureLoopMs": 1445.6666249999998,
+  "captureLoopMs": 1447.3313749999998,
   "backpressure": {
     "awaitCount": 30,
-    "totalWaitMs": 16.269248999998922,
-    "maxWaitMs": 1.2077500000000327,
+    "totalWaitMs": 16.624377000000095,
+    "maxWaitMs": 1.440625000000182,
     "queueDepth": 3,
     "maximumQueueSize": 0
   },
@@ -175,22 +175,22 @@
     "machineFloor": true,
     "machineCapped": false,
     "totalMemoryBytes": 17179869184,
-    "peakBytes": 394706944,
+    "peakBytes": 394887168,
     "warningExceeded": false,
     "hardStopExceeded": false,
     "samples": [
       {
         "elapsedMs": 0,
         "phase": "start",
-        "rssBytes": 157483008
+        "rssBytes": 157876224
       },
       {
-        "elapsedMs": 1446,
+        "elapsedMs": 1448,
         "phase": "afterDestroy",
-        "rssBytes": 394706944
+        "rssBytes": 394887168
       }
     ],
-    "afterDestroyBytes": 394706944,
+    "afterDestroyBytes": 394887168,
     "warnings": [],
     "decoderSessions": {
       "live": 0,
@@ -219,7 +219,7 @@
   "warm_up": {
     "attempts": 2,
     "empty_attempts": 1,
-    "elapsed_ms": 29,
+    "elapsed_ms": 28,
     "satisfied": true
   },
   "ffprobe": {
@@ -304,18 +304,18 @@
   "warnings": [],
   "timing": {
     "electron_ready": 50,
-    "page_build": 91,
-    "window_create": 129,
-    "server_start": 139,
-    "gpu_info": 196,
-    "load_url": 193,
+    "page_build": 92,
+    "window_create": 120,
+    "server_start": 130,
+    "gpu_info": 189,
+    "load_url": 204,
     "viewport_settle": 23,
-    "first_frame": 32,
+    "first_frame": 31,
     "encoder_flush": 6,
     "osr_ffprobe": 57,
-    "window_destroy": 4,
-    "child_run_json": 4,
-    "window_destroy_to_exit": 4
+    "window_destroy": 3,
+    "child_run_json": 3,
+    "window_destroy_to_exit": 3
   },
   "finalVerify": {
     "matched": true,

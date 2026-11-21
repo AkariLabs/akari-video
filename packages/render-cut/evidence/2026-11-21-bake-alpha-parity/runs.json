@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-21T03:02:21.500Z",
+  "generatedAt": "2026-11-21T03:20:03.897Z",
   "electron": "39.8.7",
   "chromium": "142.0.7444.265",
   "lint": {
@@ -7,7 +7,7 @@
   },
   "runs": {
     "auto": {
-      "ms": 7796,
+      "ms": 8144,
       "engine": "gpu",
       "engineRequested": "auto",
       "bake": [
@@ -39,9 +39,9 @@
       "warnings": []
     },
     "osr": {
-      "ms": 2595,
+      "ms": 2577,
       "engine": "osr",
-      "verify": null
+      "verify": "pass"
     }
   },
   "compare": {

@@ -6,12 +6,12 @@
   "framesCompleted": 30,
   "sinkFrames": 30,
   "frameHashes": [],
-  "elapsedMs": 467.7000000476837,
+  "elapsedMs": 427,
   "stages": {
     "evaluate": {
       "count": 30,
-      "p50": 4.600000023841858,
-      "p95": 12.700000047683716
+      "p50": 4.5,
+      "p95": 11.099999904632568
     },
     "three": {
       "count": 30,
@@ -66,51 +66,51 @@
     "readback": {
       "count": 30,
       "p50": 1.600000023841858,
-      "p95": 3.100000023841858
+      "p95": 2
     },
     "pipe": {
       "count": 30,
-      "p50": 1.6999999284744263,
-      "p95": 2.3000000715255737
+      "p50": 1.7000000476837158,
+      "p95": 3
     }
   },
   "timing": {
-    "electron_ready": 443,
-    "page_build": 923,
+    "electron_ready": 427,
+    "page_build": 902,
     "server_start": 8,
-    "gpu_info": 870,
-    "window_create": 119,
-    "load_url": 184,
+    "gpu_info": 862,
+    "window_create": 112,
+    "load_url": 172,
     "viewport_settle": 1,
     "sink_start": 1,
-    "first_frame": 158,
+    "first_frame": 149,
     "encoder_flush": 1,
     "luma_total": 0,
-    "sink_finish": 3,
+    "sink_finish": 6,
     "window_destroy": 4,
-    "child_run_json": 3,
-    "window_destroy_to_exit": 4,
-    "readback_finalize": 111
+    "child_run_json": 2,
+    "window_destroy_to_exit": 3,
+    "readback_finalize": 107
   },
   "runtimeReady": {},
   "frameEngineMetrics": {
     "decode": {
       "count": 120,
-      "p50Ms": 0.10000002384185791,
-      "p95Ms": 4.699999928474426,
-      "maxMs": 75.69999992847443
+      "p50Ms": 0,
+      "p95Ms": 1.899999976158142,
+      "maxMs": 72.10000002384186
     },
     "tick": {
       "count": 120,
-      "p50Ms": 0.09999990463256836,
-      "p95Ms": 3.899999976158142,
-      "maxMs": 70.89999997615814
+      "p50Ms": 0,
+      "p95Ms": 1.899999976158142,
+      "maxMs": 67.80000007152557
     },
     "copy": {
       "count": 60,
       "p50Ms": 0.20000004768371582,
-      "p95Ms": 0.40000009536743164,
-      "maxMs": 5.5
+      "p95Ms": 0.5,
+      "maxMs": 7.899999976158142
     },
     "copyTo": {
       "count": 0,
@@ -126,15 +126,15 @@
     },
     "upload": {
       "count": 30,
-      "p50Ms": 3.299999952316284,
-      "p95Ms": 9.200000047683716,
-      "maxMs": 15
+      "p50Ms": 3.200000047683716,
+      "p95Ms": 6.5,
+      "maxMs": 11.399999976158142
     },
     "shader": {
       "count": 30,
       "p50Ms": 0,
       "p95Ms": 0.10000002384185791,
-      "maxMs": 0.20000004768371582
+      "maxMs": 0.19999992847442627
     },
     "shaderGpu": {
       "count": 0,
@@ -204,7 +204,7 @@
       "decoderRecoveryFailures": 0,
       "aheadFrames": {
         "count": 60,
-        "p50": 1,
+        "p50": 0,
         "p95": 2,
         "max": 3
       }
@@ -310,13 +310,13 @@
       "bytes": 27648000,
       "readbackMs": {
         "p50": 1.600000023841858,
-        "p95": 4.145000010728831,
-        "max": 5.299999952316284
+        "p95": 2.3850000262260416,
+        "max": 3.1999999284744263
       },
       "pipeMs": {
-        "p50": 0.3311460000002171,
-        "p95": 0.5177270499998371,
-        "max": 0.7002500000000964
+        "p50": 0.4806460000000925,
+        "p95": 2.628052049999927,
+        "max": 11.280083999999988
       },
       "backpressureWaits": 0
     },
@@ -421,23 +421,23 @@
   "mux": null,
   "sink": {
     "codec": "png",
-    "outputPath": "<project>/.akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/composite.gpu-frames",
+    "outputPath": "<project>/.akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/composite.gpu-frames",
     "frames": 30,
     "bytes": 27648000,
     "readbackMs": {
       "p50": 1.600000023841858,
-      "p95": 4.145000010728831,
-      "max": 5.299999952316284
+      "p95": 2.3850000262260416,
+      "max": 3.1999999284744263
     },
     "pipeMs": {
-      "p50": 0.3311460000002171,
-      "p95": 0.5177270499998371,
-      "max": 0.7002500000000964
+      "p50": 0.4806460000000925,
+      "p95": 2.628052049999927,
+      "max": 11.280083999999988
     },
     "encodeMs": {
-      "p50": 5.287395999999944,
-      "p95": 11.75535640000013,
-      "max": 28.220207999999957
+      "p50": 7.490416499999924,
+      "p95": 16.17224185000003,
+      "max": 24.33783399999993
     },
     "workers": 4,
     "backpressureWaits": 0
@@ -457,9 +457,9 @@
   "warnings": [
     "layer bake-patch-swatch: field \"preset\" is not consumed by the frame-engine (see packages/schemas/engine-capabilities.json)",
     "layer bake-gated-swatch: field \"preset\" is not consumed by the frame-engine (see packages/schemas/engine-capabilities.json)",
-    ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/bake/patch-swatch.color.mp4:layer-bake-patch-swatch: software decoder fallback active",
-    ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/bake/gated-swatch.color.mp4:layer-bake-gated-swatch: software decoder fallback active",
-    ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/bake/patch-swatch.mask.mp4:layer-bake-patch-swatch-mask: target 133333us was not produced; reseeking from sync once"
+    ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/bake/patch-swatch.color.mp4:layer-bake-patch-swatch: software decoder fallback active",
+    ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/bake/gated-swatch.color.mp4:layer-bake-gated-swatch: software decoder fallback active",
+    ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/bake/patch-swatch.mask.mp4:layer-bake-patch-swatch-mask: target 133333us was not produced; reseeking from sync once"
   ],
   "mode": "gpu",
   "width": 640,
@@ -492,19 +492,19 @@
     "machineFloor": true,
     "machineCapped": false,
     "totalMemoryBytes": 17179869184,
-    "peakBytes": 496369664,
+    "peakBytes": 463765504,
     "warningExceeded": false,
     "hardStopExceeded": false,
     "samples": [
       {
         "elapsedMs": 0,
         "phase": "start",
-        "rssBytes": 158892032
+        "rssBytes": 158629888
       },
       {
-        "elapsedMs": 848,
+        "elapsedMs": 785,
         "phase": "afterDestroy",
-        "rssBytes": 496369664
+        "rssBytes": 463765504
       }
     ],
     "warnings": [],

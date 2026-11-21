@@ -19,7 +19,7 @@
   "validation": {
     "lint": {
       "verdict": "pass",
-      "sha256": "01737614d3e937cc3f696d5c6e7414cef9e8c5b6b26fb06ef5d597a51e6cdb32",
+      "sha256": "6b5b6e54d4e1d32ce7593e10c9ab450dba202387ec1c7e8fd15096a7fd1b3896",
       "override": null
     },
     "environment": {
@@ -94,10 +94,10 @@
       ]
     },
     "intermediates": [
-      ".akari/render-tmp/2026-11-21T03-02-18-613Z-66864-raOhf9/cut-audio.mp4",
-      ".akari/render-tmp/2026-11-21T03-02-18-613Z-66864-raOhf9/cut-audio-tail-padded.mp4",
-      ".akari/render-tmp/2026-11-21T03-02-18-613Z-66864-raOhf9/composite",
-      ".akari/render-tmp/2026-11-21T03-02-18-613Z-66864-raOhf9/final-audio.wav"
+      ".akari/render-tmp/2026-11-21T03-20-01-187Z-96785-HRKQTe/cut-audio.mp4",
+      ".akari/render-tmp/2026-11-21T03-20-01-187Z-96785-HRKQTe/cut-audio-tail-padded.mp4",
+      ".akari/render-tmp/2026-11-21T03-20-01-187Z-96785-HRKQTe/composite",
+      ".akari/render-tmp/2026-11-21T03-20-01-187Z-96785-HRKQTe/final-audio.wav"
     ],
     "commands": {
       "cut_audio": {
@@ -122,7 +122,7 @@
           "48000",
           "-t",
           "1",
-          "<project>/.akari/render-tmp/2026-11-21T03-02-18-613Z-66864-raOhf9/cut-audio.mp4"
+          "<project>/.akari/render-tmp/2026-11-21T03-20-01-187Z-96785-HRKQTe/cut-audio.mp4"
         ]
       },
       "tail_pad_audio": {
@@ -134,7 +134,7 @@
           "-nostdin",
           "-y",
           "-i",
-          "<project>/.akari/render-tmp/2026-11-21T03-02-18-613Z-66864-raOhf9/cut-audio.mp4",
+          "<project>/.akari/render-tmp/2026-11-21T03-20-01-187Z-96785-HRKQTe/cut-audio.mp4",
           "-filter_complex",
           "[0:a]apad=whole_dur=1[pada]",
           "-map",
@@ -146,13 +146,13 @@
           "48000",
           "-t",
           "1",
-          "<project>/.akari/render-tmp/2026-11-21T03-02-18-613Z-66864-raOhf9/cut-audio-tail-padded.mp4"
+          "<project>/.akari/render-tmp/2026-11-21T03-20-01-187Z-96785-HRKQTe/cut-audio-tail-padded.mp4"
         ]
       },
       "audio_mix": {
         "operation": "copy",
-        "input": "<project>/.akari/render-tmp/2026-11-21T03-02-18-613Z-66864-raOhf9/composite/audio.wav",
-        "output": "<project>/.akari/render-tmp/2026-11-21T03-02-18-613Z-66864-raOhf9/final-audio.wav",
+        "input": "<project>/.akari/render-tmp/2026-11-21T03-20-01-187Z-96785-HRKQTe/composite/audio.wav",
+        "output": "<project>/.akari/render-tmp/2026-11-21T03-20-01-187Z-96785-HRKQTe/final-audio.wav",
         "warnings": [],
         "hasNarration": false,
         "hasAudibleAudio": false,
@@ -213,7 +213,7 @@
     },
     "sources": [],
     "proxy_used": false,
-    "render_tmp_dir": ".akari/render-tmp/2026-11-21T03-02-18-613Z-66864-raOhf9",
+    "render_tmp_dir": ".akari/render-tmp/2026-11-21T03-20-01-187Z-96785-HRKQTe",
     "rasterizer": {
       "planned": "osr",
       "adopted": "osr",
@@ -259,7 +259,7 @@
         "machine_capped": false,
         "machine_floor": true,
         "total_memory_bytes": 17179869184,
-        "peak_bytes": 394706944,
+        "peak_bytes": 394887168,
         "warning_exceeded": false,
         "hard_stop_exceeded": false
       },
@@ -285,7 +285,7 @@
       "warm_up": {
         "attempts": 2,
         "empty_attempts": 1,
-        "elapsed_ms": 29,
+        "elapsed_ms": 28,
         "satisfied": true
       },
       "output_scale": {

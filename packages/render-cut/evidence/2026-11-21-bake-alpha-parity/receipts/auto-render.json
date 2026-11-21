@@ -2,11 +2,11 @@
   "version": 1,
   "phase": "verified",
   "inputs": {
-    ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/bake/gated-swatch.mov": {
+    ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/bake/gated-swatch.mov": {
       "sha256": "9afa72a08bc1dbe8a72cee858981e8282d3744e6d5ea82992f406ef43435c73b",
       "bytes": 257672
     },
-    ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/bake/patch-swatch.mov": {
+    ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/bake/patch-swatch.mov": {
       "sha256": "18f14816db7190eae602788ef585d126d6a9aa942b40857fbb020667077271a2",
       "bytes": 441576
     },
@@ -27,7 +27,7 @@
   "validation": {
     "lint": {
       "verdict": "pass",
-      "sha256": "01737614d3e937cc3f696d5c6e7414cef9e8c5b6b26fb06ef5d597a51e6cdb32",
+      "sha256": "6b5b6e54d4e1d32ce7593e10c9ab450dba202387ec1c7e8fd15096a7fd1b3896",
       "override": null
     },
     "environment": {
@@ -102,10 +102,10 @@
       ]
     },
     "intermediates": [
-      ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/cut-audio.mp4",
-      ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/cut-audio-tail-padded.mp4",
-      ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/composite",
-      ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/final-audio.wav"
+      ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/cut-audio.mp4",
+      ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/cut-audio-tail-padded.mp4",
+      ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/composite",
+      ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/final-audio.wav"
     ],
     "commands": {
       "cut_audio": {
@@ -130,7 +130,7 @@
           "48000",
           "-t",
           "1",
-          "<project>/.akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/cut-audio.mp4"
+          "<project>/.akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/cut-audio.mp4"
         ]
       },
       "tail_pad_audio": {
@@ -142,7 +142,7 @@
           "-nostdin",
           "-y",
           "-i",
-          "<project>/.akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/cut-audio.mp4",
+          "<project>/.akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/cut-audio.mp4",
           "-filter_complex",
           "[0:a]apad=whole_dur=1[pada]",
           "-map",
@@ -154,13 +154,13 @@
           "48000",
           "-t",
           "1",
-          "<project>/.akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/cut-audio-tail-padded.mp4"
+          "<project>/.akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/cut-audio-tail-padded.mp4"
         ]
       },
       "audio_mix": {
         "operation": "copy",
-        "input": "<project>/.akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/composite/audio.wav",
-        "output": "<project>/.akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/final-audio.wav",
+        "input": "<project>/.akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/composite/audio.wav",
+        "output": "<project>/.akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/final-audio.wav",
         "warnings": [],
         "hasNarration": false,
         "hasAudibleAudio": false,
@@ -221,7 +221,7 @@
     },
     "sources": [],
     "proxy_used": false,
-    "render_tmp_dir": ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke",
+    "render_tmp_dir": ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa",
     "rasterizer": {
       "planned": "gpu",
       "adopted": "gpu",
@@ -249,11 +249,11 @@
         "conditions": [
           "script-runtime"
         ],
-        "src": ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/bake/patch-swatch.mov",
+        "src": ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/bake/patch-swatch.mov",
         "sha256": "18f14816db7190eae602788ef585d126d6a9aa942b40857fbb020667077271a2",
         "bytes": 441576,
         "frames": 30,
-        "ms": 2526,
+        "ms": 2999,
         "osrLauncherTier": 2,
         "cache": "off",
         "cacheKey": "94b33540e937eae7"
@@ -265,11 +265,11 @@
           "script-runtime",
           "animation-timing"
         ],
-        "src": ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/bake/gated-swatch.mov",
+        "src": ".akari/render-tmp/2026-11-21T03-19-53-057Z-96304-uMplOa/bake/gated-swatch.mov",
         "sha256": "9afa72a08bc1dbe8a72cee858981e8282d3744e6d5ea82992f406ef43435c73b",
         "bytes": 257672,
         "frames": 30,
-        "ms": 2443,
+        "ms": 2411,
         "osrLauncherTier": 2,
         "cache": "off",
         "cacheKey": "31015aab74173240"
@@ -309,7 +309,7 @@
         "bitrate": null,
         "queueDepth": 4,
         "queueWaits": 0,
-        "rss_peak": 496369664,
+        "rss_peak": 463765504,
         "readback": {
           "webglReadbackCalls": 0,
           "videoFrameCopyCalls": 0,
@@ -322,18 +322,18 @@
           "frames": 30,
           "readbackMs": {
             "p50": 1.600000023841858,
-            "p95": 4.145000010728831,
-            "max": 5.299999952316284
+            "p95": 2.3850000262260416,
+            "max": 3.1999999284744263
           },
           "pipeMs": {
-            "p50": 0.3311460000002171,
-            "p95": 0.5177270499998371,
-            "max": 0.7002500000000964
+            "p50": 0.4806460000000925,
+            "p95": 2.628052049999927,
+            "max": 11.280083999999988
           },
           "encodeMs": {
-            "p50": 5.287395999999944,
-            "p95": 11.75535640000013,
-            "max": 28.220207999999957
+            "p50": 7.490416499999924,
+            "p95": 16.17224185000003,
+            "max": 24.33783399999993
           },
           "workers": 4,
           "backpressureWaits": 0,
@@ -516,7 +516,7 @@
         "machine_capped": false,
         "machine_floor": true,
         "total_memory_bytes": 17179869184,
-        "peak_bytes": 496369664,
+        "peak_bytes": 463765504,
         "warning_exceeded": false,
         "hard_stop_exceeded": false
       },
@@ -621,26 +621,26 @@
         "source_has_audio": true
       },
       "timing": {
-        "electron_ready": 443,
-        "page_build": 923,
+        "electron_ready": 427,
+        "page_build": 902,
         "server_start": 8,
-        "gpu_info": 870,
-        "window_create": 119,
-        "load_url": 184,
+        "gpu_info": 862,
+        "window_create": 112,
+        "load_url": 172,
         "viewport_settle": 1,
         "sink_start": 1,
-        "first_frame": 158,
+        "first_frame": 149,
         "encoder_flush": 1,
         "luma_total": 0,
-        "sink_finish": 3,
+        "sink_finish": 6,
         "window_destroy": 4,
-        "child_run_json": 3,
-        "window_destroy_to_exit": 4,
-        "readback_finalize": 111,
+        "child_run_json": 2,
+        "window_destroy_to_exit": 3,
+        "readback_finalize": 107,
         "run_json": 1,
         "parent_receipt": 1,
         "audio_mix": 1,
-        "verify_total": 85
+        "verify_total": 84
       },
       "eligibilityBeforeBake": [
         {

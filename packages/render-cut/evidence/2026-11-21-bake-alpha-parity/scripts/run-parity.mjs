@@ -92,7 +92,7 @@ const summary = {
       bakeSkipped: autoRender?.provenance?.bake_skipped ?? null,
       warnings: autoRender?.warnings ?? [],
     },
-    osr: { ms: osr.ms, engine: osrRender?.provenance?.engine ?? null, verify: osrRender?.verify?.status ?? null },
+    osr: { ms: osr.ms, engine: osrRender?.provenance?.engine ?? null, verify: osrRender?.verify?.verdict ?? null },
   },
   compare: JSON.parse(await readFile(join(ROOT, "compare.json"), "utf8")).worst,
   pass: JSON.parse(await readFile(join(ROOT, "compare.json"), "utf8")).pass,
