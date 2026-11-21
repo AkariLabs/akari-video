@@ -171,3 +171,59 @@ test("baking a backface card twice yields identical alpha ProRes 4444", { skip: 
     await rm(outDirectory, { recursive: true, force: true });
   }
 });
+
+test("baking a semi-transparent part keeps straight (unassociated) colour in ProRes 4444", { skip: electronAvailable() ? false : "Electron is unavailable in this environment", timeout: 240_000 }, async () => {
+  // 半透明の部品を焼くと、GPU 側は「色 = 乗算前、alpha = mask」として 1 回だけ掛ける
+  // （packages/frame-engine/src/compositor/webgl2.ts の layer fragment）。焼いた mov が
+  // 乗算済みのままだと alpha が二重に掛かり、OSR より暗くなる（2026-11-21-bake-alpha-parity）。
+  // Electron の capture bitmap（NativeImage.toBitmap）は乗算済みなので、焼く前に戻す。
+  const outDirectory = join(PROJECT_ROOT, ".akari", "bake-semi-transparent-test");
+  await rm(outDirectory, { recursive: true, force: true });
+  await mkdir(outDirectory, { recursive: true });
+  const edit = JSON.parse(await readFile(join(PROJECT_ROOT, "edit.json"), "utf8"));
+  const derived = JSON.parse(JSON.stringify(edit));
+  derived.tracks = [{
+    id: "bake-semi-transparent", lane: "visual",
+    items: [{
+      id: "semi-transparent", at: 0, duration: 30,
+      source: { kind: "html", path: "overlays/semi-transparent.html" },
+    }],
+  }];
+  const editPath = join(outDirectory, "bake-semi-transparent-edit.json");
+  await writeFile(editPath, `${JSON.stringify(derived)}\n`);
+  const launcher = await resolveOsrLauncher();
+  const ffmpeg = resolveFfmpeg();
+  const ffprobe = resolveFfprobe();
+  const out = join(outDirectory, "semi-transparent.mov");
+  try {
+    await exportWithOsr({
+      projectRoot: PROJECT_ROOT, editPath, out, fps: 30, width: 320, height: 180,
+      duration: 1, frames: 30, bake: { overlayId: "semi-transparent", alpha: true },
+      soft: process.env.AKARI_GPU_SOFT === "1", launcher, ffmpegCommand: ffmpeg, ffprobeCommand: ffprobe,
+      io: { log: () => {}, error: () => {} },
+    });
+    const pixels = execFileSync(ffmpeg, [
+      "-v", "error", "-i", out, "-vf", "select=eq(n\\,0)", "-vsync", "0", "-frames:v", "1",
+      "-f", "rawvideo", "-pix_fmt", "rgba", "-",
+    ], { maxBuffer: 16 * 1024 * 1024 });
+    const pixelAt = (x, y) => {
+      const offset = (y * 320 + x) * 4;
+      return [pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3]];
+    };
+    for (const [label, point, straight] of [
+      ["green @0.5", [80, 80], [0, 255, 0]],
+      ["white @0.75", [180, 80], [255, 255, 255]],
+      ["gray @0.25", [280, 80], [128, 128, 128]],
+    ]) {
+      const pixel = pixelAt(...point);
+      const alpha = pixel[3];
+      assert.ok(alpha > 0 && alpha < 255, `${label}: expected a semi-transparent pixel, got alpha ${alpha}`);
+      for (const [index, name] of ["R", "G", "B"].entries()) {
+        assert.ok(Math.abs(pixel[index] - straight[index]) <= 3,
+          `${label}: ${name}=${pixel[index]}, expected straight ${straight[index]} (alpha ${alpha})`);
+      }
+    }
+  } finally {
+    await rm(outDirectory, { recursive: true, force: true });
+  }
+});

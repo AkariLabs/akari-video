@@ -1,0 +1,621 @@
+{
+  "version": 1,
+  "status": "completed",
+  "operation": "sink",
+  "framesRequested": 30,
+  "framesCompleted": 30,
+  "sinkFrames": 30,
+  "frameHashes": [],
+  "elapsedMs": 467.7000000476837,
+  "stages": {
+    "evaluate": {
+      "count": 30,
+      "p50": 4.600000023841858,
+      "p95": 12.700000047683716
+    },
+    "three": {
+      "count": 30,
+      "p50": 0,
+      "p95": 0
+    },
+    "dom": {
+      "count": 30,
+      "p50": 0,
+      "p95": 0
+    },
+    "captionRaster": {
+      "count": 0,
+      "p50": null,
+      "p95": null
+    },
+    "captionRasterBatch": {
+      "count": 0,
+      "p50": null,
+      "p95": null
+    },
+    "captions": {
+      "count": 0,
+      "p50": null,
+      "p95": null
+    },
+    "composite": {
+      "count": 30,
+      "p50": 0,
+      "p95": 0.10000002384185791
+    },
+    "preview": {
+      "count": 0,
+      "p50": null,
+      "p95": null
+    },
+    "luma": {
+      "count": 0,
+      "p50": null,
+      "p95": null
+    },
+    "encode": {
+      "count": 0,
+      "p50": null,
+      "p95": null
+    },
+    "backpressure": {
+      "count": 0,
+      "p50": null,
+      "p95": null
+    },
+    "readback": {
+      "count": 30,
+      "p50": 1.600000023841858,
+      "p95": 3.100000023841858
+    },
+    "pipe": {
+      "count": 30,
+      "p50": 1.6999999284744263,
+      "p95": 2.3000000715255737
+    }
+  },
+  "timing": {
+    "electron_ready": 443,
+    "page_build": 923,
+    "server_start": 8,
+    "gpu_info": 870,
+    "window_create": 119,
+    "load_url": 184,
+    "viewport_settle": 1,
+    "sink_start": 1,
+    "first_frame": 158,
+    "encoder_flush": 1,
+    "luma_total": 0,
+    "sink_finish": 3,
+    "window_destroy": 4,
+    "child_run_json": 3,
+    "window_destroy_to_exit": 4,
+    "readback_finalize": 111
+  },
+  "runtimeReady": {},
+  "frameEngineMetrics": {
+    "decode": {
+      "count": 120,
+      "p50Ms": 0.10000002384185791,
+      "p95Ms": 4.699999928474426,
+      "maxMs": 75.69999992847443
+    },
+    "tick": {
+      "count": 120,
+      "p50Ms": 0.09999990463256836,
+      "p95Ms": 3.899999976158142,
+      "maxMs": 70.89999997615814
+    },
+    "copy": {
+      "count": 60,
+      "p50Ms": 0.20000004768371582,
+      "p95Ms": 0.40000009536743164,
+      "maxMs": 5.5
+    },
+    "copyTo": {
+      "count": 0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "maxMs": null
+    },
+    "planeCompact": {
+      "count": 0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "maxMs": null
+    },
+    "upload": {
+      "count": 30,
+      "p50Ms": 3.299999952316284,
+      "p95Ms": 9.200000047683716,
+      "maxMs": 15
+    },
+    "shader": {
+      "count": 30,
+      "p50Ms": 0,
+      "p95Ms": 0.10000002384185791,
+      "maxMs": 0.20000004768371582
+    },
+    "shaderGpu": {
+      "count": 0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "maxMs": null
+    },
+    "present": {
+      "count": 0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "maxMs": null
+    },
+    "readback": {
+      "count": 0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "maxMs": null
+    },
+    "pboWait": {
+      "count": 0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "maxMs": null
+    },
+    "rowFlip": {
+      "count": 0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "maxMs": null
+    },
+    "sink": {
+      "count": 0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "maxMs": null
+    },
+    "ipcWrite": {
+      "count": 0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "maxMs": null
+    },
+    "ffmpegDrain": {
+      "count": 0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "maxMs": null
+    },
+    "ffmpegClose": {
+      "count": 0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "maxMs": null
+    },
+    "uploadPath": "direct",
+    "uploadPathCounts": {
+      "direct": 30,
+      "copyTo": 0
+    },
+    "skippedLayers": 0,
+    "prefetch": {
+      "hit": 57,
+      "miss": 4,
+      "submitted": 50,
+      "decoderRecoveries": 0,
+      "decoderRecoveryFailures": 0,
+      "aheadFrames": {
+        "count": 60,
+        "p50": 1,
+        "p95": 2,
+        "max": 3
+      }
+    }
+  },
+  "decoder": {
+    "stallMs": 8000,
+    "recoveryAttempts": 3,
+    "tickTimeoutMs": 30000,
+    "recoveries": 0,
+    "recoveryFailures": 0
+  },
+  "gpu": {
+    "encoder": "readback-sink",
+    "hardware": "prefer-hardware",
+    "renderer": {
+      "vendor": "Google Inc. (Apple)",
+      "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)"
+    },
+    "encoder_support": null,
+    "uploadPath": "direct",
+    "quality": "standard",
+    "bitrate": null,
+    "bitrateSource": null,
+    "rateControl": null,
+    "rateControlFallbackReason": null,
+    "quantizer": null,
+    "codec": "png",
+    "queueDepth": 4,
+    "queueWaits": 0,
+    "glTiming": null,
+    "trapReadback": false,
+    "readbackCounters": {
+      "webglReadbackCalls": 0,
+      "videoFrameCopyCalls": 0,
+      "canvasBlobCalls": 0,
+      "canvasDataUrlCalls": 0,
+      "canvasPixelReadCalls": 0,
+      "bitmapCreationCalls": 0
+    },
+    "captions": [],
+    "captionLayoutMaxDeltaPx": 0,
+    "captionMeasureAttempts": {
+      "count": 0,
+      "p50": null,
+      "max": null
+    },
+    "captionMeasureDiffs": {
+      "totalCount": 0,
+      "shownCount": 0,
+      "truncated": false,
+      "entries": []
+    },
+    "captionRasterTotalMs": 0,
+    "captionRasterBatches": {
+      "batches": 0,
+      "unitsPerBatchMax": 0,
+      "bandsMax": 0
+    },
+    "captionStartup": {
+      "totalMs": 0,
+      "fontEncodeMs": 0,
+      "fontBase64Bytes": 0,
+      "measure": {
+        "stableCalls": 0,
+        "reusedStableCalls": 0,
+        "passes": 0,
+        "variantMeasurements": 0,
+        "totalMs": 0,
+        "p50": null,
+        "p95": null,
+        "max": null,
+        "fontWaitMs": 0,
+        "layoutMs": 0,
+        "rootMs": 0,
+        "distinctKeys": 0,
+        "duplicatePasses": 0,
+        "degradedUnits": 0,
+        "faultInjected": false
+      },
+      "raster": {
+        "batches": 0,
+        "bands": 0,
+        "units": 0,
+        "svgBuildMs": 0,
+        "svgChars": 0,
+        "assertMs": 0,
+        "srcAssignMs": 0,
+        "decodeMs": 0,
+        "sheetDrawMs": 0,
+        "drawImageMs": 0,
+        "registerMs": 0,
+        "totalMs": 0,
+        "prefetchedBatches": 0,
+        "prefetchMs": 0
+      }
+    },
+    "previewEvery": 0,
+    "previewFrames": 0,
+    "previewDisabledReason": null,
+    "sink": {
+      "frames": 30,
+      "bytes": 27648000,
+      "readbackMs": {
+        "p50": 1.600000023841858,
+        "p95": 4.145000010728831,
+        "max": 5.299999952316284
+      },
+      "pipeMs": {
+        "p50": 0.3311460000002171,
+        "p95": 0.5177270499998371,
+        "max": 0.7002500000000964
+      },
+      "backpressureWaits": 0
+    },
+    "platform": "darwin",
+    "chromium": "142.0.7444.265",
+    "electron": "39.8.7",
+    "devices": [
+      {
+        "vendor_id": 4203,
+        "device_id": 0,
+        "device_string": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Version 26.2 (Build 25C56))",
+        "active": true,
+        "gpu_preference": 0
+      }
+    ]
+  },
+  "domLayer": {
+    "runs": 0,
+    "overlays": 0,
+    "policy": null,
+    "flags": [
+      "--enable-features=CanvasDrawElement",
+      "--disable-gpu-vsync",
+      "--disable-frame-rate-limit"
+    ],
+    "api": {
+      "drawElementImage": null,
+      "devicePixelRatio": 1,
+      "available": null,
+      "settlePolicy": null
+    },
+    "cost": {
+      "p50": null,
+      "p95": null,
+      "breakdown": {
+        "timeFixMs": {
+          "count": 0,
+          "p50": null,
+          "p95": null
+        },
+        "waitMs": {
+          "count": 0,
+          "p50": null,
+          "p95": null
+        },
+        "drawElementMs": {
+          "count": 0,
+          "p50": null,
+          "p95": null
+        },
+        "uploadMs": {
+          "count": 0,
+          "p50": null,
+          "p95": null
+        },
+        "domLayerCostMs": {
+          "count": 0,
+          "p50": null,
+          "p95": null
+        },
+        "frameCostMs": {
+          "count": 0,
+          "p50": null,
+          "p95": null
+        }
+      }
+    },
+    "sentinel": {
+      "checked": false,
+      "mode": "disabled",
+      "tolerance": 8,
+      "requested": 0,
+      "matched": 0,
+      "mismatchCount": 0,
+      "mismatches": []
+    },
+    "video": {
+      "status": "ready",
+      "videos": 0,
+      "seeks": 0,
+      "lastTargetMs": null,
+      "failures": []
+    },
+    "isolated": {
+      "count": 0,
+      "seeks": 0,
+      "rewinds": 0,
+      "errors": [],
+      "animation": null
+    },
+    "preserve3dOrderConflicts": []
+  },
+  "three": {
+    "overlays": [],
+    "sampling": {
+      "count": 0,
+      "p50": null,
+      "p95": null
+    },
+    "composite": null
+  },
+  "mux": null,
+  "sink": {
+    "codec": "png",
+    "outputPath": "<project>/.akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/composite.gpu-frames",
+    "frames": 30,
+    "bytes": 27648000,
+    "readbackMs": {
+      "p50": 1.600000023841858,
+      "p95": 4.145000010728831,
+      "max": 5.299999952316284
+    },
+    "pipeMs": {
+      "p50": 0.3311460000002171,
+      "p95": 0.5177270499998371,
+      "max": 0.7002500000000964
+    },
+    "encodeMs": {
+      "p50": 5.287395999999944,
+      "p95": 11.75535640000013,
+      "max": 28.220207999999957
+    },
+    "workers": 4,
+    "backpressureWaits": 0
+  },
+  "luma": null,
+  "eligibility": {
+    "eligible": true,
+    "entries": [],
+    "summary": {
+      "same": 0,
+      "three": 0,
+      "dom": 0,
+      "degraded": 0,
+      "unsupported": 0
+    }
+  },
+  "warnings": [
+    "layer bake-patch-swatch: field \"preset\" is not consumed by the frame-engine (see packages/schemas/engine-capabilities.json)",
+    "layer bake-gated-swatch: field \"preset\" is not consumed by the frame-engine (see packages/schemas/engine-capabilities.json)",
+    ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/bake/patch-swatch.color.mp4:layer-bake-patch-swatch: software decoder fallback active",
+    ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/bake/gated-swatch.color.mp4:layer-bake-gated-swatch: software decoder fallback active",
+    ".akari/render-tmp/2026-11-21T03-02-10-802Z-66383-z1D2ke/bake/patch-swatch.mask.mp4:layer-bake-patch-swatch-mask: target 133333us was not produced; reseeking from sync once"
+  ],
+  "mode": "gpu",
+  "width": 640,
+  "height": 360,
+  "output_scale": {
+    "from": [
+      640,
+      360
+    ],
+    "to": [
+      640,
+      360
+    ],
+    "mode": "none"
+  },
+  "codec": "png",
+  "fps": 30,
+  "duration": 1,
+  "preview": {
+    "mode": "auto",
+    "frames": 0,
+    "disabledReason": "readback-sink"
+  },
+  "memory": {
+    "profile": "gpu",
+    "warningBytes": 3221225472,
+    "hardStopBytes": 4294967296,
+    "workerBudgetBytes": 4294967296,
+    "budgetScale": 1,
+    "machineFloor": true,
+    "machineCapped": false,
+    "totalMemoryBytes": 17179869184,
+    "peakBytes": 496369664,
+    "warningExceeded": false,
+    "hardStopExceeded": false,
+    "samples": [
+      {
+        "elapsedMs": 0,
+        "phase": "start",
+        "rssBytes": 158892032
+      },
+      {
+        "elapsedMs": 848,
+        "phase": "afterDestroy",
+        "rssBytes": 496369664
+      }
+    ],
+    "warnings": [],
+    "decoderSessions": {
+      "live": 4,
+      "released": 0
+    }
+  },
+  "viewport": {
+    "requested": {
+      "width": 640,
+      "height": 360
+    },
+    "measured": {
+      "width": 640,
+      "height": 360
+    },
+    "emulated": false,
+    "display": {
+      "width": 1680,
+      "height": 1050
+    }
+  },
+  "ffprobe": null,
+  "audio": {
+    "mode": "none",
+    "source": "cut-audio-tail-padded.mp4",
+    "source_has_audio": true
+  },
+  "finalVerify": {
+    "matched": true,
+    "checks": {
+      "frames": true,
+      "firstDimensions": true,
+      "lastDimensions": true
+    },
+    "expected": {
+      "frames": 30,
+      "width": 640,
+      "height": 360
+    },
+    "measured": {
+      "frameFiles": [
+        "frame-00001.png",
+        "frame-00002.png",
+        "frame-00003.png",
+        "frame-00004.png",
+        "frame-00005.png",
+        "frame-00006.png",
+        "frame-00007.png",
+        "frame-00008.png",
+        "frame-00009.png",
+        "frame-00010.png",
+        "frame-00011.png",
+        "frame-00012.png",
+        "frame-00013.png",
+        "frame-00014.png",
+        "frame-00015.png",
+        "frame-00016.png",
+        "frame-00017.png",
+        "frame-00018.png",
+        "frame-00019.png",
+        "frame-00020.png",
+        "frame-00021.png",
+        "frame-00022.png",
+        "frame-00023.png",
+        "frame-00024.png",
+        "frame-00025.png",
+        "frame-00026.png",
+        "frame-00027.png",
+        "frame-00028.png",
+        "frame-00029.png",
+        "frame-00030.png"
+      ],
+      "first": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "png",
+            "codec_type": "video",
+            "width": 640,
+            "height": 360,
+            "pix_fmt": "rgb24",
+            "r_frame_rate": "25/1",
+            "nb_read_frames": "1"
+          }
+        ],
+        "format": {}
+      },
+      "last": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "png",
+            "codec_type": "video",
+            "width": 640,
+            "height": 360,
+            "pix_fmt": "rgb24",
+            "r_frame_rate": "25/1",
+            "nb_read_frames": "1"
+          }
+        ],
+        "format": {}
+      }
+    },
+    "avTermination": {
+      "matched": true,
+      "skipped": "readback-sink"
+    }
+  },
+  "persistentPath": ".akari/gpu-run.json"
+}

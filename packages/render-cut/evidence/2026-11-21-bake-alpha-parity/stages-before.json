@@ -1,0 +1,473 @@
+{
+  "generatedAt": "2026-11-21T03:01:46.285Z",
+  "frame": 22,
+  "width": 640,
+  "height": 360,
+  "fps": 30,
+  "note": "capture bitmap は Chromium の乗算済み BGRA。ProRes 4444 の alpha は乗算前。",
+  "targets": [
+    {
+      "overlayId": "patch-swatch",
+      "bakeMs": 2610,
+      "mov": {
+        "path": "stages/patch-swatch.mov",
+        "sha256": "0634cdb219cad4ece85249508bf61f0155db523444d784eaf68783193d12af12"
+      },
+      "intake": {
+        "color": {
+          "path": "stages/patch-swatch.color.mp4",
+          "pix_fmt": "yuv444p"
+        },
+        "mask": {
+          "path": "stages/patch-swatch.mask.mp4",
+          "pix_fmt": "yuvj420p",
+          "format": "gray-h264-fullrange"
+        }
+      },
+      "rows": [
+        {
+          "name": "white@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "capture_bitmap_rgba": [
+            64,
+            64,
+            64,
+            64
+          ],
+          "capture_premultiplied_expected": [
+            64,
+            64,
+            64
+          ],
+          "capture_is_premultiplied": true,
+          "prores_rgba": [
+            64,
+            64,
+            64,
+            64
+          ],
+          "color_mp4_rgb": [
+            64,
+            64,
+            64
+          ],
+          "mask_mp4_gray": 64,
+          "prores_is_straight": false,
+          "unpremultiplied_prediction": [
+            255,
+            255,
+            255
+          ]
+        },
+        {
+          "name": "green@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "capture_bitmap_rgba": [
+            0,
+            64,
+            0,
+            64
+          ],
+          "capture_premultiplied_expected": [
+            0,
+            64,
+            0
+          ],
+          "capture_is_premultiplied": true,
+          "prores_rgba": [
+            0,
+            64,
+            0,
+            64
+          ],
+          "color_mp4_rgb": [
+            1,
+            63,
+            0
+          ],
+          "mask_mp4_gray": 64,
+          "prores_is_straight": false,
+          "unpremultiplied_prediction": [
+            0,
+            255,
+            0
+          ]
+        },
+        {
+          "name": "gray@0.25",
+          "opacity": 0.25,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "capture_bitmap_rgba": [
+            32,
+            32,
+            32,
+            64
+          ],
+          "capture_premultiplied_expected": [
+            32,
+            32,
+            32
+          ],
+          "capture_is_premultiplied": true,
+          "prores_rgba": [
+            32,
+            32,
+            32,
+            64
+          ],
+          "color_mp4_rgb": [
+            31,
+            31,
+            31
+          ],
+          "mask_mp4_gray": 64,
+          "prores_is_straight": false,
+          "unpremultiplied_prediction": [
+            128,
+            128,
+            128
+          ]
+        },
+        {
+          "name": "white@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "capture_bitmap_rgba": [
+            128,
+            128,
+            128,
+            128
+          ],
+          "capture_premultiplied_expected": [
+            128,
+            128,
+            128
+          ],
+          "capture_is_premultiplied": true,
+          "prores_rgba": [
+            128,
+            128,
+            128,
+            129
+          ],
+          "color_mp4_rgb": [
+            128,
+            128,
+            128
+          ],
+          "mask_mp4_gray": 128,
+          "prores_is_straight": false,
+          "unpremultiplied_prediction": [
+            253,
+            253,
+            253
+          ]
+        },
+        {
+          "name": "green@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "capture_bitmap_rgba": [
+            0,
+            128,
+            0,
+            128
+          ],
+          "capture_premultiplied_expected": [
+            0,
+            128,
+            0
+          ],
+          "capture_is_premultiplied": true,
+          "prores_rgba": [
+            0,
+            128,
+            0,
+            129
+          ],
+          "color_mp4_rgb": [
+            1,
+            128,
+            1
+          ],
+          "mask_mp4_gray": 128,
+          "prores_is_straight": false,
+          "unpremultiplied_prediction": [
+            0,
+            253,
+            0
+          ]
+        },
+        {
+          "name": "gray@0.5",
+          "opacity": 0.5,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "capture_bitmap_rgba": [
+            64,
+            64,
+            64,
+            128
+          ],
+          "capture_premultiplied_expected": [
+            64,
+            64,
+            64
+          ],
+          "capture_is_premultiplied": true,
+          "prores_rgba": [
+            64,
+            64,
+            64,
+            129
+          ],
+          "color_mp4_rgb": [
+            64,
+            64,
+            64
+          ],
+          "mask_mp4_gray": 128,
+          "prores_is_straight": false,
+          "unpremultiplied_prediction": [
+            127,
+            127,
+            127
+          ]
+        },
+        {
+          "name": "white@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            255,
+            255,
+            255
+          ],
+          "capture_bitmap_rgba": [
+            191,
+            191,
+            191,
+            191
+          ],
+          "capture_premultiplied_expected": [
+            191,
+            191,
+            191
+          ],
+          "capture_is_premultiplied": true,
+          "prores_rgba": [
+            191,
+            191,
+            191,
+            192
+          ],
+          "color_mp4_rgb": [
+            191,
+            191,
+            191
+          ],
+          "mask_mp4_gray": 191,
+          "prores_is_straight": false,
+          "unpremultiplied_prediction": [
+            254,
+            254,
+            254
+          ]
+        },
+        {
+          "name": "green@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "capture_bitmap_rgba": [
+            0,
+            191,
+            0,
+            191
+          ],
+          "capture_premultiplied_expected": [
+            0,
+            191,
+            0
+          ],
+          "capture_is_premultiplied": true,
+          "prores_rgba": [
+            0,
+            191,
+            0,
+            192
+          ],
+          "color_mp4_rgb": [
+            0,
+            191,
+            0
+          ],
+          "mask_mp4_gray": 191,
+          "prores_is_straight": false,
+          "unpremultiplied_prediction": [
+            0,
+            254,
+            0
+          ]
+        },
+        {
+          "name": "gray@0.75",
+          "opacity": 0.75,
+          "expected_straight_rgb": [
+            128,
+            128,
+            128
+          ],
+          "capture_bitmap_rgba": [
+            96,
+            96,
+            96,
+            191
+          ],
+          "capture_premultiplied_expected": [
+            96,
+            96,
+            96
+          ],
+          "capture_is_premultiplied": true,
+          "prores_rgba": [
+            96,
+            96,
+            96,
+            192
+          ],
+          "color_mp4_rgb": [
+            95,
+            95,
+            95
+          ],
+          "mask_mp4_gray": 191,
+          "prores_is_straight": false,
+          "unpremultiplied_prediction": [
+            128,
+            128,
+            128
+          ]
+        }
+      ]
+    },
+    {
+      "overlayId": "gated-swatch",
+      "bakeMs": 2443,
+      "mov": {
+        "path": "stages/gated-swatch.mov",
+        "sha256": "ae64881c28dead07c3c2c23ddcf3cc00cc365636cfe2a517a12f40ad5486547f"
+      },
+      "intake": {
+        "color": {
+          "path": "stages/gated-swatch.color.mp4",
+          "pix_fmt": "yuv444p"
+        },
+        "mask": {
+          "path": "stages/gated-swatch.mask.mp4",
+          "pix_fmt": "yuvj420p",
+          "format": "gray-h264-fullrange"
+        }
+      },
+      "rows": [
+        {
+          "name": "gate semi-transparent (x=520)",
+          "opacity": null,
+          "expected_straight_rgb": [
+            0,
+            255,
+            0
+          ],
+          "capture_bitmap_rgba": [
+            0,
+            200,
+            0,
+            200
+          ],
+          "capture_premultiplied_expected": [
+            0,
+            200,
+            0
+          ],
+          "capture_is_premultiplied": true,
+          "prores_rgba": [
+            0,
+            200,
+            0,
+            201
+          ],
+          "color_mp4_rgb": [
+            0,
+            200,
+            0
+          ],
+          "mask_mp4_gray": 200,
+          "prores_is_straight": false,
+          "unpremultiplied_prediction": [
+            0,
+            254,
+            0
+          ]
+        },
+        {
+          "name": "gate opaque (x=420)",
+          "opacity": null,
+          "expected_straight_rgb": null,
+          "capture_bitmap_rgba": [
+            3,
+            205,
+            7,
+            255
+          ],
+          "capture_premultiplied_expected": null,
+          "capture_is_premultiplied": null,
+          "prores_rgba": [
+            3,
+            205,
+            7,
+            255
+          ],
+          "color_mp4_rgb": [
+            3,
+            205,
+            6
+          ],
+          "mask_mp4_gray": 255,
+          "prores_is_straight": null,
+          "unpremultiplied_prediction": [
+            3,
+            205,
+            7
+          ]
+        }
+      ]
+    }
+  ]
+}

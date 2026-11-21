@@ -19,7 +19,9 @@ import { extractFragmentAssetReferences, scanFragmentCssUrls } from "./fragment-
 import { sha256File } from "./render-support.mjs";
 
 // 焼き器（osr-export）・派生 edit / 実行時 edit の作り方を変えたら上げる。
-export const BAKE_CACHE_VERSION = 1;
+// 2: 焼く前の capture bitmap を乗算前（straight）へ戻すようにした（ProRes 4444 の alpha と
+//    GPU 合成の 1 回掛けに合わせる）。1 で焼いた mov は半透明が暗いので使わない。
+export const BAKE_CACHE_VERSION = 2;
 // sidecar の保存形式。キーとは独立に上げる。
 export const BAKE_SIDECAR_VERSION = 1;
 export const BAKE_CACHE_CHOICES = Object.freeze(["on", "off"]);

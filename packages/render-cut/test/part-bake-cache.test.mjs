@@ -104,7 +104,9 @@ test("bake cache key is stable and versioned", async (t) => {
   const root = await scratchProject(t);
   const first = await bakeCacheKey(keyInputs(root));
   const second = await bakeCacheKey(keyInputs(root));
-  assert.equal(BAKE_CACHE_VERSION, 1);
+  // 2: 焼く前の capture bitmap を乗算前へ戻した版（半透明の alpha 二重掛けを直した）。
+  // 版が変わると 1 で焼いた mov は自動的にミスになる。
+  assert.equal(BAKE_CACHE_VERSION, 2);
   assert.match(first.key, /^[0-9a-f]{64}$/u);
   assert.equal(first.key, second.key);
   assert.equal(shortBakeCacheKey(first.key), first.key.slice(0, 16));
