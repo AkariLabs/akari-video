@@ -5,7 +5,9 @@ const usage = () => ['usage', 'blank', 'description', 'json'].map((name) => name
 
 const lddReasonKeys = {
   'electron-unavailable': 'cli.doctor.ldd.electronUnavailable',
-  'ldd-unavailable': 'cli.doctor.ldd.lddUnavailable',
+  'electron-not-executable': 'cli.doctor.ldd.electronNotExecutable',
+  'export-runner-unavailable': 'cli.doctor.ldd.exportRunnerUnavailable',
+  'ldd-unavailable': 'cli.doctor.ldd.systemLddUnavailable',
   'ldd-timeout': 'cli.doctor.ldd.lddTimeout',
   'ldd-failed': 'cli.doctor.ldd.lddFailed',
 };

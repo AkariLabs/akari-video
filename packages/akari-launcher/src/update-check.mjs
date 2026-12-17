@@ -83,10 +83,15 @@ export function readOwnVersion() {
 export function readInstalledAppVersionInfo(env = process.env, { includeNonReleaseRef = false } = {}) {
   const path = resolveInstallRefPath(env);
   try {
-    const raw = readFileSync(path, 'utf8').trim();
+    const contents = readFileSync(path, 'utf8');
+    const raw = contents.trim();
     const match = raw.match(/^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
-    if (!match && includeNonReleaseRef && raw && !/[\s\x00-\x1f\x7f]/u.test(raw) && (raw === 'main' || raw === env.AKARI_REF)) {
-      return { status: 'invalid', version: null, path, nonReleaseRef: raw };
+    if (includeNonReleaseRef) {
+      const ref = contents.replace(/\r?\n$/u, '');
+      if (ref !== raw || !/^[A-Za-z0-9._/-]{1,200}$/u.test(ref) || ref.startsWith('-') || ref.includes('..')) {
+        return { status: 'invalid', version: null, path };
+      }
+      if (!match) return { status: 'invalid', version: null, path, nonReleaseRef: ref };
     }
     return match
       ? { status: 'valid', version: match[1], path }

@@ -109,7 +109,7 @@ export function describeInstalledVersions(versionOrInfo, runtimeDiagnostics) {
       cliText('cli.version.installed.nonRelease', { ref }),
     ];
   }
-  if (info.installRefNeedsRepair) {
+  if (info.installRefNeedsRepair || runtimeDiagnostics?.app_managed?.status === 'invalid') {
     const installRefPath = info.installRefPath ?? '~/.akari/app/.akari-install-ref';
     return [
       cliText('cli.version.installed.cli', { version: info.cliVersion }),

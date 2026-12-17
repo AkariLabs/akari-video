@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, readFileSync, statSync, statfsSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync, statfsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path, { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -16,6 +16,7 @@ const creatorCredentials = creatorRootModulePath ? await import(pathToFileURL(cr
 const THIS_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const ANCESTOR_SEARCH_MAX_DEPTH = 10;
 const LDD_TIMEOUT_MS = 2000;
+const LDD_SYSTEM_PATH = '/usr/bin:/bin';
 
 /**
  * `packages/<pkg>/bin/<entry>` の候補を列挙する純粋関数。
@@ -173,7 +174,7 @@ export async function resolveDoctorReport(options = {}) {
   const pathExt = env.PATHEXT ?? process.env.PATHEXT;
   const runtime = resolveRuntimePaths(options);
   const mediaBin = await resolveMediaTools({ ...options, env, platform, pathEnv, pathExt });
-  const { gpuExport, launcher } = await resolveExportLauncher({ ...options, env, platform });
+  const gpuExport = await resolveGpuExportAvailability({ ...options, env, platform });
   const falKey = resolveFalKeySource({ env, homeDirectory: options.homeDirectory });
   const akariHome = resolveAkariHome(env);
   const cliShimDir = join(akariHome, 'cli', 'bin');
@@ -198,9 +199,11 @@ export async function resolveDoctorReport(options = {}) {
     },
   };
   if (platform === 'linux') {
-    const electronPath = launcher?.executable ?? null;
-    report.linux = resolveLinuxDiagnostics({ env, platform, pathEnv, electronPath, akariHome }, options.linuxProbes);
-    report.export = describeExport(report, electronPath, readElectronVersion(launcher, report.cli.node));
+    const exportLauncher = await resolveLinuxExportLauncher(runtime.render_cut.path, { ...options, env, platform });
+    report.linux = resolveLinuxDiagnostics({
+      env, platform, pathEnv, electronLibraries: exportLauncher.libraries, akariHome,
+    }, options.linuxProbes);
+    report.export = describeExport(report, exportLauncher);
   }
   report.verdict = determineDoctorVerdict(report);
   report.next_steps = doctorNextSteps(report);
@@ -224,10 +227,6 @@ function resolveFalKeySource({ env, homeDirectory }) {
 }
 
 export async function resolveGpuExportAvailability(options = {}) {
-  return (await resolveExportLauncher(options)).gpuExport;
-}
-
-async function resolveExportLauncher(options) {
   const platform = options.platform ?? process.platform;
   try {
     const resolver = options.resolveGpuLauncher
@@ -239,15 +238,77 @@ async function resolveExportLauncher(options) {
     });
     const available = launcher?.tier === 1 || launcher?.tier === 2;
     return {
-      launcher,
-      gpuExport: {
-        available,
-        reason: available ? `${launcher.kind} launcher tier ${launcher.tier}` : launcher?.reason ?? 'Electron launcher unavailable',
-        launcher_tier: launcher?.tier ?? null,
-      },
+      available,
+      reason: available ? `${launcher.kind} launcher tier ${launcher.tier}` : launcher?.reason ?? 'Electron launcher unavailable',
+      launcher_tier: launcher?.tier ?? null,
     };
   } catch (error) {
-    return { launcher: null, gpuExport: { available: false, reason: String(error?.message ?? error), launcher_tier: null } };
+    return { available: false, reason: String(error?.message ?? error), launcher_tier: null };
+  }
+}
+
+async function resolveRenderRunner(packagesDirectory, packageName, exportName, options) {
+  try {
+    const runner = await import(pathToFileURL(join(packagesDirectory, packageName, 'src', 'runner.mjs')).href);
+    return await runner[exportName](options);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveLinuxExportLauncher(renderPath, { env, platform, homeDirectory, linuxProbes = {} }) {
+  if (!renderPath) {
+    return { tier: 3, libraries: { checked: false, reason: 'electron-unavailable' } };
+  }
+  let packagesDirectory;
+  try {
+    // Resolve dependencies from the same copy of render-cut that Node will run.
+    packagesDirectory = resolve(dirname(realpathSync(renderPath)), '..', '..');
+  } catch {
+    const blocker = 'export-runner-unavailable';
+    return { tier: 3, blocker, libraries: { checked: false, reason: blocker } };
+  }
+
+  const resolverOptions = { env, platform, homeDirectory };
+  const launchers = await Promise.all([
+    resolveRenderRunner(packagesDirectory, 'gpu-export', 'resolveGpuLauncher', resolverOptions),
+    resolveRenderRunner(packagesDirectory, 'osr-export', 'resolveElectronLauncher', resolverOptions),
+  ]);
+  const { findExecutable: findOnPath = findExecutable, spawnSync: run = spawnSync } = linuxProbes;
+  const checked = new Map();
+  let withMissingLibraries;
+  let notExecutable;
+  for (const launcher of launchers) {
+    if (launcher?.tier !== 1 && launcher?.tier !== 2) continue;
+    const executable = launcher.executable;
+    if (!isExecutableFile(executable, linuxProbes)) {
+      notExecutable ??= launcher;
+      continue;
+    }
+    if (!checked.has(executable)) {
+      const ldd = findOnPath('ldd', LDD_SYSTEM_PATH, platform);
+      checked.set(executable, inspectElectronLibraries(executable, ldd, run));
+    }
+    const libraries = checked.get(executable);
+    const candidate = { tier: launcher.tier, launcher, libraries };
+    if (!libraries.missing?.length) return candidate;
+    withMissingLibraries ??= { ...candidate, blocker: 'electron-missing-libs' };
+  }
+  if (withMissingLibraries) return withMissingLibraries;
+
+  let blocker = 'electron-unavailable';
+  if (notExecutable) blocker = 'electron-not-executable';
+  else if (launchers.includes(null)) blocker = 'export-runner-unavailable';
+  return { tier: 3, launcher: notExecutable, blocker, libraries: { checked: false, reason: blocker } };
+}
+
+function isExecutableFile(executable, { stat = statSync, access = accessSync }) {
+  try {
+    if (!stat(executable).isFile()) return false;
+    access(executable, constants.X_OK);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -262,11 +323,10 @@ function readElectronVersion(launcher, node) {
   }
 }
 
-function resolveLinuxDiagnostics({ env, platform, pathEnv, electronPath, akariHome }, {
+function resolveLinuxDiagnostics({ env, platform, pathEnv, electronLibraries, akariHome }, {
   euid = process.geteuid?.(),
   tmpDirectory = tmpdir(),
   findExecutable: findOnPath = findExecutable,
-  spawnSync: run = spawnSync,
   stat = statSync,
   statfs = statfsSync,
   access = accessSync,
@@ -279,7 +339,7 @@ function resolveLinuxDiagnostics({ env, platform, pathEnv, electronPath, akariHo
       xvfb_run: Boolean(findOnPath('xvfb-run', pathEnv, platform)),
     },
     root: euid === 0,
-    electron_libs: inspectElectronLibraries(electronPath, env, () => findOnPath('ldd', pathEnv, platform), run),
+    electron_libs: electronLibraries,
     tmp: { path: tmpDirectory, available_bytes: availableBytes(tmpDirectory, statfs) },
     akari_home: {
       path: akariHome,
@@ -289,12 +349,10 @@ function resolveLinuxDiagnostics({ env, platform, pathEnv, electronPath, akariHo
   };
 }
 
-function inspectElectronLibraries(electronPath, env, findLdd, run) {
-  if (!electronPath) return { checked: false, reason: 'electron-unavailable' };
-  const ldd = findLdd();
+function inspectElectronLibraries(electronPath, ldd, run) {
   if (!ldd) return { checked: false, reason: 'ldd-unavailable' };
   const result = run(resolve(ldd), [resolve(electronPath)], {
-    env: { ...env, LC_ALL: 'C' },
+    env: { PATH: LDD_SYSTEM_PATH, LC_ALL: 'C' },
     encoding: 'utf8',
     timeout: LDD_TIMEOUT_MS,
     killSignal: 'SIGKILL',
@@ -339,18 +397,17 @@ function isWritableDirectory(directory, access) {
   }
 }
 
-function describeExport(report, electronPath, electronVersion) {
-  const launcherTier = report.gpu_export.available ? report.gpu_export.launcher_tier : 3;
+function describeExport(report, { tier, launcher, blocker }) {
   const blockers = [];
-  if (launcherTier === 3) blockers.push('electron-unavailable');
-  if (report.linux.electron_libs.missing?.length) blockers.push('electron-missing-libs');
+  if (blocker) blockers.push(blocker);
   if (report.render_cut.origin === 'none') blockers.push('render-cut-missing');
-  if (report.ffmpeg.origin === 'none') blockers.push('ffmpeg-missing');
-  if (report.ffprobe.origin === 'none') blockers.push('ffprobe-missing');
+  for (const name of ['ffmpeg', 'ffprobe']) {
+    if (report[name].origin === 'none') blockers.push(report[name].override ? `${name}-override-missing` : `${name}-missing`);
+  }
   return {
     available: blockers.length === 0,
-    launcher_tier: launcherTier,
-    electron: { path: electronPath, version: electronVersion },
+    launcher_tier: tier,
+    electron: { path: launcher?.executable ?? null, version: readElectronVersion(launcher, report.cli.node) },
     blockers,
   };
 }
@@ -371,23 +428,35 @@ async function resolveMediaTools(options) {
 }
 
 function resolveMediaTool(name, resolver, options) {
+  if (options.platform === 'linux') {
+    const envVar = name === 'ffmpeg' ? 'AKARI_FFMPEG_BIN' : 'AKARI_FFPROBE_BIN';
+    const override = options.env[envVar] ? envVar : name === 'ffmpeg' && options.env.FFMPEG_PATH ? 'FFMPEG_PATH' : null;
+    if (override) {
+      const value = options.env[override];
+      const executable = /[\\/]/u.test(value)
+        ? (existsSync(value) ? resolve(value) : null)
+        : findExecutable(value, options.pathEnv, options.platform, options.pathExt);
+      return executable ? describeMediaExecutable(executable) : { path: null, origin: 'none', override };
+    }
+  }
   if (typeof resolver === 'function') {
     try {
       const resolved = resolver({ env: options.env });
       const executable = /[\\/]/u.test(resolved)
         ? resolve(resolved)
         : findExecutable(resolved, options.pathEnv, options.platform, options.pathExt);
-      if (executable) {
-        const normalized = executable.split(path.sep).join('/');
-        const origin = normalized.includes('/media-bin/') ? 'media-bin' : 'path';
-        return { path: executable, origin };
-      }
+      if (executable) return describeMediaExecutable(executable);
     } catch {
       // media-bin は「未発見」を throw する契約。PATH の直接探索へ縮退する。
     }
   }
   const executable = findExecutable(name, options.pathEnv, options.platform, options.pathExt);
   return executable ? { path: executable, origin: 'path' } : { path: null, origin: 'none' };
+}
+
+function describeMediaExecutable(executable) {
+  const normalized = executable.split(path.sep).join('/');
+  return { path: executable, origin: normalized.includes('/media-bin/') ? 'media-bin' : 'path' };
 }
 
 function pathContains(pathEnv, directory, platform) {
@@ -422,9 +491,15 @@ function doctorNextSteps(report) {
     if (report.render_cut.origin === 'none') steps.push(cliText('cli.doctor.steps.renderMissing'));
     if (report.edit_lint.origin === 'none') steps.push(cliText('cli.doctor.steps.lintMissing'));
   }
-  if (report.ffmpeg.origin === 'none') steps.push(cliText('cli.doctor.steps.ffmpegMissing'));
-  if (report.ffprobe.origin === 'none') steps.push(cliText('cli.doctor.steps.ffprobeMissing'));
-  if (report.export?.launcher_tier === 3) steps.push(cliText('cli.doctor.steps.electronMissing'));
+  for (const [tool, missingKey] of [['ffmpeg', 'cli.doctor.steps.ffmpegMissing'], ['ffprobe', 'cli.doctor.steps.ffprobeMissing']]) {
+    if (report[tool].origin !== 'none') continue;
+    const override = report[tool].override;
+    steps.push(override ? cliText('cli.doctor.steps.mediaOverrideMissing', { variable: override }) : cliText(missingKey));
+  }
+  const exportBlockers = report.export?.blockers ?? [];
+  if (exportBlockers.includes('electron-unavailable')) steps.push(cliText('cli.doctor.steps.electronMissing'));
+  if (exportBlockers.includes('export-runner-unavailable')) steps.push(cliText('cli.doctor.steps.exportRunnerUnavailable'));
+  if (exportBlockers.includes('electron-not-executable')) steps.push(cliText('cli.doctor.steps.electronNotExecutable'));
   const missingLibraries = report.linux?.electron_libs.missing;
   if (missingLibraries?.length) {
     steps.push(cliText('cli.doctor.steps.electronMissingLibs', { names: missingLibraries.join(', ') }));

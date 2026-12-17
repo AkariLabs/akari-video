@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { chmod, copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { setLanguage } from '../../i18n/index.mjs';
+import { resolveFfmpeg, resolveFfprobe } from '../../media-bin/src/index.mjs';
 import { runDoctorCommand } from '../src/doctor-command.mjs';
 import { describeInstalledVersions } from '../src/messages.mjs';
 import { resolveDoctorReport } from '../src/runtime-diagnostics.mjs';
@@ -14,42 +17,69 @@ import { resolveInstalledVersionInfo } from '../src/update-check.mjs';
 setLanguage('en');
 after(() => setLanguage(undefined));
 
-async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'akari-linux-doctor-'));
+async function put(file, contents = '', mode) {
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, contents, { mode });
+}
+
+async function fixture(t, { managed = false } = {}) {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'akari-linux-doctor-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, 'home');
   const installRefPath = join(home, 'app', '.akari-install-ref');
-  const electron = join(root, 'electron dist', 'electron');
+  const distribution = managed ? dirname(installRefPath) : join(root, 'checkout');
+  const packages = join(distribution, 'packages');
+  const renderCut = join(packages, 'render-cut', 'bin', 'render-cut.mjs');
+  const electronModule = join(distribution, 'node_modules', 'electron');
+  const electron = join(electronModule, 'dist', 'electron');
   await mkdir(dirname(installRefPath), { recursive: true });
-  await mkdir(dirname(electron));
-  await writeFile(join(dirname(electron), 'version'), 'v39.8.7\n');
+  await put(renderCut);
+  await put(join(packages, 'edit-lint', 'bin', 'edit-lint.mjs'));
+  await put(join(electronModule, 'index.js'), "module.exports = require('node:path').join(__dirname, 'dist', 'electron');\n");
+  await put(electron, '', 0o755);
+  await put(join(dirname(electron), 'version'), 'v39.8.7\n');
+  await put(join(dirname(electron), 'LICENSE'));
+  await put(join(dirname(electron), 'LICENSES.chromium.html'));
+  const gpuRunner = 'gpu-export/src/runner.mjs';
+  const osrRunner = 'osr-export/src/runner.mjs';
+  for (const file of [
+    gpuRunner, osrRunner, 'osr-export/src/gpu-preference.mjs', 'gpu-export/src/bitrate.mjs',
+    'render-cut/src/encode-preset.mjs', 'render-cut/src/i18n.mjs',
+    'media-bin/src/index.mjs', 'media-bin/src/binary-manifest.mjs',
+  ]) {
+    await mkdir(dirname(join(packages, file)), { recursive: true });
+    await copyFile(new URL(`../../${file}`, import.meta.url), join(packages, file));
+  }
   const env = { AKARI_HOME: home, AKARI_CREDENTIALS_FILE: join(root, 'credentials.env'), PATH: root, FAL_KEY: 'fixture' };
   return {
-    root, installRefPath, electron,
+    root, installRefPath, electron, renderCut, packages,
     options: {
       platform: 'linux',
       env,
-      launcherDirectory: join(root, 'checkout', 'packages', 'akari-launcher', 'src'),
+      homeDirectory: root,
+      launcherDirectory: join(root, managed ? 'npm-cli' : 'checkout', 'packages', 'akari-launcher', 'src'),
       defaultAppResources: [],
-      exists: (path) => path.includes(join('checkout', 'packages')),
       loadMediaBin: async () => ({
         resolveFfmpeg: () => join(root, 'ffmpeg'), resolveFfprobe: () => join(root, 'ffprobe'),
       }),
-      resolveGpuLauncher: async () => ({ tier: 2, kind: 'npm-electron', executable: electron }),
+      resolveGpuLauncher: async (options) => {
+        const { resolveGpuLauncher } = await import(pathToFileURL(join(packages, gpuRunner)).href);
+        return resolveGpuLauncher(options);
+      },
       linuxProbes: {
         euid: 1000,
         tmpDirectory: root,
         findExecutable: (name) => name === 'ldd' ? join(root, 'ldd') : null,
         spawnSync: () => ({ status: 0, stdout: '\tlibc.so.6 => /lib/libc.so.6 (0x00)\n' }),
         statfs: () => ({ bsize: 4096, bavail: 8 }),
-        access: () => {},
       },
     },
   };
 }
 
 test('Linux without an Electron launcher reports a broken export and repair guidance', async (t) => {
-  const { options } = await fixture(t);
+  const { options, electron } = await fixture(t);
+  await rm(electron);
   const output = [];
   const result = await runDoctorCommand(['--json'], {
     ...options,
@@ -74,18 +104,123 @@ test('Linux without an Electron launcher reports a broken export and repair guid
   assert.deepEqual(unresolved.export, report.export);
 });
 
+test('B1: Linux diagnoses the managed render-cut runners even when the npm CLI has no GPU runner', async (t) => {
+  const { options, installRefPath, renderCut, electron } = await fixture(t, { managed: true });
+  await writeFile(installRefPath, 'v1.2.3\n');
+  options.resolveGpuLauncher = async () => { throw new Error('npm CLI has no GPU runner'); };
+  const report = await resolveDoctorReport(options);
+  assert.deepEqual(report.render_cut, { path: renderCut, origin: 'managed-app' });
+  assert.deepEqual(report.gpu_export, {
+    available: false, launcher_tier: null, reason: 'npm CLI has no GPU runner',
+  });
+  assert.deepEqual(report.export, {
+    available: true, launcher_tier: 2, electron: { path: electron, version: '39.8.7' }, blockers: [],
+  });
+  assert.equal(report.verdict, 'ok');
+});
+
+test('B1: Linux distinguishes unloadable render-cut runners from missing Electron', async (t) => {
+  const { options, packages } = await fixture(t);
+  await rm(join(packages, 'osr-export', 'src', 'runner.mjs'));
+  const report = await resolveDoctorReport(options);
+  assert.equal(report.verdict, 'broken');
+  assert.equal(report.export.launcher_tier, 3);
+  assert.deepEqual(report.export.blockers, ['export-runner-unavailable']);
+  assert.match(report.next_steps.join('\n'), /export runner.*install\.sh/u);
+});
+
+test('B2: Linux resolves the OSR-only desktop runtime when GPU and npm Electron are unavailable', async (t) => {
+  const { options, root, electron } = await fixture(t);
+  const desktop = join(root, '.local', 'bin', 'akari-video');
+  await put(desktop, '', 0o755);
+  await put(join(dirname(desktop), 'resources', 'packages', 'osr-export', 'src', 'electron-main.mjs'));
+  await rm(electron);
+  options.env.AKARI_EXPORT_ALLOW_DESKTOP = '1';
+  const checked = [];
+  options.linuxProbes.spawnSync = (_command, args) => {
+    checked.push(...args);
+    return { status: 0, stdout: '' };
+  };
+  const report = await resolveDoctorReport(options);
+  assert.equal(report.gpu_export.launcher_tier, 3);
+  assert.deepEqual(report.export, {
+    available: true, launcher_tier: 1, electron: { path: desktop, version: null }, blockers: [],
+  });
+  assert.deepEqual(checked, [desktop]);
+  assert.equal(report.verdict, 'ok');
+});
+
+test('B2: Linux selects the OSR executable when the separate GPU executable lacks libraries', async (t) => {
+  const { options, root, electron } = await fixture(t);
+  const desktop = join(root, '.local', 'bin', 'akari-video');
+  await put(desktop, '', 0o755);
+  await put(join(dirname(desktop), 'resources', 'packages', 'osr-export', 'src', 'electron-main.mjs'));
+  options.env.AKARI_EXPORT_ALLOW_DESKTOP = '1';
+  const checked = [];
+  options.linuxProbes.spawnSync = (_command, [executable]) => {
+    checked.push(executable);
+    return { status: 0, stdout: executable === electron ? 'libgpu.so => not found\n' : '' };
+  };
+  const report = await resolveDoctorReport(options);
+  assert.equal(report.gpu_export.launcher_tier, 2);
+  assert.deepEqual(report.export, {
+    available: true, launcher_tier: 1, electron: { path: desktop, version: null }, blockers: [],
+  });
+  assert.deepEqual(checked, [electron, desktop]);
+  assert.deepEqual(report.linux.electron_libs, { checked: true, missing: [] });
+  assert.equal(report.verdict, 'ok');
+});
+
+test('B3: Linux rejects Electron without execute permission and an Electron path that is a directory', { skip: process.platform === 'win32' }, async (t) => {
+  const { options, electron } = await fixture(t);
+  options.linuxProbes.findExecutable = () => null;
+  options.linuxProbes.spawnSync = () => assert.fail('ldd must not inspect an unusable executable');
+  await chmod(electron, 0o644);
+  for (const kind of ['file', 'directory']) {
+    if (kind === 'directory') {
+      await rm(electron);
+      await mkdir(electron);
+    }
+    const report = await resolveDoctorReport(options);
+    assert.equal(report.gpu_export.available, true);
+    assert.equal(report.verdict, 'broken');
+    assert.deepEqual(report.export, {
+      available: false, launcher_tier: 3, electron: { path: electron, version: '39.8.7' },
+      blockers: ['electron-not-executable'],
+    });
+    assert.match(report.next_steps.join('\n'), /regular executable file/u);
+  }
+});
+
+test('Linux honors a missing explicit ffmpeg even when the default ffmpeg is on PATH', async (t) => {
+  const { options, root } = await fixture(t);
+  await put(join(root, 'ffmpeg'), '#!/bin/sh\nexit 0\n', 0o755);
+  await put(join(root, 'ffprobe'), '#!/bin/sh\nexit 0\n', 0o755);
+  options.env.AKARI_FFMPEG_BIN = join(root, 'missing', 'ffmpeg');
+  options.env.AKARI_FFPROBE_BIN = join(root, 'ffprobe');
+  assert.throws(() => resolveFfmpeg({ env: options.env }), /AKARI_FFMPEG_BIN/u);
+  options.loadMediaBin = async () => ({ resolveFfmpeg, resolveFfprobe });
+  const report = await resolveDoctorReport(options);
+  assert.equal(report.verdict, 'broken');
+  assert.equal(report.export.available, false);
+  assert.deepEqual(report.export.blockers, ['ffmpeg-override-missing']);
+  assert.match(report.next_steps.join('\n'), /Correct or unset AKARI_FFMPEG_BIN/u);
+});
+
 test('Linux display, effective UID and filesystem diagnostics are informational', async (t) => {
   const { options, root, electron } = await fixture(t);
   options.env.DISPLAY = '';
   options.env.WAYLAND_DISPLAY = 'wayland-0';
   options.linuxProbes.euid = 0;
   options.linuxProbes.findExecutable = (name, pathEnv, platform) => {
-    assert.equal(pathEnv, root);
+    assert.equal(pathEnv, name === 'ldd' ? '/usr/bin:/bin' : root);
     assert.equal(platform, 'linux');
     return join(root, name);
   };
   options.linuxProbes.statfs = (path) => ({ bsize: 4096, bavail: path === root ? 0 : 8 });
-  options.linuxProbes.access = () => { throw Object.assign(new Error(), { code: 'EROFS' }); };
+  options.linuxProbes.access = (_path, mode) => {
+    if (mode & constants.W_OK) throw Object.assign(new Error(), { code: 'EROFS' });
+  };
   const report = await resolveDoctorReport(options);
   assert.equal(report.verdict, 'ok');
   assert.deepEqual(report.export, {
@@ -108,11 +243,10 @@ test('Linux display, effective UID and filesystem diagnostics are informational'
   const uncreatedHome = join(root, 'uncreated', '.akari');
   const desktop = await resolveDoctorReport({
     ...options,
-    env: { ...options.env, AKARI_HOME: uncreatedHome },
-    resolveGpuLauncher: async () => ({ tier: 1, kind: 'desktop', executable: electron }),
+    env: { ...options.env, AKARI_HOME: uncreatedHome, AKARI_OSR_ELECTRON: electron },
     execPath: electron,
     versions: { node: '22.0.0', electron: '39.8.7' },
-    linuxProbes: { ...options.linuxProbes, access: (path) => assert.equal(path, root) },
+    linuxProbes: { ...options.linuxProbes, access: (path, mode) => assert.equal(path, mode === constants.X_OK ? electron : root) },
   });
   assert.deepEqual(desktop.export, {
     available: true, launcher_tier: 1, electron: { path: electron, version: '39.8.7' }, blockers: [],
@@ -122,9 +256,12 @@ test('Linux display, effective UID and filesystem diagnostics are informational'
 
 test('Linux names missing Electron libraries while preserving the GPU launcher result', async (t) => {
   const { options, root, electron } = await fixture(t);
+  options.env.LD_PRELOAD = '/fixture/preload.so';
+  options.env.BASH_ENV = '/fixture/bash-env';
   options.linuxProbes.spawnSync = (command, args, spawnOptions) => {
     assert.equal(command, join(root, 'ldd'));
     assert.deepEqual(args, [electron]);
+    assert.deepEqual(spawnOptions.env, { PATH: '/usr/bin:/bin', LC_ALL: 'C' });
     assert.ok(Number.isFinite(spawnOptions.timeout) && spawnOptions.timeout > 0);
     return { status: 0, stdout: '\tliba.so.1 => not found\n\tlibc.so.6 => /lib/libc.so.6 (0x00)\n libb.so.0 => not found\n liba.so.1 => not found\n' };
   };
@@ -174,17 +311,27 @@ test('Linux distinguishes an absent, failing and timed-out ldd', async (t) => {
     assert.equal(report.verdict, 'ok');
     const lines = [];
     await runDoctorCommand([], { report, log: (line) => lines.push(line) });
-    assert.match(lines[0], /electron_libs\s+unknown\s+ldd (not found on PATH|failed to check shared libraries|timed out)/u);
+    assert.match(lines[0], /electron_libs\s+unknown\s+ldd (not found in \/usr\/bin or \/bin|failed to check shared libraries|timed out)/u);
   }
 });
 
-test('Linux diagnoses a non-release install ref without altering the update version', async (t) => {
+test('B4: Linux diagnoses a stored non-release install ref without the installation environment', async (t) => {
   const { options, installRefPath } = await fixture(t);
   for (const [ref, explicitRef, expected] of [
+    ['feature/preview', undefined, 'non-release'],
+    ['release_test/V2.0-beta', 'another-branch', 'non-release'],
     ['main', undefined, 'non-release'],
-    ['feature/preview', 'feature/preview', 'non-release'],
-    ['damaged', 'feature/preview', 'invalid'],
-    ['v1.2.3', 'v1.2.3', 'valid'],
+    ['a'.repeat(200), undefined, 'non-release'],
+    ['', undefined, 'invalid'],
+    ['feature/preview\nmain', undefined, 'invalid'],
+    ['feature/preview\n', undefined, 'invalid'],
+    [' leading-space', undefined, 'invalid'],
+    ['bad ref', 'bad ref', 'invalid'],
+    ['-main', '-main', 'invalid'],
+    ['feature/../preview', 'feature/../preview', 'invalid'],
+    ['feature@example', 'feature@example', 'invalid'],
+    ['a'.repeat(201), 'a'.repeat(201), 'invalid'],
+    ['v1.2.3', undefined, 'valid'],
   ]) {
     await writeFile(installRefPath, `${ref}\n`);
     const env = { ...options.env, AKARI_REF: explicitRef };
@@ -208,6 +355,14 @@ test('Linux diagnoses a non-release install ref without altering the update vers
     }
     if (expected === 'invalid') assert.match(versionText, /damaged/u);
   }
+  await writeFile(installRefPath, 'feature/preview\r\n');
+  assert.equal((await resolveDoctorReport(options)).app_managed.ref, 'feature/preview');
+  await writeFile(installRefPath, '\nv1.2.3\n');
+  const report = await resolveDoctorReport(options);
+  assert.equal(report.app_managed.status, 'invalid');
+  const versionInfo = resolveInstalledVersionInfo({ env: options.env, cliVersion: '1.0.0' });
+  assert.equal(versionInfo.currentVersion, '1.2.3');
+  assert.match(describeInstalledVersions(versionInfo, report).join('\n'), /damaged/u);
 });
 
 // Byte-for-byte snapshots recorded before the Linux diagnostics, using POSIX fixture paths.

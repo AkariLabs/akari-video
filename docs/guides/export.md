@@ -114,9 +114,12 @@ same save data**, so what you saw is exactly what comes out.
 ## If something goes wrong
 
 - **Checking export readiness on Linux** → run `akari doctor --json` and read
-  `export.available`, `export.blockers`, and `next_steps`. With no Electron launcher
-  (tier 3), the verdict is `broken` and doctor exits with status 1. Missing shared
-  libraries are listed by name under `linux.electron_libs` and in the repair guidance.
+  `export.available`, `export.blockers`, and `next_steps`. Doctor checks the GPU and OSR
+  launchers from the selected `render-cut` installation. When neither can find a
+  runnable Electron executable (tier 3), the verdict is `broken` and doctor exits with
+  status 1. The repair guidance distinguishes missing runners, missing Electron,
+  and an Electron path that cannot be executed. Missing shared libraries are listed
+  by name under `linux.electron_libs` and in the repair guidance.
   The `linux` section also shows display and Xvfb availability, whether the process runs as
   root, free space for the temporary directory and AKARI home, and whether AKARI home is writable.
   Run `akari doctor` for the same checks in a table.
