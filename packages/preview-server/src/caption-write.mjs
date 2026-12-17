@@ -314,6 +314,14 @@ export function applyCaptionWrite(source, request) {
     error.status = 400;
     throw error;
   }
+  // 1 回の書き込みは 1 つの操作だけ。複数を併記すると先に判定した操作だけを適用して
+  // 成功を返していた（例: text と cuePosition の併記で位置が黙って捨てられる）。
+  const operations = Object.keys(patch);
+  if (operations.length > 1) {
+    const error = new Error(`字幕の変更は 1 回に 1 つの操作だけ指定できます: ${operations.join(', ')}`);
+    error.status = 400;
+    throw error;
+  }
   if ('text' in patch) {
     if (typeof patch.text !== 'string') {
       const error = new Error('text は文字列である必要があります');

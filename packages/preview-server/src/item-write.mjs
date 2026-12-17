@@ -114,6 +114,12 @@ export function normalizeItemWriteCommand(raw, { batch = false } = {}) {
   for (const key of keys) {
     if (!PATCH_KEYS[kind].has(key)) throw failure(`この対象では変更できない項目です: ${key}`);
   }
+  // 内部要素の書き戻しは単独の操作。transform: null（位置リセット）などを併記すると、
+  // 正規化で取り除かれた項目が後段の排他検査をすり抜け、部品全体の transform まで消していた。
+  if ('element' in patch && keys.length > 1) {
+    const extra = keys.filter((key) => key !== 'element');
+    throw failure(`内部要素の変更はほかの項目と同時に指定できません: ${extra.join(', ')}`, 400);
+  }
   if (patch.duplicate !== undefined && typeof patch.duplicate !== 'boolean') {
     throw failure('duplicate は真偽値である必要があります', 400);
   }

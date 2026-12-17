@@ -631,3 +631,32 @@ test('注釈の追加・最後の 1 件の削除は review.json の拡張フィ�
   assert.equal(plainDeleted.status, 200);
   assert.equal(await readFile(reviewPath, 'utf8'), '{\n  "version": 0,\n  "annotations": [\n  ]\n}\n');
 });
+
+// --- 8. 黙って一部だけ適用しない ---
+
+test('字幕の複数操作の併記と、内部要素と transform: null の併記は 400 で拒否する', async (t) => {
+  const env = await makeServer(t, {
+    lint: false,
+    mutateEdit(edit) {
+      findItem(edit, 'overlay-edit').transform = { x: 5, y: 6 };
+    },
+  });
+  if (!env) return;
+  const captionsPath = path.join(env.project, 'captions.json');
+  const captionsBefore = await readFile(captionsPath, 'utf8');
+  const caption = await post(env.base, '/api/caption-write', {
+    captionId: 'c-0001', patch: { text: '文字だけ適用される', cuePosition: { x: 50, y: 50 } },
+  });
+  assert.equal(caption.status, 400, await caption.text());
+  assert.equal(await readFile(captionsPath, 'utf8'), captionsBefore);
+
+  const editPath = path.join(env.project, 'edit.json');
+  const editBefore = await readFile(editPath, 'utf8');
+  const element = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'overlay-edit',
+    patch: { element: { ref: '.plain[0]', tag: 'div', style: { display: 'inline-block' } }, transform: null },
+  });
+  assert.equal(element.status, 400, await element.text());
+  assert.equal(await readFile(editPath, 'utf8'), editBefore);
+  assert.deepEqual(findItem(await readEdit(env.project), 'overlay-edit').transform, { x: 5, y: 6 });
+});
