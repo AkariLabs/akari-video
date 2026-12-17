@@ -92,6 +92,56 @@ interface PlaybookValidatorModule {
     ): Promise<{ ok: boolean; errors: string[]; warnings: string[] }>;
 }
 
+/**
+ * Enumerate playbook validator candidates strictly inside the application's own installation
+ * (dev checkout `packages/schemas/`, packaged `<app.asar>/lib/schemas/`, and packaged/dev
+ * `.../akari-launcher/vendor/packages/schemas/`), never consulting `process.cwd()` or generic
+ * `schemas/` directories outside the application boundary.
+ */
+export function playbookValidatorCandidates(moduleDir: string, resourcesPath?: string): string[] {
+    const candidates: string[] = [];
+    const add = (candidate: string): void => {
+        const resolved = resolve(candidate);
+        if (!candidates.includes(resolved)) {
+            candidates.push(resolved);
+        }
+    };
+
+    if (typeof resourcesPath === 'string' && resourcesPath.length > 0) {
+        add(join(resourcesPath, 'packages', 'akari-launcher', 'vendor', 'packages', 'schemas', 'validate-playbook.mjs'));
+        add(join(resourcesPath, 'app.asar', 'lib', 'schemas', 'validate-playbook.mjs'));
+    }
+
+    let current = resolve(moduleDir);
+    for (;;) {
+        const name = basename(current);
+        if (name === 'app.asar' || name === 'app.asar.unpacked') {
+            const asarDir = name === 'app.asar.unpacked'
+                ? join(dirname(current), 'app.asar')
+                : current;
+            add(join(dirname(asarDir), 'packages', 'akari-launcher', 'vendor', 'packages', 'schemas', 'validate-playbook.mjs'));
+            add(join(asarDir, 'lib', 'schemas', 'validate-playbook.mjs'));
+            break;
+        }
+        const parent = dirname(current);
+        if (name === 'shell' && basename(parent) === 'apps') {
+            const repoRoot = dirname(parent);
+            if (repoRoot !== parent) {
+                add(join(repoRoot, 'packages', 'schemas', 'validate-playbook.mjs'));
+                add(join(repoRoot, 'packages', 'akari-launcher', 'vendor', 'packages', 'schemas', 'validate-playbook.mjs'));
+            }
+            add(join(current, 'lib', 'schemas', 'validate-playbook.mjs'));
+            break;
+        }
+        if (parent === current) {
+            break;
+        }
+        current = parent;
+    }
+
+    return candidates;
+}
+
 function buildHandoffEndpoint(storeUrl: string, code: string): string | undefined {
     let parsed: URL;
     try {
@@ -272,6 +322,8 @@ export class AkariNewProjectServiceImpl implements AkariNewProjectService {
     protected fetchImpl: typeof fetch = fetch;
     protected now: () => number = () => Date.now();
     protected akariHome?: string;
+    protected validatorModuleDir: string = __dirname;
+    protected validatorResourcesPath: string | undefined = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
 
     protected resolveAkariHome(): string {
         return this.akariHome || process.env.AKARI_HOME || join(homedir(), '.akari');
@@ -496,28 +548,24 @@ export class AkariNewProjectServiceImpl implements AkariNewProjectService {
             clearTimeout(timer);
         }
 
-        if ('status' in bodyResult) {
-            return { status: bodyResult.status };
-        }
-
-        let parsedBody: unknown;
-        let hasJson = false;
-        try {
-            parsedBody = JSON.parse(bodyResult.text);
-            hasJson = true;
-        } catch {
-            hasJson = false;
-        }
-
         if (response.status !== 200) {
-            const errorCode = hasJson && parsedBody && typeof parsedBody === 'object' && 'error' in parsedBody
-                && typeof (parsedBody as { error?: unknown }).error === 'string'
-                ? (parsedBody as { error: string }).error
-                : undefined;
-            if (response.status === 401 && (errorCode === 'unauthorized' || errorCode === 'token_revoked' || errorCode === undefined)) {
+            if ('status' in bodyResult) {
+                return { status: 'network' };
+            }
+            let errorCode: string | undefined;
+            try {
+                const parsedError: unknown = JSON.parse(bodyResult.text);
+                if (parsedError && typeof parsedError === 'object' && 'error' in parsedError
+                    && typeof (parsedError as { error?: unknown }).error === 'string') {
+                    errorCode = (parsedError as { error: string }).error;
+                }
+            } catch {
+                return { status: 'network' };
+            }
+            if (response.status === 401 && (errorCode === 'unauthorized' || errorCode === 'token_revoked')) {
                 return { status: 'reconnect' };
             }
-            if (response.status === 404) {
+            if (response.status === 404 && errorCode === 'handoff_not_found') {
                 return { status: 'not-found' };
             }
             if (response.status === 410) {
@@ -529,13 +577,20 @@ export class AkariNewProjectServiceImpl implements AkariNewProjectService {
                 }
                 return { status: 'network' };
             }
-            if (response.status === 429) {
+            if (response.status === 429 && errorCode === 'rate_limited') {
                 return { status: 'rate-limited' };
             }
             return { status: 'network' };
         }
 
-        if (!hasJson) {
+        if ('status' in bodyResult) {
+            return { status: bodyResult.status };
+        }
+
+        let parsedBody: unknown;
+        try {
+            parsedBody = JSON.parse(bodyResult.text);
+        } catch {
             return { status: 'network' };
         }
 
@@ -640,21 +695,7 @@ export class AkariNewProjectServiceImpl implements AkariNewProjectService {
     }
 
     protected async loadPlaybookValidator(): Promise<PlaybookValidatorModule | undefined> {
-        const candidates: string[] = [];
-        const scaffoldCandidate = await this.findUpwardFile('packages/project-scaffold/src/index.mjs');
-        if (scaffoldCandidate) {
-            candidates.push(resolve(dirname(scaffoldCandidate), '../../schemas/validate-playbook.mjs'));
-        }
-        for (const relativeTarget of [
-            'packages/schemas/validate-playbook.mjs',
-            'schemas/validate-playbook.mjs',
-            'packages/akari-launcher/vendor/packages/schemas/validate-playbook.mjs'
-        ]) {
-            const found = await this.findUpwardFile(relativeTarget);
-            if (found && !candidates.includes(found)) {
-                candidates.push(found);
-            }
-        }
+        const candidates = playbookValidatorCandidates(this.validatorModuleDir, this.validatorResourcesPath);
         for (const candidate of candidates) {
             if (!(await this.isFile(candidate)) || !(await this.isFile(join(dirname(candidate), 'playbook.schema.json')))) {
                 continue;

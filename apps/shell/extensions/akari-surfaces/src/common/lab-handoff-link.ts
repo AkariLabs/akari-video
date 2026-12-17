@@ -100,12 +100,34 @@ export function parseLabHandoffLink(raw: string): { code: string } | undefined {
 }
 
 /**
- * Remove control and formatting characters while keeping `\n`, `\t`, and full-width characters.
- * Normalize `\r\n` to `\n` without applying NFKC normalization.
+ * Remove control, formatting, invisible separator, and Unicode tag characters while keeping `\n`, `\t`,
+ * and full-width characters. Normalize `\r\n` to `\n` without applying NFKC normalization.
  */
 export function sanitizeHandoffText(value: string): string {
     // eslint-disable-next-line no-control-regex
-    return value.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\r]/gu, '');
+    return value.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}\r]/gu, '');
+}
+
+// eslint-disable-next-line no-control-regex
+const FORBIDDEN_FOLDER_NAME_CHARS = /[/\\<>:"|?*\u0000-\u001f\u007f]/gu;
+const WINDOWS_RESERVED_FOLDER_NAME = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(?:\..*)?$/iu;
+
+/**
+ * Strip characters that cannot be used in folder names and Windows reserved device names
+ * from an external playbook name before seeding the project name field.
+ */
+export function sanitizeHandoffProjectName(value: string): string {
+    if (typeof value !== 'string') {
+        return '';
+    }
+    const cleaned = sanitizeHandoffText(value)
+        .replace(/[\t\n]+/gu, ' ')
+        .replace(FORBIDDEN_FOLDER_NAME_CHARS, '')
+        .replace(/^[.\s]+|[.\s]+$/gu, '');
+    if (cleaned.length === 0 || cleaned === '.' || cleaned === '..' || WINDOWS_RESERVED_FOLDER_NAME.test(cleaned)) {
+        return '';
+    }
+    return cleaned;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

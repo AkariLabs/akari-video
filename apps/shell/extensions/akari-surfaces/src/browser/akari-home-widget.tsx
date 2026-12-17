@@ -84,7 +84,7 @@ import { GuideAnnouncementToast } from '../onboarding/announcement-toast';
 import { shouldResumeOnboarding } from '../onboarding/model';
 import { CurrentProjectBand, HomeScrim, homePanelCss } from './home/home-panels';
 import { StartProjectDialog, PlaybookCategory, PlaybookSource } from './home/start-project-dialog';
-import { labHandoffErrorMessage, mergePlaybooksWithHandoff } from './home/start-project-model';
+import { initialHandoffProjectName, mergePlaybooksWithHandoff, runOpenLabHandoff } from './home/start-project-model';
 import { LabHandoffExecutionGate } from './akari-lab-handoff-open-handler';
 import { BUILTIN_PROJECT_TEMPLATES, defaultProjectTitle, parseTemplateMarkdown, planFileName, ProjectTemplate } from './home/project-templates';
 import { computeProjectStages, EMPTY_PRESENCE, ProjectProgressService, stageSummary, ProjectStageKey } from './home/project-progress';
@@ -446,6 +446,8 @@ export class AkariHomeWidget extends ReactWidget {
     protected startPlaybookLoadId = 0;
     protected startHandoffEntry: AkariPlaybookListEntry | undefined;
     protected startHandoffWarnings: Array<'suspect'> = [];
+    protected startDialogSuspendedForRead = false;
+    protected startDialogReadReadyToResume = false;
     protected readonly labHandoffGate = new LabHandoffExecutionGate();
     protected startChannelCreation = false;
     protected startStandaloneFlow = false;
@@ -646,6 +648,9 @@ export class AkariHomeWidget extends ReactWidget {
 
     protected override onActivateRequest(msg: Message): void {
         super.onActivateRequest(msg);
+        if (this.startDialogSuspendedForRead && this.startDialogReadReadyToResume) {
+            this.resumeStartDialogAfterRead();
+        }
         if (!this.node.contains(document.activeElement)) {
             this.node.tabIndex = -1;
             this.node.focus({ preventScroll: true });
@@ -655,6 +660,9 @@ export class AkariHomeWidget extends ReactWidget {
     /** ホームを見せたとき、保留中のプロジェクト差分だけを反映する。 */
     protected override onAfterShow(msg: Message): void {
         super.onAfterShow(msg);
+        if (this.startDialogSuspendedForRead && this.startDialogReadReadyToResume) {
+            this.resumeStartDialogAfterRead();
+        }
         this.update();
         this.syncCreatorRootContext();
         this.channelContext.setListVisible('home', true);
@@ -1685,6 +1693,10 @@ export class AkariHomeWidget extends ReactWidget {
      */
     startNewProject = async (): Promise<void> => {
         if (this.startingNewProject) return;
+        if (this.startDialogSuspendedForRead) {
+            this.resumeStartDialogAfterRead();
+            return;
+        }
         const now = new Date();
         this.startDefaultName = defaultProjectTitle(t('surfaces.home.startDefaultName.label'), now);
         this.startName = this.startDefaultName;
@@ -1695,8 +1707,6 @@ export class AkariHomeWidget extends ReactWidget {
         this.startSource = 'all';
         this.startStandaloneFlow = false;
         this.pendingCreatePlaybook = undefined;
-        this.startHandoffEntry = undefined;
-        this.startHandoffWarnings = [];
         try {
             const rootUri = this.creatorRootUri ?? (this.creatorRootUri = await this.resolveCreatorRootDir());
             this.channels = rootUri ? await this.resolveManifestChannels(rootUri) : [CREATOR_ROOT_DEFAULT_CHANNEL];
@@ -1710,39 +1720,29 @@ export class AkariHomeWidget extends ReactWidget {
     };
 
     openLabHandoff = async (code: string): Promise<void> => {
-        if (this.startingNewProject || this.labHandoffGate.isRunning) return;
-        await this.labHandoffGate.run(async () => {
-            let postAction: (() => void) | undefined;
-            this.startingNewProject = true;
-            this.update();
-            try {
-                const result = await this.newProjectService.fetchLabHandoff(code);
-                if (result.status !== 'ok') {
-                    if (result.status === 'not-connected' || result.status === 'reconnect') {
-                        const connectButton = t('surfaces.home.labHandoffConnect.button');
-                        postAction = () => {
-                            void this.messages.info(t('surfaces.home.labHandoffConnect.message'), connectButton).then(action => {
-                                if (action === connectButton) {
-                                    void this.openStoreSettings();
-                                }
-                            });
-                        };
-                    } else {
-                        const message = labHandoffErrorMessage(result.status);
-                        postAction = () => { void this.messages.warn(message); };
-                    }
-                    return;
-                }
-                const { entry, warnings } = result;
+        await runOpenLabHandoff(code, {
+            isStartingNewProject: () => this.startingNewProject,
+            setStartingNewProject: busy => {
+                this.startingNewProject = busy;
+                this.update();
+            },
+            gate: this.labHandoffGate,
+            fetchLabHandoff: nextCode => this.newProjectService.fetchLabHandoff(nextCode),
+            showInfo: (message, action) => this.messages.info(message, action),
+            showWarn: message => { void this.messages.warn(message); },
+            openStoreSettings: () => { void this.openStoreSettings(); },
+            onHandoffReady: async (entry, warnings) => {
                 const now = new Date();
                 this.startDefaultName = defaultProjectTitle(t('surfaces.home.startDefaultName.label'), now);
-                this.startName = entry.playbook.name;
+                this.startName = initialHandoffProjectName(entry.playbook.name, this.startDefaultName);
                 this.startStep = 'playbooks';
                 this.startChannelMenu = false;
                 this.startCategory = undefined;
                 this.startSource = 'all';
                 this.startStandaloneFlow = false;
                 this.pendingCreatePlaybook = undefined;
+                this.startDialogSuspendedForRead = false;
+                this.startDialogReadReadyToResume = false;
                 this.startHandoffEntry = entry;
                 this.startHandoffWarnings = warnings;
 
@@ -1755,14 +1755,7 @@ export class AkariHomeWidget extends ReactWidget {
                 this.homeDialog = 'start';
                 this.update();
                 await this.loadStartPlaybooks(entry);
-            } catch (error) {
-                console.error('[akari-surfaces] failed to open Lab handoff:', error);
-                postAction = () => { void this.messages.warn(t('surfaces.home.labHandoffNetwork.message')); };
-            } finally {
-                this.startingNewProject = false;
-                this.update();
             }
-            postAction?.();
         });
     };
 
@@ -2726,7 +2719,58 @@ export class AkariHomeWidget extends ReactWidget {
         } catch { this.messages.error(t('surfaces.home.openOutputPreview.error')); }
     }
 
-    protected closeHomeDialog = (): void => { this.homeDialog = undefined; this.startStandaloneFlow = false; this.startChannelCreation = false; this.startHandoffEntry = undefined; this.startHandoffWarnings = []; this.update(); };
+    protected closeHomeDialog = (): void => {
+        this.homeDialog = undefined;
+        this.startStandaloneFlow = false;
+        this.startChannelCreation = false;
+        this.startDialogSuspendedForRead = false;
+        this.startDialogReadReadyToResume = false;
+        this.startHandoffEntry = undefined;
+        this.startHandoffWarnings = [];
+        this.update();
+    };
+
+    protected readPlaybookFromStartDialog = async (entry: AkariPlaybookListEntry): Promise<void> => {
+        this.startDialogSuspendedForRead = true;
+        this.startDialogReadReadyToResume = false;
+        this.homeDialog = undefined;
+        this.update();
+        try {
+            const opened = await open(this.openers, URI.fromFilePath(`${entry.dir}/playbook.md`), { mode: 'activate' });
+            if (!this.startDialogSuspendedForRead) {
+                return;
+            }
+            if (!opened) {
+                this.resumeStartDialogAfterRead();
+                return;
+            }
+            this.startDialogReadReadyToResume = true;
+            const disposableWidget = opened as { disposed?: { connect?: (slot: () => void) => unknown } };
+            if (typeof disposableWidget.disposed?.connect === 'function') {
+                disposableWidget.disposed.connect(() => {
+                    if (this.startDialogSuspendedForRead) {
+                        this.resumeStartDialogAfterRead();
+                    }
+                });
+            }
+        } catch {
+            if (this.startDialogSuspendedForRead) {
+                this.resumeStartDialogAfterRead();
+            }
+        }
+    };
+
+    protected resumeStartDialogAfterRead = (): void => {
+        if (!this.startDialogSuspendedForRead) {
+            return;
+        }
+        this.startDialogSuspendedForRead = false;
+        this.startDialogReadReadyToResume = false;
+        if (this.homeDialog === undefined) {
+            this.homeDialog = 'start';
+            this.update();
+        }
+    };
 
     protected async chooseStandaloneFolder(): Promise<void> {
         const picked = await this.fileDialogs.showOpenDialog({
@@ -2890,7 +2934,7 @@ export class AkariHomeWidget extends ReactWidget {
                 onSource={source => { this.startSource = source; this.startSelected = undefined; this.update(); }}
                 onSelect={entry => { this.startSelected = entry; this.update(); }}
                 onBlank={() => void this.submitStartProject()}
-                onRead={entry => { this.closeHomeDialog(); void open(this.openers, URI.fromFilePath(`${entry.dir}/playbook.md`), { mode: 'activate' }); }}
+                onRead={entry => void this.readPlaybookFromStartDialog(entry)}
                 onApply={entry => void this.submitStartProject(entry)} onClose={this.closeHomeDialog} />
             </HomeScrim>;
         }

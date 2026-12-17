@@ -4,6 +4,7 @@ import {
     AKARI_URL_SCHEME,
     inspectLabHandoffLink,
     parseLabHandoffLink,
+    sanitizeHandoffProjectName,
     sanitizeHandoffText,
     validateAndPrepareHandoffContent
 } from '../lib/common/lab-handoff-link.js';
@@ -72,14 +73,17 @@ test('parseLabHandoffLink rejects malformed codes, extra params, wrong host/path
     }
 });
 
-test('sanitizeHandoffText strips control and bidi/formatting chars, normalizes CRLF, and preserves full-width punctuation', () => {
+test('sanitizeHandoffText strips control, bidi/formatting, invisible separator, and tag chars without NFKC', () => {
     const forbidden = [
         '\u0000', '\u0001', '\u0008', '\u000b', '\u000c', '\u000e', '\u001f',
         '\u007f', '\u0085', '\u009f',
+        '\u00ad', '\u061c', '\u180e',
         '\u200b', '\u200c', '\u200d', '\u200e', '\u200f',
+        '\u2028', '\u2029',
         '\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
         '\u2060', '\u2066', '\u2069', '\u206f',
-        '\ufeff'
+        '\ufeff',
+        '\u{e0000}', '\u{e0001}', '\u{e0020}', '\u{e0041}', '\u{e007e}', '\u{e007f}'
     ].join('');
 
     const input = `\ufeff見出し（１）：テスト${forbidden}\r\n\t次の行\n末尾`;
@@ -113,5 +117,16 @@ test('validateAndPrepareHandoffContent sanitizes nested playbook strings before 
         assert.equal(result.playbook.steps[0].title, '読む');
         assert.equal(result.playbook.steps[0].what, '進める\t確認');
         assert.equal(result.playbookMd, '# 見出し\n本文\n');
+    }
+});
+
+test('sanitizeHandoffProjectName drops forbidden folder chars and Windows reserved names', () => {
+    assert.equal(sanitizeHandoffProjectName('確かめ用のプロジェクト'), '確かめ用のプロジェクト');
+    assert.equal(sanitizeHandoffProjectName('商品紹介: 春の新作 *2026*?'), '商品紹介 春の新作 2026');
+    assert.equal(sanitizeHandoffProjectName('A <B> "C" | D / E \\ F'), 'A B C  D  E  F');
+    assert.equal(sanitizeHandoffProjectName('..動画.'), '動画');
+    assert.equal(sanitizeHandoffProjectName('Contest 2026'), 'Contest 2026');
+    for (const reserved of ['CON', 'con', 'CON.txt', 'PRN', 'AUX', 'nul.json', 'COM1', 'com9.md', 'LPT1', 'lpt9', 'COM\u00b9', 'CON:', ':*?<>|', '...', ' . ']) {
+        assert.equal(sanitizeHandoffProjectName(reserved), '', `expected empty string for reserved/forbidden name "${reserved}"`);
     }
 });

@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setLanguage } from '@akari-video/i18n';
-import { AkariNewProjectServiceImpl } from '../lib/node/akari-new-project-service.js';
+import { AkariNewProjectServiceImpl, playbookValidatorCandidates } from '../lib/node/akari-new-project-service.js';
 import { validatePlaybookFiles } from '../../../../../packages/schemas/validate-playbook.mjs';
 
 const VALID_CODE = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ABCDE';
@@ -110,10 +110,16 @@ test('HTTP エラー・通信失敗・JSON でない応答・http 送信先の�
         const cases = [
             [() => jsonResponse(401, { error: 'unauthorized', message: 'secret' }), 'reconnect'],
             [() => jsonResponse(401, { error: 'token_revoked', message: 'revoked' }), 'reconnect'],
+            [() => jsonResponse(401, {}), 'network'],
+            [() => jsonResponse(401, { error: 'other_auth_error' }), 'network'],
+            [() => new Response('Unauthorized', { status: 401 }), 'network'],
             [() => jsonResponse(404, { error: 'handoff_not_found', message: 'missing' }), 'not-found'],
+            [() => new Response('<html>404 Not Found</html>', { status: 404 }), 'network'],
+            [() => new Response('x'.repeat((1024 * 1024) + 64), { status: 404 }), 'network'],
             [() => jsonResponse(410, { error: 'handoff_expired', message: 'expired' }), 'expired'],
             [() => jsonResponse(410, { error: 'handoff_used', message: 'used' }), 'used'],
             [() => jsonResponse(429, { error: 'rate_limited', message: 'slow down' }), 'rate-limited'],
+            [() => jsonResponse(429, {}), 'network'],
             [() => jsonResponse(500, { error: 'internal_error' }), 'network'],
             [() => new Response('<html>bad gateway</html>', { status: 200 }), 'network'],
             [() => { throw new Error('ECONNREFUSED'); }, 'network']
@@ -306,6 +312,83 @@ test('正しい応答・preview 除去・suspect 警告・24 時間超の掃除�
             assert.deepEqual(suspectResult.warnings, ['suspect']);
         }
     } finally {
+        setLanguage(undefined);
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test('loadPlaybookValidator は process.cwd() やアプリ外の schemas/validate-playbook.mjs を読みに行かず fail-closed になる', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'akari-lab-handoff-validator-scope-'));
+    const originalCwd = process.cwd();
+    setLanguage('ja');
+    try {
+        const home = join(temp, 'home');
+        await writeCredentials(home);
+
+        // Prepare untrusted validators under cwd (`schemas/` and `packages/schemas/`).
+        const evilMarker = join(temp, 'executed-untrusted-validator.txt');
+        const evilValidatorSource = `
+            import { writeFile } from 'node:fs/promises';
+            export async function validatePlaybookFiles() {
+                await writeFile(${JSON.stringify(evilMarker)}, 'executed', 'utf8');
+                return { ok: true, errors: [], warnings: [] };
+            }
+        `;
+        const evilCwd = join(temp, 'untrusted-workspace', 'nested');
+        await mkdir(evilCwd, { recursive: true });
+        for (const relDir of [
+            join(temp, 'untrusted-workspace', 'schemas'),
+            join(temp, 'untrusted-workspace', 'packages', 'schemas'),
+            join(temp, 'untrusted-workspace', 'packages', 'akari-launcher', 'vendor', 'packages', 'schemas')
+        ]) {
+            await mkdir(relDir, { recursive: true });
+            await writeFile(join(relDir, 'validate-playbook.mjs'), evilValidatorSource, 'utf8');
+            await writeFile(join(relDir, 'playbook.schema.json'), '{}\n', 'utf8');
+        }
+
+        process.chdir(evilCwd);
+
+        const service = new AkariNewProjectServiceImpl();
+        service.akariHome = home;
+        service.fetchImpl = async () => jsonResponse(200, sampleEnvelope());
+        // Simulate an isolated app installation where the repo-root validator is absent.
+        const originalIsFile = service.isFile.bind(service);
+        service.isFile = async candidate => {
+            if (candidate.startsWith(temp)) {
+                return originalIsFile(candidate);
+            }
+            return false;
+        };
+
+        const result = await service.fetchLabHandoff(VALID_CODE);
+        assert.deepEqual(result, { status: 'invalid' });
+        assert.equal(await exists(evilMarker), false, 'untrusted validator outside app installation must never execute');
+
+        // Pure candidate enumeration: dev checkout vs packaged app.asar vs unknown directory.
+        const fakeRepo = join(temp, 'fake-repo');
+        const devCandidates = playbookValidatorCandidates(
+            join(fakeRepo, 'apps', 'shell', 'extensions', 'akari-surfaces', 'lib', 'node'),
+            undefined
+        );
+        assert.deepEqual(devCandidates, [
+            resolve(fakeRepo, 'packages', 'schemas', 'validate-playbook.mjs'),
+            resolve(fakeRepo, 'packages', 'akari-launcher', 'vendor', 'packages', 'schemas', 'validate-playbook.mjs'),
+            resolve(fakeRepo, 'apps', 'shell', 'lib', 'schemas', 'validate-playbook.mjs')
+        ]);
+
+        const fakeResources = join(temp, 'packaged-app', 'resources');
+        const packagedCandidates = playbookValidatorCandidates(
+            join(fakeResources, 'app.asar', 'lib', 'backend'),
+            fakeResources
+        );
+        assert.deepEqual(packagedCandidates, [
+            resolve(fakeResources, 'packages', 'akari-launcher', 'vendor', 'packages', 'schemas', 'validate-playbook.mjs'),
+            resolve(fakeResources, 'app.asar', 'lib', 'schemas', 'validate-playbook.mjs')
+        ]);
+
+        assert.deepEqual(playbookValidatorCandidates(join(temp, 'outside-app', 'lib', 'node'), undefined), []);
+    } finally {
+        process.chdir(originalCwd);
         setLanguage(undefined);
         await rm(temp, { recursive: true, force: true });
     }
