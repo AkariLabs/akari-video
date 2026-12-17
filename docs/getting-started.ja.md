@@ -95,6 +95,7 @@ CLI は既定で `~/.akari/app/` にインストールされます。インス�
 旧コピーを自動では削除しません。
 
 `AKARI_HOME` に書き込める場所を指定すると、CLI はその下の `app/`、ポータブル Node.js は `runtime/` に入ります。
+タグ、ブランチ名、コミット SHA を指定するには、パイプの後を `| AKARI_REF=feature/x bash` のようにします。
 AI エージェントの設定を省くには、導入コマンドで `bash -s -- --no-agent` を使うか、`AKARI_INSTALL_NO_AGENT=1` を設定します。
 成功時の標準出力の最終行は `AKARI_INSTALL_RESULT ` で始まり、絶対パス、導入した版、`export_ready` が JSON で続きます。
 シェルの起動設定を読まない場合でも、結果の `akari` に表示された `$AKARI_HOME/bin/akari` の絶対パスをそのまま実行できます。

@@ -486,12 +486,14 @@ cli_tar_exclusions() {
 }
 
 fetch_release_tarball() {
-    local ref="$1" dest="$2" url tar_version exclusion
+    local ref="$1" dest="$2" path tar_version exclusion
+    local base="https://codeload.github.com/$REPO/tar.gz"
+    local curl_log="${dest%/*}/curl.log" tar_log="${dest%/*}/tar.log"
     local tar_args=(-xzf - -C "$dest" --strip-components=1 --no-same-owner)
     local pipeline_status
     case "$ref" in
-        main|master) url="https://codeload.github.com/$REPO/tar.gz/refs/heads/$ref" ;;
-        *)           url="https://codeload.github.com/$REPO/tar.gz/refs/tags/$ref" ;;
+        main|master) path="refs/heads/$ref" ;;
+        *)           path="refs/tags/$ref" ;;
     esac
     if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
         tar_version="$(tar --version 2>/dev/null)" || return 1
@@ -499,13 +501,28 @@ fetch_release_tarball() {
             tar_args+=("$exclusion")
         done < <(cli_tar_exclusions "$tar_version")
     fi
-    if curl -fsSL --globoff -- "$url" | tar "${tar_args[@]}"; then
-        return 0
-    else
-        pipeline_status=("${PIPESTATUS[@]}")
+    while :; do
+        # Keep the HTTP status off the archive stream. Diagnostics from a tag
+        # miss are discarded when we retry with the generic ref URL.
+        if curl -fsSL --write-out '%{stderr}HTTP %{http_code}\n' --globoff -- "$base/$path" 2>"$curl_log" |
+            tar "${tar_args[@]}" 2>"$tar_log"; then
+            pipeline_status=(0 0)
+        else
+            pipeline_status=("${PIPESTATUS[@]}")
+        fi
+        if [[ "${AKARI_REF+x}" && "$path" == "refs/tags/$ref" && "${pipeline_status[0]}" == 22 &&
+            "$(tail -n 1 "$curl_log")" == 'HTTP 404' ]]; then
+            path="$ref"
+            continue
+        fi
+        sed '/^HTTP [0-9][0-9][0-9]$/d' "$curl_log" >&2
+        cat "$tar_log" >&2
+        if [[ "${pipeline_status[0]}" == 0 && "${pipeline_status[1]}" == 0 ]]; then
+            return 0
+        fi
         err "  Archive transfer failed (curl exit ${pipeline_status[0]}, tar exit ${pipeline_status[1]})." >&2
         return 1
-    fi
+    done
 }
 
 check_app_files() {
