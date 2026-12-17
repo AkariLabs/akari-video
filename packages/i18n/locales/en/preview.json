@@ -794,5 +794,14 @@
   "preview.previewAnnotations.tool.instant": "Instant",
   "preview.previewAnnotations.hint.pen": "Draw a line on the video and enter a note",
   "preview.previewAnnotations.hint.pin": "Click the video to place a pin",
-  "preview.previewAnnotations.hint.range": "Choose a start point, then press End at the end point"
+  "preview.previewAnnotations.hint.range": "Choose a start point, then press End at the end point",
+  "preview.captionSelect.hint.selected": "Selected: caption line {index} · {range} · \"{text}\"{trailer}",
+  "preview.captionSelect.hint.editOn": " (double-click to edit text · drag to move)",
+  "preview.captionSelect.hint.editOff": " (turn on Edit to move or edit)",
+  "preview.captionSelect.hint.output": " (output preview · read-only)",
+  "preview.captionSelect.hint.markup": " (has inline markup; direct editing is unavailable)",
+  "preview.captionSelect.hint.split": "This caption is split, so it cannot be edited directly",
+  "preview.captionSelect.hint.editing": "Editing text — {key} to confirm · Esc to cancel",
+  "preview.captionSelect.error.notFound": "Caption not found: {id}",
+  "preview.captionSelect.error.writeFailed": "Could not save the caption"
 }

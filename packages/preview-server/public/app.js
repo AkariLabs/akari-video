@@ -79,6 +79,7 @@ import { createAnnotationController } from '/annotation-ui.js';
 import { clipLookForCut, sourceEffectsForCut, layerChromaEffects } from '/video-fx-source.js';
 import { engineRenderTime, transitionAudioBoundaries, snapToCut } from '/timeline-read.js';
 import { applySelectionPayload, selectionLockedIds } from '/selection-data.js';
+import { createCaptionSelectController } from '/caption-select.js';
 
 captionOutlineRuntime().install(document);
 
@@ -230,6 +231,7 @@ let historyOwnRestoreAt = -Infinity;
 let historyInitialized = false;
 let trackWaveforms = { bgm: null, narration: null, sfx: null };
 let captionsData = null;
+let captionSelect = null;
 let frameEnginePreview = null;
 let audioRefreshTimer = null;
 let audioRefreshInFlight = false;
@@ -527,6 +529,42 @@ async function init() {
     if (waveformVisible) setupWaveform();
 
     setupAnnotationUi();
+    captionSelect = createCaptionSelectController({
+      document,
+      window,
+      layer: captionPlate,
+      wrapper,
+      stage: previewStage,
+      getOutputSize: () => outputSizePx(summary),
+      getPlates: () => [...captionRows.values()].flatMap(row => {
+        if (!row.caption) return [];
+        const id = row.caption.source_cue_id || row.caption.sourceCueId || row.caption.id;
+        if (!id) return [];
+        return [{
+          plate: row.plate,
+          caption: row.caption,
+          sourceId: id,
+          index: captionIndexForCue(row.caption),
+        }];
+      }),
+      getCaptionStyle: captionStyleForEdit,
+      canModify: () => canModifyPreviewItems(),
+      isOutputMode: () => isOutputMode,
+      isDrawingTool: () => Boolean(window.akari?.annotationTool),
+      onSelect: () => {
+        if (selectedLayerId !== null) setLayerSelected(null);
+        window.akari?.interaction?.clearSelection?.();
+      },
+      onSelectionChange: () => updateSelectionHint(),
+      showHint,
+      showWriteError,
+      clearWriteError,
+      fetch: (url, init) => fetch(url, init),
+      refreshCaptions: refreshCaptionsFromServer,
+      pauseForEdit: () => { if (isPlaying) pause(); },
+    });
+    window.akari = window.akari || {};
+    window.akari.captionSelect = captionSelect;
     // 起動時点で編集モードは OFF。素材の選択・ドラッグを止めた状態から始める
     // （ここで呼ぶのは interaction バンドルの初期化後を保証するため）。
     setEditMode(false);
@@ -679,6 +717,7 @@ function updateStageScale() {
   // どこまでが書き出される範囲なのかを常に示す。線は transform で縮むぶんを打ち消しておく。
   stage.style.outline = `${(1 / (frameScale || 1)).toFixed(3)}px solid rgba(255,255,255,0.16)`;
   stage.style.outlineOffset = '0';
+  globalThis.window?.akari?.captionSelect?.refresh?.();
 }
 updateStageScale();
 new ResizeObserver(() => {
@@ -1327,7 +1366,10 @@ function updateLayerSelectBox() {
 }
 
 function setLayerSelected(id) {
-  if (id !== null) window.akari?.interaction?.clearSelection?.();
+  if (id !== null) {
+    globalThis.window?.akari?.captionSelect?.clearSelection?.();
+    window.akari?.interaction?.clearSelection?.();
+  }
   if (cropModeActive) setCropMode(false);
   if (perspectivePanelOpen) setPerspectivePanelOpen(false);
   activePerspectivePreset = null;
@@ -3143,6 +3185,8 @@ async function applySoftReload(changedPaths = [], overlayIds = []) {
     captionsResolvedTimeline = false;
     refreshCaptionClock();
   }
+  globalThis.window?.akari?.captionSelect?.invalidateSourceCache?.();
+  globalThis.window?.akari?.captionSelect?.refresh?.();
   fps = timelineData.fps || 30;
   if (summary?.overlays?.some(o => Array.isArray(o?.keyframes))) {
     await ensureItemKeyframesRuntime();
@@ -3588,6 +3632,7 @@ function applyToolMode(mode) {
   zoomLayer.style.cursor = next.cursor;
   document.body.style.cursor = next.cursor;
   window.akari.annotationController?.setToolMode?.(annotationTool);
+  globalThis.window?.akari?.captionSelect?.setDrawingToolActive?.(next.penActive);
   // ペン中以外はクリック選択で対象の情報を見られるようにする。編集 OFF のあいだは
   // interaction 側を readOnly: true にし、誤ドラッグや意図しない書き込みは従来どおり防ぐ。
   stage.style.pointerEvents = 'auto';
@@ -3695,6 +3740,7 @@ function updateZoom() {
   previewPane.classList.toggle('is-draggable', zoom > 1);
   if (zoom <= 1) previewPane.classList.remove('is-dragging');
   updateMinimap();
+  globalThis.window?.akari?.captionSelect?.refresh?.();
 }
 zoomToggle.addEventListener('click', () => { const o = !zoomPopup.hidden; zoomPopup.hidden = o; zoomToggle.setAttribute('aria-expanded', String(!o)); });
 zoomSlider.addEventListener('input', () => { zoom = ZOOM_MIN * Math.pow(ZOOM_MAX / ZOOM_MIN, Number(zoomSlider.value)); pan = { x: 0, y: 0 }; updateZoom(); saveSettings({ zoom }); });
@@ -4260,7 +4306,24 @@ function computeSelectionHintText({
   node = null,
   parent = null,
   locked = false,
+  caption = null,
 }) {
+  if (caption) {
+    if (caption.editing) {
+      const mac = /Mac|iPhone|iPad|iPod/.test(globalThis.navigator?.platform ?? '');
+      return captionMessage('preview.captionSelect.hint.editing', { key: mac ? '⌘Enter' : 'Ctrl+Enter' });
+    }
+    const index = Number.isFinite(caption.index) && caption.index > 0 ? caption.index : 1;
+    const range = Number.isFinite(caption.start) && Number.isFinite(caption.end)
+      ? `${fmtRange(caption.start)}〜${fmtRange(caption.end)}` : '範囲不明';
+    let trailerKey = 'preview.captionSelect.hint.editOn';
+    if (outputOnly) trailerKey = 'preview.captionSelect.hint.output';
+    else if (caption.editBlocked) trailerKey = 'preview.captionSelect.hint.markup';
+    else if (!isEdit) trailerKey = 'preview.captionSelect.hint.editOff';
+    return captionMessage('preview.captionSelect.hint.selected', {
+      index, range, text: caption.text ?? '', trailer: captionMessage(trailerKey),
+    });
+  }
   if (elementFocus && overlayId) {
     const label = elementFocus.label || elementFocus.ref || '要素';
     const ref = elementFocus.ref ? `（${elementFocus.ref}）` : '';
@@ -4313,6 +4376,49 @@ function computeSelectionHintText({
   }
   return isEdit && !outputOnly ? '編集モード: 素材をクリックで選択' : null;
 }
+function captionMessage(key, params = {}) {
+  const catalog = window.__AKARI_PREVIEW_MESSAGES__?.captionCatalog;
+  const value = catalog && typeof catalog[key] === 'string' ? catalog[key] : key;
+  return value.replace(/\{([a-zA-Z][a-zA-Z0-9]*)\}/g, (match, name) =>
+    params[name] === undefined ? match : String(params[name]));
+}
+
+function captionIndexForCue(caption) {
+  const id = caption?.source_cue_id || caption?.sourceCueId || caption?.id;
+  if (!id) return 0;
+  const list = Array.isArray(captionsOutputClock) ? captionsOutputClock : [];
+  const index = list.findIndex(item =>
+    (item?.source_cue_id || item?.sourceCueId || item?.id) === id);
+  return index >= 0 ? index + 1 : 0;
+}
+
+function captionStyleForEdit(caption) {
+  if (!caption) return {};
+  if (captionsResolvedTimeline) {
+    return caption.text_style && typeof caption.text_style === 'object' ? caption.text_style : {};
+  }
+  return mergeCaptionLineTextStyles(summary?.default_text_style, caption.text_style) || {};
+}
+
+async function refreshCaptionsFromServer() {
+  const [summaryResponse, captionsBody] = await Promise.all([
+    fetch(api.summary),
+    loadCaptionApiPayload(),
+  ]);
+  if (summaryResponse.ok) {
+    summary = await summaryResponse.json();
+    applySelectionState(selectionData, summary);
+    window.akari.state = { editPath: 'edit.json', summary };
+  }
+  if (captionsBody !== null) {
+    applyCaptionApiPayload(captionsBody);
+    for (const row of captionRows.values()) row.caption = null;
+    updateCaption();
+  }
+  globalThis.window?.akari?.captionSelect?.invalidateSourceCache?.();
+  globalThis.window?.akari?.captionSelect?.refresh?.();
+}
+
 function updateSelectionHint() {
   const interaction = window.akari?.interaction;
   const el = document.querySelector('[data-akari-interaction-selected]');
@@ -4327,6 +4433,7 @@ function updateSelectionHint() {
   const locked = id ? window.akari?.lockedIds?.has?.(String(id)) === true : false;
   const layer = !id && selectedLayerId !== null
     ? (summary?.layers || []).find(l => String(l.id) === String(selectedLayerId)) : null;
+  const captionInfo = globalThis.window?.akari?.captionSelect?.getSelectionInfo?.() ?? null;
   const nextText = computeSelectionHintText({
     editMode,
     isOutputMode,
@@ -4339,6 +4446,7 @@ function updateSelectionHint() {
     node,
     parent,
     locked,
+    caption: captionInfo,
   });
   if (nextText === lastSelectionShown) return;
   lastSelectionShown = nextText;
@@ -4463,7 +4571,8 @@ const CAPTION_STYLE_VARS = [
   '--plate-block-pad-x', '--plate-block-pad-y',
   '--plate-ext-bg', '--plate-ext-radius', '--plate-ext-width', '--plate-ext-height',
   '--plate-offset-x', '--plate-offset-y', '--plate-block-bg', '--plate-block-radius',
-  '--caption-plate-fit',
+  '--caption-plate-fit', '--caption-wrap-width', '--caption-width', '--caption-plate-margin',
+  '--caption-vertical-wrap-height', '--caption-vertical-max-height',
   '--caption-top', '--caption-bottom', '--caption-left', '--caption-right',
   '--caption-translate', '--caption-scale', '--caption-rotate',
   '--caption-justify-content', '--caption-align-items',
@@ -4677,6 +4786,7 @@ function updateCaption() {
       renderCaptionRow(caption, row.plate);
     }
   }
+  globalThis.window?.akari?.captionSelect?.refresh?.();
 }
 function renderCaptionRow(active, captionPlate) {
   applyCaptionStyle(active, captionPlate);
@@ -4946,18 +5056,8 @@ function connectWs() {
       if (m.type === 'reload') { requestSoftReload(m.changedPaths, m.overlayIds); return; }
       if (m.type === 'annotations-reload') { void annotationController?.refreshAnnotations(); return; }
       if (m.type === 'captions-reload') {
-        Promise.all([fetch(api.summary), loadCaptionApiPayload()]).then(async ([summaryResponse, captionsBody]) => {
-          if (summaryResponse.ok) {
-            summary = await summaryResponse.json();
-            applySelectionState(selectionData, summary);
-            window.akari.state = { editPath: 'edit.json', summary };
-          }
-          if (captionsBody !== null) {
-            applyCaptionApiPayload(captionsBody);
-            for (const row of captionRows.values()) row.caption = null;
-            updateCaption();
-          }
-        }).catch(() => {});
+        globalThis.window?.akari?.captionSelect?.invalidateSourceCache?.();
+        void refreshCaptionsFromServer().catch(() => {});
         return;
       }
       if (m.type === 'seek') { pause(); seekTo(m.time); }

@@ -65,6 +65,23 @@ export function annotationCatalog(language = getLanguage()) {
   return Object.fromEntries(ANNOTATION_CATALOG_KEYS.map(key => [key, t(key, {}, language)]));
 }
 
+
+const CAPTION_CATALOG_KEYS = [
+  'preview.captionSelect.hint.selected',
+  'preview.captionSelect.hint.editOn',
+  'preview.captionSelect.hint.editOff',
+  'preview.captionSelect.hint.output',
+  'preview.captionSelect.hint.markup',
+  'preview.captionSelect.hint.split',
+  'preview.captionSelect.hint.editing',
+  'preview.captionSelect.error.notFound',
+  'preview.captionSelect.error.writeFailed',
+];
+
+export function captionCatalog(language = getLanguage()) {
+  return Object.fromEntries(CAPTION_CATALOG_KEYS.map(key => [key, t(key, {}, language)]));
+}
+
 export function renderPreviewIndex(html) {
   const language = getLanguage();
   const messages = {
@@ -73,6 +90,7 @@ export function renderPreviewIndex(html) {
       replaceHint: t('preview.previewWindow.placeholderCard.replaceHint') },
     language,
     annotationCatalog: annotationCatalog(language),
+    captionCatalog: captionCatalog(language),
   };
   const serialized = JSON.stringify(messages).replaceAll('<', '\\u003c');
   return html.replace('<!-- AKARI_PREVIEW_MESSAGES -->',

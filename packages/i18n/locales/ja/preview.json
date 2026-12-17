@@ -794,5 +794,14 @@
   "preview.previewAnnotations.tool.instant": "時点",
   "preview.previewAnnotations.hint.pen": "動画に線を描いてメモを入力",
   "preview.previewAnnotations.hint.pin": "動画の上をクリックしてピンを置く",
-  "preview.previewAnnotations.hint.range": "開始位置を決めてから終了位置で終了を押す"
+  "preview.previewAnnotations.hint.range": "開始位置を決めてから終了位置で終了を押す",
+  "preview.captionSelect.hint.selected": "選択中: 字幕 {index} 行目 ・ {range} ・ 「{text}」{trailer}",
+  "preview.captionSelect.hint.editOn": "（ダブルクリックで文字を編集 ・ ドラッグで移動）",
+  "preview.captionSelect.hint.editOff": "（編集ボタンを ON にすると移動・編集できます）",
+  "preview.captionSelect.hint.output": "（出力プレビュー・閲覧専用）",
+  "preview.captionSelect.hint.markup": "（記法があるため直接編集はできません）",
+  "preview.captionSelect.hint.split": "この字幕は分割されているため直接編集できません",
+  "preview.captionSelect.hint.editing": "文字を編集中 — {key} で確定・Esc で取り消し",
+  "preview.captionSelect.error.notFound": "字幕が見つかりません: {id}",
+  "preview.captionSelect.error.writeFailed": "字幕の保存に失敗しました"
 }

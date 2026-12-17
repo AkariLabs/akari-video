@@ -179,6 +179,39 @@ input[type=range] { width: 100%; }
 .annotation-row-actions { display:inline-flex; flex-wrap:wrap; gap:4px; }
 .annotation-row-action { border:1px solid #505050; border-radius:4px; padding:1px 6px; background:#303030; color:#eee; font-size:10px; cursor:pointer; }
 @media (max-width: 720px) { .annotation-row { flex-direction:column; } }
+.akari-caption__plate { width: var(--caption-width, auto); }
+.caption-row-plate.akari-caption-resolved[style*="--caption-wrap-width"] { width: var(--caption-wrap-width); }
+.caption-row-plate[style*="--caption-wrap-width"] .akari-caption__plate { width: var(--caption-wrap-width); margin-inline: var(--caption-plate-margin, auto); }
+.caption-row-plate[style*="--caption-wrap-width"] .akari-caption__line,
+.caption-row-plate[style*="--caption-wrap-width"] .akari-caption__block,
+.caption-row-plate[style*="--caption-wrap-width"] .akari-caption__resolved-line { width: 100%; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; box-sizing: border-box; }
+/* 字幕行の選択枠とハンドル（アプリ版の caption-select-box と同じ操作面） */
+#caption-select-box { position: absolute; z-index: 40; box-sizing: border-box; border: 1.5px solid var(--akari-caption-select-color, #4da3ff); box-shadow: 0 0 0 1px rgba(0,0,0,0.35); pointer-events: none; display: none; }
+#caption-select-box.is-active { display: block; }
+#caption-select-box[data-readonly="true"] .akari-caption-handle { display: none; }
+#caption-select-box .akari-caption-handle { position: absolute; box-sizing: border-box; width: 11px; height: 11px; border-radius: 50%; background: #fff; border: 1px solid var(--akari-caption-select-color, #4da3ff); box-shadow: 0 1px 4px rgba(0,0,0,0.35); pointer-events: auto; }
+#caption-select-box .akari-caption-handle[data-h="nw"] { left: -5px; top: -5px; cursor: nwse-resize; }
+#caption-select-box .akari-caption-handle[data-h="ne"] { right: -5px; top: -5px; cursor: nesw-resize; }
+#caption-select-box .akari-caption-handle[data-h="sw"] { left: -5px; bottom: -5px; cursor: nesw-resize; }
+#caption-select-box .akari-caption-handle[data-h="se"] { right: -5px; bottom: -5px; cursor: nwse-resize; }
+#caption-select-box .akari-caption-handle[data-h="e"],
+#caption-select-box .akari-caption-handle[data-h="w"] { top: 50%; width: 11px; height: 20px; border: 0; border-radius: 0; background: transparent; box-shadow: none; transform: translateY(-50%); cursor: ew-resize; }
+#caption-select-box .akari-caption-handle[data-h="e"] { right: -5px; }
+#caption-select-box .akari-caption-handle[data-h="w"] { left: -5px; }
+#caption-select-box .akari-caption-handle[data-h="e"]::after,
+#caption-select-box .akari-caption-handle[data-h="w"]::after { content: ""; position: absolute; left: 3px; top: 3px; width: 5px; height: 14px; border-radius: 3px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.35); }
+#caption-select-box .akari-caption-handle[data-h="rot"],
+#caption-select-box .akari-caption-handle[data-h="move"] { top: calc(100% + 13px); width: 25px; height: 25px; display: grid; place-items: center; border-radius: 50%; background: #252526; color: #eee; cursor: grab; }
+#caption-select-box .akari-caption-handle[data-h="rot"] { left: calc(50% - 27px); }
+#caption-select-box .akari-caption-handle[data-h="move"] { left: calc(50% + 2px); cursor: move; }
+#caption-select-box .akari-caption-handle[data-h="rot"]::after,
+#caption-select-box .akari-caption-handle[data-h="move"]::after { content: ""; display: block; width: 15px; height: 15px; background: currentColor; mask-size: contain; mask-repeat: no-repeat; mask-position: center; }
+#caption-select-box .akari-caption-handle[data-h="rot"]::after { mask-image: url('data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"%3E%3Cpath d="M19 7v5h-5M5 17v-5h5M19 12a7 7 0 0 0-12-5M5 12a7 7 0 0 0 12 5" fill="none" stroke="black" stroke-width="2"/%3E%3C/svg%3E'); }
+#caption-select-box .akari-caption-handle[data-h="move"]::after { mask-image: url('data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"%3E%3Cpath d="M12 2v20M2 12h20M12 2 9 5m3-3 3 3m-3 17-3-3m3 3 3-3M2 12l3-3m-3 3 3 3m17-3-3-3m3 3-3 3" fill="none" stroke="black" stroke-width="2"/%3E%3C/svg%3E'); }
+.caption-row-plate[data-akari-caption-editing="true"] { pointer-events: auto; outline: none; caret-color: currentColor; }
+.caption-row-plate.akari-caption-host--editing,
+.caption-row-plate.akari-caption-host--editing * { cursor: text; user-select: text; }
+body.akari-caption-moving, body.akari-caption-transforming { cursor: grabbing; }
 </style>
 </head>
 <body>
