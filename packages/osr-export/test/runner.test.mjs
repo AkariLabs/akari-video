@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { spawn, spawnSync } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import { constants as fsConstants, existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import * as runner from "../src/runner.mjs";
 
@@ -943,7 +947,7 @@ test("darwin / linux / soft / off / OSR 出口の auto は registry に触らず
       const calls = [];
       const launchOptions = { ...exportOptions(out), ...options, userDataDir: join(root, "explicit-user-data") };
       const result = await launchElectronExport({ tier: 2, executable: WINDOWS_ELECTRON }, launchOptions, {
-        spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }), env: { AKARI_HOME: root, ...env }, platform, getEffectiveUid: () => 1000,
+        spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }), env: { AKARI_HOME: root, ...env }, platform,
         getEffectiveUid: () => 1000, ...mocks,
       });
       assert.equal(mocks.log.filter(([name]) => name === "write" || name === "remove").length, 0, `${platform}/${reason}`);
@@ -1174,12 +1178,13 @@ for (const { name, mode, xvfbInstalled, firstFailure, firstStdout = [], retryFai
     t.after(() => rm(root, { recursive: true, force: true }));
     const out = join(root, "out.mp4");
     const xvfbRun = "/usr/bin/xvfb-run";
+    const path = ":./bin:/usr/bin:bin:/bin:";
     const calls = [];
     const warnings = [];
     const launched = launchElectronExport({ tier: 2, executable: "/electron" }, exportOptions(out), {
-      platform: "linux", env: { PATH: "/usr/bin", AKARI_EXPORT_LINUX_DISPLAY: mode }, getEffectiveUid: () => 1000,
-      findXvfbRun: async (path) => {
-        assert.equal(path, "/usr/bin");
+      platform: "linux", env: { PATH: path, AKARI_EXPORT_LINUX_DISPLAY: mode }, getEffectiveUid: () => 1000,
+      findXvfbRun: async (searchPath) => {
+        assert.equal(searchPath, path);
         return xvfbInstalled ? xvfbRun : null;
       },
       stderr: { write: (line) => warnings.push(line) }, temporaryDirectory: () => root,
@@ -1208,12 +1213,14 @@ for (const { name, mode, xvfbInstalled, firstFailure, firstStdout = [], retryFai
     if (first && mode !== "xvfb") {
       assert.equal(first.command, "/electron");
       assert.ok(!first.options.detached);
+      assert.equal(first.options.env.PATH, path);
       assert.equal(first.args.includes(LINUX_HEADLESS_SWITCH), mode !== "none");
     }
     if (attempts === 2 || (mode === "xvfb" && first)) {
       const wrapped = calls.at(-1);
       assert.equal(wrapped.command, xvfbRun);
-      assert.equal(wrapped.options.detached, true);
+      assert.ok(!wrapped.options.detached);
+      assert.equal(wrapped.options.env.PATH, "/usr/bin:/bin");
       assert.deepEqual(wrapped.args.slice(0, 2), ["-a", "/electron"]);
       assert.equal(wrapped.args.includes(LINUX_HEADLESS_SWITCH), false);
       if (attempts === 2) assert.deepEqual(wrapped.args.slice(2), first.args.filter((arg) => arg !== LINUX_HEADLESS_SWITCH));
@@ -1239,7 +1246,7 @@ test("GPU sandbox retry predicate accepts only Windows GPU DLL load failures wit
   }
 });
 
-test("Linux root warns once per root launch, Xvfb retry, and process-group timeout", async (t) => {
+test("Linux root warns once per root launch, Xvfb retry, and descendant timeout", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "osr-xvfb-exit-grace-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const out = join(root, "out.mp4");
@@ -1251,7 +1258,11 @@ test("Linux root warns once per root launch, Xvfb retry, and process-group timeo
     platform: "linux", env: {}, getEffectiveUid: () => 0, exitGraceMs: 20,
     stderr: { write: (line) => warnings.push(line) },
     findXvfbRun: async () => "/usr/bin/xvfb-run",
-    killProcess: (pid, signal) => signals.push([pid, signal]),
+    listDescendantPids: (pid) => {
+      assert.equal(pid, 12345);
+      return [12349, 12347, 12346];
+    },
+    killProcess: (pid, signal) => { signals.push([pid, signal]); },
     spawnImpl: (command, args, options) => {
       calls.push({ command, args, options });
       if (calls.length === 1) return spawnMock({ code: 1, stderr: [MISSING_DISPLAY] })(command, args, options);
@@ -1263,15 +1274,115 @@ test("Linux root warns once per root launch, Xvfb retry, and process-group timeo
     },
   });
   assert.deepEqual(calls.map(({ command }) => command), ["/electron", "/usr/bin/xvfb-run"]);
-  assert.equal(calls[1].options.detached, true);
+  assert.ok(!calls[1].options.detached);
+  assert.equal(calls[1].options.env.PATH, "/usr/bin:/bin");
   for (const { args } of calls) assert.equal(args.filter((arg) => arg === "--no-sandbox").length, 1);
-  assert.deepEqual(signals, [[-12345, "SIGKILL"]]);
-  assert.deepEqual(state.kills, []);
+  assert.deepEqual(signals, [[12349, "SIGKILL"], [12347, "SIGKILL"], [12346, "SIGKILL"]]);
+  assert.deepEqual(state.kills, ["SIGKILL"]);
   assert.equal(warnings.length, 3);
   assert.match(warnings[0], /warning:.*root.*--no-sandbox/u);
   assert.match(warnings[1], /warning:.*xvfb-run.*再試行/u);
   assert.match(warnings[2], /warning:.*終了しないため停止/u);
 });
+
+for (const { name, listFails, wrapperStops, warning } of [
+  { name: "process listing fails", listFails: true, wrapperStops: true, warning: /子孫.*失敗.*本体には停止を要求/u },
+  { name: "one descendant refuses the signal", wrapperStops: true, warning: /子孫.*失敗.*本体には停止を要求/u },
+  { name: "the wrapper also refuses the signal", wrapperStops: false, warning: /子孫.*本体.*停止要求に失敗/u },
+]) {
+  test(`Xvfb timeout still stops the wrapper when ${name}`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "osr-xvfb-kill-failure-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const out = join(root, "out.mp4");
+    const signals = [];
+    const warnings = [];
+    const state = { kills: [] };
+    await launchElectronExport({ tier: 2, executable: "/electron" }, exportOptions(out), {
+      platform: "linux", env: { AKARI_EXPORT_LINUX_DISPLAY: "xvfb" }, getEffectiveUid: () => 1000, exitGraceMs: 20,
+      findXvfbRun: async () => "/usr/bin/xvfb-run",
+      stderr: { write: (line) => warnings.push(line) },
+      listDescendantPids: () => {
+        if (listFails) throw new Error("ps failed");
+        return [12346, 12347];
+      },
+      killProcess: (pid, signal) => {
+        signals.push([pid, signal]);
+        if (pid === 12346) throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+      },
+      spawnImpl: (command, args) => {
+        const child = lingeringSpawn({
+          chunks: ["PROGRESS exit code=0\n"], state, beforeOutput: () => writeFile(out, "video"),
+        })(command, args);
+        child.pid = 12345;
+        if (!wrapperStops) child.kill = (signal) => { state.kills.push(signal); return false; };
+        return child;
+      },
+    });
+    assert.deepEqual(signals, listFails ? [] : [[12346, "SIGKILL"], [12347, "SIGKILL"]]);
+    assert.deepEqual(state.kills, ["SIGKILL"]);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], warning);
+  });
+}
+
+const xvfbTreeFixture = fileURLToPath(new URL("fixtures/xvfb-process-tree.mjs", import.meta.url));
+
+// Ignore zombies, which cannot continue the export and may still await reaping on CI hosts.
+function liveProcessIds(pids) {
+  if (pids.length === 0) return [];
+  const { stdout, stderr, error } = spawnSync("/bin/ps", ["-p", pids.join(","), "-o", "pid=", "-o", "stat="], {
+    encoding: "utf8", timeout: 1_000, killSignal: "SIGKILL",
+  });
+  if (error) throw error;
+  assert.equal(stderr, "");
+  return [...stdout.matchAll(/^\s*(\d+)\s+[^Z\s]/gm)].map((match) => Number(match[1]));
+}
+
+for (const signal of ["SIGINT", "SIGTERM", "SIGKILL", null]) {
+  test(`Xvfb process tree exits ${signal ? `on group ${signal} after completion` : "when the exit grace period expires"}`, {
+    skip: process.platform === "win32", timeout: 10_000,
+  }, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "osr-xvfb-process-tree-"));
+    const out = join(root, "out.mp4");
+    await writeFile(out, "video");
+    // As in desktop export, only the CLI is a new process group leader.
+    const cli = spawn(process.execPath, [xvfbTreeFixture, "runner", out, signal ? "60000" : "200"], {
+      detached: true, stdio: ["ignore", "pipe", "pipe"],
+    });
+    const closed = once(cli, "close");
+    const pids = [];
+    let stderr = "";
+    cli.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    t.after(async () => {
+      const alive = liveProcessIds(pids);
+      if (cli.pid && cli.exitCode === null && cli.signalCode === null) alive.push(-cli.pid);
+      for (const pid of alive) {
+        try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      }
+      await closed;
+      await rm(root, { recursive: true, force: true });
+    });
+
+    let completionReported = false;
+    for await (const line of createInterface({ input: cli.stdout })) {
+      if (line.startsWith("TREE ")) pids.push(...line.slice(5).split(" ").map(Number));
+      if (line === "PROGRESS exit code=0") {
+        completionReported = true;
+        if (signal) process.kill(-cli.pid, signal);
+      }
+    }
+    assert.equal(completionReported, true, stderr);
+    assert.equal(pids.length, 4, stderr);
+    assert.deepEqual(await closed, signal ? [null, signal] : [0, null], stderr);
+    const deadline = Date.now() + 600;
+    let survivors = liveProcessIds(pids);
+    while (survivors.length && Date.now() < deadline) {
+      await delay(20);
+      survivors = liveProcessIds(pids);
+    }
+    assert.deepEqual(survivors, [], "Xvfb wrapper, display server, Electron and Chromium descendant must exit");
+  });
+}
 
 for (const tier of [1, 2]) {
   for (const soft of [false, true]) {

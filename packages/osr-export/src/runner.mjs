@@ -168,9 +168,12 @@ function hasLinuxDisplayStartupFailure(stderr) {
   return /Missing X server or \$DISPLAY|The platform failed to initialize\.|Invalid ozone platform:|ozone_platform_[^\s:]+\.cc:[^\r\n]*(?:failed to (?:initialize|connect)|unable to (?:initialize|connect))|xvfb-run: error:/iu.test(stderr);
 }
 
-export async function findXvfbRun(path = "/usr/bin:/bin", { accessFile = access, statFile = stat } = {}) {
-  for (const directory of path.split(":")) {
-    if (!posix.isAbsolute(directory)) continue;
+function absoluteLinuxPathEntries(path = "/usr/bin:/bin") {
+  return path.split(":").filter((directory) => posix.isAbsolute(directory));
+}
+
+export async function findXvfbRun(path, { accessFile = access, statFile = stat } = {}) {
+  for (const directory of absoluteLinuxPathEntries(path)) {
     const candidate = posix.join(directory, "xvfb-run");
     try {
       await accessFile(candidate, constants.X_OK);
@@ -211,6 +214,7 @@ export async function launchElectronExport(launcher, options, {
   platform = process.platform,
   getEffectiveUid = process.geteuid,
   findXvfbRun: findXvfbRunImpl = findXvfbRun,
+  listDescendantPids = listXvfbDescendantPids,
   killProcess = process.kill,
   guiSession = { probe: defaultGuiSessionProbe },
   registry = undefined,
@@ -268,12 +272,12 @@ export async function launchElectronExport(launcher, options, {
       }
       options.onStdout?.(text);
     };
-    const warnOnExitTimeout = (reportedCode) => {
+    const warnOnExitTimeout = (reportedCode, stopResult = "停止しました") => {
       const seconds = effectiveExitGraceMs / 1_000;
       const result = reportedCode === 0
         ? "書き出しは完了しましたが"
         : `書き出しは失敗を報告しましたが（終了コード ${reportedCode}）`;
-      warn(`${result}、Electron が ${seconds} 秒たっても終了しないため停止しました`);
+      warn(`${result}、Electron が ${seconds} 秒たっても終了しないため${stopResult}`);
     };
     let gpuSandbox = null;
     const run = (launchArgs, xvfbRun = null) => {
@@ -281,9 +285,9 @@ export async function launchElectronExport(launcher, options, {
       pendingStdout = "";
       frameProcessingStarted = false;
       return spawnAndWait(xvfbRun ?? launcher.executable, launchArgs, {
-        spawnImpl, env, onStdout, onStderr: options.onStderr, exit: options.exit, platform,
-        processGroup: xvfbRun !== null,
-        killProcess,
+        spawnImpl, env: xvfbRun ? { ...env, PATH: absoluteLinuxPathEntries(env.PATH).join(":") } : env,
+        onStdout, onStderr: options.onStderr, exit: options.exit, platform,
+        stopXvfb: xvfbRun ? (child) => stopXvfbTree(child, listDescendantPids, killProcess) : null,
         detectLinuxDisplayFailure: displayMode !== "none",
         // 古いランタイムは処理開始を報告しないため、処理済みフレームの報告も検査する。
         hasStartedFrames: () => frameProcessingStarted || progressLines > 0 || pendingStdout.startsWith("PROGRESS frame="),
@@ -468,8 +472,58 @@ export function resolveExitGraceMs(value) {
   return Number.isSafeInteger(milliseconds) ? milliseconds : 10_000;
 }
 
+function listXvfbDescendantPids(wrapperPid) {
+  const ps = existsSync("/bin/ps") ? "/bin/ps" : "/usr/bin/ps";
+  const result = spawnSync(ps, ["-e", "-o", "pid=", "-o", "ppid="], {
+    encoding: "utf8", env: { LC_ALL: "C" }, timeout: 1_000, killSignal: "SIGKILL",
+  });
+  if (result.error || result.status !== 0) throw result.error ?? new Error("ps failed");
+
+  const childrenByParent = new Map();
+  for (const [, pidText, parentText] of result.stdout.matchAll(/^\s*([1-9]\d*)\s+(\d+)\s*$/gm)) {
+    const pid = Number(pidText);
+    const parent = Number(parentText);
+    const children = childrenByParent.get(parent) ?? [];
+    children.push(pid);
+    childrenByParent.set(parent, children);
+  }
+  if (!childrenByParent.get(process.pid)?.includes(wrapperPid)) throw new Error("xvfb-run is no longer a child process");
+
+  const descendants = [...(childrenByParent.get(wrapperPid) ?? [])];
+  for (const pid of descendants) {
+    descendants.push(...(childrenByParent.get(pid) ?? []));
+  }
+  return descendants.reverse();
+}
+
+function stopXvfbTree(child, listDescendantPids, killProcess) {
+  // 中止シグナルが届くよう、xvfb-run は親と同じグループに残す。
+  // 終了猶予切れではこの書き出しの子孫だけを深い順に止め、最後に xvfb-run を止める。
+  let descendantsStopped = true;
+  try {
+    for (const pid of listDescendantPids(child.pid)) {
+      try { if (killProcess(pid, "SIGKILL") === false) descendantsStopped = false; }
+      catch (error) { if (error?.code !== "ESRCH") descendantsStopped = false; }
+    }
+  } catch { descendantsStopped = false; }
+
+  let wrapperStopped;
+  try { wrapperStopped = child.kill("SIGKILL"); }
+  catch (error) { wrapperStopped = error?.code === "ESRCH"; }
+
+  // 停止要求が失敗してパイプが開いたままでも、報告済みの終了結果を返す。
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  child.unref?.();
+
+  if (descendantsStopped && wrapperStopped) return "停止しました";
+  if (descendantsStopped) return "xvfb-run 本体への停止要求に失敗しました";
+  if (wrapperStopped) return "xvfb-run の子孫への停止要求に失敗しました。xvfb-run 本体には停止を要求しました";
+  return "xvfb-run の子孫と本体への停止要求に失敗しました";
+}
+
 function spawnAndWait(command, args, {
-  spawnImpl, env, onStdout, onStderr, exit, platform, processGroup, killProcess,
+  spawnImpl, env, onStdout, onStderr, exit, platform, stopXvfb,
   detectLinuxDisplayFailure, hasStartedFrames, exitGraceMs, warnOnExitTimeout,
 }) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -504,7 +558,6 @@ function spawnAndWait(command, args, {
     try {
       child = spawnImpl(command, args, {
         env: electronChildEnvironment(env), stdio: ["ignore", "pipe", "pipe"],
-        ...(processGroup ? { detached: true } : {}),
       });
     } catch (error) { finish(null, null, error); return; }
     // 子は結果を報告したあとも Chromium の終了処理で待つことがあり、親も close を待つので、
@@ -518,14 +571,15 @@ function spawnAndWait(command, args, {
       exitTimer = setTimeout(() => {
         if (settled) return;
         timedOut = true;
-        // xvfb-run は別グループで起動する。負の PID で Electron と Xvfb にも SIGKILL を送る。
-        try {
-          if (processGroup && child.pid > 0) killProcess(-child.pid, "SIGKILL");
-          else if (platform === "win32") child.kill();
-          else child.kill("SIGKILL");
+        if (stopXvfb) {
+          warnOnExitTimeout(reportedCode, stopXvfb(child));
+        } else {
+          try {
+            if (platform === "win32") child.kill();
+            else child.kill("SIGKILL");
+          } catch { /* 停止要求の例外で、子が報告した書き出し結果を変えない。 */ }
+          warnOnExitTimeout(reportedCode);
         }
-        catch { /* 停止要求の例外で、子が報告した書き出し結果を変えない。 */ }
-        warnOnExitTimeout(reportedCode);
         finish(reportedCode, null);
       }, exitGraceMs);
     };
