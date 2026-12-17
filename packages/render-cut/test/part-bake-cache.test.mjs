@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -104,9 +104,9 @@ test("bake cache key is stable and versioned", async (t) => {
   const root = await scratchProject(t);
   const first = await bakeCacheKey(keyInputs(root));
   const second = await bakeCacheKey(keyInputs(root));
-  // 2: 焼く前の capture bitmap を乗算前へ戻した版（半透明の alpha 二重掛けを直した）。
-  // 版が変わると 1 で焼いた mov は自動的にミスになる。
-  assert.equal(BAKE_CACHE_VERSION, 2);
+  // 3: ランタイム宣言（glass の backdrop・3D の model / terrain など）の参照もキーに含める版。
+  // 版が変わると 2 以前で焼いた mov は自動的にミスになる。
+  assert.equal(BAKE_CACHE_VERSION, 3);
   assert.match(first.key, /^[0-9a-f]{64}$/u);
   assert.equal(first.key, second.key);
   assert.equal(shortBakeCacheKey(first.key), first.key.slice(0, 16));
@@ -141,6 +141,45 @@ test("opacity and blend are layer concerns and do not change the key", async (t)
   const normal = await bakeCacheKey(keyInputs(root, { derived: derivedFor({ ...OVERLAY, opacity: 1, blend: "normal" }) }));
   const screen = await bakeCacheKey(keyInputs(root, { derived: derivedFor({ ...OVERLAY, opacity: 0.5, blend: "screen" }) }));
   assert.equal(screen.key, normal.key);
+});
+
+test("glass backdrop replacement changes the bake cache key and missing runtime assets fail closed", async (t) => {
+  const root = await scratchProject(t);
+  const backdrop = join(root, "overlays", "bg.png");
+  await writeFile(backdrop, "bg-one");
+  const glass = (name) => `<div data-akari-glass><script type="application/json" data-akari-glass-scene>${JSON.stringify({ backdrop: name })}</script></div>`;
+  const inputs = keyInputs(root, { html: glass("bg.png") });
+  const first = await bakeCacheKey(inputs);
+  assert.ok(first, "resolvable glass backdrop should produce a key");
+  assert.deepEqual(first.references.map((entry) => entry.path), ["overlays/bg.png"]);
+  assert.equal(first.references[0].sha256, await sha256File(backdrop));
+  await writeFile(backdrop, "bg-two");
+  const replaced = await bakeCacheKey(inputs);
+  assert.ok(replaced);
+  assert.notEqual(replaced.key, first.key, "same filename with new bytes must change the key");
+  assert.equal(replaced.references[0].sha256, await sha256File(backdrop));
+  assert.equal(await bakeCacheKey(keyInputs(root, { html: glass("missing.png") })), null);
+  assert.equal(await bakeCacheKey(keyInputs(root, { html: glass("https://example.invalid/a.png") })), null);
+});
+
+test("3D model and terrain runtime references are hashed into the bake cache key", async (t) => {
+  const root = await scratchProject(t);
+  const model = join(root, "overlays", "model.glb");
+  await writeFile(model, "model-one");
+  const three = (descriptor) => `<div><canvas></canvas><script type="application/json" data-akari-3d-scene>${JSON.stringify(descriptor)}</script></div>`;
+  const descriptor = { model: "model.glb", terrain: { heightmap: "height.png" } };
+  await writeFile(join(root, "overlays", "height.png"), "height-one");
+  const inputs = keyInputs(root, { html: three(descriptor) });
+  const first = await bakeCacheKey(inputs);
+  assert.ok(first);
+  assert.deepEqual(first.references.map((entry) => entry.path), ["overlays/height.png", "overlays/model.glb"]);
+  await writeFile(model, "model-two");
+  const second = await bakeCacheKey(inputs);
+  assert.notEqual(second.key, first.key);
+  await writeFile(join(root, "overlays", "height.png"), "height-two");
+  const third = await bakeCacheKey(inputs);
+  assert.notEqual(third.key, second.key);
+  assert.equal(await bakeCacheKey(keyInputs(root, { html: three({ model: "missing.glb" }) })), null);
 });
 
 test("bake cache key is unavailable when a referenced file cannot be resolved", async (t) => {
@@ -442,7 +481,7 @@ test("pruneBakeCache never removes a key in keep, even when it is the oldest", a
   assert.equal((await cacheFileNames(root)).length, before - 2);
 });
 
-test("pruneBakeCache removes orphan movs and broken sidecars first", async (t) => {
+test("pruneBakeCache leaves orphan movs and broken sidecars untouched (only ledger-listed canonical keys are removable)", async (t) => {
   const root = await scratchProject(t);
   await seedEntry(root, KEY_A, { createdAt: "2026-01-03T00:00:00.000Z" }); // 正常・最新
   await seedEntry(root, KEY_B, { createdAt: "2026-01-02T00:00:00.000Z", sidecarText: "{not json" }); // 壊れた json
@@ -450,11 +489,111 @@ test("pruneBakeCache removes orphan movs and broken sidecars first", async (t) =
   const validBytes = (await stat(bakeCachePaths(root, KEY_A).movPath)).size
     + (await stat(bakeCachePaths(root, KEY_A).sidecarPath)).size;
   const result = await pruneBakeCache({ projectRoot: root, maxBytes: validBytes, keep: new Set([KEY_A]) });
-  assert.deepEqual(result.removed.map((entry) => entry.key).sort(), [KEY_B, KEY_C].sort());
-  assert.equal(result.removed.find((entry) => entry.key === KEY_C).lastUsedAt, null);
+  assert.deepEqual(result.removed, []);
+  // 台帳に載らない孤児 mov・壊れた sidecar は削除対象にしない。
   assert.ok(await stat(bakeCachePaths(root, KEY_A).movPath));
-  assert.equal(await stat(bakeCachePaths(root, KEY_B).sidecarPath).catch(() => null), null);
-  assert.equal(await stat(bakeCachePaths(root, KEY_C).movPath).catch(() => null), null);
+  assert.ok(await stat(bakeCachePaths(root, KEY_B).sidecarPath));
+  assert.ok(await stat(bakeCachePaths(root, KEY_B).movPath));
+  assert.ok(await stat(bakeCachePaths(root, KEY_C).movPath));
+});
+
+test("pruneBakeCache removes only canonical SHA-256 key files recorded in the ledger", async (t) => {
+  const root = await scratchProject(t);
+  await seedEntry(root, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z", movBytes: 100 });
+  const directory = bakeCacheDirectory(root);
+  await writeFile(join(directory, "notes.mov"), "n".repeat(200));
+  await writeFile(join(directory, "1234.mov"), "x".repeat(200));
+  await writeFile(join(directory, "config.json"), "{not a cache key");
+  // 正規キー形式でも台帳に載らない孤児・壊れた台帳は残す。
+  await seedEntry(root, KEY_B, { createdAt: "2026-01-02T00:00:00.000Z", sidecar: false });
+  await seedEntry(root, KEY_C, { createdAt: "2026-01-02T00:00:00.000Z", sidecarText: "{not json" });
+
+  const result = await pruneBakeCache({ projectRoot: root, maxBytes: 1, keep: new Set() });
+  assert.deepEqual(result.removed.map((entry) => entry.key), [KEY_A]);
+  assert.equal(await stat(bakeCachePaths(root, KEY_A).movPath).catch(() => null), null);
+  assert.equal(await stat(bakeCachePaths(root, KEY_A).sidecarPath).catch(() => null), null);
+  for (const name of ["notes.mov", "1234.mov", "config.json"]) {
+    assert.ok(await stat(join(directory, name)), `${name} must stay`);
+  }
+  assert.ok(await stat(bakeCachePaths(root, KEY_B).movPath));
+  assert.ok(await stat(bakeCachePaths(root, KEY_C).sidecarPath));
+  assert.ok(await stat(bakeCachePaths(root, KEY_C).movPath));
+});
+
+test("a cache directory symlink pointing outside the project disables read, write, and prune", async (t) => {
+  const root = await scratchProject(t);
+  const outside = await mkdtemp(join(SCRATCH_ROOT, "outside-"));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const outsidePaths = await seedEntry(outside, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z" });
+  await mkdir(join(root, ".akari", "cache"), { recursive: true });
+  await symlink(outsidePaths.directory, bakeCacheDirectory(root), "dir");
+
+  const pruned = await pruneBakeCache({ projectRoot: root, maxBytes: 1, keep: new Set() });
+  assert.deepEqual(pruned.removed, []);
+  assert.match(pruned.warning ?? "", /disabled|outside|symlink/u);
+  assert.ok(await stat(outsidePaths.movPath), "existing MOV in the link target must survive");
+  assert.ok(await stat(outsidePaths.sidecarPath), "existing JSON in the link target must survive");
+  assert.equal(await readBakeCache({ projectRoot: root, key: KEY_A, totalFrames: 30 }), null);
+
+  const source = join(root, "bake", "source.mov");
+  await mkdir(join(root, "bake"), { recursive: true });
+  await writeFile(source, "new-mov");
+  assert.equal(await writeBakeCache({
+    projectRoot: root, key: KEY_B, overlayId: "o1", sourcePath: source,
+    frames: 30, electron: "39.8.7",
+  }), null);
+  const outsideB = bakeCachePaths(outside, KEY_B);
+  assert.equal(await stat(outsideB.movPath).catch(() => null), null);
+  assert.equal(await stat(outsideB.sidecarPath).catch(() => null), null);
+});
+
+test("a symlinked ancestor of the cache directory (.akari) pointing outside also disables the cache", async (t) => {
+  const root = await scratchProject(t);
+  const outside = await mkdtemp(join(SCRATCH_ROOT, "outside-akari-"));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const outsidePaths = await seedEntry(outside, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z" });
+  await symlink(join(outside, ".akari"), join(root, ".akari"), "dir");
+
+  const pruned = await pruneBakeCache({ projectRoot: root, maxBytes: 1, keep: new Set() });
+  assert.deepEqual(pruned.removed, []);
+  assert.match(pruned.warning ?? "", /disabled|outside|symlink/u);
+  assert.ok(await stat(outsidePaths.movPath));
+  assert.ok(await stat(outsidePaths.sidecarPath));
+  assert.equal(await readBakeCache({ projectRoot: root, key: KEY_A, totalFrames: 30 }), null);
+});
+
+test("preparePartBake warns and continues without touching a symlinked cache directory outside the project", async (t) => {
+  const { root, edit, overlay, temporaryDirectory } = await prepareContext(t);
+  const outside = await mkdtemp(join(SCRATCH_ROOT, "outside-prepare-"));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const outsidePaths = await seedEntry(outside, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z" });
+  await mkdir(join(root, ".akari", "cache"), { recursive: true });
+  await symlink(outsidePaths.directory, bakeCacheDirectory(root), "dir");
+
+  const result = await preparePartBake({
+    engineRequested: "auto",
+    eligibility: degradedEligibility(),
+    eligibilityEdit: edit,
+    overlays: [overlay],
+    parsedEdit: edit,
+    normalizedEdit: edit,
+    projectRoot: root,
+    temporaryDirectory,
+    fps: 30,
+    bakeCacheMaxBytes: 1,
+    env: {},
+    resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
+    bakeRunner: async ({ out }) => {
+      await writeFile(out, "fake-mov-for-symlink-cache");
+      return { receipt: { provenance: { launcher_tier: 2 } } };
+    },
+  });
+  assert.equal(result.reason, null);
+  assert.equal(result.bakes.length, 1);
+  assert.equal(result.bakes[0].cache, "off");
+  assert.ok(result.cacheWarnings.some((warning) => /bake cache disabled/u.test(warning)), JSON.stringify(result.cacheWarnings));
+  assert.ok(await stat(outsidePaths.movPath), "existing MOV in the link target must survive");
+  assert.ok(await stat(outsidePaths.sidecarPath), "existing JSON in the link target must survive");
 });
 
 test("pruneBakeCache removes color and mask mp4 of the same key together", async (t) => {
@@ -630,8 +769,10 @@ test("preparePartBake returns bakes on every early exit so callers can read .len
   const skipped = await preparePartBake({ ...common, engineRequested: "osr" });
   assert.equal(skipped.attempted, false);
   assert.deepEqual(skipped.bakes, []);
-  // render-cut.mjs は `bakeResult.bakes.length` を無条件に読む（undefined だと警告が TypeError になる）。
+  // render-cut.mjs は `bakeResult.bakes.length` と `bakeResult.failures.length` を無条件に読む
+  // （undefined だと本来のエラーが TypeError に化ける）。
   assert.equal(skipped.bakes.length, 0);
+  assert.deepEqual(skipped.failures, []);
 
   // ② 候補が無い。
   const noCandidates = await preparePartBake({
@@ -641,13 +782,32 @@ test("preparePartBake returns bakes on every early exit so callers can read .len
   });
   assert.equal(noCandidates.attempted, false);
   assert.deepEqual(noCandidates.bakes, []);
+  assert.deepEqual(noCandidates.failures, []);
 
-  // ③ OSR の launcher を解決できない。
+  // ③ version 2 以外の edit は焼けない。
+  const wrongVersion = await preparePartBake({ ...common, parsedEdit: { ...edit, version: 1 } });
+  assert.equal(wrongVersion.attempted, true);
+  assert.deepEqual(wrongVersion.bakes, []);
+  assert.deepEqual(wrongVersion.failures, []);
+  assert.match(wrongVersion.reason, /version 2 edit/u);
+
+  // ④ OSR の launcher を解決できない。
   const noLauncher = await preparePartBake({
     ...common,
     resolveLauncher: async () => { throw new Error("no electron"); },
   });
   assert.equal(noLauncher.attempted, true);
   assert.deepEqual(noLauncher.bakes, []);
+  assert.deepEqual(noLauncher.failures, []);
   assert.match(noLauncher.reason, /OSR launcher could not be resolved/u);
+
+  // ⑤ launcher が tier 3（利用不可）。
+  const tier3 = await preparePartBake({
+    ...common,
+    resolveLauncher: async () => ({ tier: 3, reason: "Electron unavailable" }),
+  });
+  assert.equal(tier3.attempted, true);
+  assert.deepEqual(tier3.bakes, []);
+  assert.deepEqual(tier3.failures, []);
+  assert.match(tier3.reason, /OSR launcher unavailable/u);
 });

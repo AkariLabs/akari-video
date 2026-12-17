@@ -190,9 +190,17 @@
       this.fps = Number(config.fps) > 0 ? Number(config.fps) : 30;
       this.reaper = new FE.StreamReaper(lookahead.values(), { graceFrames: Math.max(1, Math.round(this.fps)) });
       this.decoderSessions = { live: 0, released: 0 };
+      // 全体 OSR（--storyboard の退避を含む）でも GPU 側と同じ仮枠カードを描く（N4）。
+      const placeholderText = config.messages?.placeholderCard ?? {
+        defaultName: "Placeholder",
+        replaceHint: "Placeholder — add media to replace this card",
+      };
       this.timeline = FE.buildResolvedTimelinePlan(cuts, {
         fps: config.fps,
         layers: engineLayers,
+        placeholders: typeof FE.collectPlanPlaceholderCards === "function"
+          ? FE.collectPlanPlaceholderCards(config.edit.tracks, config.fps) : [],
+        placeholderText,
         onWarning: warn,
       });
       const look = config.look && typeof config.look.cubeText === "string"

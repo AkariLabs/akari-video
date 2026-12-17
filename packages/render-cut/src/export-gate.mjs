@@ -20,6 +20,7 @@ import { embedFragmentAssets } from "./fragment-assets.mjs";
 import { renderText } from "./i18n.mjs";
 import {
   BAKE_BLOCKING_CONDITIONS,
+  BAKE_LUT_CONFLICT_REASON,
   conditionNames,
   reevaluateAfterBake,
   selectBakeCandidates,
@@ -251,9 +252,27 @@ export async function evaluateExportGate({
 
   // 「焼けないのに GPU を止めている部品」を理由つきで集める。blocking conditions は
   // part-bake の BAKE_BLOCKING_CONDITIONS をそのまま読み、ここで条件名を増やさない。
+  const lutConflictIds = new Set(
+    bakeSelection.reasonCode === BAKE_LUT_CONFLICT_REASON
+      ? (bakeSelection.excluded ?? [])
+        .filter((entry) => entry?.reason === BAKE_LUT_CONFLICT_REASON)
+        .map((entry) => String(entry.id))
+      : [],
+  );
   const blocked = [];
   for (const entry of eligibility?.entries ?? []) {
     if (entry.classification !== "degraded" || candidateIds.has(String(entry.id))) continue;
+    if (lutConflictIds.has(String(entry.id))) {
+      blocked.push({
+        id: String(entry.id),
+        kind: entry.kind,
+        reason: BAKE_LUT_CONFLICT_REASON,
+        originalReason: entry.reason,
+        conditions: conditionNames(entry),
+        cause: "lut",
+      });
+      continue;
+    }
     const blocking = blockingConditions(entry);
     blocked.push({
       id: String(entry.id),
@@ -289,6 +308,7 @@ export async function evaluateExportGate({
       excluded: bakeSelection.excluded ?? [],
       blocked,
       reason: bakeSelection.reason ?? null,
+      reasonCode: bakeSelection.reasonCode ?? null,
     },
     gpuRefusal,
     launcher,

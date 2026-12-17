@@ -274,3 +274,69 @@ test("interleaved caption iframe scopes each cue's CSS so wrap width cannot wide
   assert.match(sheet, /\.akari-caption\[data-akari-caption-scope="[^"]+"\] \.akari-caption__plate \{ width: var\(--caption-wrap-width\); \}/u);
   assert.doesNotMatch(sheet, /^\s*\.akari-caption__plate \{ width: var\(--caption-wrap-width\)/mu);
 });
+
+test("OSR runtime passes placeholder cards and text to buildResolvedTimelinePlan", async () => {
+  const seen = [];
+  const FE = {
+    WebGL2Compositor: class { constructor(canvas) { this.canvas = canvas; this.uploadPath = "direct"; } dispose() {} },
+    FrameMetrics: class {},
+    StreamReaper: class { reap() { return { liveStreams: 0 }; } released() { return 0; } },
+    collectPlanPlaceholderCards(tracks, fps) {
+      return [{
+        id: String(tracks?.[0]?.items?.[0]?.id ?? ""),
+        name: String(tracks?.[0]?.items?.[0]?.name ?? ""),
+        at: 0,
+        duration: 1,
+        track: 0,
+        fps,
+      }];
+    },
+    buildResolvedTimelinePlan(_cuts, options) { seen.push(options); return { totalDuration: 2 }; },
+    evaluationPlanFromResolvedTimeline: () => ({ base: [], layers: [], output: {} }),
+    evaluateFrame: async () => ({ close() {} }),
+  };
+  const tracks = [{ id: "v", lane: "visual", items: [
+    { id: "slot-1", name: "Closeup", at: 0, duration: 30, source: { kind: "slot" } },
+  ] }];
+  const runRuntime = async (messages) => {
+    const config = {
+      edit: { cuts: [], layers: [], sources: [], tracks },
+      fps: 30, width: 320, height: 180, duration: 1, adjustLutCubeTexts: {},
+      ...(messages ? { messages } : {}),
+    };
+    const window = {
+      __AKARI_OSR_CONFIG__: config,
+      AkariFrameEngine: FE,
+      __akariEncodeStamp: frame => ({ css: String(frame) }),
+      addEventListener() {},
+    };
+    vm.runInNewContext(runtimeSource, {
+      window,
+      document: {
+        fonts: { ready: Promise.resolve() },
+        getElementById: id => id === "akari-engine" ? { id: "engine", getContext: () => ({ clearColor() {}, clear() {} }) } : null,
+        querySelectorAll: () => [],
+      },
+      requestAnimationFrame: callback => callback(),
+      console,
+    });
+    await window.__akariReady;
+  };
+
+  const placeholderCard = { defaultName: "仮枠", replaceHint: "仮枠 — 素材を入れると置き換わります" };
+  await runRuntime({ placeholderCard });
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0].placeholders, [{
+    id: "slot-1", name: "Closeup", at: 0, duration: 1, track: 0, fps: 30,
+  }]);
+  assert.deepEqual(seen[0].placeholderText, placeholderCard);
+
+  // OSR ページの config に messages.placeholderCard が無くても仮枠カードを描く文言を渡す。
+  await runRuntime(undefined);
+  assert.equal(seen.length, 2);
+  assert.equal(Array.isArray(seen[1].placeholders), true);
+  assert.equal(typeof seen[1].placeholderText?.defaultName, "string");
+  assert.equal(typeof seen[1].placeholderText?.replaceHint, "string");
+  assert.ok(seen[1].placeholderText.defaultName.length > 0);
+  assert.ok(seen[1].placeholderText.replaceHint.length > 0);
+});

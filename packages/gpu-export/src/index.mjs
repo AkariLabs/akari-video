@@ -3,6 +3,7 @@ import { t } from "../../i18n/index.mjs";
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 
+import { BAKED_ALPHA_INTAKE_REASON } from "../../media-bin/src/alpha-intake.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
 import { summarizeGpuAdapters } from "../../osr-export/src/gpu-adapters.mjs";
 import { normalizeGpuPreferenceRecord } from "../../osr-export/src/gpu-preference.mjs";
@@ -30,11 +31,17 @@ export const FALLBACK_REASONS = Object.freeze([
   DOM_LAYER_UNAVAILABLE_REASON,
   // 分岐点では全体 OSR だった断片（script / canvas / srcdoc）の実行時失敗（E7）。
   DOM_FRAGMENT_RUNTIME_REASON,
+  // ベイク部品のアルファ取り込み失敗。部品が欠けた成功にせず、auto は元の edit の全体 OSR へ。
+  BAKED_ALPHA_INTAKE_REASON,
 ]);
 
 export function gpuRuntimeFallbackReason(error, fallbackReasons = FALLBACK_REASONS) {
   const reasonCode = typeof error?.reasonCode === "string" ? error.reasonCode : null;
   if (reasonCode && fallbackReasons.includes(reasonCode)) return reasonCode;
+  const message = typeof error?.message === "string" ? error.message : "";
+  if (message.includes(BAKED_ALPHA_INTAKE_REASON) && fallbackReasons.includes(BAKED_ALPHA_INTAKE_REASON)) {
+    return BAKED_ALPHA_INTAKE_REASON;
+  }
   return null;
 }
 
@@ -659,7 +666,10 @@ export async function attachGpuFailureContext(error, runPath, projectRoot) {
   const persistentRunPath = join(projectRoot, ".akari", "gpu-run-failed.json");
   await mkdir(dirname(persistentRunPath), { recursive: true });
   await copyFile(runPath, persistentRunPath);
-  error.reasonCode = run.reasonCode ?? gpuRuntimeFallbackReason(error);
+  const runFallback = typeof run.error === "string"
+    ? gpuRuntimeFallbackReason({ message: run.error }, FALLBACK_REASONS)
+    : null;
+  error.reasonCode = run.reasonCode ?? runFallback ?? gpuRuntimeFallbackReason(error);
   error.gpuFailureRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
   error.gpuFailureRun = run;
   // 3D 初期化エラーの本文は run.json の追加フィールド threeError に残る。CLI の最終エラーにも

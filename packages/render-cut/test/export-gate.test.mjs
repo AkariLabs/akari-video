@@ -106,6 +106,34 @@ test("predictExportEngine: AKARI_GPU_DOM_ISOLATED=1 keeps the same fragment dom-
   }
 });
 
+test("predictExportEngine: an active output LUT blocks baking and predicts osr with bake-lut-conflict", async () => {
+  const root = await createProject({ "overlays/scripted.html": SCRIPT_HTML });
+  try {
+    const base = editWithOverlay("scripted", "overlays/scripted.html");
+    const edit = { ...base, output: { ...OUTPUT, look: { lut: "film-warm", intensity: 1 } } };
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
+    assert.equal(gate.engine, "osr");
+    assert.deepEqual(gate.bake.candidates, []);
+    assert.equal(gate.bake.reasonCode, "bake-lut-conflict");
+    assert.match(gate.bake.reason, /bake-lut-conflict/u);
+    assert.deepEqual(gate.bake.excluded.map(({ id, reason }) => ({ id, reason })), [
+      { id: "scripted", reason: "bake-lut-conflict" },
+    ]);
+    assert.deepEqual(gate.bake.blocked.map((entry) => ({ id: entry.id, cause: entry.cause, reason: entry.reason })), [
+      { id: "scripted", cause: "lut", reason: "bake-lut-conflict" },
+    ]);
+    assert.equal(gate.effectiveEligibility.eligible, false);
+
+    const zero = { ...base, output: { ...OUTPUT, look: { lut: "film-warm", intensity: 0 } } };
+    const zeroGate = await predictExportEngine({ projectRoot: root, edit: zero, editText: "{}" });
+    assert.equal(zeroGate.engine, "gpu");
+    assert.deepEqual(zeroGate.bake.candidates, ["scripted"]);
+    assert.equal(zeroGate.bake.reasonCode ?? null, null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("predictExportEngine: an external URL blocks the bake and predicts osr", async () => {
   const root = await createProject({
     "overlays/external.html": '<div style="position:absolute;inset:0"><img src="https://example.invalid/x.png"></div>',

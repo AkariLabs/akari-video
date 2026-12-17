@@ -140,6 +140,8 @@ interface RuntimeEntry {
   「その結果どう出るか」だけを言う。verdict は変えない（degraded / unsupported は warning、
   予告の 1 行は info）。この予告は npm 配布版の `akari lint` でも同じに出る（vendor 閉包には
   export-gate と選別（`part-bake-select.mjs`）だけを同梱し、焼き器と Electron 系は入れない）。
+  有効な `output.look`（LUT）とベイク対象が共存するときは `bake-lut-conflict` で全体 OSR を
+  予告する（2026-12-17 追記・B3。詳細は gpu-export 契約 §3 / §14.1）。
 
 ## 7. 焼く（ベイク）
 

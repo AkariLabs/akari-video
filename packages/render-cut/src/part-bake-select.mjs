@@ -16,6 +16,20 @@ export const BAKE_BLOCKING_CONDITIONS = Object.freeze([
 
 const BAKE_BLOCKING_SET = new Set(BAKE_BLOCKING_CONDITIONS);
 
+// 有効な output.look（LUT）とベイク対象が共存するときの全体 OSR 退避の理由コード。
+// GPU 契約 §3: HTML・字幕・3D は LUT の外。焼いた部品は映像レイヤーとして合成され
+// 最終 LUT が掛かるため、当面は OSR へ退避する（B3）。
+export const BAKE_LUT_CONFLICT_REASON = "bake-lut-conflict";
+
+/** compositor が実際に LUT を適用する条件（lut が非空で intensity > 0）。 */
+export function hasActiveOutputLook(edit) {
+  const look = edit?.output?.look;
+  if (!look || typeof look !== "object" || Array.isArray(look)) return false;
+  if (typeof look.lut !== "string" || look.lut.trim() === "") return false;
+  const intensity = Number.isFinite(look.intensity) ? Number(look.intensity) : 1;
+  return intensity > 0;
+}
+
 export function conditionNames(entry) {
   return (entry?.conditions ?? [])
     .map((condition) => typeof condition === "string" ? condition : condition?.condition)
@@ -70,7 +84,7 @@ function windowsOverlap(left, right) {
 // 除外は理由つき（nested-in-group / nested-in-parts-bag / overlay-order）で返し、
 // receipt と進捗に残す。1 件でも除外があれば焼きは成立しないので全体を空にする。
 export function selectBakeCandidates({ eligibility, overlays = [], edit = undefined } = {}) {
-  const none = (reason = null, excluded = []) => ({ candidates: [], reason, excluded });
+  const none = (reason = null, excluded = [], reasonCode = null) => ({ candidates: [], reason, reasonCode, excluded });
   if (!eligibility || eligibility.eligible === true) return none();
   const failures = eligibility.entries.filter((entry) =>
     entry.classification === "unsupported"
@@ -141,10 +155,24 @@ export function selectBakeCandidates({ eligibility, overlays = [], edit = undefi
     bakedIds.add(String(candidate.entry.id));
     candidates.push({ entry: candidate.entry, overlay: candidate.overlay });
   }
+  if (selected.length > 0 && hasActiveOutputLook(edit)) {
+    // 焼いた部品は media 平面として LUT 後に合成されるため、LUT 付き書き出しでは焼かない。
+    // 既存の全体 OSR 退避に乗せ、理由コードを receipt / 進捗 / 書き出し前の予告へ残す。
+    const lutExcluded = selected.map(({ entry }) => ({
+      id: String(entry.id),
+      kind: "overlay",
+      reason: BAKE_LUT_CONFLICT_REASON,
+    }));
+    return none(
+      `${BAKE_LUT_CONFLICT_REASON}: output.look LUT is active; baked parts would receive the video LUT`,
+      [...excluded, ...lutExcluded],
+      BAKE_LUT_CONFLICT_REASON,
+    );
+  }
   if (excluded.length > 0) {
     return none(`not baked: ${excluded.map((entry) => `${entry.id}:${entry.reason}`).join(", ")}`, excluded);
   }
-  return { candidates, reason: null, excluded: [] };
+  return { candidates, reason: null, reasonCode: null, excluded: [] };
 }
 
 // 焼いた overlay を除いた edit で eligibility を引き直す。GPU 子プロセスが読む実行時 edit と

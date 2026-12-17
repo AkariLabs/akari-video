@@ -10,7 +10,7 @@ import { setLanguage } from "../../i18n/index.mjs";
 beforeEach(() => setLanguage("ja"));
 afterEach(() => setLanguage(undefined));
 
-import { captureFramesWithGpu, FALLBACK_REASONS, exportWithGpu, resolveGpuRuntimeOptions, verifyFinalVideoWithDecode } from "../src/index.mjs";
+import { attachGpuFailureContext, captureFramesWithGpu, FALLBACK_REASONS, exportWithGpu, gpuRuntimeFallbackReason, resolveGpuRuntimeOptions, verifyFinalVideoWithDecode } from "../src/index.mjs";
 
 function ffprobeSpawnFixture(payload, stderr = "") {
   return (_command, args) => {
@@ -70,6 +70,8 @@ test("GPU runtime fallback reasons are a closed shared set", () => {
     "dom-layer-unavailable",
     // script / canvas / srcdoc は分岐点では全体 OSR。DOM 層の実行時失敗も auto は OSR（E7）。
     "dom-fragment-runtime",
+    // ベイク部品のアルファ取り込み失敗。部品が欠けた成功にせず、auto は元の edit の全体 OSR へ。
+    "baked-alpha-intake-failed",
   ]);
   assert.equal(Object.isFrozen(FALLBACK_REASONS), true);
 });
@@ -528,4 +530,22 @@ test("GPU export surfaces a failed run's threeError in the error and gpu-run-fai
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
   }
+});
+
+test("baked-alpha-intake-failed run errors become a retryable reason code", async (t) => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "gpu-index-baked-alpha-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const runPath = join(projectRoot, "render", "run.json");
+  await mkdir(join(projectRoot, "render"), { recursive: true });
+  await writeFile(runPath, JSON.stringify({
+    status: "failed",
+    error: "baked-alpha-intake-failed: baked part alpha intake failed (layer bake-o1: EACCES)",
+  }));
+  const error = new Error("GPU export failed");
+  await attachGpuFailureContext(error, runPath, projectRoot);
+  assert.equal(error.reasonCode, "baked-alpha-intake-failed");
+  assert.equal(gpuRuntimeFallbackReason(error), "baked-alpha-intake-failed");
+  assert.equal(error.gpuFailureRunPath, ".akari/gpu-run-failed.json");
+  assert.ok(await readFile(join(projectRoot, ".akari", "gpu-run-failed.json"), "utf8").then((text) => JSON.parse(text).status === "failed"));
+  assert.equal(gpuRuntimeFallbackReason({ reasonCode: "baked-alpha-intake-failed" }), "baked-alpha-intake-failed");
 });

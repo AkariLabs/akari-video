@@ -170,3 +170,16 @@ test("alpha intake re-encodes a stale 4:2:0 color mp4 when the source is 4:4:4",
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("prepareAlphaLayers reports baked-layer intake failures separately while ordinary failures still skip", async () => {
+  const failure = { ok: false, alpha: null, skipped: false, reason: "disk full", colorPath: "/x.color.mp4", maskPath: "/x.mask.mp4" };
+  const prepared = await prepareAlphaLayers({ layers: [
+    { id: "bake-o1", kind: "baked", src: "bake.mov" },
+    { id: "ordinary", kind: "video", src: "ordinary.webm" },
+  ] }, { projectRoot: "/", ensure: async () => failure });
+  assert.deepEqual(prepared.bakedFailures, [{ id: "bake-o1", index: 0, reason: "disk full" }]);
+  assert.deepEqual(prepared.edit.layers, []);
+  assert.equal(prepared.warnings.length, 2);
+  assert.match(prepared.warnings[0], /bake-o1/u);
+  assert.match(prepared.warnings[1], /ordinary/u);
+});

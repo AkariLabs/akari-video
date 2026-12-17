@@ -50,6 +50,25 @@ test("auto fallback records the original GPU failure message, shortened", async 
   assert.match(result.fallback.message, /\.\.\.$/u);
 });
 
+test("auto falls back to OSR with the original edit when a baked part's alpha intake fails", async () => {
+  const error = new Error("baked-alpha-intake-failed: layer bake-o1: EACCES");
+  error.reasonCode = "baked-alpha-intake-failed";
+  let osrReason = null;
+  const result = await runGpuWithRuntimeFallback({
+    engineRequested: "auto",
+    runGpu: async () => { throw error; },
+    runOsr: async (reason) => {
+      osrReason = reason;
+      return { receipt: { engine: "osr" } };
+    },
+  });
+  assert.equal(result.engine, "osr");
+  assert.equal(result.fallback.from, "gpu");
+  assert.equal(result.fallback.reason, "baked-alpha-intake-failed");
+  assert.equal(osrReason, "baked-alpha-intake-failed");
+  assert.match(result.fallback.message, /baked-alpha-intake-failed/u);
+});
+
 test("explicit gpu remains fail-closed", async () => {
   const error = new Error("GPU unavailable");
   error.code = "GPU_DEVICE_UNAVAILABLE";
