@@ -15,13 +15,16 @@ import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, 
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { readElectronVersion } from "../../gpu-export/src/capability-cache.mjs";
+import { extractRuntimeAssetReferences } from "../../overlay-runtime/runtimes.mjs";
 import { extractFragmentAssetReferences, scanFragmentCssUrls } from "./fragment-assets.mjs";
 import { sha256File } from "./render-support.mjs";
 
 // 焼き器（osr-export）・派生 edit / 実行時 edit の作り方を変えたら上げる。
 // 2: 焼く前の capture bitmap を乗算前（straight）へ戻すようにした（ProRes 4444 の alpha と
 //    GPU 合成の 1 回掛けに合わせる）。1 で焼いた mov は半透明が暗いので使わない。
-export const BAKE_CACHE_VERSION = 2;
+// 3: ランタイム宣言（glass の backdrop・3D の model / terrain など）の参照もキーに含める。
+//    2 以前で焼いた mov は背景差し替えで古い絵を当て得るため使わない。
+export const BAKE_CACHE_VERSION = 3;
 // sidecar の保存形式。キーとは独立に上げる。
 export const BAKE_SIDECAR_VERSION = 1;
 export const BAKE_CACHE_CHOICES = Object.freeze(["on", "off"]);
@@ -382,14 +385,11 @@ function normalizeReferencePath(raw, projectRoot, htmlPath) {
   return { target };
 }
 
-async function resolveReferenceHash({ projectRoot, root, htmlPath, raw, cache }) {
-  const normalized = normalizeReferencePath(raw, projectRoot, htmlPath);
-  if (normalized.skip === true) return null;
-  if (normalized.error) return { error: normalized.error };
+async function resolveTargetReferenceHash({ root, target, raw, cache }) {
   let actual;
   let info;
   try {
-    actual = await realpath(normalized.target);
+    actual = await realpath(target);
     info = await stat(actual);
   } catch {
     return { error: `reference does not resolve: ${raw.slice(0, 64)}` };
@@ -411,6 +411,43 @@ async function resolveReferenceHash({ projectRoot, root, htmlPath, raw, cache })
   return { path };
 }
 
+async function resolveReferenceHash({ projectRoot, root, htmlPath, raw, cache }) {
+  const normalized = normalizeReferencePath(raw, projectRoot, htmlPath);
+  if (normalized.skip === true) return null;
+  if (normalized.error) return { error: normalized.error };
+  return resolveTargetReferenceHash({ root, target: normalized.target, raw, cache });
+}
+
+// ランタイム宣言（glass の backdrop・3D の model / terrain / フォント / テクスチャなど）が
+// 参照する project 内ファイル。`extractRuntimeAssetReferences` の返す path は project root
+// 基準（three は fallbackPath も持つ）。render-inputs と同じ順で解決し、1 つでも解決できなければ
+// fail-safe で null（キーを作らない）。
+async function resolveRuntimeReferenceHashes({ root, html, htmlPath, cache }) {
+  let references;
+  try {
+    references = extractRuntimeAssetReferences(html, htmlPath ?? undefined, "bake");
+  } catch {
+    return null;
+  }
+  for (const reference of references) {
+    const candidates = [reference?.path, reference?.fallbackPath]
+      .filter((value) => typeof value === "string" && value !== "");
+    let resolved = null;
+    let lastError = null;
+    for (const candidate of candidates) {
+      const target = resolve(root, candidate);
+      const attempt = await resolveTargetReferenceHash({ root, target, raw: candidate, cache });
+      if (!attempt.error) {
+        resolved = attempt;
+        break;
+      }
+      lastError = attempt.error;
+    }
+    if (resolved === null) return lastError ?? "runtime reference has no path";
+  }
+  return { ok: true };
+}
+
 /**
  * 断片が参照する project 内ファイルの sha256 を列挙する。
  * 1 つでも解決できない・project root の外・読めないなら null（fail-safe）。
@@ -427,13 +464,13 @@ export async function collectBakeReferenceHashes({ projectRoot, html, htmlPath =
     return null;
   }
   const cache = new Map();
-  const references = [];
   for (const raw of fragmentReferenceValues(html, htmlPath)) {
     const resolved = await resolveReferenceHash({ projectRoot: root, root, htmlPath, raw, cache });
     if (resolved === null) continue;
     if (resolved.error) return null;
-    references.push(resolved.path);
   }
+  const runtime = await resolveRuntimeReferenceHashes({ root, html, htmlPath, cache });
+  if (runtime?.ok !== true) return null;
   return [...cache.values()].sort((left, right) => left.path.localeCompare(right.path, "en"));
 }
 

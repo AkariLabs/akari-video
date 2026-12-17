@@ -104,9 +104,9 @@ test("bake cache key is stable and versioned", async (t) => {
   const root = await scratchProject(t);
   const first = await bakeCacheKey(keyInputs(root));
   const second = await bakeCacheKey(keyInputs(root));
-  // 2: 焼く前の capture bitmap を乗算前へ戻した版（半透明の alpha 二重掛けを直した）。
-  // 版が変わると 1 で焼いた mov は自動的にミスになる。
-  assert.equal(BAKE_CACHE_VERSION, 2);
+  // 3: ランタイム宣言（glass の backdrop・3D の model / terrain など）の参照もキーに含める版。
+  // 版が変わると 2 以前で焼いた mov は自動的にミスになる。
+  assert.equal(BAKE_CACHE_VERSION, 3);
   assert.match(first.key, /^[0-9a-f]{64}$/u);
   assert.equal(first.key, second.key);
   assert.equal(shortBakeCacheKey(first.key), first.key.slice(0, 16));
@@ -141,6 +141,45 @@ test("opacity and blend are layer concerns and do not change the key", async (t)
   const normal = await bakeCacheKey(keyInputs(root, { derived: derivedFor({ ...OVERLAY, opacity: 1, blend: "normal" }) }));
   const screen = await bakeCacheKey(keyInputs(root, { derived: derivedFor({ ...OVERLAY, opacity: 0.5, blend: "screen" }) }));
   assert.equal(screen.key, normal.key);
+});
+
+test("glass backdrop replacement changes the bake cache key and missing runtime assets fail closed", async (t) => {
+  const root = await scratchProject(t);
+  const backdrop = join(root, "overlays", "bg.png");
+  await writeFile(backdrop, "bg-one");
+  const glass = (name) => `<div data-akari-glass><script type="application/json" data-akari-glass-scene>${JSON.stringify({ backdrop: name })}</script></div>`;
+  const inputs = keyInputs(root, { html: glass("bg.png") });
+  const first = await bakeCacheKey(inputs);
+  assert.ok(first, "resolvable glass backdrop should produce a key");
+  assert.deepEqual(first.references.map((entry) => entry.path), ["overlays/bg.png"]);
+  assert.equal(first.references[0].sha256, await sha256File(backdrop));
+  await writeFile(backdrop, "bg-two");
+  const replaced = await bakeCacheKey(inputs);
+  assert.ok(replaced);
+  assert.notEqual(replaced.key, first.key, "same filename with new bytes must change the key");
+  assert.equal(replaced.references[0].sha256, await sha256File(backdrop));
+  assert.equal(await bakeCacheKey(keyInputs(root, { html: glass("missing.png") })), null);
+  assert.equal(await bakeCacheKey(keyInputs(root, { html: glass("https://example.invalid/a.png") })), null);
+});
+
+test("3D model and terrain runtime references are hashed into the bake cache key", async (t) => {
+  const root = await scratchProject(t);
+  const model = join(root, "overlays", "model.glb");
+  await writeFile(model, "model-one");
+  const three = (descriptor) => `<div><canvas></canvas><script type="application/json" data-akari-3d-scene>${JSON.stringify(descriptor)}</script></div>`;
+  const descriptor = { model: "model.glb", terrain: { heightmap: "height.png" } };
+  await writeFile(join(root, "overlays", "height.png"), "height-one");
+  const inputs = keyInputs(root, { html: three(descriptor) });
+  const first = await bakeCacheKey(inputs);
+  assert.ok(first);
+  assert.deepEqual(first.references.map((entry) => entry.path), ["overlays/height.png", "overlays/model.glb"]);
+  await writeFile(model, "model-two");
+  const second = await bakeCacheKey(inputs);
+  assert.notEqual(second.key, first.key);
+  await writeFile(join(root, "overlays", "height.png"), "height-two");
+  const third = await bakeCacheKey(inputs);
+  assert.notEqual(third.key, second.key);
+  assert.equal(await bakeCacheKey(keyInputs(root, { html: three({ model: "missing.glb" }) })), null);
 });
 
 test("bake cache key is unavailable when a referenced file cannot be resolved", async (t) => {
