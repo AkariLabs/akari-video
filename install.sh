@@ -70,48 +70,83 @@ writable_directory() {
     probe="$(mktemp "$1/.akari-write.XXXXXX" 2>/dev/null)" && rm -f "$probe"
 }
 
-# Check the runtime home and the filesystem used for staging before any download.
-if ! mkdir -p -- "$AKARI_HOME" || ! writable_directory "$AKARI_HOME"; then
-    installation_path_error "$AKARI_HOME"
-    exit 1
-fi
-AKARI_HOME="$(cd -- "$AKARI_HOME" && pwd -P)"
+# Resolve symlinks even when the destination has yet to be created.
+physical_directory_path() (
+    local path="$1" parent leaf
+    if [[ ! -d "$path" && ! -e "$path" && ! -L "$path" ]]; then
+        parent="$(physical_directory_path "$(dirname -- "$path")")" || return 1
+        leaf="$(basename -- "$path")"
+        case "$leaf" in
+            .) path="$parent" ;;
+            ..) path="$(dirname -- "$parent")" ;;
+            *) path="${parent%/}/$leaf" ;;
+        esac
+    fi
+    if [[ -d "$path" ]]; then
+        CDPATH= cd -P -- "$path" && pwd -P
+    elif [[ ! -e "$path" && ! -L "$path" ]]; then
+        printf '%s\n' "$path"
+    else
+        return 1
+    fi
+)
+
+at_or_below() {
+    [[ "$1" == "$2" || "$1" == "${2%/}/"* ]]
+}
+
+# Only the managed app/ subtree is replaceable inside AKARI_HOME.
+APP_HOME_REQUEST="$AKARI_HOME"
+AKARI_HOME="$(physical_directory_path "$APP_HOME_REQUEST")" || { installation_path_error "$APP_HOME_REQUEST"; exit 1; }
 export AKARI_HOME
-INSTALL_DIR="${INSTALL_DIR:-$AKARI_HOME/app}"
-# Resolve an existing destination (including a symlink to a directory).
-if [[ -d "$INSTALL_DIR" ]]; then
-    INSTALL_DIR="$(cd -- "$INSTALL_DIR" && pwd -P)"
-else
-    INSTALL_DIR="${INSTALL_DIR%/}"
+MANAGED_APP="${AKARI_HOME%/}/app"
+APP_DIR_REQUEST="${INSTALL_DIR:-$MANAGED_APP}"
+INSTALL_DIR="$(physical_directory_path "$APP_DIR_REQUEST")" || { installation_path_error "$APP_DIR_REQUEST"; exit 1; }
+if at_or_below "$AKARI_HOME" "$INSTALL_DIR" ||
+    { [[ "$INSTALL_DIR" != "$MANAGED_APP" ]] && at_or_below "$INSTALL_DIR" "$AKARI_HOME"; }; then
+    err "Use separate locations for INSTALL_DIR and AKARI_HOME: choose $MANAGED_APP or an app directory outside AKARI_HOME that does not contain it." >&2
+    exit 1
 fi
 INSTALL_PARENT="$(dirname -- "$INSTALL_DIR")"
-if ! mkdir -p -- "$INSTALL_PARENT" || ! writable_directory "$INSTALL_PARENT"; then
-    installation_path_error "$INSTALL_PARENT"
-    exit 1
-fi
-INSTALL_PARENT="$(cd -- "$INSTALL_PARENT" && pwd -P)"
-INSTALL_DIR="${INSTALL_PARENT%/}/$(basename -- "$INSTALL_DIR")"
-if [[ -e "$INSTALL_DIR" || -L "$INSTALL_DIR" ]]; then
-    if [[ ! -d "$INSTALL_DIR" ]] || ! writable_directory "$INSTALL_DIR"; then
-        installation_path_error "$INSTALL_DIR"
+
+RUNTIME_DIR="${AKARI_HOME%/}/runtime"
+AKARI_BIN="${AKARI_HOME%/}/bin"
+for directory in "$RUNTIME_DIR" "$AKARI_BIN"; do
+    physical="$(physical_directory_path "$directory")" || { installation_path_error "$directory"; exit 1; }
+    if at_or_below "$physical" "$INSTALL_DIR" || at_or_below "$INSTALL_DIR" "$physical"; then
+        err "Use separate locations for INSTALL_DIR and AKARI_HOME: $directory overlaps the app directory." >&2
         exit 1
     fi
-fi
-RUNTIME_DIR="$AKARI_HOME/runtime"
-if ! mkdir -p -- "$RUNTIME_DIR" || ! writable_directory "$RUNTIME_DIR"; then
-    installation_path_error "$RUNTIME_DIR"
+done
+TMPDIR_REQUEST="${TMPDIR:-${AKARI_HOME%/}/tmp}"
+if ! TMPDIR="$(physical_directory_path "$TMPDIR_REQUEST")"; then
+    err "Cannot write to $TMPDIR_REQUEST. Set TMPDIR=/path/to/writable/directory and run the installer again." >&2
     exit 1
 fi
-TMPDIR="${TMPDIR:-$AKARI_HOME/tmp}"
+if at_or_below "$TMPDIR" "$INSTALL_DIR"; then
+    err "Set TMPDIR outside the app directory ($INSTALL_DIR), which is replaced during updates." >&2
+    exit 1
+fi
+
+# Verify writes before downloads, including on the filesystem used for staging.
+for directory in "$AKARI_HOME" "$INSTALL_PARENT" "$RUNTIME_DIR" "$AKARI_BIN"; do
+    if ! mkdir -p -- "$directory" || ! writable_directory "$directory"; then
+        installation_path_error "$directory"
+        exit 1
+    fi
+done
+if [[ -d "$INSTALL_DIR" ]] && ! writable_directory "$INSTALL_DIR"; then
+    installation_path_error "$INSTALL_DIR"
+    exit 1
+fi
 if ! mkdir -p -- "$TMPDIR" || ! writable_directory "$TMPDIR"; then
     err "Cannot write to $TMPDIR. Set TMPDIR=/path/to/writable/directory and run the installer again." >&2
     exit 1
 fi
-TMPDIR="$(cd -- "$TMPDIR" && pwd -P)"
 export TMPDIR
 
-if [[ "$INSTALL_DIR" != "$AKARI_HOME/app" ]]; then
-    warn "  [!!] Launcher updates use AKARI_HOME/app ($AKARI_HOME/app). Re-run the installer to update $INSTALL_DIR."
+if [[ "$INSTALL_DIR" != "$MANAGED_APP" ]]; then
+    warn "  [!!] Launcher updates use AKARI_HOME/app ($MANAGED_APP). Re-run the installer to update $INSTALL_DIR."
 fi
 
 OLD_INSTALL_DIR="$HOME/akari-video"
@@ -263,8 +298,13 @@ check_ffmpeg() {
 
 # Keep the feed and channel rules in sync with the launcher. A bootstrap
 # has no local launcher to import yet.
+valid_ref() {
+    local LC_ALL=C
+    [[ "$1" =~ ^[a-zA-Z0-9._/-]{1,200}$ && "$1" != -* && "$1" != *..* ]]
+}
+
 resolve_target_ref() {
-    if [[ -n "${AKARI_REF:-}" ]]; then
+    if [[ "${AKARI_REF+x}" ]]; then
         printf '%s\n' "$AKARI_REF"
         return 0
     fi
@@ -279,7 +319,7 @@ resolve_target_ref() {
         beta|prerelease) channel=prerelease; feed=prerelease.json ;;
         *) channel=stable; feed=latest.json ;;
     esac
-    if ref="$(curl -fsSL --max-time 15 "${AKARI_UPDATE_FEED_URL:-https://github.com/$REPO/releases/download/updates/$feed}" |
+    if ref="$(curl -fsSL --max-time 15 --globoff -- "${AKARI_UPDATE_FEED_URL:-https://github.com/$REPO/releases/download/updates/$feed}" |
         node -e '
             try {
                 const { schema, product } = JSON.parse(require("fs").readFileSync(0, "utf8"));
@@ -291,7 +331,7 @@ resolve_target_ref() {
                     process.exitCode = 1;
                 }
             } catch { process.exitCode = 1; }
-        ' "$channel")"; then
+        ' "$channel")" && valid_ref "$ref"; then
         printf '%s\n' "$ref"
         return 0
     fi
@@ -323,7 +363,7 @@ fetch_release_tarball() {
             tar_args+=("$exclusion")
         done < <(cli_tar_exclusions "$tar_version")
     fi
-    if curl -fsSL "$url" | tar "${tar_args[@]}"; then
+    if curl -fsSL --globoff -- "$url" | tar "${tar_args[@]}"; then
         return 0
     else
         pipeline_status=("${PIPESTATUS[@]}")
@@ -368,7 +408,7 @@ update_install() (
         apply_cli_workspaces "$next" || return 1
     fi
     printf '%s\n' "$ref" > "$next/.akari-install-ref" || return 1
-    if [[ "$INSTALL_DIR" != "$AKARI_HOME/app" ]]; then
+    if [[ "$INSTALL_DIR" != "$MANAGED_APP" ]]; then
         printf '%s\n' "$AKARI_HOME" > "$next/.akari-install-home" || return 1
     fi
     if [[ -f "$INSTALL_DIR/.akari-install-ref" ]]; then
@@ -387,9 +427,41 @@ apply_cli_workspaces() {
     (cd "$1" && node -e "const fs = require('fs'); const p = 'package.json'; const pkg = JSON.parse(fs.readFileSync(p, 'utf8')); pkg.workspaces = ['packages/*']; fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + '\n');")
 }
 
+write_akari_entrypoint() (
+    local entrypoint="$1" temp app_word
+    temp="$(mktemp "$AKARI_BIN/.akari.XXXXXX")" || return 1
+    trap 'rm -f -- "$temp"' EXIT
+    if [[ "$INSTALL_DIR" == "$MANAGED_APP" ]]; then
+        app_word='"$AKARI_HOME/app"'
+    else
+        printf -v app_word '%q' "$INSTALL_DIR"
+    fi
+    {
+        cat <<'SHIM' &&
+#!/bin/bash
+set -e
+case "$0" in
+    */*) bin_dir="${0%/*}" ;;
+    *) bin_dir=. ;;
+esac
+AKARI_HOME="$(CDPATH= cd -L -- "$bin_dir/.." && pwd -P)"
+export AKARI_HOME
+SHIM
+        printf 'node_bin=%q\napp_dir=%s\n' "$NODE_BIN" "$app_word" &&
+        printf '%s\n' 'export PATH="${node_bin%/*}${PATH:+:$PATH}"' &&
+        printf 'exec "$node_bin" "$app_dir/%s" "$@"\n' "$LAUNCHER"
+    } > "$temp" || return 1
+    chmod 755 "$temp" && "$NODE_BIN" -e 'require("fs").renameSync(process.argv[1], process.argv[2])' "$temp" "$entrypoint"
+)
+
 # ═══════════════════════════════════════════════
 #  Main
 # ═══════════════════════════════════════════════
+
+if [[ "${AKARI_REF+x}" ]] && ! valid_ref "$AKARI_REF"; then
+    err "Invalid AKARI_REF. Use 1–200 ASCII letters, digits, dots, underscores, hyphens or slashes, with no leading hyphen or consecutive dots." >&2
+    exit 1
+fi
 
 echo "Checking dependencies..."
 echo ""
@@ -405,6 +477,9 @@ if ! check_node; then
         exit 1
     fi
 fi
+
+NODE_BIN="$(command -v node)"
+NODE_BIN="$(CDPATH= cd -P -- "$(dirname -- "$NODE_BIN")" && pwd -P)/$(basename -- "$NODE_BIN")"
 
 TARGET_REF=""
 if [[ -f "$INSTALL_DIR/.akari-install-ref" || ! -d "$INSTALL_DIR" || -z "$(ls -A "$INSTALL_DIR")" ]]; then
@@ -509,9 +584,21 @@ if [[ "$npm_install_exit" -ne 0 ]]; then
 fi
 EXPORT_READY=false
 if (cd "$INSTALL_DIR" && node --input-type=module -e '
+    import { constants } from "node:fs";
+    import { access, stat } from "node:fs/promises";
+    import { basename } from "node:path";
     import { resolveElectronLauncher } from "./packages/osr-export/src/runner.mjs";
-    const electron = await resolveElectronLauncher({ allowInstalledDesktop: false });
-    process.exitCode = electron.executable ? 0 : 1;
+    delete process.env.ELECTRON_OVERRIDE_DIST_PATH;
+    const electron = await resolveElectronLauncher({ allowDesktop: false, async probe(path, { kind }) {
+        try {
+            const entry = await stat(path);
+            if (kind === "dist-entry" && basename(path) === "Electron.app") return entry.isDirectory();
+            if (!entry.isFile()) return false;
+            if (kind === "npm-electron") await access(path, constants.X_OK);
+            return true;
+        } catch { return false; }
+    } });
+    process.exitCode = electron.kind === "npm-electron" ? 0 : 1;
 '); then
     EXPORT_READY=true
     rm -f -- "$NPM_INSTALL_LOG"
@@ -520,6 +607,12 @@ else
     warn "       Access to GitHub release downloads may be restricted."
     warn "       Re-run npm install in $INSTALL_DIR or set AKARI_OSR_ELECTRON=<path>."
     warn "       npm install log: $NPM_INSTALL_LOG"
+fi
+
+AKARI_ENTRYPOINT="$AKARI_BIN/akari"
+if ! write_akari_entrypoint "$AKARI_ENTRYPOINT"; then
+    installation_path_error "$AKARI_ENTRYPOINT"
+    exit 1
 fi
 
 echo ""
@@ -538,24 +631,23 @@ case "$(basename "${SHELL:-bash}")" in
   bash) SHELL_CONFIG="$HOME/.bashrc" ;;
 esac
 
-# Bash's %q keeps whitespace and shell metacharacters in the app path literal.
-PATH_LINE="$(printf 'export PATH="$PATH":%q' "$INSTALL_DIR")"
-if [[ -n "$SHELL_CONFIG" ]] && ! grep -Fxq -- "$PATH_LINE" "$SHELL_CONFIG" 2>/dev/null \
-    && ! grep -Fxq -- "export PATH=\"\$PATH:$INSTALL_DIR\"" "$SHELL_CONFIG" 2>/dev/null; then
+# Keep the app directory on PATH for scripts that call akari.sh directly.
+PATH_LINE="$(printf 'export PATH=%q:"$PATH":%q' "$AKARI_BIN" "$INSTALL_DIR")"
+if [[ -n "$SHELL_CONFIG" ]] && ! grep -Fxq -- "$PATH_LINE" "$SHELL_CONFIG" 2>/dev/null; then
   if { printf '\n# AKARI Video\n%s\n' "$PATH_LINE" >> "$SHELL_CONFIG"; } 2>/dev/null; then
     info "  PATH を通しました: $SHELL_CONFIG"
-    warn "  ※ 今開いているターミナルにはまだ反映されていません（akari.sh: command not found になります）"
-    warn "     新しいターミナルを開くか、次を実行してから akari.sh を使ってください:"
+    warn "  ※ 今開いているターミナルにはまだ反映されていません（akari: command not found になります）"
+    warn "     新しいターミナルを開くか、次を実行してから akari を使ってください:"
     warn "       source $SHELL_CONFIG"
   else
-    warn "  Could not add AKARI Video to PATH in $SHELL_CONFIG. Use $INSTALL_DIR/akari.sh directly."
+    warn "  Could not add AKARI Video to PATH in $SHELL_CONFIG. Use $AKARI_ENTRYPOINT directly."
     SHELL_CONFIG=""
   fi
 elif [[ -z "$SHELL_CONFIG" ]]; then
   warn "  PATH の自動登録に対応していないシェルです。手動で以下を PATH に追加してください:"
-  warn "    $INSTALL_DIR"
+  warn "    $AKARI_BIN"
 fi
-export PATH="$PATH:$INSTALL_DIR"
+export PATH="$AKARI_BIN:$PATH:$INSTALL_DIR"
 
 # 入口スキルだけをユーザー領域へ配置する（失敗しても本体導入は成功）。
 if [[ "$NO_AGENT" != "1" ]] && ! node "$INSTALL_DIR/$LAUNCHER" skills install --entry >/dev/null 2>&1; then
@@ -566,7 +658,7 @@ fi
 if [[ -n "$SHELL_CONFIG" ]]; then
   PATH_REFRESH_HINT="source $SHELL_CONFIG"
 else
-  PATH_REFRESH_HINT="PATH に $INSTALL_DIR を追加"
+  PATH_REFRESH_HINT="PATH に $AKARI_BIN を追加"
 fi
 
 # ─── Detect primary AI agent for Quick Start ───
@@ -588,27 +680,25 @@ echo -e "    0. 新しいターミナルを開く（または今のターミナ�
 echo -e "       ${MUTED}${PATH_REFRESH_HINT}${NC}"
 echo ""
 echo -e "    1. ヘルプを表示（サブコマンド一覧）"
-echo -e "       ${MUTED}akari.sh --help${NC}"
+echo -e "       ${MUTED}akari --help${NC}"
 echo ""
 echo -e "    2. 作業用ディレクトリを作って移動"
 echo -e "       ${MUTED}mkdir ~/my-first-video && cd ~/my-first-video${NC}"
 echo ""
 if [[ "$NO_AGENT" != "1" ]]; then
     echo -e "    3. ${AGENT_NAME} を起動（プロジェクトが自動生成される）"
-    echo -e "       ${MUTED}akari.sh${NC}"
+    echo -e "       ${MUTED}akari${NC}"
     echo ""
 fi
 echo -e "    4. 別の端末でプレビューサーバーを起動"
-echo -e "       ${MUTED}akari.sh --preview${NC}"
+echo -e "       ${MUTED}akari preview${NC}"
 echo ""
 echo -e "${MUTED}Docs: https://github.com/$REPO/blob/main/docs/getting-started.ja.md${NC}"
 echo ""
 
-NODE_PATH="$(command -v node)"
-NODE_PATH="$(cd -- "$(dirname -- "$NODE_PATH")" && pwd -P)/$(basename -- "$NODE_PATH")"
-node -e '
+"$NODE_BIN" -e '
     const [app, akari, node, ref, akari_home, render_cut, ready] = process.argv.slice(1);
     console.log("AKARI_INSTALL_RESULT " + JSON.stringify({
         app, akari, node, ref, akari_home, render_cut, export_ready: ready === "true",
     }));
-' "$INSTALL_DIR" "$INSTALL_DIR/akari.sh" "$NODE_PATH" "$TARGET_REF" "$AKARI_HOME" "$INSTALL_DIR/$RENDER_CUT" "$EXPORT_READY"
+' "$INSTALL_DIR" "$AKARI_ENTRYPOINT" "$NODE_BIN" "$TARGET_REF" "$AKARI_HOME" "$INSTALL_DIR/$RENDER_CUT" "$EXPORT_READY"

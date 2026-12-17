@@ -123,17 +123,38 @@ if [[ -z "${AKARI_HOME:-}" && -f "$MONOREPO/.akari-install-ref" ]]; then
   export AKARI_HOME
 fi
 
+find_portable_node() (
+  local runtime_dir="$1" platform arch name candidate
+  case "$2" in
+    Darwin) platform=darwin ;;
+    Linux) platform=linux ;;
+    *) return 1 ;;
+  esac
+  case "$3" in
+    x86_64|amd64) arch=x64 ;;
+    arm64|aarch64) arch=arm64 ;;
+    *) return 1 ;;
+  esac
+  CDPATH= cd -- "$runtime_dir" 2>/dev/null || return 1
+  while IFS= read -r name; do
+    candidate="$PWD/$name/bin/node"
+    if [[ -f "$candidate" && -x "$candidate" ]] && "$candidate" --version >/dev/null 2>&1; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(printf '%s\n' node-v*-"$platform-$arch" | sort -Vr)
+  return 1
+)
+
 # ─── Resolve Node.js: system PATH first, then portable Node (install.sh's
 #     $AKARI_HOME/runtime/ fallback for machines without a usable Node).
 #     Assign `NODE_BIN` directly in the global scope; $(...) uses a subshell,
 #     so exporting PATH inside it does not affect the parent shell. ───
 resolve_node() {
-  local runtime_dir="${AKARI_HOME:-$HOME/.akari}/runtime" candidate="" version
-  if [[ -d "$runtime_dir" ]]; then
-    candidate="$(find "$runtime_dir" -mindepth 1 -maxdepth 1 -type d -name 'node-v*' 2>/dev/null | sort -V | tail -1)"
-  fi
+  local candidate version
+  candidate="$(find_portable_node "${AKARI_HOME:-$HOME/.akari}/runtime" "$(uname -s)" "$(uname -m)")" || candidate=""
   if command -v node >/dev/null 2>&1; then
-    if [[ -z "$candidate" || ! -x "$candidate/bin/node" ]] ||
+    if [[ -z "$candidate" ]] ||
       { version="$(node --version 2>/dev/null)" &&
         [[ "$version" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]] &&
         [[ "${BASH_REMATCH[1]}" -gt 20 || ( "${BASH_REMATCH[1]}" -eq 20 && "${BASH_REMATCH[2]}" -ge 19 ) ]] &&
@@ -142,11 +163,11 @@ resolve_node() {
       return 0
     fi
   fi
-  if [[ -n "$candidate" ]] && [[ -x "$candidate/bin/node" ]]; then
+  if [[ -n "$candidate" ]]; then
     # Add to PATH for later spawned children (npm and ffmpeg-static lookups).
     # Keep the portable runtime first.
-    export PATH="$candidate/bin:$PATH"
-    NODE_BIN="$candidate/bin/node"
+    export PATH="${candidate%/*}:$PATH"
+    NODE_BIN="$candidate"
     return 0
   fi
   return 1

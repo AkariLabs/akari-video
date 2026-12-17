@@ -97,7 +97,7 @@ the old copy automatically.
 Set `AKARI_HOME` to a writable directory to put the CLI in its `app/` subdirectory and portable Node.js in `runtime/`.
 Pass `bash -s -- --no-agent` in the install command or set `AKARI_INSTALL_NO_AGENT=1` to skip AI agent setup.
 On success, the last stdout line starts with `AKARI_INSTALL_RESULT ` and contains JSON with the
-absolute paths, installed ref, and `export_ready`. Use the reported `akari` path in non-interactive shells.
+absolute paths, installed ref, and `export_ready`. Run `$AKARI_HOME/bin/akari` using the path reported as `akari`, even in shells that skip startup files.
 
 **The Windows installers** (`install.ps1` / `install.cmd`) behave a little differently:
 
