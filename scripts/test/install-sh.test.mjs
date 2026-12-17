@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -102,7 +102,7 @@ const fakeTools = {
     if [[ "$TEST_ELECTRON" != partial ]]; then touch "$dist/version"; fi`,
 };
 
-async function fixture(t, { missing = '', oldLauncher = false } = {}) {
+async function fixture(t, { missing = '', oldLauncher = false, archiveLink = '' } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'akari-install-test-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
@@ -141,6 +141,16 @@ async function fixture(t, { missing = '', oldLauncher = false } = {}) {
   await mkdir(join(source, runner), { recursive: true });
   for (const file of ['runner.mjs', 'gpu-preference.mjs']) {
     await copyFile(join(repo, runner, file), join(source, runner, file));
+  }
+  if (archiveLink) {
+    const entry = join(source, archiveLink);
+    const target = join(root, 'link-target');
+    if (archiveLink === '.akari-install-ref' || archiveLink === '.akari-install-home') {
+      await writeFile(target, 'keep\n');
+    } else {
+      await rename(entry, target);
+    }
+    await symlink(target, entry);
   }
   for (const [archive, dir] of [['release.tgz', 'release'], ['portable.tgz', portable]]) {
     const tar = spawnSync('/usr/bin/tar', ['-czf', join(root, archive), '-C', root, dir], { encoding: 'utf8' });
@@ -214,7 +224,8 @@ test('uses AKARI_HOME for the app and portable Node and reports absolute paths',
 
 test('the reported entry point uses the installed Node and keeps all arguments with an old release', async t => {
   const f = await fixture(t, { oldLauncher: true });
-  const installed = resultLine(f.run({ AKARI_HOME: f.akariHome, TEST_NODE_VERSION: 'v20.18.3' }));
+  const result = f.run({ AKARI_HOME: f.akariHome, TEST_NODE_VERSION: 'v20.18.3' });
+  const installed = resultLine(result);
   const env = { HOME: f.home, TEST_REAL_NODE: process.execPath, TEST_REQUIRE_PORTABLE: '1' };
   const launch = spawnSync(installed.akari, ['update', '--rollback'], { env, encoding: 'utf8', timeout: 20_000 });
   assert.equal(launch.status, 0, launch.error?.message || launch.stdout + launch.stderr);
@@ -227,6 +238,14 @@ test('the reported entry point uses the installed Node and keeps all arguments w
   });
   assert.equal(fromPath.status, 0, fromPath.stderr);
   assert.equal(fromPath.stdout.trim(), installed.akari);
+  const previewHint = result.stdout.replace(/\x1b\[[0-9;]*m/g, '').split('\n')
+    .map(line => line.trim()).find(line => line === 'akari --preview');
+  assert.ok(previewHint, 'Quick start should use the preview command supported by the old release');
+  const preview = spawnSync('/bin/bash', ['-c', '. "$HOME/.bashrc"; ' + previewHint + ' --help'], {
+    env, encoding: 'utf8', timeout: 20_000,
+  });
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /Usage: akari\.sh --preview/);
 });
 
 test('rejects a PATH Node with unusable npm and uses the portable pair', async t => {
@@ -427,6 +446,9 @@ test('a managed update keeps existing AKARI_HOME settings, runtime and temporary
   const f = await fixture(t);
   const env = { AKARI_HOME: f.akariHome, TMPDIR: '', AKARI_REF: 'v1.6.0', TEST_NODE_VERSION: 'v20.18.3' };
   const previous = resultLine(f.run(env));
+  const firstEntrypoint = await readFile(previous.akari, 'utf8');
+  assert.match(firstEntrypoint, /^# Managed by the AKARI Video CLI installer$/m);
+  await writeFile(previous.akari, firstEntrypoint + '# test old revision\n');
   const previousAppFile = join(previous.app, 'previous-version');
   await writeFile(previousAppFile, 'old app');
   const userFiles = ['credentials.env', 'update-preferences.json', 'runtime/keep', 'tmp/keep'];
@@ -436,9 +458,117 @@ test('a managed update keeps existing AKARI_HOME settings, runtime and temporary
   assert.equal(updated.app, previous.app);
   assert.equal(updated.akari, previous.akari);
   assert.equal(updated.node, previous.node);
+  assert.equal(await readFile(updated.akari, 'utf8'), firstEntrypoint);
   await assert.rejects(readFile(previousAppFile), { code: 'ENOENT' });
   for (const file of userFiles) assert.equal(await readFile(join(f.akariHome, file), 'utf8'), file);
 });
+
+for (const [scenario, alias, homeSubdir] of [
+  ['leading double slash', root => '/' + root + '/data', ''],
+  ['case alias', root => root + '/DATA', ''],
+  ['case alias containing an uncreated home', root => root + '/DATA', 'new/home'],
+]) {
+  test(`rejects an update through the same directory's ${scenario}`, async t => {
+    const f = await fixture(t);
+    const app = join(f.root, 'data');
+    const aliasPath = alias(f.root);
+    await mkdir(app);
+    if (scenario.startsWith('case') && await realpath(aliasPath).catch(() => null) === null) {
+      t.skip('case-sensitive filesystem');
+      return;
+    }
+    await writeFile(join(app, '.akari-install-ref'), 'v1.6.0\n');
+    await writeFile(join(app, 'keep'), 'old data');
+    const home = join(app, homeSubdir);
+    const result = f.run({ AKARI_HOME: home, AKARI_INSTALL_DIR: aliasPath, AKARI_REF: 'v1.7.9' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /separate.*AKARI_HOME/i);
+    await assert.rejects(readFile(join(f.root, 'curl')), { code: 'ENOENT' });
+    assert.equal(await readFile(join(app, '.akari-install-ref'), 'utf8'), 'v1.6.0\n');
+    assert.equal(await readFile(join(app, 'keep'), 'utf8'), 'old data');
+    if (homeSubdir) await assert.rejects(realpath(home), { code: 'ENOENT' });
+  });
+}
+
+for (const placement of ['home', 'physical bin', 'legacy app']) {
+  test(`rejects a colon in the ${placement} path without adding PATH entries`, async t => {
+    const f = await fixture(t);
+    const unsafe = join(f.root, 'unsafe::path');
+    await mkdir(unsafe);
+    const rc = join(f.home, '.bashrc');
+    await writeFile(rc, '# existing shell config\n');
+    const legacyApp = join(f.root, 'legacy-app');
+    let env = { AKARI_HOME: f.akariHome };
+    if (placement === 'home') env.AKARI_HOME = unsafe;
+    if (placement === 'legacy app') {
+      await symlink(unsafe, legacyApp);
+      env.AKARI_INSTALL_DIR = legacyApp;
+    }
+    if (placement === 'physical bin') {
+      await mkdir(f.akariHome);
+      await symlink(unsafe, join(f.akariHome, 'bin'));
+    }
+    const result = f.run(env);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /PATH.*:.*(AKARI_HOME|AKARI_INSTALL_DIR)/);
+    await assert.rejects(readFile(join(f.root, 'curl')), { code: 'ENOENT' });
+    assert.equal(await readFile(rc, 'utf8'), '# existing shell config\n');
+  });
+}
+
+test('PATH setup keeps command search order with a populated or empty PATH', async t => {
+  const f = await fixture(t);
+  const installed = resultLine(f.run({ AKARI_HOME: f.akariHome }));
+  await writeFile(join(f.root, 'akari.sh'), '#!/bin/bash\nexit 99\n', { mode: 0o755 });
+  await writeFile(join(f.bin, 'akari.sh'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+  for (const path of [f.env.PATH, '']) {
+    const shell = spawnSync('/bin/bash', ['--norc', '-c', '. "$HOME/.bashrc"; printf "%s\\n" "$PATH"; command -v akari.sh'], {
+      env: { ...f.env, PATH: path }, cwd: f.root, encoding: 'utf8', timeout: 20_000,
+    });
+    const expected = [dirname(installed.akari), ...(path ? path.split(':') : []), installed.app];
+    assert.deepEqual(shell.stdout.trim().split('\n')[0].split(':'), expected);
+    if (path) assert.equal(shell.stdout.trim().split('\n')[1], join(f.bin, 'akari.sh'));
+  }
+});
+
+for (const existing of ['file', 'link', 'dangling link', 'desktop', 'desktop alias', 'reserved desktop location']) {
+  test(`protects the ${existing} entry point before download`, async t => {
+    const f = await fixture(t);
+    const isDesktop = existing.includes('desktop');
+    const akariHome = isDesktop ? join(f.home, '.akari/cli') : f.akariHome;
+    const bin = join(akariHome, 'bin');
+    const entry = join(bin, 'akari');
+    const target = join(f.root, 'user-script');
+    const content = '#!/bin/bash\necho user or desktop CLI\n';
+    if (existing !== 'reserved desktop location') await mkdir(bin, { recursive: true });
+    let requestedHome = akariHome;
+    if (existing === 'desktop alias') {
+      requestedHome = f.akariHome;
+      await mkdir(requestedHome);
+      await symlink(bin, join(requestedHome, 'bin'));
+    }
+    if (existing.includes('link')) {
+      if (existing === 'link') {
+        // Even a link to a file bearing the marker is outside installer ownership.
+        await writeFile(target, '#!/bin/bash\n# Managed by the AKARI Video CLI installer\n');
+      }
+      await symlink(target, entry);
+    } else if (existing !== 'reserved desktop location') {
+      await writeFile(entry, content);
+    }
+    const result = f.run({ AKARI_HOME: requestedHome, TEST_NODE_VERSION: 'v20.18.3' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /choose a different AKARI_HOME/i);
+    await assert.rejects(readFile(join(f.root, 'curl')), { code: 'ENOENT' });
+    if (existing.includes('link')) {
+      assert.equal(await readlink(entry), target);
+    } else if (existing === 'reserved desktop location') {
+      await assert.rejects(readFile(entry), { code: 'ENOENT' });
+    } else {
+      assert.equal(await readFile(entry, 'utf8'), content);
+    }
+  });
+}
 
 for (const [failure, extra, missing] of [
   ['tar failure', { TEST_TAR_FAIL: '1' }],
@@ -459,5 +589,24 @@ for (const [failure, extra, missing] of [
     assert.equal(await readFile(join(app, 'node_modules/keep'), 'utf8'), 'modules');
     assert.ok(!(await readdir(f.akariHome)).some(name => name.startsWith('.akari-install.')));
     await assert.rejects(readFile(join(f.root, 'npm')), { code: 'ENOENT' });
+  });
+}
+
+for (const archiveLink of ['package.json', 'akari.sh', launcher, dirname(renderCut), '.akari-install-ref', '.akari-install-home']) {
+  test(`rejects an archive with a symlink at ${archiveLink} and keeps the installed app`, async t => {
+    const f = await fixture(t, { archiveLink });
+    const app = join(f.root, 'legacy-app');
+    await mkdir(app);
+    await writeFile(join(app, '.akari-install-ref'), 'v1.6.0\n');
+    const result = f.run({ AKARI_HOME: f.akariHome, AKARI_INSTALL_DIR: app, AKARI_REF: 'v1.7.9' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /symbolic link/i);
+    assert.equal(await readFile(join(app, '.akari-install-ref'), 'utf8'), 'v1.6.0\n');
+    await assert.rejects(readFile(join(f.root, 'npm')), { code: 'ENOENT' });
+    if (archiveLink === 'package.json') {
+      assert.equal(await readFile(join(f.root, 'link-target'), 'utf8'), '{"workspaces":["packages/*","apps/*"]}');
+    } else if (archiveLink.startsWith('.akari-')) {
+      assert.equal(await readFile(join(f.root, 'link-target'), 'utf8'), 'keep\n');
+    }
   });
 }
