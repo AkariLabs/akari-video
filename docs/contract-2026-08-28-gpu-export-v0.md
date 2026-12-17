@@ -131,6 +131,13 @@ frame-engine canvas は cuts、layers、transition、matte、LUT を評価する
 字幕・HTML・3D は LUT の外に置く。全 upload は `uploadPath = "direct"` を必須とし、fallback を検出した
 コマで書き出しを停止する。
 
+**2026-12-17 追記（Astra 6.3 B3）**: 部品ベイク（§14）で焼いた MOV は実行時 edit では映像レイヤー
+（`kind: "baked"`）として frame-engine canvas で合成されるため、最終 LUT が掛かる。有効な
+`output.look`（`lut` が非空文字列かつ実効 `intensity > 0`）とベイク対象が共存するときは、当面
+`--engine auto` の書き出し全体を OSR へ退避する（理由コード `bake-lut-conflict`）。`export-gate` と
+`edit-lint` の予告も同じ `selectBakeCandidates` を通し、候補を空にして `bake-lut-conflict` を出す。
+恒久策（焼いた部品を LUT 適用後の合成経路へ分ける）は別途。
+
 cuts と layers が同時に空のフレームは、出力解像度の黒 1 枚として合成する。その後の静的 HTML、3D、字幕の
 スプライト合成は通常どおりこの黒い frame-engine canvas の上へ重ねる。
 
@@ -986,6 +993,11 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   Eligibility が script の有無より先に `dom` へ分類するため（§9.1 の例外）、degraded に
   ならない。スクリプト入りというだけで焼かれるわけではない。
 - `--plan-only` は焼けないので対象外。`AKARI_FORCE_GPU=1` の強制経路でも焼かない。
+- **有効な `output.look`（LUT）とベイク対象が共存するときは焼かない**（2026-12-17 追記・B3）。
+  `lut` が非空文字列かつ実効 `intensity > 0` のとき、焼いた部品へ最終 LUT が掛かるため
+  `--engine auto` は全体 OSR へ退避する。選別は残りの候補を除外理由 `bake-lut-conflict` として返し、
+  `provenance.bake_skipped`・警告・進捗・`export-gate` / `edit-lint` の予告にも同じ理由コードを残す。
+  `intensity: 0` は LUT が掛からないため従来どおりベイク対象になる。
 - **トラック直下の item だけを焼く**（2026-11-20 追記・合流前レビュー r2）。グループ
   （`source.kind: "group"`）の子と HTML 部品袋の子（`parentId` を持つ射影レコードを含む）は
   対象外。焼いて `telop` に置き換えると、GPU 側の投影（`internal-render.mjs` は子孫の
@@ -1071,6 +1083,11 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 - 実行時 edit で eligibility を**再評価**し、`eligible === true` を確認してから engine を決める。
   GPU 子プロセスも同じ edit を読むので再判定が一致する。
 - 失敗したら焼けた分も捨てて全体 OSR に落とし、`provenance.bake_failures` と警告に理由を残す。
+- **ベイク部品のアルファ取り込み失敗は書き出しの失敗**（2026-12-17 追記・B5）。GPU ページ構築は
+  `prepareAlphaLayers` の結果を検査し、`kind: "baked"`（`telop.baked` 由来のレイヤー）の取り込み
+  失敗があれば `baked-alpha-intake-failed` で例外にする（部品が欠けたページを成功として書かない）。
+  `--engine gpu` は書き出し失敗、`--engine auto` は既存の退避機構に乗せて元の edit の全体 OSR で
+  やり直す。ベイク由来でない通常の透明素材の取り込み失敗は従来どおり警告のうえそのレイヤーだけ外す。
 - 同じ入力の焼き結果は project 内の内容アドレスキャッシュから引く（§14.6）。進捗 stage は
   `bake`（`prepare` の前）。
 
@@ -1185,15 +1202,22 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   sidecar の version は 1 のまま。`lastUsedAt` が無い v1 は `createdAt` を「最後に使った時刻」に
   使う。**このディレクトリはいつ消してよい**（消しても次回ミスとして焼き直すだけ）。
 - キー（`packages/render-cut/src/part-bake-cache.mjs` の `bakeCacheKey`）は次を正規化した JSON の sha256:
-  - `BAKE_CACHE_VERSION`（焼き器・派生 edit の作り方を変えたら上げる。現在 2）。
+  - `BAKE_CACHE_VERSION`（焼き器・派生 edit の作り方を変えたら上げる。現在 3）。
     2 は焼く前の capture bitmap を乗算前へ戻した版（§14.2）。1 で焼いた mov は半透明が暗いので
-    使わない（キーが変わるため自動でミスになる）。
+    使わない（キーが変わるため自動でミスになる）。3 はランタイム宣言の参照（下記）を足した版で、
+    2 以前で焼いた mov は背景差し替えで古い絵を当て得るため使わない。
   - 派生 edit（`buildBakeDerivedEdit` の戻り値。overlay の html 参照・transform・vars・keyframes・
     motion・at・duration・output の width / height / fps を含む）
   - `embeddedOverlays` のその overlay の `html`（相対資源の取り込み + `<script src>` の取り込み後）
   - 断片が参照する project 内ファイルの sha256。列挙は `extractFragmentAssetReferences` と
     `scanFragmentCssUrls`、加えて取り込み後に残る `/media/…` と `<script src>` / `<link href>`。
     `data:` / `blob:` / `http(s):` / `//` は対象外（内容は HTML 側の hash に入る）。
+  - **ランタイム宣言の参照**（2026-12-17 追記・B4）: `packages/overlay-runtime/runtimes.mjs` の
+    `extractRuntimeAssetReferences()` を `render-inputs.mjs` と同じ引数（断片 HTML・断片パス・
+    overlay 名）で呼び、glass の `backdrop`、3D の `model` / `terrain.heightmap` / `terrain.texture` /
+    `texts[].font` / `environment.map` / `materialOverrides.*.texture` などの実体も sha256 に
+    入れる。`path` を project 基準で解決し、無ければ `fallbackPath` を試す。宣言の JSON が不正・
+    参照が 1 つでも解決できない・project 外・読めない場合はキーを作らない（fail-safe）。
   - Electron の実行ファイル絶対パス + `readElectronVersion(executable)`
   - `totalFrames` / `startFrames` / `durationFrames` / `fps` / 出力の width / height
 - キーに**入れない**: overlay の `opacity` / `blend`（焼かずにレイヤー側で当てる）、project の
@@ -1213,9 +1237,18 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   `pruneBakeCache({ projectRoot, maxBytes, keep })` を 1 回呼ぶ。ディレクトリ内の `<key>.json` を
   読み、`lastUsedAt ?? createdAt` の古い順に、合計が `maxBytes` 以下になるまで `<key>.mov` /
   `<key>.json` / `<key>.color.mp4` / `<key>.mask.mp4` を消す。`keep`（今回書いた / 今回ヒットした
-  key）は消さない。sidecar の無い孤児 mov・壊れた json は「最古」として先に消す。合計が上限を
-  超えていても keep だけになったら止める。削除の失敗（EACCES 等）は警告にして続行する。
-  `maxBytes: 0` は無制限（何も消さない）。既定は 2 GiB。
+  key）は消さない。
+  - **安全境界（2026-12-17 追記・B1）**: 読み書き・整理の前に `.akari` / `cache` / `part-bake`
+    の各祖先を含めて実体（realpath）を検査し、project の外を指すシンボリックリンク・
+    ディレクトリでない途中要素・解決できない要素があればキャッシュを無効化する。このとき
+    `readBakeCache` / `writeBakeCache` は読まず・書かず、`pruneBakeCache` は整理しない
+    （`warning` を返し、bake 段は `cacheWarnings` に警告を残してキャッシュ off として続行する）。
+  - **削除対象の限定（同・B1）**: `rm` の対象は、ファイル名が正規の SHA-256 キー（小文字 16 進
+    64 桁）+ 既知の接尾辞で、かつ有効な台帳（`<key>.json` がその key を持つ JSON オブジェクト）に
+    載るキーのファイルだけ。台帳の無い孤児 mov・壊れた sidecar・キー形式でない名前には触らない
+    （`data:` / `blob:` 等の整理や掃除はしない）。
+  合計が上限を超えていても keep だけになったら止める。削除の失敗（EACCES 等）は警告にして
+  続行する。`maxBytes: 0` は無制限（何も消さない）。既定は 2 GiB。
 - 上限の決め方: `--bake-cache-max <size>`（`2G` / `512M` / `0`。1024 進）> env
   `AKARI_BAKE_CACHE_MAX_BYTES`（バイト数。同上の size 表記も可）> 既定 2 GiB。`--bake-cache off`
   のときは間引かない。receipt は `provenance.bakeCache = { maxBytes, before, after, removed }`
