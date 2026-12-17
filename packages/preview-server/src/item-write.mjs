@@ -4,6 +4,7 @@ import {
   resolvePreviewItemWriteBatch,
 } from '../../edit-store/lib/edit-v2-item-write.js';
 import { serializeEdit } from '../../edit-store/lib/canonical.js';
+import { readInternalEdit } from '../../edit-store/lib/index.js';
 import { replaceFragmentReference } from '../../overlay-runtime/src/fragment-source-write.mjs';
 import { resolveElementAddresses, scanHtmlParts } from '../../overlay-runtime/src/parts.mjs';
 import { resolveDeclaredProjectInput } from '../../render-cut/src/render-inputs.mjs';
@@ -181,9 +182,61 @@ function findItemEntry(doc, itemId) {
   return undefined;
 }
 
-function removeItem(doc, kind, itemId) {
+const OVERLAY_SOURCE_KINDS = new Set(['html', 'shape', 'group']);
+
+function internalCollectionOf(editText, itemId) {
+  let internal;
+  try {
+    internal = readInternalEdit(editText);
+  } catch {
+    return undefined;
+  }
+  const visit = (items) => {
+    for (const item of items ?? []) {
+      if (item?.id != null && String(item.id) === itemId) return item.legacy?.collection;
+      const nested = visit(item?.children);
+      if (nested !== undefined) return nested;
+    }
+    return undefined;
+  };
+  for (const track of internal?.tracks ?? []) {
+    const found = visit(track?.items);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/**
+ * 削除・複製の対象が、指定された種類（動く部品 / 追加映像）であることを確かめる。
+ * 共有 resolver を通らない操作なので、ID だけで映像トラック全体を探すと
+ * kind: 'overlay' で本編映像を消せてしまう。
+ */
+function assertItemKind(editText, doc, kind, itemId, entry) {
+  const item = entry.item;
+  let matches;
+  if (doc?.version === 2) {
+    const sourceKind = item?.source?.kind;
+    if (kind === 'overlay') {
+      matches = OVERLAY_SOURCE_KINDS.has(sourceKind);
+    } else if (kind === 'layer') {
+      matches = sourceKind === 'media' && internalCollectionOf(editText, itemId) === 'layers';
+    } else {
+      matches = false;
+    }
+  } else {
+    const key = kind === 'overlay' ? 'overlays' : kind === 'layer' ? 'layers' : null;
+    matches = key !== null && entry.list === doc?.[key];
+  }
+  if (!matches) {
+    const label = kind === 'overlay' ? '動く部品' : kind === 'layer' ? '追加映像' : kind;
+    throw failure(`指定した種類（${label}）のアイテムではありません: ${itemId}`);
+  }
+}
+
+function removeItem(doc, kind, itemId, editText) {
   const entry = findItemEntry(doc, itemId);
   if (entry) {
+    assertItemKind(editText, doc, kind, itemId, entry);
     entry.list.splice(entry.index, 1);
     return true;
   }
@@ -202,8 +255,10 @@ function removeItem(doc, kind, itemId) {
   return false;
 }
 
-function duplicateItemSource(editText, itemId, transform) {
+function duplicateItemSource(editText, kind, itemId, transform) {
   const doc = JSON.parse(editText);
+  const entry = findItemEntry(doc, itemId);
+  if (entry) assertItemKind(editText, doc, kind, itemId, entry);
   const lists = [];
   if (doc?.version === 2 && Array.isArray(doc.tracks)) {
     const collect = (items, trackIndex) => {
@@ -309,14 +364,14 @@ export function planPreviewItemWrite({ projectRoot, editText, command }) {
   if (!isRecord(parsed)) throw failure('edit.json が object ではありません');
   if (command.delete) {
     const doc = JSON.parse(editText);
-    if (!removeItem(doc, command.kind, command.itemId)) {
+    if (!removeItem(doc, command.kind, command.itemId, editText)) {
       throw failure(`アイテムが見つかりません: ${command.itemId}`, 404);
     }
     const candidateText = stringifyEdit(doc);
     return { candidateText, changed: candidateText !== editText };
   }
   if (command.patch.duplicate === true) {
-    const candidateText = duplicateItemSource(editText, command.itemId, command.patch.transform);
+    const candidateText = duplicateItemSource(editText, command.kind, command.itemId, command.patch.transform);
     return { candidateText, changed: candidateText !== editText };
   }
   const patch = { ...command.patch };

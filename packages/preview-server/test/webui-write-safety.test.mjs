@@ -559,3 +559,31 @@ test('断片 HTML だけの変更も lint の関門を通り、edit.json と一�
   assert.match(await readFile(fragmentPath, 'utf8'), /HTML だけ/u);
   assert.equal(await readFile(editPath, 'utf8'), editBefore);
 });
+
+// --- 6. 指定した種類の対象にだけ作用する ---
+
+test('削除・複製は指定した種類の対象でなければ拒否する', async (t) => {
+  const env = await makeServer(t);
+  if (!env) return;
+  const editPath = path.join(env.project, 'edit.json');
+  const before = await readFile(editPath, 'utf8');
+  for (const body of [
+    { kind: 'overlay', itemId: 'cut-edit', delete: true },
+    { kind: 'overlay', itemId: 'layer-edit', delete: true },
+    { kind: 'layer', itemId: 'overlay-edit', delete: true },
+    { kind: 'layer', itemId: 'cut-edit', delete: true },
+    { kind: 'overlay', itemId: 'cut-edit', patch: { duplicate: true, transform: { x: 10 } } },
+    { kind: 'overlay', itemId: 'layer-edit', patch: { duplicate: true, transform: { x: 10 } } },
+  ]) {
+    const response = await post(env.base, '/api/item-write', body);
+    const text = await response.text();
+    assert.equal(response.status, 422, `${JSON.stringify(body)}: ${text}`);
+    assert.match(JSON.parse(text).error, /指定した種類/u);
+  }
+  assert.equal(await readFile(editPath, 'utf8'), before);
+
+  const layerDelete = await post(env.base, '/api/item-write', { kind: 'layer', itemId: 'layer-edit', delete: true });
+  assert.equal(layerDelete.status, 200, await layerDelete.text());
+  assert.equal(findItem(await readEdit(env.project), 'layer-edit'), undefined);
+  assert.ok(findItem(await readEdit(env.project), 'cut-edit'));
+});
