@@ -104,6 +104,10 @@ function exportFindings(result) {
   return result.findings.filter((finding) => finding.check.startsWith("v2.export-"));
 }
 
+// 部品ベイクは AKARI_GPU_PART_BAKE=1 のときだけ有効（契約 2026-08-28 §14）。
+const BAKE_ENV = { AKARI_GPU_PART_BAKE: "1" };
+const BAKE_OFF_ENV = { AKARI_GPU_PART_BAKE: "" };
+
 test("engine gpu: eligible project gets one info prediction and no verdict change", async () => {
   const project = await createProject({ overlay: { id: "plain" } });
   try {
@@ -123,7 +127,7 @@ test("engine gpu: eligible project gets one info prediction and no verdict chang
 test("engine gpu (bake): a degraded overlay that can be baked is predicted as gpu + bake", async () => {
   const project = await createProject({ overlay: { id: "clip" }, html: VIDEO_HTML });
   try {
-    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja" }));
+    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja", ...BAKE_ENV }));
     assert.equal(result.verdict, "pass");
     assert.equal(result.exportGate.engine, "gpu");
     assert.deepEqual(result.exportGate.bake.candidates, ["clip"]);
@@ -139,10 +143,10 @@ test("engine gpu (bake): a degraded overlay that can be baked is predicted as gp
   }
 });
 
-test("default: an inline-script fragment is predicted as bake, not dom-isolated", async () => {
+test("AKARI_GPU_PART_BAKE=1 + DOM_ISOLATED unset: an inline-script fragment is predicted as bake, not dom-isolated", async () => {
   const project = await createProject({ overlay: { id: "scripted" }, html: SCRIPT_HTML });
   try {
-    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja" }));
+    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja", ...BAKE_ENV }));
     assert.equal(result.verdict, "pass");
     assert.equal(result.exportGate.engine, "gpu");
     assert.deepEqual(result.exportGate.bake.candidates, ["scripted"]);
@@ -156,7 +160,7 @@ test("default: an inline-script fragment is predicted as bake, not dom-isolated"
 test("AKARI_GPU_DOM_ISOLATED=1: the same fragment predicts gpu without bake", async () => {
   const project = await createProject({ overlay: { id: "scripted" }, html: SCRIPT_HTML });
   try {
-    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja", AKARI_GPU_DOM_ISOLATED: "1" }));
+    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja", AKARI_GPU_DOM_ISOLATED: "1", ...BAKE_ENV }));
     assert.equal(result.verdict, "pass");
     assert.equal(result.exportGate.engine, "gpu");
     assert.deepEqual(result.exportGate.bake.candidates, []);
@@ -170,7 +174,7 @@ test("AKARI_GPU_DOM_ISOLATED=1: the same fragment predicts gpu without bake", as
 test("backface: the fix names the 90-degree visibility workaround (verdict stays bake)", async () => {
   const project = await createProject({ overlay: { id: "flip" }, html: BACKFACE_HTML });
   try {
-    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja" }));
+    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja", ...BAKE_ENV }));
     assert.equal(result.verdict, "pass");
     assert.deepEqual(result.exportGate.bake.candidates, ["flip"]);
     const degraded = exportFindings(result).find((finding) => finding.check === "v2.export-part-degraded");
@@ -190,7 +194,7 @@ test("an active output LUT blocks the bake prediction and names bake-lut-conflic
     look: { lut: "film-warm", intensity: 1 },
   });
   try {
-    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja" }));
+    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja", ...BAKE_ENV }));
     assert.equal(result.verdict, "pass");
     assert.equal(result.exportGate.engine, "osr");
     assert.deepEqual(result.exportGate.bake.candidates, []);
@@ -206,7 +210,7 @@ test("an active output LUT blocks the bake prediction and names bake-lut-conflic
 test("engine osr: an external URL blocks the bake and the whole export falls back", async () => {
   const project = await createProject({ overlay: { id: "remote" }, html: EXTERNAL_HTML });
   try {
-    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja" }));
+    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja", ...BAKE_ENV }));
     assert.equal(result.exportGate.engine, "osr");
     assert.deepEqual(result.exportGate.bake.candidates, []);
     assert.deepEqual(result.exportGate.bake.blocked.map((entry) => entry.id), ["remote"]);
@@ -252,10 +256,30 @@ test("auto + unsupported predicts osr while still warning about the gpu refusal"
   }
 });
 
+test("default: a bake-target overlay predicts whole OSR with part-bake-disabled (no bake)", async () => {
+  const project = await createProject({ overlay: { id: "clip" }, html: VIDEO_HTML });
+  try {
+    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja", ...BAKE_OFF_ENV }));
+    assert.equal(result.verdict, "pass");
+    assert.equal(result.exportGate.engine, "osr");
+    assert.deepEqual(result.exportGate.bake.candidates, []);
+    assert.deepEqual(result.exportGate.bake.blocked.map((entry) => ({ id: entry.id, reason: entry.reason })), [
+      { id: "clip", reason: "part-bake-disabled" },
+    ]);
+    assert.equal(result.exportGate.line, "engine: osr（理由: overlay clip: part-bake-disabled）");
+    const degraded = exportFindings(result).find((finding) => finding.check === "v2.export-part-degraded");
+    assert.equal(degraded.severity, "warning");
+    assert.match(degraded.message, /全体 OSR に落ちる（part-bake-disabled）/u);
+    assert.equal(degraded.details.outcome, "osr");
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});
+
 test("--json carries one exportGate object and the CLI prints the prediction line last", async () => {
   const project = await createProject({ overlay: { id: "clip" }, html: VIDEO_HTML });
   try {
-    const executed = run(project, [], { AKARI_LANG: "ja" });
+    const executed = run(project, [], { AKARI_LANG: "ja", ...BAKE_ENV });
     assert.equal(executed.status, 0, executed.stderr);
     const lines = executed.stdout.trimEnd().split(/\r?\n/u);
     assert.equal(lines.at(-1), "engine: gpu（ベイク 1 件: clip）");
@@ -267,7 +291,7 @@ test("--json carries one exportGate object and the CLI prints the prediction lin
 test("report has one export preview section with a per-part table", async () => {
   const project = await createProject({ overlay: { id: "clip" }, html: VIDEO_HTML });
   try {
-    const executed = run(project, [], { AKARI_LANG: "ja" });
+    const executed = run(project, [], { AKARI_LANG: "ja", ...BAKE_ENV });
     assert.equal(executed.status, 0, executed.stderr);
     const report = await readFile(join(project, ".akari", "reports", "edit-lint-report.html"), "utf8");
     assert.match(report, /書き出しの予告/u);

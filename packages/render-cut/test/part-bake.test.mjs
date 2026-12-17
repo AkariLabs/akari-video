@@ -19,6 +19,9 @@ import { renderProject } from "../src/render-cut.mjs";
 import { enumerateBakeRenderInputs } from "../src/render-inputs.mjs";
 import { sha256File } from "../src/render-support.mjs";
 import { PROGRESS_STAGES } from "../src/progress.mjs";
+import { BAKE_DISABLED_REASON, BAKE_OPT_IN_ENV } from "../src/part-bake-select.mjs";
+
+const BAKE_ENV = { [BAKE_OPT_IN_ENV]: "1" };
 
 function entry(id, reason, conditions) {
   return {
@@ -49,18 +52,18 @@ const overlays = [
 
 test("bake selection accepts backface / media / embedded / script but rejects external URLs", () => {
   const eligibility = { eligible: false, entries: [entry("o1", "css-3d-backface-hidden", ["css-3d-backface-hidden"])] };
-  const accepted = selectBakeCandidates({ eligibility, overlays });
+  const accepted = selectBakeCandidates({ eligibility, overlays, env: BAKE_ENV });
   assert.equal(accepted.candidates.length, 1);
   assert.deepEqual(accepted.candidates[0].entry.conditions, [{ condition: "css-3d-backface-hidden", kind: "dynamic" }]);
 
   for (const condition of BAKE_BLOCKING_CONDITIONS) {
-    const rejected = selectBakeCandidates({ eligibility: { eligible: false, entries: [entry("o1", "x", [condition])] }, overlays });
+    const rejected = selectBakeCandidates({ eligibility: { eligible: false, entries: [entry("o1", "x", [condition])] }, overlays, env: BAKE_ENV });
     assert.deepEqual(rejected.candidates, [], condition);
     assert.match(rejected.reason, /uses/u);
   }
 
   for (const condition of ["media-element", "embedded-context", "script-runtime", "css-3d-transform"]) {
-    const result = selectBakeCandidates({ eligibility: { eligible: false, entries: [entry("o1", condition, [condition])] }, overlays });
+    const result = selectBakeCandidates({ eligibility: { eligible: false, entries: [entry("o1", condition, [condition])] }, overlays, env: BAKE_ENV });
     assert.equal(result.candidates.length, 1, condition);
   }
 });
@@ -75,6 +78,7 @@ test("bake selection falls back to OSR when an active output LUT coexists with a
     edit: withLook({ lut: "film-warm", intensity: 1 }),
     eligibility,
     overlays,
+    env: BAKE_ENV,
   });
   assert.deepEqual(conflict.candidates, []);
   assert.equal(conflict.reasonCode, "bake-lut-conflict");
@@ -87,6 +91,7 @@ test("bake selection falls back to OSR when an active output LUT coexists with a
     edit: withLook({ lut: "film-warm", intensity: 0 }),
     eligibility,
     overlays,
+    env: BAKE_ENV,
   });
   assert.equal(zero.candidates.length, 1);
   assert.equal(zero.reasonCode ?? null, null);
@@ -99,11 +104,12 @@ test("bake selection keeps whole OSR when an unsupported or non-overlay entry ex
       { kind: "caption", id: "c1", classification: "unsupported", reason: "caption-style", conditions: [] },
     ] },
     overlays,
+    env: BAKE_ENV,
   });
   assert.deepEqual(unsupported.candidates, []);
   assert.match(unsupported.reason, /caption:c1/u);
 
-  const missing = selectBakeCandidates({ eligibility: { eligible: false, entries: [entry("gone", "x", [])] }, overlays });
+  const missing = selectBakeCandidates({ eligibility: { eligible: false, entries: [entry("gone", "x", [])] }, overlays, env: BAKE_ENV });
   assert.deepEqual(missing.candidates, []);
   assert.match(missing.reason, /not in the render edit/u);
 });
@@ -223,7 +229,7 @@ test("bake paths and runtime layers stay unique for IDs that normalize to the sa
     temporaryDirectory,
     fps,
     bakeCache: "off",
-    env: {},
+    env: BAKE_ENV,
     launcher: { tier: 2, executable: join(scratch, "electron") },
     bakeRunner,
   });
@@ -319,6 +325,7 @@ test("--engine auto bakes the degraded overlay, then hits the cache on the secon
   delete env.AKARI_FORCE_GPU;
   delete env.AKARI_OSR_ELECTRON;
   delete env.AKARI_EXPORT_ALLOW_DESKTOP;
+  env.AKARI_GPU_PART_BAKE = "1";
   const run = (name) => renderProject(projectRoot, {
     engine: "auto",
     out: `.akari/out/${name}.mp4`,
@@ -494,6 +501,7 @@ test("bake selection excludes items nested in a group or a parts bag", () => {
       // `data-akari-part` から射影された子は item を持たず、parentId だけを持つ。
       { id: "bag#a", parentId: "bag", start: 0, duration: 1, html: "<div>part</div>" },
     ],
+    env: BAKE_ENV,
   });
   assert.deepEqual(selection.candidates, []);
   assert.deepEqual(selection.excluded.map(({ id, reason }) => ({ id, reason })), [
@@ -523,6 +531,7 @@ test("bake selection leaves a fragment that would be covered by an earlier HTML 
       { id: "html-a", start: 0, duration: 2, html: "<div>a</div>" },
       { id: "frag", start: 0, duration: 2, html: "<div>frag</div>" },
     ],
+    env: BAKE_ENV,
   });
   assert.deepEqual(earlier.candidates, []);
   assert.deepEqual(earlier.excluded.map(({ id, reason }) => ({ id, reason })), [
@@ -540,6 +549,7 @@ test("bake selection leaves a fragment that would be covered by an earlier HTML 
       { id: "frag", start: 0, duration: 2, html: "<div>frag</div>" },
       { id: "html-a", start: 0, duration: 2, html: "<div>a</div>" },
     ],
+    env: BAKE_ENV,
   });
   assert.deepEqual(behind.candidates.map(({ overlay }) => overlay.id), ["frag"]);
   assert.deepEqual(behind.excluded, []);
@@ -598,6 +608,7 @@ test("--engine auto keeps a group-nested degraded fragment on the whole-OSR path
   delete env.AKARI_FORCE_GPU;
   delete env.AKARI_OSR_ELECTRON;
   delete env.AKARI_EXPORT_ALLOW_DESKTOP;
+  env.AKARI_GPU_PART_BAKE = "1";
   const state = await renderProject(projectRoot, {
     engine: "auto",
     out: ".akari/out/nested.mp4",
@@ -609,4 +620,56 @@ test("--engine auto keeps a group-nested degraded fragment on the whole-OSR path
   assert.equal(state.provenance.engine, "osr");
   assert.equal(state.provenance.bake, undefined);
   assert.deepEqual(state.provenance.bake_skipped, [{ overlayId: "frag", reason: "nested-in-group", parentId: "grp" }]);
+});
+
+
+// K1: 部品ベイクは既定で無効。AKARI_GPU_PART_BAKE=1 のときだけ候補を返す。
+test("part bake is disabled by default and enabled only by AKARI_GPU_PART_BAKE=1", () => {
+  const eligibility = { eligible: false, entries: [entry("o1", "css-3d-backface-hidden", ["css-3d-backface-hidden"])] };
+  const disabled = selectBakeCandidates({ eligibility, overlays, env: {} });
+  assert.deepEqual(disabled.candidates, []);
+  assert.equal(disabled.reasonCode, BAKE_DISABLED_REASON);
+  assert.equal(disabled.reasonCode, "part-bake-disabled");
+  assert.match(disabled.reason, /AKARI_GPU_PART_BAKE/u);
+  assert.deepEqual(disabled.excluded, [{ id: "o1", kind: "overlay", reason: "part-bake-disabled" }]);
+
+  for (const value of ["0", "true", "yes", ""]) {
+    const result = selectBakeCandidates({ eligibility, overlays, env: { [BAKE_OPT_IN_ENV]: value } });
+    assert.deepEqual(result.candidates, [], `AKARI_GPU_PART_BAKE=${value}`);
+    assert.equal(result.reasonCode, BAKE_DISABLED_REASON);
+  }
+
+  const enabled = selectBakeCandidates({ eligibility, overlays, env: { [BAKE_OPT_IN_ENV]: "1" } });
+  assert.equal(enabled.candidates.length, 1);
+  assert.equal(enabled.reasonCode ?? null, null);
+  assert.deepEqual(enabled.excluded, []);
+
+  // 既に eligible な edit はフラグ無しでも「無効」の理由を出さない（ベイク対象が無い）。
+  const eligible = selectBakeCandidates({ eligibility: { eligible: true, entries: [] }, overlays, env: {} });
+  assert.deepEqual(eligible.candidates, []);
+  assert.equal(eligible.reasonCode ?? null, null);
+});
+
+test("preparePartBake does not bake anything without AKARI_GPU_PART_BAKE=1", async () => {
+  const projectRoot = join(import.meta.dirname, "fixtures", "part-bake", "project");
+  let calls = 0;
+  const result = await preparePartBake({
+    engineRequested: "auto",
+    eligibility: { eligible: false, entries: [entry("o1", "css-3d-backface-hidden", ["css-3d-backface-hidden"])] },
+    eligibilityEdit: edit,
+    overlays,
+    parsedEdit: edit,
+    normalizedEdit: edit,
+    projectRoot,
+    temporaryDirectory: join(projectRoot, ".akari", "render-tmp", "unit"),
+    fps: 30,
+    env: {},
+    launcher: { tier: 2, executable: join(projectRoot, "electron") },
+    bakeRunner: async () => { calls += 1; },
+  });
+  assert.equal(result.attempted, false);
+  assert.equal(result.candidates, 0);
+  assert.deepEqual(result.bakes, []);
+  assert.match(result.reason, /part-bake-disabled/u);
+  assert.equal(calls, 0);
 });

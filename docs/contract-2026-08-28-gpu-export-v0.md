@@ -459,7 +459,8 @@ overlay HTML 内の project 相対資源は、書き出し（GPU・OSR）とプ�
 判定の入口は `packages/overlay-runtime/runtimes.mjs` の `classifyIsolated` 1 か所だけで、
 `AKARI_GPU_DOM_ISOLATED === "1"` のとき以外は `null` を返す。`null` は呼び出し側の従来の
 `classify` へ落ち、分岐点 `567dbf132` と同じ **degraded**（理由 = 検出条件名の列。例:
-`script-runtime, animation-timing`）になる。degraded は部品ベイク（§14）の候補に入る。
+`script-runtime, animation-timing`）になる。degraded は部品ベイク（§14）の候補に入るが、
+部品ベイクも既定では無効なので、`AKARI_GPU_PART_BAKE=1` のときだけ実際に焼かれる（§14）。
 `gpu-export` の Eligibility と、書き出し前の予告（`packages/render-cut/src/export-gate.mjs`・
 `packages/edit-lint` の export-gate）は同じ `classifyIsolated` を呼ぶので、予告と書き出しの
 エンジンは一致する。焼いた後の再判定（`reevaluateAfterBake`）も同じ条件で eligible になる。
@@ -561,12 +562,14 @@ fixture 側のシムを置き、ホスト（シート自身）の rAF / タイ�
 全画面 MAD 26.80）。
 
 既定（フラグなし）では、上の 3 条件を満たす断片も `dom-isolated` にしない。分岐点と同じ
-degraded になり、部品ベイクの候補になる。2026-11-21 の実測（Electron 39.8.7・640×360・
-30 コマ・5 コマを比較）は、3 条件を 1 つにした断片（インライン script + `source.vars` +
-`:root` 既定値 + `box-sizing` 省略の padding + `animation: … var(--ease-smooth)`）を
-`--engine auto` が焼き（receipt の `provenance.bake` に 3 件・`domLayer.isolated.count: 0`）、
-OSR と色差 0・寸法差 0px・アニメーション途中のマーカー重心差 0px（矩形 MAD 最大 0.1541）で
-一致した。証跡は同ディレクトリ §6（`runs-optin.json`・`compare-optin-default.json`）。
+degraded になり、部品ベイクの候補になる（ただし部品ベイク自体も 2026-12-17 から既定無効で、
+フラグ無しの `--engine auto` は全体 OSR に落ちる。§14）。`AKARI_GPU_PART_BAKE=1` のときの
+実測（2026-11-21・当時はベイクが既定。Electron 39.8.7・640×360・30 コマ・5 コマを比較）は、
+3 条件を 1 つにした断片（インライン script + `source.vars` + `:root` 既定値 + `box-sizing` 省略の
+padding + `animation: … var(--ease-smooth)`）を `--engine auto` が焼き（receipt の
+`provenance.bake` に 3 件・`domLayer.isolated.count: 0`）、OSR と色差 0・寸法差 0px・
+アニメーション途中のマーカー重心差 0px（矩形 MAD 最大 0.1541）で一致した。証跡は同ディレクトリ §6
+（`runs-optin.json`・`compare-optin-default.json`）。
 
 フラグ有効時の既知の差（2026-11-21・直さない。iframe の中で OSR の描画環境を作り直すのは後の票）:
 
@@ -588,7 +591,8 @@ OSR と色差 0・寸法差 0px・アニメーション途中のマーカー重�
   または JSON 以外の script を持つが、inline script 本体を持たない（`src` 付き等）断片。
 - `video`、`audio`、canvas/宣言型 3D 以外の runtime、および JSON 以外の script。
   インライン script・素の canvas を含む断片は、既定では `dom-isolated` を分類しないため
-  分岐点（`567dbf132`）と同じ degraded（部品ベイクの候補）になる。`AKARI_GPU_DOM_ISOLATED=1`
+  分岐点（`567dbf132`）と同じ degraded（部品ベイクの候補。実際に焼くには §14 の
+  `AKARI_GPU_PART_BAKE=1` も要る）になる。`AKARI_GPU_DOM_ISOLATED=1`
   のときだけ、§9.1 の条件を満たすものが `dom-isolated` になる。
   ただし **`item-keyframes` を持つ断片は script の有無より先に `dom` へ分類される**
   （2026-11-21 追記・Astra 5 回目 B1 の非 blocker）。`packages/gpu-export/src/eligibility.mjs` は
@@ -954,15 +958,35 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 - receipt の `gpu.sink` に `encodeMs`（p50/p95/max）と `workers` を足す（§13.3）。
 - 実測と byte / SHA 一致の証拠は `packages/gpu-export/evidence/2026-10-22-png-encode-workers/`。
 
-## 14. 不適格部品のベイク（2026-10-21 追加・Station 5）
+## 14. 不適格部品のベイク（2026-10-21 追加・Station 5 / 2026-12-17 既定無効）
 
+**既定では無効**（2026-12-17 オーナー裁定）。環境変数 `AKARI_GPU_PART_BAKE=1` を明示したときだけ、
 `--engine auto|gpu` で eligibility が `degraded` を返しても、**ベイクできる部品だけ**を OSR で
 アルファ付き動画に焼き、実行時 edit で `kind: "baked"` レイヤーへ差し替えて GPU 書き出しを続行する。
-全体 OSR に落ちる理由は「外部 URL を含む部品」「OSR launcher が無い」「焼きに失敗した」のときだけ。
+フラグ無しでは候補を空にし、`--engine auto` は beta.5（`9404c4c15`）と同じく全体 OSR に落ちる。
+`--engine gpu` を明示したときは beta.5 と同じく、描けない部品の理由を並べて拒否する
+（`assertGpuEligibility`）。
+
+既定無効の理由: Astra 6.3 の再レビュー（NO-GO）で、部品ベイクが元の全体 OSR と違う絵・
+違う時間になる経路が続けて見つかった（B4 の一部・B5 の一部・B10・B11・B12）。dom-isolated（§9.1）と
+同じ扱い（既定無効・`AKARI_GPU_PART_BAKE=1` で有効）にする。既知の差は §14.1 末尾。
+
+判定の入口は `packages/render-cut/src/part-bake-select.mjs` の `selectBakeCandidates` 1 か所。
+`AKARI_GPU_PART_BAKE === "1"` のとき以外は候補を空にし、理由コード `part-bake-disabled` を返す。
+書き出し前の予告（`packages/render-cut/src/export-gate.mjs`・`packages/edit-lint`）も同じ関数を
+通すので、予告のエンジンと実行のエンジンは一致する。
+
+全体 OSR に落ちる理由は「フラグ無効（`AKARI_GPU_PART_BAKE !== "1"`）」「外部 URL を含む部品」
+「OSR launcher が無い」「焼きに失敗した」のときだけ。
 `eligibility.mjs` の条件表は変えない（選別は render-cut 側の集合で行う）。
 
 ### 14.1 対象の選別
 
+- **既定では焼かない**（2026-12-17 追記）。`AKARI_GPU_PART_BAKE=1` のときだけ
+  `selectBakeCandidates` が候補を返す。フラグが `1` でなければ候補を空にし、理由コード
+  `part-bake-disabled` と、degraded の overlay を `excluded`（同じ理由）として返す。
+  `--engine auto` の予告と実行はともに全体 OSR に落ちる。理由コードは `export-gate` / `edit-lint` の
+  予告の `blocked`、`provenance.bake_skipped`、警告、進捗に残る。
 - `collectRenderInputs` → `evaluateGpuEligibility` の直後・`resolveEngineChoice` の前に、
   `engineRequested ∈ {gpu, auto}` かつ `eligible === false` のときだけ試す。
 - `degraded` のうち `kind === "overlay"` かつ conditions に
@@ -1032,6 +1056,25 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   上書きしない。さらに台帳の SHA-256 と実体が一致しない既存ファイルは所有していると見なさず、
   新規取得と同じ排他的な別名割り当て（`wx`・`EEXIST` で別名）にする（大文字小文字だけ異なる
   未登録ファイルやハードリンク共有元も上書きしない・2026-12-17 追記）。
+
+フラグ有効時の既知の差（2026-12-17・Astra 6.3 r2 の再レビューで確認。直さない）:
+
+- **B4**: glass 部品のベイクキャッシュキー生成で、断片の基準パスが失われる
+  （`declaredFragmentPath` が v2 の `tracks[]` を持つ edit の `overlays` を探すため `null` になる）。
+  `extractRuntimeAssetReferences` が既定の `fragment.html` を使うので、プロジェクト直下に
+  同名ファイルがあると `overlays/` 側の backdrop を差し替えても古い MOV が再利用され得る
+  （直下に無ければ正常なヒットも失う）。
+- **B10**: 焼いた HTML 部品は `baked` レイヤーになり合成面の境界が消えるため、上段の全画面
+  フィルターレイヤー（`filter.type: "invert"`・LUT・彩度変更など）が部品の色まで変える。
+  全体 OSR では HTML が合成面の境界となり、上段フィルターは別の透明な合成面に分かれる。
+- **B11**: 焼いた MOV は開始前の透明区間を含めて `at: 0` の `telop` に置き換わるため、下段の部品と
+  時間が重なる上段 media の cut が `layers` へ移り、`playbackSecondsAt` を通らず `freeze` /
+  `transition` の投影が変わる（freeze が失われる）。ベイク前後で既存 media の投影先が
+  変わる場合は全体 OSR へ退避するのが望ましいが、本票では未対応。
+- **B12**: ベイクキャッシュの読み込み（台帳 JSON・MOV）は `lstat()` でシンボリックリンクや通常
+  ファイル以外を排除せず、プロジェクト外へのリンク先を読む。
+- **B3 の LUT 退避**: 有効な `output.look` とベイク対象が共存するときは焼かず、理由コード
+  `bake-lut-conflict` で全体 OSR へ退避する（§3 末尾・§14.1。恒久策は別途）。
 
 ### 14.2 焼き器（osr-export の bake モード）
 
@@ -1112,8 +1155,8 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   （`render-inputs.mjs` の role 語彙）。ヒットでもミスでも「レンダが消費した実体」として残す。
 - 焼きに失敗したときは `provenance.bake_failures`（`overlayId` / `reason`）。
 - 選別で外した断片は `provenance.bake_skipped = [{ overlayId, reason, parentId?, blockedBy? }]`
-  （`reason` は `nested-in-group` / `nested-in-parts-bag` / `overlay-order`）。焼きは行わず
-  全体 OSR で出す（2026-11-20 追記）。
+  （`reason` は `nested-in-group` / `nested-in-parts-bag` / `overlay-order` / `bake-lut-conflict` /
+  `part-bake-disabled`）。焼きは行わず全体 OSR で出す（2026-11-20 追記・2026-12-17 更新）。
 
 ### 14.5 限界
 

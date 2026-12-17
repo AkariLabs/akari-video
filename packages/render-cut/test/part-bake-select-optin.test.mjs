@@ -37,14 +37,17 @@ function withFlag(value, run) {
   }
 }
 
-test("既定: script 断片は degraded としてベイク候補に入り、焼いた後の再判定は eligible", () => {
+test("DOM_ISOLATED 既定 + AKARI_GPU_PART_BAKE=1: script 断片は degraded としてベイク候補に入り、焼いた後の再判定は eligible", () => {
   const edit = editFor("scripted");
   const eligibility = withFlag(undefined, () => evaluateGpuEligibility({ edit }));
   assert.equal(eligibility.eligible, false);
   assert.equal(eligibility.entries[0].classification, "degraded");
   assert.equal(eligibility.entries[0].reason, "script-runtime, animation-timing");
-  const selection = selectBakeCandidates({ eligibility, overlays: edit.overlays, edit });
+  const selection = selectBakeCandidates({ eligibility, overlays: edit.overlays, edit, env: { AKARI_GPU_PART_BAKE: "1" } });
   assert.deepEqual(selection.candidates.map(({ overlay }) => overlay.id), ["scripted"]);
+  const disabled = selectBakeCandidates({ eligibility, overlays: edit.overlays, edit, env: {} });
+  assert.deepEqual(disabled.candidates, []);
+  assert.equal(disabled.reasonCode, "part-bake-disabled");
   assert.equal(selection.reason, null);
   const after = withFlag(undefined, () => reevaluateAfterBake({ edit, captions: [], bakedIds: ["scripted"] }));
   assert.equal(after.eligible, true);
@@ -55,5 +58,5 @@ test("フラグ有効: script 断片は dom-isolated のまま（ベイク候補
   const eligibility = withFlag("1", () => evaluateGpuEligibility({ edit }));
   assert.equal(eligibility.eligible, true);
   assert.equal(eligibility.entries[0].classification, "dom-isolated");
-  assert.deepEqual(selectBakeCandidates({ eligibility, overlays: edit.overlays, edit }).candidates, []);
+  assert.deepEqual(selectBakeCandidates({ eligibility, overlays: edit.overlays, edit, env: { AKARI_GPU_PART_BAKE: "1" } }).candidates, []);
 });

@@ -20,6 +20,7 @@ import { embedFragmentAssets } from "./fragment-assets.mjs";
 import { renderText } from "./i18n.mjs";
 import {
   BAKE_BLOCKING_CONDITIONS,
+  BAKE_DISABLED_REASON,
   BAKE_LUT_CONFLICT_REASON,
   conditionNames,
   reevaluateAfterBake,
@@ -228,7 +229,7 @@ export async function evaluateExportGate({
   // 契約 §14: degraded の部品だけを OSR で焼き、実行時 edit の baked レイヤーへ差し替えて
   // GPU を続行する。plan-only は焼けないので従来どおり（eligibility のまま engine を決める）。
   const bakeSelection = shouldEvaluateGpu && !planOnly
-    ? selectBakeCandidates({ eligibility, overlays: embeddedOverlays, edit })
+    ? selectBakeCandidates({ eligibility, overlays: embeddedOverlays, edit, env })
     : { candidates: [], reason: null, excluded: [] };
   const candidates = bakeSelection.candidates.map(({ entry, overlay }) => ({
     id: String(overlay.id),
@@ -259,6 +260,13 @@ export async function evaluateExportGate({
         .map((entry) => String(entry.id))
       : [],
   );
+  const disabledIds = new Set(
+    bakeSelection.reasonCode === BAKE_DISABLED_REASON
+      ? (bakeSelection.excluded ?? [])
+        .filter((entry) => entry?.reason === BAKE_DISABLED_REASON)
+        .map((entry) => String(entry.id))
+      : [],
+  );
   const blocked = [];
   for (const entry of eligibility?.entries ?? []) {
     if (entry.classification !== "degraded" || candidateIds.has(String(entry.id))) continue;
@@ -270,6 +278,17 @@ export async function evaluateExportGate({
         originalReason: entry.reason,
         conditions: conditionNames(entry),
         cause: "lut",
+      });
+      continue;
+    }
+    if (disabledIds.has(String(entry.id))) {
+      blocked.push({
+        id: String(entry.id),
+        kind: entry.kind,
+        reason: BAKE_DISABLED_REASON,
+        originalReason: entry.reason,
+        conditions: conditionNames(entry),
+        cause: "disabled",
       });
       continue;
     }

@@ -5,8 +5,16 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { predictExportEngine } from "../src/export-gate.mjs";
+import { assertGpuEligibility } from "../src/cli-arguments.mjs";
 
 const OUTPUT = { width: 320, height: 180, fps: 30 };
+
+function envWithBake(enabled) {
+  const env = { ...process.env };
+  if (enabled) env.AKARI_GPU_PART_BAKE = "1";
+  else delete env.AKARI_GPU_PART_BAKE;
+  return env;
+}
 
 function editWithOverlay(id, htmlPath) {
   return {
@@ -52,7 +60,7 @@ test("predictExportEngine: a baked-only degraded overlay predicts gpu + bake ids
   });
   try {
     const edit = editWithOverlay("video-part", "overlays/video.html");
-    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}", env: envWithBake(true) });
     assert.equal(gate.engine, "gpu");
     assert.equal(gate.eligibility.eligible, false);
     assert.deepEqual(gate.bake.candidates, ["video-part"]);
@@ -74,7 +82,7 @@ test("predictExportEngine: an inline-script fragment is baked by default (not do
   delete process.env.AKARI_GPU_DOM_ISOLATED;
   try {
     const edit = editWithOverlay("scripted", "overlays/scripted.html");
-    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}", env: envWithBake(true) });
     assert.equal(gate.engine, "gpu");
     assert.equal(gate.eligibility.eligible, false);
     assert.equal(gate.eligibility.entries[0].classification, "degraded");
@@ -94,7 +102,7 @@ test("predictExportEngine: AKARI_GPU_DOM_ISOLATED=1 keeps the same fragment dom-
   process.env.AKARI_GPU_DOM_ISOLATED = "1";
   try {
     const edit = editWithOverlay("scripted", "overlays/scripted.html");
-    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}", env: envWithBake(true) });
     assert.equal(gate.engine, "gpu");
     assert.equal(gate.eligibility.eligible, true);
     assert.equal(gate.eligibility.entries[0].classification, "dom-isolated");
@@ -111,7 +119,7 @@ test("predictExportEngine: an active output LUT blocks baking and predicts osr w
   try {
     const base = editWithOverlay("scripted", "overlays/scripted.html");
     const edit = { ...base, output: { ...OUTPUT, look: { lut: "film-warm", intensity: 1 } } };
-    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}", env: envWithBake(true) });
     assert.equal(gate.engine, "osr");
     assert.deepEqual(gate.bake.candidates, []);
     assert.equal(gate.bake.reasonCode, "bake-lut-conflict");
@@ -125,7 +133,7 @@ test("predictExportEngine: an active output LUT blocks baking and predicts osr w
     assert.equal(gate.effectiveEligibility.eligible, false);
 
     const zero = { ...base, output: { ...OUTPUT, look: { lut: "film-warm", intensity: 0 } } };
-    const zeroGate = await predictExportEngine({ projectRoot: root, edit: zero, editText: "{}" });
+    const zeroGate = await predictExportEngine({ projectRoot: root, edit: zero, editText: "{}", env: envWithBake(true) });
     assert.equal(zeroGate.engine, "gpu");
     assert.deepEqual(zeroGate.bake.candidates, ["scripted"]);
     assert.equal(zeroGate.bake.reasonCode ?? null, null);
@@ -140,7 +148,7 @@ test("predictExportEngine: an external URL blocks the bake and predicts osr", as
   });
   try {
     const edit = editWithOverlay("remote", "overlays/external.html");
-    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}", env: envWithBake(true) });
     assert.equal(gate.engine, "osr");
     assert.deepEqual(gate.bake.candidates, []);
     assert.deepEqual(gate.bake.blocked.map((entry) => entry.id), ["remote"]);
@@ -173,7 +181,7 @@ test("predictExportEngine: a degraded fragment nested in a group predicts osr an
       // edit-lint の予告と同じ形: overlays にはトラック直下の html しか積まれない。
       overlays: [{ id: "board", html: "overlays/board.html", start: 0, duration: 1 }],
     };
-    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}", env: envWithBake(true) });
     assert.equal(gate.engine, "osr");
     assert.ok(gate.eligibility.entries.some((entry) => entry.id === "frag" && entry.classification === "degraded"));
     assert.deepEqual(gate.bake.candidates, []);
@@ -208,7 +216,7 @@ test("predictExportEngine: a fragment in front of an earlier HTML sibling is not
         { id: "frag", at: 0, duration: 1, source: { kind: "html", path: "overlays/frag.html" } },
       ] }],
     };
-    const gate = await predictExportEngine({ projectRoot: root, edit: crossed, editText: "{}" });
+    const gate = await predictExportEngine({ projectRoot: root, edit: crossed, editText: "{}", env: envWithBake(true) });
     assert.equal(gate.engine, "osr");
     assert.deepEqual(gate.bake.candidates, []);
     assert.deepEqual(gate.bake.excluded.map(({ id, reason }) => ({ id, reason })), [
@@ -227,7 +235,7 @@ test("predictExportEngine: a fragment in front of an earlier HTML sibling is not
         { id: "html-a", at: 0, duration: 1, source: { kind: "html", path: "overlays/a.html" } },
       ] }],
     };
-    const baked = await predictExportEngine({ projectRoot: root, edit: safe, editText: "{}" });
+    const baked = await predictExportEngine({ projectRoot: root, edit: safe, editText: "{}", env: envWithBake(true) });
     assert.equal(baked.engine, "gpu");
     assert.deepEqual(baked.bake.candidates, ["frag"]);
     assert.deepEqual(baked.bake.excluded, []);
@@ -259,6 +267,45 @@ test("predictExportEngine: an unsupported caption predicts osr and a gpu refusal
     assert.equal(gate.engine, "gpu");
     assert.deepEqual(gate.gpuRefusal.ids, ["c-0001"]);
     assert.equal(gate.eligibility.entries[0].classification, "unsupported");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// K1: フラグ無しではベイク候補を返さず、--engine auto は全体 OSR に落ちる。
+// 予告と実行（assertGpuEligibility）も同じ判定を読む。
+test("predictExportEngine: part bake is disabled by default and predicts whole OSR", async () => {
+  const root = await createProject({
+    "overlays/video.html": '<div style="position:absolute;inset:0"><video autoplay muted loop playsinline></video></div>',
+  });
+  try {
+    const edit = editWithOverlay("video-part", "overlays/video.html");
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}", env: envWithBake(false) });
+    assert.equal(gate.engine, "osr");
+    assert.deepEqual(gate.bake.candidates, []);
+    assert.equal(gate.bake.reasonCode, "part-bake-disabled");
+    assert.match(gate.bake.reason, /AKARI_GPU_PART_BAKE/u);
+    assert.deepEqual(gate.bake.blocked.map((entry) => ({ id: entry.id, cause: entry.cause, reason: entry.reason })), [
+      { id: "video-part", cause: "disabled", reason: "part-bake-disabled" },
+    ]);
+    assert.equal(gate.bake.details.length, 0);
+    assert.equal(gate.effectiveEligibility.eligible, false);
+
+    // --engine gpu を明示したときは beta.5 と同じく拒否する（同じ eligibility を読む）。
+    const explicit = await predictExportEngine({
+      projectRoot: root,
+      edit,
+      editText: "{}",
+      engine: "gpu",
+      env: envWithBake(false),
+    });
+    assert.equal(explicit.engine, "gpu");
+    assert.deepEqual(explicit.bake.candidates, []);
+    assert.equal(explicit.bake.reasonCode, "part-bake-disabled");
+    assert.throws(
+      () => assertGpuEligibility("gpu", explicit.effectiveEligibility),
+      (error) => error.message === "GPU export is ineligible: overlay:video-part:media-element",
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
