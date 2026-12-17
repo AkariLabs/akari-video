@@ -76,21 +76,32 @@ function projectSourceChromaKey(raw, projectRoot) {
  * 保存済みの edit.json と元ファイルは変えない。失敗時は元のパスを残し warning を返す。
  */
 export async function applyPreviewColorIntake(edit, { projectRoot, ffmpeg, ffprobe, env } = {}) {
-  return applyColorIntakeToEdit(edit, {
-    projectRoot,
-    // 実体の解決は書き出し（render-cut）と同じ関数・同じ順。ライブラリ参照は project の外の
-    // 実体を読み、派生物は project の `.akari/cache/media/` に置く（ライブラリ root に書かない）。
-    resolveInput: createDeclaredMediaResolver(projectRoot, { env: env ?? process.env }),
-    // 元の `sources[].path` は変えず、`proxy` に派生物を入れる（timeline の clips[].src は
-    // 原本 path のままなので、path を変えると frame-engine が原本へ戻してしまう）。
-    target: "proxy",
-    // HEVC / 10bit H.264 / VP9 / AV1 は分岐点どおり元素材のまま frame-engine の codec プローブへ
-    // 任せる（復号できないときは frame-engine / preview-server の既存 proxy 経路が拾う）。
-    // ProRes / DNxHR など分岐点で既に proxy 経路だった形式は従来どおり color-intake が作る。
-    proxyPolicy: "probe-aware",
-    ...(ffmpeg ? { ffmpeg } : {}),
-    ...(ffprobe ? { ffprobe } : {}),
-  });
+  try {
+    return await applyColorIntakeToEdit(edit, {
+      projectRoot,
+      // 実体の解決は書き出し（render-cut）と同じ関数・同じ順。ライブラリ参照は project の外の
+      // 実体を読み、派生物は project の `.akari/cache/media/` に置く（ライブラリ root に書かない）。
+      resolveInput: createDeclaredMediaResolver(projectRoot, { env: env ?? process.env }),
+      // 元の `sources[].path` は変えず、`proxy` に派生物を入れる（timeline の clips[].src は
+      // 原本 path のままなので、path を変えると frame-engine が原本へ戻してしまう）。
+      target: "proxy",
+      // HEVC / 10bit H.264 / VP9 / AV1 は分岐点どおり元素材のまま frame-engine の codec プローブへ
+      // 任せる（復号できないときは frame-engine / preview-server の既存 proxy 経路が拾う）。
+      // ProRes / DNxHR など分岐点で既に proxy 経路だった形式は従来どおり color-intake が作る。
+      proxyPolicy: "probe-aware",
+      ...(ffmpeg ? { ffmpeg } : {}),
+      ...(ffprobe ? { ffprobe } : {}),
+    });
+  } catch (error) {
+    // ffmpeg / ffprobe が無い環境では color-intake が確保時に例外を投げる。プレビューは
+    // 元のパスのまま再生を続け、理由を warning に残す（既存の「失敗しても元のパスで続ける」契約）。
+    const reason = error instanceof Error ? error.message : String(error);
+    return {
+      edit: structuredClone(edit),
+      results: [],
+      warnings: [`色の取り込みを適用できないため元の素材を使います: ${reason.split(/\r?\n/u)[0]}`],
+    };
+  }
 }
 
 /** renderer と同じ front door で v2 を読み、WebUI が消費する互換ビューへ射影する。 */
