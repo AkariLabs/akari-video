@@ -122,7 +122,7 @@ How to assign:
 1. Prefer the method that makes the beat **true and cheap**: existing owned material (`import`) before new capture (`shoot`), exact code (`author`) before generation when the content is text or data.
 2. Use `generate` when the image does not exist and cannot be captured, and say what the generated material must contain. When a still is the input to a video slot, make the still its own `image` slot and connect it with `depends`.
 3. Use `external` only for a real external step; do not use it as a synonym for "hard". The draft must state the export conditions so the returned file can be dropped into the slot.
-4. Use `undecided` rather than inventing a route. `edit-lint` passes, but `render-cut` refuses to export unfilled slots; that is the intended reminder.
+4. Use `undecided` rather than inventing a route. `verify-edit` passes, but `render-cut` refuses to export unfilled slots; that is the intended reminder.
 5. If one beat needs both a shot and a code overlay, make two slots on two tracks. Do not mix routes in one slot.
 
 ## 5. Drafts and dependencies
@@ -151,7 +151,7 @@ Dependencies describe what must exist before this slot can be filled:
 
 - Add one `kind: "plan"` line per slot, with `slot` set to the item id, `at` and `duration` in **seconds** (script contract), and `text` taken from the slot intent.
 - Memo rows may also carry `slot` when the note belongs to a slot; `export-nle` turns memo rows into markers named `memo[<slot>]:<text>`.
-- `validate-script` checks the shape only; `edit-lint` reports a dangling `lines[].slot` as the warning `script.slot-ref`.
+- `validate-script` checks the shape only; `verify-edit` reports a dangling `lines[].slot` as the warning `script.slot-ref`.
 - Do not write captions as planned lines. Caption intervals are built later from measured speech into `captions.json`.
 
 Example:
@@ -194,7 +194,7 @@ node packages/schemas/validate-script.mjs <project-root>/planning/script.json
 node packages/render-cut/bin/render-cut.mjs <project-root> --plan-only
 ```
 
-- `edit-lint` must **PASS**. The expected warning is `v2.slot-unfilled` (one row for the remaining empty slots), and `v2.export-engine` is informational. Any other warning or error means the skeleton is wrong; fix it before presenting the timeline.
+- `verify-edit` must **PASS**. The expected warning is `v2.slot-unfilled` (one row for the remaining empty slots), and `v2.export-engine` is informational. Any other warning or error means the skeleton is wrong; fix it before presenting the timeline.
 - `validate-script` must print `OK`.
 - `render-cut --plan-only` prints the planned export without encoding and without refusing on empty slots. To see the placeholder cards as a video storyboard, use `render-cut <project> --storyboard`; without `--storyboard`, a normal export refuses while empty slots remain (§7 of the placeholder contract).
 - Once the human confirms the skeleton, record the settled structure in `decision-log.md` and show the timeline / script panel entry point from [verify-edit/preview.md](../verify-edit/preview.md).

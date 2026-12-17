@@ -385,6 +385,7 @@ async function collectRenderInputs({ options, codec, env, projectRoot, editText,
     edit,
     env,
     options.probeMediaImpl,
+    options.planOnly === true,
   );
   const encodingPolicy = options.encodingPolicy ?? resolveEncodingPolicy({
     cli: { quality: options.quality, encoder: options.encoder, ...(codec === "h264" ? {} : { codec }) },
@@ -1052,9 +1053,22 @@ async function measureCapabilities(
   edit,
   env = process.env,
   probeMediaImpl = probeMedia,
+  planOnly = false,
 ) {
-  const ffmpegCommand = env.FFMPEG ?? resolveFfmpeg();
-  const ffprobeCommand = env.FFPROBE ?? resolveFfprobe();
+  // --plan-only は計画の観察だけを目的とし、実行には ffmpeg / ffprobe を使わない。
+  // ツールが無い環境（CI の pure レーン等）ではコマンド名だけを残して計画を返す
+  // （実行経路は従来どおり解決失敗をそのままエラーにする）。
+  const resolveTool = (explicit, resolver, fallback) => {
+    if (explicit !== undefined) return explicit;
+    try {
+      return resolver();
+    } catch (error) {
+      if (planOnly) return fallback;
+      throw error;
+    }
+  };
+  const ffmpegCommand = resolveTool(env.FFMPEG, () => resolveFfmpeg(), "ffmpeg");
+  const ffprobeCommand = resolveTool(env.FFPROBE, () => resolveFfprobe(), "ffprobe");
   const ffmpegVersionProbe = probeToolVersion(ffmpegCommand, ["-version"]);
   const ffmpegVersion = ffmpegVersionProbe.version;
   const ffprobeVersion = commandVersion(ffprobeCommand, ["-version"]);
