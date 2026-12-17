@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -520,4 +520,58 @@ test("createNalPayloadHasher: chunk 境界をまたぐ start code でも同じ N
     }
     assert.equal(hasher.digest(), expected, `chunk size ${size}`);
   }
+});
+
+test("B13: キャッシュ保存先がプロジェクト外を指すと色取り込みをせず元のパスで続ける", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-unsafe-cache-"));
+  const outside = await mkdtemp(join(tmpdir(), "akari-color-outside-cache-"));
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  });
+  const input = await makeFixture(root, "untagged.mp4", "untagged");
+  await mkdir(join(root, ".akari", "cache"), { recursive: true });
+  await symlink(outside, join(root, ".akari", "cache", "media"));
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [{ id: "u", path: "untagged.mp4" }],
+    tracks: tracksFor("u"),
+  };
+  const ensured = [];
+  const intake = await applyColorIntakeToEdit(edit, {
+    projectRoot: root,
+    ensure: async (...args) => {
+      ensured.push(args);
+      return {
+        ok: true, action: "tagged", applied: true, skipped: false, input: args[0],
+        originalPath: null, outputPath: join(root, ".akari", "cache", "media", "fake.tagged.mp4"),
+        inputSha256: null, reason: null, classification: null, elapsedMs: 0,
+      };
+    },
+  });
+  assert.deepEqual(ensured, [], "unsafe cache must stop before ensure/probe/convert");
+  assert.equal(intake.warnings.length, 1, JSON.stringify(intake.warnings));
+  assert.match(intake.warnings[0], /キャッシュ保存先/u);
+  assert.equal(intake.edit.sources[0].path, "untagged.mp4");
+  assert.deepEqual(await readdir(outside), []);
+
+  const direct = await ensureTaggedSidecar(input, { cacheDir: join(root, ".akari", "cache", "media") });
+  assert.equal(direct.ok, false);
+  assert.match(direct.reason, /キャッシュ保存先/u);
+  assert.deepEqual(await readdir(outside), []);
+
+  // 途中要素がディレクトリでない（.akari/cache が通常ファイル）場合も止める。
+  const root2 = await mkdtemp(join(tmpdir(), "akari-color-cache-file-"));
+  t.after(() => rm(root2, { recursive: true, force: true }));
+  const input2 = await makeFixture(root2, "untagged.mp4", "untagged");
+  await mkdir(join(root2, ".akari"), { recursive: true });
+  await writeFile(join(root2, ".akari", "cache"), "not-a-directory");
+  const direct2 = await ensureTaggedSidecar(input2, { cacheDir: join(root2, ".akari", "cache", "media") });
+  assert.equal(direct2.ok, false);
+  assert.match(direct2.reason, /キャッシュ保存先/u);
+  await assert.rejects(stat(join(root2, ".akari", "cache", "media")), { code: "ENOTDIR" });
 });
