@@ -21,6 +21,15 @@ const BAKE_BLOCKING_SET = new Set(BAKE_BLOCKING_CONDITIONS);
 // 最終 LUT が掛かるため、当面は OSR へ退避する（B3）。
 export const BAKE_LUT_CONFLICT_REASON = "bake-lut-conflict";
 
+// 部品ベイクは既定で無効（2026-12-17 オーナー裁定）。環境変数 AKARI_GPU_PART_BAKE=1 のときだけ
+// 候補を返す。既定無効の理由と既知の差は契約 gpu-export §14 が正本。
+export const BAKE_OPT_IN_ENV = "AKARI_GPU_PART_BAKE";
+export const BAKE_DISABLED_REASON = "part-bake-disabled";
+
+export function isPartBakeEnabled(env = process.env) {
+  return env?.[BAKE_OPT_IN_ENV] === "1";
+}
+
 /** compositor が実際に LUT を適用する条件（lut が非空で intensity > 0）。 */
 export function hasActiveOutputLook(edit) {
   const look = edit?.output?.look;
@@ -83,9 +92,19 @@ function windowsOverlap(left, right) {
 // 1 つでも焼けない degraded / unsupported があれば候補は空（従来どおり全体 OSR）。
 // 除外は理由つき（nested-in-group / nested-in-parts-bag / overlay-order）で返し、
 // receipt と進捗に残す。1 件でも除外があれば焼きは成立しないので全体を空にする。
-export function selectBakeCandidates({ eligibility, overlays = [], edit = undefined } = {}) {
+export function selectBakeCandidates({ eligibility, overlays = [], edit = undefined, env = process.env } = {}) {
   const none = (reason = null, excluded = [], reasonCode = null) => ({ candidates: [], reason, reasonCode, excluded });
   if (!eligibility || eligibility.eligible === true) return none();
+  if (!isPartBakeEnabled(env)) {
+    const disabled = (eligibility.entries ?? [])
+      .filter((entry) => entry.classification === "degraded" && entry.kind === "overlay")
+      .map((entry) => ({ id: String(entry.id), kind: "overlay", reason: BAKE_DISABLED_REASON }));
+    return none(
+      `${BAKE_DISABLED_REASON}: ${BAKE_OPT_IN_ENV} is not 1; part bake is disabled by default`,
+      disabled,
+      BAKE_DISABLED_REASON,
+    );
+  }
   const failures = eligibility.entries.filter((entry) =>
     entry.classification === "unsupported"
     || (entry.classification === "degraded" && entry.kind !== "overlay"));

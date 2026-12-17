@@ -306,7 +306,7 @@ test("preparePartBake saves on a miss, then hits without calling the bake runner
     projectRoot: root,
     temporaryDirectory,
     fps: 30,
-    env: {},
+    env: { AKARI_GPU_PART_BAKE: "1" },
     resolveLauncher,
     bakeRunner,
   };
@@ -364,7 +364,7 @@ test("preparePartBake does not save a cache entry when a reference cannot be res
     projectRoot: root,
     temporaryDirectory,
     fps: 30,
-    env: {},
+    env: { AKARI_GPU_PART_BAKE: "1" },
     resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
     bakeRunner: async ({ out }) => {
       calls += 1;
@@ -581,7 +581,7 @@ test("preparePartBake warns and continues without touching a symlinked cache dir
     temporaryDirectory,
     fps: 30,
     bakeCacheMaxBytes: 1,
-    env: {},
+    env: { AKARI_GPU_PART_BAKE: "1" },
     resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
     bakeRunner: async ({ out }) => {
       await writeFile(out, "fake-mov-for-symlink-cache");
@@ -670,7 +670,7 @@ test("preparePartBake prunes stale entries after the bake stage and keeps this r
     fps: 30,
     // 1 バイト上限: 古い stale は消え、今回焼いた key は残る（上限より大きくても消さない）。
     bakeCacheMaxBytes: 1,
-    env: {},
+    env: { AKARI_GPU_PART_BAKE: "1" },
     resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
     bakeRunner: async ({ out }) => {
       calls += 1;
@@ -707,7 +707,7 @@ test("preparePartBake does not prune with --bake-cache off", async (t) => {
     fps: 30,
     bakeCache: "off",
     bakeCacheMaxBytes: 1,
-    env: {},
+    env: { AKARI_GPU_PART_BAKE: "1" },
     resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
     bakeRunner: async ({ out }) => {
       await writeFile(out, "fake-mov-off");
@@ -733,7 +733,7 @@ test("preparePartBake takes the cap from AKARI_BAKE_CACHE_MAX_BYTES when the fla
     projectRoot: root,
     temporaryDirectory,
     fps: 30,
-    env: { AKARI_BAKE_CACHE_MAX_BYTES: "1" },
+    env: { AKARI_GPU_PART_BAKE: "1", AKARI_BAKE_CACHE_MAX_BYTES: "1" },
     resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
     bakeRunner: async ({ out }) => {
       await writeFile(out, "fake-mov-env");
@@ -757,7 +757,7 @@ test("preparePartBake returns bakes on every early exit so callers can read .len
     projectRoot: root,
     temporaryDirectory,
     fps: 30,
-    env: {},
+    env: { AKARI_GPU_PART_BAKE: "1" },
     resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
     bakeRunner: async ({ out }) => {
       await writeFile(out, "fake-mov");

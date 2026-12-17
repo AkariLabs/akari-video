@@ -21,7 +21,10 @@ import {
 } from "./part-bake-cache.mjs";
 import {
   BAKE_BLOCKING_CONDITIONS,
+  BAKE_DISABLED_REASON,
+  BAKE_OPT_IN_ENV,
   conditionNames,
+  isPartBakeEnabled,
   reevaluateAfterBake,
   selectBakeCandidates,
 } from "./part-bake-select.mjs";
@@ -29,7 +32,15 @@ import { sha256File } from "./render-support.mjs";
 
 // 選別の正本は part-bake-select.mjs（osr-export を引かない）。既存の import 元のために
 // 同じ名前で re-export する。
-export { BAKE_BLOCKING_CONDITIONS, conditionNames, reevaluateAfterBake, selectBakeCandidates };
+export {
+  BAKE_BLOCKING_CONDITIONS,
+  BAKE_DISABLED_REASON,
+  BAKE_OPT_IN_ENV,
+  conditionNames,
+  isPartBakeEnabled,
+  reevaluateAfterBake,
+  selectBakeCandidates,
+};
 
 function visualItems(tracks) {
   const items = [];
@@ -239,7 +250,7 @@ export async function preparePartBake({
   onProgress = null,
   capabilities = undefined,
 } = {}) {
-  const selection = selectBakeCandidates({ eligibility, overlays, edit: parsedEdit });
+  const selection = selectBakeCandidates({ eligibility, overlays, edit: parsedEdit, env });
   // 早期 return も `bakes: []` を返す。呼び出し側（render-cut.mjs）は bake 段のあと
   // `bakeResult.bakes.length` を無条件に読むので、欠けると TypeError になり、警告が
   // 「Cannot read properties of undefined」に化ける。
