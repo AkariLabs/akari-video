@@ -32,7 +32,7 @@ const BACKFACE_HTML = '<div style="position:absolute;inset:0"><style>@keyframes 
 // インライン script + CSS animation。既定では iframe 隔離にせず部品ベイクの候補になる。
 const SCRIPT_HTML = '<div class="x" style="position:absolute;inset:0"><style>@keyframes pop{from{opacity:0}to{opacity:1}}</style><div style="animation:pop 1s linear both">A</div><script>document.body.dataset.ready="1"</script></div>';
 
-function baseEdit(overlay = null, captions = false) {
+function baseEdit(overlay = null, captions = false, look = null) {
   const tracks = [];
   if (overlay) {
     tracks.push({
@@ -56,17 +56,17 @@ function baseEdit(overlay = null, captions = false) {
   }
   return {
     version: 2,
-    output: { width: 320, height: 180, fps: 30 },
+    output: { width: 320, height: 180, fps: 30, ...(look === null ? {} : { look }) },
     sources: [],
     tracks,
   };
 }
 
-async function createProject({ overlay = null, html = PLAIN_HTML, captions = false } = {}) {
+async function createProject({ overlay = null, html = PLAIN_HTML, captions = false, look = null } = {}) {
   const root = await mkdtemp(join(tmpdir(), "edit-lint-export-gate-"));
   await mkdir(join(root, ".akari"), { recursive: true });
   await mkdir(join(root, "overlays"), { recursive: true });
-  await writeFile(join(root, "edit.json"), `${JSON.stringify(baseEdit(overlay, captions), null, 2)}\n`);
+  await writeFile(join(root, "edit.json"), `${JSON.stringify(baseEdit(overlay, captions, look), null, 2)}\n`);
   if (overlay) await writeFile(join(root, "overlays", "part.html"), html);
   if (captions) {
     await writeFile(join(root, "captions.json"), `${JSON.stringify([
@@ -178,6 +178,26 @@ test("backface: the fix names the 90-degree visibility workaround (verdict stays
     assert.match(degraded.message, /表と裏を別要素にして 90 度で visibility を切り替える/u);
     assert.match(degraded.message, /backface-visibility を使わずに DOM 層で直接描ける/u);
     assert.equal(degraded.details.outcome, "bake");
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});
+
+test("an active output LUT blocks the bake prediction and names bake-lut-conflict", async () => {
+  const project = await createProject({
+    overlay: { id: "clip" },
+    html: VIDEO_HTML,
+    look: { lut: "film-warm", intensity: 1 },
+  });
+  try {
+    const result = parseJson(run(project, ["--json"], { AKARI_LANG: "ja" }));
+    assert.equal(result.verdict, "pass");
+    assert.equal(result.exportGate.engine, "osr");
+    assert.deepEqual(result.exportGate.bake.candidates, []);
+    assert.match(result.exportGate.line, /bake-lut-conflict/u);
+    const degraded = exportFindings(result).find((finding) => finding.check === "v2.export-part-degraded");
+    assert.equal(degraded.details.outcome, "osr");
+    assert.match(degraded.message, /bake-lut-conflict/u);
   } finally {
     await rm(project, { recursive: true, force: true });
   }

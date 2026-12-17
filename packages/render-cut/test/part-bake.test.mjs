@@ -65,6 +65,33 @@ test("bake selection accepts backface / media / embedded / script but rejects ex
   }
 });
 
+test("bake selection falls back to OSR when an active output LUT coexists with a bake candidate", () => {
+  const eligibility = { eligible: false, entries: [entry("o1", "css-3d-backface-hidden", ["css-3d-backface-hidden"])] };
+  const withLook = (look) => ({
+    ...edit,
+    output: { ...edit.output, look },
+  });
+  const conflict = selectBakeCandidates({
+    edit: withLook({ lut: "film-warm", intensity: 1 }),
+    eligibility,
+    overlays,
+  });
+  assert.deepEqual(conflict.candidates, []);
+  assert.equal(conflict.reasonCode, "bake-lut-conflict");
+  assert.match(conflict.reason, /bake-lut-conflict/u);
+  assert.deepEqual(conflict.excluded.map(({ id, reason }) => ({ id, reason })), [
+    { id: "o1", reason: "bake-lut-conflict" },
+  ]);
+  // intensity 0 は LUT が実際に掛からないので従来どおり焼ける。
+  const zero = selectBakeCandidates({
+    edit: withLook({ lut: "film-warm", intensity: 0 }),
+    eligibility,
+    overlays,
+  });
+  assert.equal(zero.candidates.length, 1);
+  assert.equal(zero.reasonCode ?? null, null);
+});
+
 test("bake selection keeps whole OSR when an unsupported or non-overlay entry exists", () => {
   const unsupported = selectBakeCandidates({
     eligibility: { eligible: false, entries: [
