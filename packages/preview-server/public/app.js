@@ -71,6 +71,11 @@ import { isImageLayer, layerPlaybackPath, getVideoSource, isStillImageCutSegment
 import { outputSizePx, cropOf, layerIntrinsicSize, perspectiveOf, layerRectForVideoRect, CROP_MIN, clampCrop, layerTransformOf, layerPerspectiveNow, perspectivePresetCorners } from '/layer-geometry.js';
 import { collectExcludedCaptionIds, filterCaptionRootByExcludedIds, normalizeWords, findMatchingEmphasis, resolveEmphasisStyle, renderRevealGroupsMarkup, getActiveCaptions } from '/caption-markup.js';
 import { editSaveErrorMessage, resolveMediaUrl, overlaySignature, fmtRange, apiReadError, normalizeVgpuPreviewScale } from '/preview-format.js';
+import {
+  annotationFrameAt,
+  createAnnotationTranslator,
+} from '/annotations.js';
+import { createAnnotationController } from '/annotation-ui.js';
 import { clipLookForCut, sourceEffectsForCut, layerChromaEffects } from '/video-fx-source.js';
 import { engineRenderTime, transitionAudioBoundaries, snapToCut } from '/timeline-read.js';
 
@@ -154,6 +159,11 @@ const reviewRecordingBadgeTime = document.getElementById('review-recording-badge
 const writeErrorBanner = document.getElementById('write-error-banner');
 const writeErrorMessage = document.getElementById('write-error-message');
 const writeErrorDismiss = document.getElementById('write-error-dismiss');
+const annotationPanel = document.getElementById('annotation-panel');
+const annotationPanelTitle = document.getElementById('annotation-panel-title');
+const annotationPinToggle = document.getElementById('annotation-pin-toggle');
+const annotationRangeToggle = document.getElementById('annotation-range-toggle');
+const annotationMemo = document.getElementById('annotation-memo');
 
 const transitionApplicator = createTransitionVisualApplicator({
   stage: previewStage,
@@ -316,6 +326,74 @@ const videoFxFailedIndicators = new Set();
 // Pen annotation
 let penPoints = [];
 let penActive = false;
+let penStrokeFrame = null;
+let annotationController = null;
+
+function setupAnnotationUi() {
+  const messages = window.__AKARI_PREVIEW_MESSAGES__;
+  const t = createAnnotationTranslator(messages?.annotationCatalog, messages?.language || 'ja');
+  annotationController = createAnnotationController({
+    elements: {
+      note: document.getElementById('annotation-note'),
+      noteMeta: document.getElementById('annotation-note-meta'),
+      memo: annotationMemo,
+      confirmButton: document.getElementById('annotation-confirm'),
+      cancelButton: document.getElementById('annotation-cancel'),
+      list: document.getElementById('annotation-list'),
+      listEmpty: document.getElementById('annotation-list-empty'),
+      openCopyButton: document.getElementById('annotation-copy-open'),
+      rangeControls: document.getElementById('annotation-range-controls'),
+      rangeStartButton: document.getElementById('annotation-range-start'),
+      rangeEndButton: document.getElementById('annotation-range-end'),
+      rangeHint: document.getElementById('annotation-range-hint'),
+      hint: document.getElementById('annotation-hint'),
+      marks: document.getElementById('annotation-marks'),
+      badges: document.getElementById('annotation-badges'),
+      seekMarks: document.getElementById('annotation-seek-marks'),
+    },
+    documentImpl: document,
+    isOutputMode,
+    apiReadError,
+    t,
+    isTextEditingTarget,
+    showWriteError,
+    clearWriteError,
+    showHint,
+    getSegments: () => segments,
+    getOutputTime: () => outputTime,
+    getDuration: () => totalDuration,
+    getSource: () => 'edit.json',
+    getSourceLabel: () => t('preview.chatReview.ui.editingPreviewLabel'),
+    seekTo,
+    pause,
+    onSelectAnnotation: () => {
+      window.akari?.interaction?.clearSelection?.();
+      if (selectedLayerId !== null) setLayerSelected(null);
+    },
+    requestToolMode: mode => applyToolMode(mode),
+    writeClipboard: async text => {
+      if (!navigator.clipboard?.writeText) throw new Error(t('preview.previewAnnotations.ui.clipboardUnavailable'));
+      await navigator.clipboard.writeText(text);
+    },
+  });
+  annotationController.init();
+  if (annotationPanel) annotationPanel.setAttribute('aria-label', t('preview.previewAnnotations.ui.panelTitle'));
+  if (annotationPanelTitle) annotationPanelTitle.textContent = t('preview.previewAnnotations.ui.panelTitle');
+  for (const [toggle, key] of [
+    [annotationPinToggle, 'preview.previewAnnotations.tool.pin'],
+    [annotationRangeToggle, 'preview.previewAnnotations.tool.range'],
+    [penToggle, 'preview.previewAnnotations.tool.pen'],
+  ]) {
+    if (!toggle) continue;
+    const label = t(key);
+    toggle.title = label;
+    toggle.setAttribute('aria-label', label);
+  }
+  window.akari = window.akari || {};
+  window.akari.annotationController = annotationController;
+  document.addEventListener('keydown', event => annotationController?.handleKeydown(event), true);
+  void annotationController.loadAnnotations();
+}
 
 // WebSocket for timeline sync
 let ws = null;
@@ -424,6 +502,7 @@ async function init() {
     // （データが揃っておらず空振りしている）も、ここで拾い直す。
     if (waveformVisible) setupWaveform();
 
+    setupAnnotationUi();
     // 起動時点で編集モードは OFF。素材の選択・ドラッグを止めた状態から始める
     // （ここで呼ぶのは interaction バンドルの初期化後を保証するため）。
     setEditMode(false);
@@ -438,7 +517,10 @@ function applyFrameEngineSnapshot() {
   const snapshot = frameEnginePreview?.snapshot();
   if (!snapshot) return;
   totalDuration = snapshot.totalDuration;
-  segments = snapshot.segments;
+  segments = snapshot.segments.map(segment => ({
+    ...segment,
+    ...(summary?.cuts?.[segment.index]?.src ? { src: summary.cuts[segment.index].src } : {}),
+  }));
   seek.max = totalDuration;
   outputTime = engineRenderTime(totalDuration, fps, outputTime);
   frameEngineRequestedTime = outputTime;
@@ -634,6 +716,7 @@ function buildSegments() {
     ? { index: -1, isGap: true, durationSec: s.outEnd - s.outStart, outStart: s.outStart, outEnd: s.outEnd }
     : {
         index: s.cutIndex, isGap: false, inSec: s.in, outSec: s.out, speed: s.speed || 1,
+        ...(summary.cuts[s.cutIndex]?.src ? { src: summary.cuts[s.cutIndex].src } : {}),
         durationSec: s.outEnd - s.outStart, outStart: s.outStart, outEnd: s.outEnd, track: s.track ?? 0,
         // framing / freeze は再生時の見た目情報で写像には関与しないため、共有カーネルの
         // segment には無い。元 cuts から補う（contract-2026-08-02-preview-parity.md §2.4.2/2.4.3）。
@@ -1929,25 +2012,67 @@ function getPenPoint(e) {
   const rect = stage.getBoundingClientRect();
   return { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height };
 }
+function currentAnnotationFrame() {
+  const frame = annotationFrameAt(segments, outputTime);
+  if (frame.sourceT === null) return { ...frame, sourceT: frame.timelineT };
+  return frame;
+}
+function clearPenCanvas() {
+  penSparkles = [];
+  penFadingStrokes = [];
+  if (penCtx) penCtx.clearRect(0, 0, penCanvas.width, penCanvas.height);
+}
 function onPenPointerDown(e) {
-  if (!penActive) return;
-  penCurrentStroke = { points: [getPenPoint(e)], drawnIndex: 0 };
+  if (!penActive || e.button !== 0) return;
+  const pt = getPenPoint(e);
+  if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y) || pt.x < 0 || pt.x > 1 || pt.y < 0 || pt.y > 1) return;
+  const tool = window.akari?.annotationTool || 'pen';
+  if (tool === 'pin') {
+    if (isPlaying) pause();
+    annotationController?.beginPinDraft(pt, currentAnnotationFrame());
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  if (tool === 'range') {
+    const state = annotationController?.getState?.();
+    if (state?.rangeStartFrame) annotationController.completeRangeAtCurrent();
+    else annotationController?.setRangeStart();
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  if (isPlaying) pause();
+  penStrokeFrame = currentAnnotationFrame();
+  penCurrentStroke = { points: [pt], drawnIndex: 0 };
   e.preventDefault();
+  e.stopPropagation();
 }
 function onPenPointerMove(e) {
   if (!penActive || !penCurrentStroke) return;
   penCurrentStroke.points.push(getPenPoint(e));
   ensurePenLoop();
   e.preventDefault();
+  e.stopPropagation();
 }
 function onPenPointerUp(e) {
   if (!penCurrentStroke) return;
-  spawnPendingPenSparkles(penCurrentStroke);
-  penCurrentStroke.fadeStartedAt = performance.now();
-  penFadingStrokes.push(penCurrentStroke);
+  const stroke = penCurrentStroke;
   penCurrentStroke = null;
-  ensurePenLoop();
+  if (e?.type === 'pointerup') {
+    const end = getPenPoint(e);
+    const last = stroke.points[stroke.points.length - 1];
+    if (Number.isFinite(end.x) && Number.isFinite(end.y)
+      && (!last || end.x !== last.x || end.y !== last.y)) {
+      stroke.points.push(end);
+    }
+  }
+  const frame = penStrokeFrame || currentAnnotationFrame();
+  penStrokeFrame = null;
+  clearPenCanvas();
+  annotationController?.beginPenDraft(stroke.points.map(point => [point.x, point.y]), frame);
   e.preventDefault();
+  e.stopPropagation();
 }
 
 function penEnable(enabled) {
@@ -3017,6 +3142,7 @@ async function applySoftReload(changedPaths = [], overlayIds = []) {
     layerVideos = [];
     setupLayers();
     seekTo(Math.min(keep.t, totalDuration));
+    annotationController?.renderMarks();
     if (keep.playing) play();
     return;
   }
@@ -3052,6 +3178,7 @@ async function applySoftReload(changedPaths = [], overlayIds = []) {
 
   // 再生位置と状態を復元（新しい総尺にクランプ）
   seekTo(Math.min(keep.t, totalDuration));
+  annotationController?.renderMarks();
   if (keep.playing) play();
 }
 
@@ -3381,7 +3508,13 @@ video.addEventListener('error', hideLoading);
 // --- Pen mode ---
 const penToggle = document.getElementById('pen-toggle');
 penToggle.addEventListener('click', () => {
-  applyToolMode(penActive ? 'none' : 'pen');
+  applyToolMode(window.akari?.annotationTool === 'pen' ? 'none' : 'pen');
+});
+annotationPinToggle?.addEventListener('click', () => {
+  applyToolMode(window.akari?.annotationTool === 'pin' ? 'none' : 'pin');
+});
+annotationRangeToggle?.addEventListener('click', () => {
+  applyToolMode(window.akari?.annotationTool === 'range' ? 'none' : 'range');
 });
 // Pointer events for pen drawing on zoomLayer
 zoomLayer.addEventListener('pointerdown', onPenPointerDown);
@@ -3391,18 +3524,18 @@ zoomLayer.addEventListener('pointerleave', onPenPointerUp);
 
 // --- Edit mode（オーバーレイのドラッグ編集のみ。レイヤー/字幕スタイルの編集は shell 側の担当） ---
 function computePreviewToolModeState(mode, options = {}) {
-  const requested = mode === 'edit' || mode === 'pen' ? mode : 'none';
+  const requested = mode === 'edit' || mode === 'pen' || mode === 'pin' || mode === 'range' ? mode : 'none';
   const activeMode = options.readOnly ? 'none' : requested;
   const nextEdit = activeMode === 'edit';
-  const nextPen = activeMode === 'pen';
+  const nextDrawing = activeMode === 'pen' || activeMode === 'pin' || activeMode === 'range';
   return {
     mode: activeMode,
     editMode: nextEdit,
-    penActive: nextPen,
+    penActive: nextDrawing,
     editPressed: String(nextEdit),
-    penPressed: String(nextPen),
-    cursor: nextPen ? 'crosshair' : '',
-    penPointerEvents: nextPen ? 'auto' : 'none',
+    penPressed: String(activeMode === 'pen'),
+    cursor: nextDrawing ? 'crosshair' : '',
+    penPointerEvents: nextDrawing ? 'auto' : 'none',
   };
 }
 
@@ -3415,11 +3548,18 @@ function applyToolMode(mode) {
   editMode = next.editMode;
   window.akari = window.akari || {};
   window.akari.editMode = editMode;
+  const annotationTool = next.mode === 'pen' || next.mode === 'pin' || next.mode === 'range' ? next.mode : null;
+  window.akari.annotationTool = annotationTool;
   editToggle.setAttribute('aria-pressed', next.editPressed);
   penToggle.setAttribute('aria-pressed', next.penPressed);
+  const pinToggle = document.getElementById('annotation-pin-toggle');
+  const rangeToggle = document.getElementById('annotation-range-toggle');
+  if (pinToggle) pinToggle.setAttribute('aria-pressed', String(next.mode === 'pin'));
+  if (rangeToggle) rangeToggle.setAttribute('aria-pressed', String(next.mode === 'range'));
   penEnable(next.penActive);
   zoomLayer.style.cursor = next.cursor;
   document.body.style.cursor = next.cursor;
+  window.akari.annotationController?.setToolMode?.(annotationTool);
   // ペン中以外はクリック選択で対象の情報を見られるようにする。編集 OFF のあいだは
   // interaction 側を readOnly: true にし、誤ドラッグや意図しない書き込みは従来どおり防ぐ。
   stage.style.pointerEvents = 'auto';
@@ -4054,7 +4194,7 @@ function createOverlayRuntime() {
 
   return { mount, tick, unmount, applyProps, refreshChanged };
 }
-function updateOverlays() { window.akari?.runtime?.tick(outputTime); }
+function updateOverlays() { window.akari?.runtime?.tick(outputTime); annotationController?.onTimeUpdate(outputTime); }
 
 // interaction（overlay-runtime 正本）の書き込みブリッジ。shell では engine.overlayWrite /
 // engine.overlayWriteBatch が RPC（lint ゲート付き）に相当し、Web UI では対象を指定する
@@ -4724,6 +4864,7 @@ function connectWs() {
         return;
       }
       if (m.type === 'reload') { requestSoftReload(m.changedPaths, m.overlayIds); return; }
+      if (m.type === 'annotations-reload') { void annotationController?.refreshAnnotations(); return; }
       if (m.type === 'captions-reload') {
         Promise.all([fetch(api.summary), loadCaptionApiPayload()]).then(async ([summaryResponse, captionsBody]) => {
           if (summaryResponse.ok) summary = await summaryResponse.json();
@@ -4886,6 +5027,14 @@ if (isOutputMode) {
   editToggle.disabled = true;
   penToggle.hidden = true;
   penToggle.disabled = true;
+  if (annotationPanel) annotationPanel.hidden = true;
+  for (const toggle of [annotationPinToggle, annotationRangeToggle]) {
+    if (!toggle) continue;
+    toggle.hidden = true;
+    toggle.disabled = true;
+  }
+  const annotationLayer = document.getElementById('annotation-layer');
+  if (annotationLayer) annotationLayer.hidden = true;
 } else {
   outputBtn.hidden = false;
   outputBtn.addEventListener('click', () => {
