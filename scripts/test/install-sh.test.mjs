@@ -219,6 +219,50 @@ test('stops before any download for an unwritable AKARI_HOME', async t => {
   await assert.rejects(readFile(join(f.root, 'curl')), { code: 'ENOENT' });
 });
 
+for (const location of ['AKARI_HOME', 'AKARI_INSTALL_DIR', '-d', 'TMPDIR', 'app symlink', 'Node directory symlink']) {
+  test(`rejects a line break in the ${location} path before download`, async t => {
+    const f = await fixture(t);
+    const env = { AKARI_HOME: f.akariHome };
+    const args = ['--no-agent'];
+    const app = join(f.akariHome, 'app');
+    await mkdir(join(app, 'nested'), { recursive: true });
+    await writeFile(join(app, '.akari-install-ref'), 'v1.6.0\n');
+    await writeFile(join(app, 'previous'), 'keep\n');
+    let linkedApp;
+
+    switch (location) {
+      case 'AKARI_HOME': env.AKARI_HOME += '\n'; break;
+      case 'AKARI_INSTALL_DIR': env.AKARI_INSTALL_DIR = app + '\n'; break;
+      case '-d': args.push('-d', join(app, 'nested', '..\n')); break;
+      case 'TMPDIR': env.TMPDIR = f.tmp + '\r'; break;
+      case 'app symlink':
+        linkedApp = app + '\n';
+        await mkdir(linkedApp);
+        await writeFile(join(linkedApp, 'previous'), 'linked app\n');
+        env.AKARI_INSTALL_DIR = join(f.root, 'linked-app');
+        await symlink(linkedApp, env.AKARI_INSTALL_DIR);
+        break;
+      case 'Node directory symlink': {
+        const physicalBin = join(f.root, 'node-tools\n');
+        await rename(f.bin, physicalBin);
+        await symlink(physicalBin, f.bin);
+        break;
+      }
+    }
+
+    const result = f.run(env, args);
+    await assert.rejects(readFile(join(f.root, 'curl')), { code: 'ENOENT' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /without newline or carriage return/i);
+    assert.equal(await readFile(join(app, '.akari-install-ref'), 'utf8'), 'v1.6.0\n');
+    assert.equal(await readFile(join(app, 'previous'), 'utf8'), 'keep\n');
+    if (linkedApp) {
+      assert.equal(await readlink(env.AKARI_INSTALL_DIR), linkedApp);
+      assert.equal(await readFile(join(linkedApp, 'previous'), 'utf8'), 'linked app\n');
+    }
+  });
+}
+
 test('uses AKARI_HOME for the app and portable Node and reports absolute paths', async t => {
   const f = await fixture(t);
   const result = f.run({ AKARI_HOME: 'AKARI data "quoted"', TEST_NODE_VERSION: 'v20.18.3' });
@@ -304,6 +348,24 @@ test('rejects a TMPDIR alias within a broken portable runtime before download', 
   assert.equal(await readFile(join(nestedTmp, 'user-data'), 'utf8'), 'keep temp\n');
   assert.equal(await readFile(join(destination, 'user-data'), 'utf8'), 'keep\n');
 });
+
+for (const existing of ['file', 'directory without bin/node']) {
+  test(`protects a ${existing} at the portable Node destination before download`, async t => {
+    const f = await fixture(t);
+    const runtime = join(f.akariHome, 'runtime');
+    const destination = join(runtime, portable);
+    const data = existing === 'file' ? destination : join(destination, 'user-data');
+    await mkdir(dirname(data), { recursive: true });
+    await writeFile(data, 'keep\n');
+
+    const result = f.run({ AKARI_HOME: f.akariHome, TEST_NPM_FAIL: '1' });
+    await assert.rejects(readFile(join(f.root, 'curl')), { code: 'ENOENT' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /Cannot identify .* as a portable Node\.js runtime.*Choose a different AKARI_HOME/);
+    assert.equal(await readFile(data, 'utf8'), 'keep\n');
+    assert.deepEqual(await readdir(runtime), [portable]);
+  });
+}
 
 for (const scenario of ['success', 'validation failure', 'cleanup failure']) {
   test(`backs up a broken portable runtime before checking its replacement (${scenario})`, async t => {
