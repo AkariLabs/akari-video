@@ -244,25 +244,26 @@ export async function preparePartBake({
   // `bakeResult.bakes.length` を無条件に読むので、欠けると TypeError になり、警告が
   // 「Cannot read properties of undefined」に化ける。
   if (force || !["gpu", "auto"].includes(engineRequested)) {
-    return { attempted: false, candidates: selection.candidates.length, reason: "bake skipped", bakes: [], eligibility };
+    return { attempted: false, candidates: selection.candidates.length, reason: "bake skipped", failures: [], bakes: [], eligibility };
   }
   if (selection.candidates.length === 0) {
-    return { attempted: false, candidates: 0, reason: selection.reason ?? "no bakeable degraded overlays", bakes: [], eligibility };
+    return { attempted: false, candidates: 0, reason: selection.reason ?? "no bakeable degraded overlays", failures: [], bakes: [], eligibility };
   }
   if (parsedEdit?.version !== 2) {
-    return { attempted: true, candidates: selection.candidates.length, reason: "part bake requires a version 2 edit", bakes: [], eligibility };
+    return { attempted: true, candidates: selection.candidates.length, reason: "part bake requires a version 2 edit", failures: [], bakes: [], eligibility };
   }
   let resolvedLauncher = launcher;
   try {
     if (!resolvedLauncher) resolvedLauncher = await resolveLauncher({ env });
   } catch (error) {
-    return { attempted: true, candidates: selection.candidates.length, reason: `OSR launcher could not be resolved: ${messageOf(error)}`, bakes: [], eligibility };
+    return { attempted: true, candidates: selection.candidates.length, reason: `OSR launcher could not be resolved: ${messageOf(error)}`, failures: [], bakes: [], eligibility };
   }
   if (!resolvedLauncher || resolvedLauncher.tier === 3) {
     return {
       attempted: true,
       candidates: selection.candidates.length,
       reason: `OSR launcher unavailable: ${resolvedLauncher?.reason ?? "Electron unavailable"}`,
+      failures: [],
       bakes: [],
       eligibility,
     };

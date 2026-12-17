@@ -769,8 +769,10 @@ test("preparePartBake returns bakes on every early exit so callers can read .len
   const skipped = await preparePartBake({ ...common, engineRequested: "osr" });
   assert.equal(skipped.attempted, false);
   assert.deepEqual(skipped.bakes, []);
-  // render-cut.mjs は `bakeResult.bakes.length` を無条件に読む（undefined だと警告が TypeError になる）。
+  // render-cut.mjs は `bakeResult.bakes.length` と `bakeResult.failures.length` を無条件に読む
+  // （undefined だと本来のエラーが TypeError に化ける）。
   assert.equal(skipped.bakes.length, 0);
+  assert.deepEqual(skipped.failures, []);
 
   // ② 候補が無い。
   const noCandidates = await preparePartBake({
@@ -780,13 +782,32 @@ test("preparePartBake returns bakes on every early exit so callers can read .len
   });
   assert.equal(noCandidates.attempted, false);
   assert.deepEqual(noCandidates.bakes, []);
+  assert.deepEqual(noCandidates.failures, []);
 
-  // ③ OSR の launcher を解決できない。
+  // ③ version 2 以外の edit は焼けない。
+  const wrongVersion = await preparePartBake({ ...common, parsedEdit: { ...edit, version: 1 } });
+  assert.equal(wrongVersion.attempted, true);
+  assert.deepEqual(wrongVersion.bakes, []);
+  assert.deepEqual(wrongVersion.failures, []);
+  assert.match(wrongVersion.reason, /version 2 edit/u);
+
+  // ④ OSR の launcher を解決できない。
   const noLauncher = await preparePartBake({
     ...common,
     resolveLauncher: async () => { throw new Error("no electron"); },
   });
   assert.equal(noLauncher.attempted, true);
   assert.deepEqual(noLauncher.bakes, []);
+  assert.deepEqual(noLauncher.failures, []);
   assert.match(noLauncher.reason, /OSR launcher could not be resolved/u);
+
+  // ⑤ launcher が tier 3（利用不可）。
+  const tier3 = await preparePartBake({
+    ...common,
+    resolveLauncher: async () => ({ tier: 3, reason: "Electron unavailable" }),
+  });
+  assert.equal(tier3.attempted, true);
+  assert.deepEqual(tier3.bakes, []);
+  assert.deepEqual(tier3.failures, []);
+  assert.match(tier3.reason, /OSR launcher unavailable/u);
 });
