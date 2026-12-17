@@ -10,7 +10,7 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
-import { access, chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,7 +22,7 @@ import { BINARY_MANIFEST, VENDOR_ROOT, currentTarget, vendorBinaryPath } from ".
 
 const MAX_REDIRECTS = 5;
 const VERSION_TIMEOUT_MS = 5_000;
-const PYTHON_MISSING_MEMBER_EXIT = 3;
+const PYTHON_INVALID_MEMBER_EXIT = 3;
 const ERR_SHA256_MISMATCH = "AKARI_MEDIA_BIN_SHA256_MISMATCH";
 const ERR_MANIFEST_INCONSISTENT = "AKARI_MEDIA_BIN_MANIFEST_INCONSISTENT";
 const VENDOR_PLACEMENT_IO_CODES = new Set(["EROFS", "EACCES", "ENOSPC"]);
@@ -55,7 +55,8 @@ with lzma.open(archive_path, "rb") as xz_stream:
                 continue
             if not info.isfile():
                 if wanted:
-                    raise RuntimeError(f"unexpected non-regular tar member: {info.name}")
+                    print(f"unexpected non-regular tar member: {info.name}", file=sys.stderr)
+                    sys.exit(${PYTHON_INVALID_MEMBER_EXIT})
                 continue
             parts = [p for p in norm.split("/") if p and p != "."]
             if not parts or ".." in parts:
@@ -77,7 +78,7 @@ with lzma.open(archive_path, "rb") as xz_stream:
 missing = wanted - found
 if missing:
     print("missing tar members: " + ", ".join(sorted(missing)), file=sys.stderr)
-    sys.exit(${PYTHON_MISSING_MEMBER_EXIT})
+    sys.exit(${PYTHON_INVALID_MEMBER_EXIT})
 `.trim();
 
 class IntegrityError extends Error {
@@ -183,6 +184,9 @@ export function buildTarExtractArgs(archivePath, destDir, { platform = process.p
   return ["-xf", archivePath, "-C", destDir];
 }
 
+/**
+ * destDir は展開専用の一時ディレクトリを渡す。Python 代替の前に中身ごと削除して作り直す。
+ */
 export function extractArchive(
   archivePath,
   destDir,
@@ -223,8 +227,8 @@ export function extractArchive(
   }
 
   const pyReason = lastNonEmptyLine(pyResult.stderr);
-  if (!pyResult.error && pyResult.status === PYTHON_MISSING_MEMBER_EXIT) {
-    throw manifestError(path.basename(archivePath), pyReason || "python3 の展開後に必須 member がありません");
+  if (!pyResult.error && pyResult.status === PYTHON_INVALID_MEMBER_EXIT) {
+    throw manifestError(path.basename(archivePath), pyReason || "python3 が必須 member の欠落または種類の不一致を検出しました");
   }
   const pyFailure = pyResult.error
     ? `python3 代替も起動不可: ${pyResult.error.message}`
@@ -357,13 +361,14 @@ export async function fetchVendorBinaries({
         log,
       });
 
-      // 必須ファイルが揃ってから vendor に配置する。
+      // 必須 member がすべて通常ファイルであることを確認してから vendor に配置する。
       for (const member of requiredMembers) {
-        try {
-          await access(path.join(extractDir, member));
-        } catch (error) {
+        const stat = await lstat(path.join(extractDir, member)).catch((error) => {
           if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
           throw manifestError(target, `展開後に想定したファイルがありません: ${member}（アーカイブ: ${url}）`);
+        });
+        if (!stat.isFile()) {
+          throw manifestError(target, `展開後の member が通常ファイルではありません: ${member}（アーカイブ: ${url}）`);
         }
       }
 

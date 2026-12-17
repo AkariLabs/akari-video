@@ -40,6 +40,9 @@ function createTarXzFixture(archivePath) {
 import io, lzma, sys, tarfile
 with lzma.open(sys.argv[1], "wb") as xz:
     with tarfile.open(fileobj=xz, mode="w|") as tf:
+        directory = tarfile.TarInfo(name="pkg/bin")
+        directory.type = tarfile.DIRTYPE
+        tf.addfile(directory)
         for name, body in [
             ("pkg/bin/ffmpeg", b"FFMPEG-BIN-DATA"),
             ("pkg/bin/ffprobe", b"FFPROBE-BIN-DATA"),
@@ -411,6 +414,8 @@ test("B1: SHA-256 検証済みのアーカイブと manifest の不整合は pos
     { label: "正常な manifest", commands: ["tar"] },
     { label: "tar 展開後に必須 member が欠落", member: "pkg/bin/ffproeb", commands: ["tar"], error: /ffproeb/u },
     { label: "Python が必須 member の欠落を検出", member: "pkg/bin/ffproeb", commands: ["tar", "python3"], error: /ffproeb/u },
+    { label: "tar 展開後に必須 member がディレクトリ", member: "pkg/bin", commands: ["tar"], error: /pkg\/bin/u },
+    { label: "Python が必須 member のディレクトリを検出", member: "pkg/bin", commands: ["tar", "python3"], error: /pkg\/bin/u },
     { label: "同梱ファイルが欠落", extraMembers: ["pkg/lib/companion.so"], commands: ["tar"], error: /companion\.so/u },
     { label: "同一 URL で member が重複", member: "pkg/bin/ffmpeg", commands: [], error: /member.*重複/u },
     { label: "member が重複、vendor 配置済み、strict", member: "pkg/bin/ffmpeg", cached: true, commands: [], error: /member.*重複/u },
@@ -432,6 +437,7 @@ test("B1: SHA-256 検証済みのアーカイブと manifest の不整合は pos
         if (member) entries.ffprobe.member = member;
         if (extraMembers) entries.ffprobe.extraMembers = extraMembers;
         let downloads = 0;
+        let pythonExit;
         const extractionCalls = [];
         const probes = [];
         const warnings = [];
@@ -452,7 +458,9 @@ test("B1: SHA-256 検証済みのアーカイブと manifest の不整合は pos
             spawn: (cmd, args, opts) => {
               extractionCalls.push(cmd);
               if (cmd === "tar") return usePython ? { status: 2 } : extractFixtureWithTar(args.at(-1));
-              return spawnSync(cmd, args, opts);
+              const result = spawnSync(cmd, args, opts);
+              pythonExit = result.status;
+              return result;
             },
           }),
           spawn: (cmd) => {
@@ -467,12 +475,13 @@ test("B1: SHA-256 検証済みのアーカイブと manifest の不整合は pos
         assert.equal(code, error ? 1 : 0, [...warnings, ...errors].join("\n"));
         assert.equal(downloads, commands.length ? 1 : 0);
         assert.deepEqual(extractionCalls, commands);
+        if (usePython) assert.equal(pythonExit, 3);
         assert.deepEqual(probes, []);
         assert.deepEqual(warnings, []);
         if (error) {
+          assert.equal(existsSync(vendorRoot), Boolean(cached), "vendor の作成は必須 member の検査後に行う");
           assert.match(errors[0], /manifest 不整合/u);
           assert.match(errors[0], error);
-          assert.equal(existsSync(vendorRoot), Boolean(cached));
         } else {
           assert.deepEqual(errors, []);
           assert.equal(await readFile(path.join(vendorRoot, TARGET, "ffmpeg"), "utf8"), "FFMPEG-BIN-DATA");
