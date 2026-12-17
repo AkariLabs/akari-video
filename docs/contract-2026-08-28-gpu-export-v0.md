@@ -1010,6 +1010,9 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
   `content_type` / `fetched_at` / `license: "unknown"` / `origin: "external-url"` を残す。台帳の
   `license` が不明な間は edit-lint が `assets.external-license-unknown`（warning。配布・出品の門では
   error）を出し続ける。取り込み後は該当部品が再び適格になり、`engine: gpu` の予告に戻る。
+- **書き換えはプロジェクト側のファイルだけを置き換える**（2026-12-17 追加）。取り込んだ HTML / CSS の
+  書き換えは同じディレクトリの新しい一時ファイルへ書いて `rename` する。テンプレート取り込みが作る
+  ハードリンクを通じて、テンプレート原本や別プロジェクトのファイルを書き換えない。
 
 ### 14.2 焼き器（osr-export の bake モード）
 

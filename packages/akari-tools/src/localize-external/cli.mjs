@@ -2,7 +2,7 @@
 //
 // 書き出し・lint・プレビューはネットへ出ない（方針は変えない）。作者が明示に実行したときだけ、
 // 外部 URL の参照を取得して `assets/external/` に置き、断片の参照を相対パスへ書き換える。
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { toolsText } from '../i18n.mjs';
@@ -312,7 +312,15 @@ export async function runLocalizeExternalCli(argv, {
         if (!target?.exists) {
           reportUnsafeFile(unit.rel);
         } else {
-          await fs.writeFile(target.file, result.text, 'utf8');
+          // 同じディレクトリの新しい一時ファイルへ書いて rename する。ハードリンクで共有された
+          // テンプレート原本を書き換えず、プロジェクト側のエントリだけを置き換える。
+          const temporary = `${target.real}.${randomUUID()}.tmp`;
+          try {
+            await fs.writeFile(temporary, result.text, { encoding: 'utf8', flag: 'wx' });
+            await fs.rename(temporary, target.real);
+          } finally {
+            await fs.rm(temporary, { force: true });
+          }
           summary.rewritten.push(unit.rel);
           write(stdout, toolsText('tools.localizeExternal.cli.rewrote', { file: unit.rel }));
         }
