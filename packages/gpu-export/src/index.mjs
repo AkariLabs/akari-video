@@ -8,7 +8,7 @@ import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
 import { summarizeGpuAdapters } from "../../osr-export/src/gpu-adapters.mjs";
 import { normalizeGpuPreferenceRecord } from "../../osr-export/src/gpu-preference.mjs";
 import { MEMORY_HARD_STOP_REASON } from "../../osr-export/src/memory.mjs";
-import { exportPcmAudio, muxSourceAudio } from "../../osr-export/src/index.mjs";
+import { exportPcmAudio, muxSourceAudio, publishRunArtifacts } from "../../osr-export/src/index.mjs";
 import { verifyPngSequence } from "../../osr-export/src/ffprobe.mjs";
 import { COLOR_ARGS, H264_COLOR_TAG_BSF, HEVC_COLOR_TAG_BSF } from "../../render-cut/src/encode-preset.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
@@ -143,6 +143,9 @@ export async function exportWithGpu({
   const videoOnlyPath = sinkMode
     ? codec === "png" ? join(workDirectory, "frames") : join(workDirectory, "video.mov")
     : join(workDirectory, "video.mp4");
+  // 子は run.json（と --dump-frames の raw/）を `dirname(videoOnlyPath)` = 一時置き場に書く。
+  // 親はそこで読み書きし、成否に関わらず片付けの前に以前と同じ出力先の隣（`dirname(out)/run.json`・
+  // `dirname(out)/raw/`）へ移す（CI と利用者が `--out <dir>/composite.mp4` のあと `<dir>/run.json` を読む）。
   const runPath = join(workDirectory, "run.json");
   try {
     const launched = await launcherRunner(launcher, {
@@ -183,6 +186,7 @@ export async function exportWithGpu({
       run.persistentPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
       const receipt = buildGpuReceipt({ tier: launcher.tier, launcher, run, eligibility, forced: force ? eligibility : null, finalVerify: null, profile: soft ? "soft" : "gpu", gpuPreference: gpuPreferenceRecord, codec, inlinedScripts });
       await persistCapabilities({ projectRoot, launcher, receipt, io }).catch(() => {});
+      await publishRunArtifacts(workDirectory, dirname(out));
       return { launcher, run, receipt };
     }
     if (run.status !== "completed") throw new Error(`GPU encoder unavailable: ${run.status}`);
@@ -307,6 +311,7 @@ export async function exportWithGpu({
     recordTiming("parent_receipt", receiptStarted);
     // 1 回目の書き出しで測った能力を版ごとに保存し、2 回目以降の eligibility が読む。
     await persistCapabilities({ projectRoot, launcher, receipt, io });
+    await publishRunArtifacts(workDirectory, dirname(out));
     return {
       launcher,
       run: persistentRun,
@@ -314,6 +319,8 @@ export async function exportWithGpu({
     };
   } catch (error) {
     await attachGpuFailureContext(error, runPath, projectRoot);
+    // 失敗の記録も出力先の隣に残す。移せなくても元の失敗を隠さない。
+    await publishRunArtifacts(workDirectory, dirname(out)).catch(() => {});
     throw error;
   } finally {
     await rm(workDirectory, { recursive: true, force: true }).catch(() => {});

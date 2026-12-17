@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
 import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
@@ -154,6 +154,7 @@ export async function exportWithOsr({
       throw new Error(`final ffprobe verification failed: ${JSON.stringify(finalVerify.checks)}`);
     }
     const receiptRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
+    if (workDirectory !== null) await publishRunArtifacts(workDirectory, dirname(out));
     return {
       launcher,
       run,
@@ -167,12 +168,44 @@ export async function exportWithOsr({
         codec: effectiveCodec,
       }),
     };
+  } catch (error) {
+    // 失敗の記録（子の run.json）も以前と同じ出力先の隣に残す。元の失敗を隠さない。
+    if (workDirectory !== null) await publishRunArtifacts(workDirectory, dirname(out)).catch(() => {});
+    throw error;
   } finally {
     if (workDirectory !== null) {
       await rm(workDirectory, { recursive: true, force: true }).catch(() => {});
     } else {
       await rm(videoOnlyPath, { force: true }).catch(() => {});
     }
+  }
+}
+
+// 子（electron-main）は実行の記録 run.json と --dump-frames の生フレーム（raw/）を
+// `dirname(子に渡した out)` に書く。中間物を実行専用の一時置き場に置くときも、この 2 つは
+// 以前と同じ出力先の隣（`<dir>/run.json`・`<dir>/raw/`）に残す成果物なので、置き場を片付ける前に移す。
+// rename は宛先のシンボリックリンクを辿らずその名前だけを置き換えるため、リンク先は書き換えない。
+// 子が書かなかったものは移さない（出力先の隣にある既存のファイルには触れない）。
+export async function publishRunArtifacts(workDirectory, destinationDirectory) {
+  const runSource = join(workDirectory, "run.json");
+  if (await lstat(runSource).then((stats) => stats.isFile(), () => false)) {
+    await rename(runSource, join(destinationDirectory, "run.json"));
+  }
+  const rawSource = join(workDirectory, "raw");
+  const rawEntries = await readdir(rawSource, { withFileTypes: true }).catch(() => null);
+  const rawFiles = (rawEntries ?? []).filter((entry) => entry.isFile());
+  if (rawFiles.length === 0) return;
+  const rawDestination = join(destinationDirectory, "raw");
+  const existing = await lstat(rawDestination).catch((error) => {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  });
+  if (existing === null) await mkdir(rawDestination);
+  else if (!existing.isDirectory()) {
+    throw new Error(`dumped frames destination must be a real directory: ${rawDestination}`);
+  }
+  for (const entry of rawFiles) {
+    await rename(join(rawSource, entry.name), join(rawDestination, entry.name));
   }
 }
 

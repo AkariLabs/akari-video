@@ -115,6 +115,9 @@ test("GPU export は completed でも skippedLayers が残る run を失敗に�
     assert.equal(verified, false);
     await assert.rejects(access(out));
     await assert.rejects(access(videoOnlyPath));
+    // 後段で失敗しても、子の記録は以前と同じく出力先の隣（render/run.json）に残る。
+    const keptRun = JSON.parse(await readFile(join(renderDirectory, "run.json"), "utf8"));
+    assert.deepEqual(keptRun.frameEngineMetrics, { skippedLayers: 12 });
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
   }
