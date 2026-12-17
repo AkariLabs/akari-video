@@ -123,8 +123,13 @@ if [[ -z "${AKARI_HOME:-}" && -f "$MONOREPO/.akari-install-ref" ]]; then
   export AKARI_HOME
 fi
 
+node_version_supported() {
+  [[ "$1" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]] || return 1
+  [[ "${BASH_REMATCH[1]}" -gt 20 ]] || [[ "${BASH_REMATCH[1]}" -eq 20 && "${BASH_REMATCH[2]}" -ge 19 ]]
+}
+
 find_portable_node() (
-  local runtime_dir="$1" platform arch name candidate
+  local runtime_dir="$1" platform arch name candidate version
   case "$2" in
     Darwin) platform=darwin ;;
     Linux) platform=linux ;;
@@ -138,7 +143,8 @@ find_portable_node() (
   CDPATH= cd -- "$runtime_dir" 2>/dev/null || return 1
   while IFS= read -r name; do
     candidate="$PWD/$name/bin/node"
-    if [[ -f "$candidate" && -x "$candidate" ]] && "$candidate" --version >/dev/null 2>&1; then
+    if [[ -f "$candidate" && -x "$candidate" ]] &&
+      version="$("$candidate" --version 2>/dev/null)" && node_version_supported "$version"; then
       printf '%s\n' "$candidate"
       return 0
     fi
@@ -151,22 +157,16 @@ find_portable_node() (
 #     Assign `NODE_BIN` directly in the global scope; $(...) uses a subshell,
 #     so exporting PATH inside it does not affect the parent shell. ───
 resolve_node() {
-  local candidate version
-  candidate="$(find_portable_node "${AKARI_HOME:-$HOME/.akari}/runtime" "$(uname -s)" "$(uname -m)")" || candidate=""
-  if command -v node >/dev/null 2>&1; then
-    if [[ -z "$candidate" ]] ||
-      { version="$(node --version 2>/dev/null)" &&
-        [[ "$version" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]] &&
-        [[ "${BASH_REMATCH[1]}" -gt 20 || ( "${BASH_REMATCH[1]}" -eq 20 && "${BASH_REMATCH[2]}" -ge 19 ) ]] &&
-        npm --version >/dev/null 2>&1; }; then
-      NODE_BIN="node"
-      return 0
-    fi
+  local version npm_version candidate bin
+  if version="$(node --version 2>/dev/null)" && node_version_supported "$version" &&
+    npm_version="$(npm --version 2>/dev/null)" && [[ "$npm_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+    NODE_BIN="node"
+    return 0
   fi
-  if [[ -n "$candidate" ]]; then
-    # Add to PATH for later spawned children (npm and ffmpeg-static lookups).
-    # Keep the portable runtime first.
-    export PATH="${candidate%/*}:$PATH"
+  if candidate="$(find_portable_node "${AKARI_HOME:-$HOME/.akari}/runtime" "$(uname -s)" "$(uname -m)")" &&
+    bin="$(CDPATH= cd -P -- "${candidate%/*}" && pwd -P)"; then
+    # A colon in the resolved directory would introduce unintended PATH entries.
+    if [[ "$bin" != *:* ]]; then export PATH="$bin${PATH:+:$PATH}"; fi
     NODE_BIN="$candidate"
     return 0
   fi

@@ -115,6 +115,7 @@ test('ルートと雛形の差は導入先の復元、Node の選択、更新引
       '  export AKARI_HOME',
       'fi', '', '',
     ].join('\n'), '')
+    .replace(/^node_version_supported\(\) \{\n(?:[ \t].*\n|\n)*^\}\n\n/m, '')
     .replace(/^find_portable_node\(\) \(\n(?:[ \t].*\n|\n)*^\)\n\n/m, '')
     .replace('#     $AKARI_HOME/runtime/ fallback for machines without a usable Node).',
       '#     ~/.akari/runtime/ fallback for machines without a system Node).')

@@ -274,9 +274,17 @@ check_node() {
     info "  [OK] npm     $npm_version"
 }
 
+check_portable_node() (
+    local bin="$1"
+    [[ -f "$bin/node" && -x "$bin/node" && -f "$bin/npm" && -x "$bin/npm" ]] || return 1
+    export PATH="$bin${PATH:+:$PATH}"
+    check_node
+)
+
 # Install Node and npm together and keep partial downloads out of the runtime.
 install_portable_node() (
-    local target_os="$1" arch="$2" node_platform node_arch node_name dest_dir url tmp_dir tmp_tar
+    local target_os="$1" arch="$2" node_platform node_arch node_name dest_dir physical_dest
+    local url tmp_dir tmp_tar="" next previous ready=false
 
     case "$target_os" in
         macos) node_platform="darwin" ;;
@@ -291,27 +299,63 @@ install_portable_node() (
 
     node_name="node-v${PORTABLE_NODE_VERSION}-${node_platform}-${node_arch}"
     dest_dir="$RUNTIME_DIR/$node_name"
-    if [[ -x "$dest_dir/bin/node" && -x "$dest_dir/bin/npm" ]] &&
-        (export PATH="$dest_dir/bin:$PATH"; check_node >/dev/null); then
+    if check_portable_node "$dest_dir/bin" >/dev/null; then
         info "  [OK] Portable Node.js already installed: $dest_dir" >&2
         printf '%s\n' "$dest_dir/bin"
         return 0
+    fi
+    if [[ -d "$dest_dir" ]]; then
+        physical_dest="$(physical_directory_path "$dest_dir")" || return 1
+        if at_or_below "$TMPDIR" "$physical_dest"; then
+            err "Set TMPDIR outside the portable Node.js directory ($dest_dir), which is replaced during installation." >&2
+            return 1
+        fi
     fi
 
     info "Downloading portable Node.js v${PORTABLE_NODE_VERSION} (${node_platform}-${node_arch})..." >&2
     info "  → $RUNTIME_DIR/ (no admin password needed)" >&2
     url="https://nodejs.org/dist/v${PORTABLE_NODE_VERSION}/${node_name}.tar.gz"
     tmp_dir="$(mktemp -d "$RUNTIME_DIR/.node-install.XXXXXX")" || return 1
-    trap 'rm -rf -- "$tmp_dir"; if [[ -n "$tmp_tar" ]]; then rm -f -- "$tmp_tar"; fi' EXIT
+    next="$tmp_dir/unpack/$node_name"
+    previous="$tmp_dir/previous"
+    rename_runtime_path() {
+        # Use an exact same-filesystem rename, even if the target is a directory.
+        "$next/bin/node" -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$@"
+    }
+    cleanup_node_install() {
+        if [[ -n "$tmp_tar" ]]; then rm -f -- "$tmp_tar" || true; fi
+        if [[ -e "$previous" || -L "$previous" ]]; then
+            if [[ "$ready" == true ]]; then
+                if ! rm -rf -- "$previous"; then
+                    warn "  Could not remove the previous portable Node.js at $previous." >&2
+                    return 0
+                fi
+            elif [[ -e "$dest_dir" || -L "$dest_dir" ]] || ! rename_runtime_path "$previous" "$dest_dir"; then
+                err "  Could not restore the previous portable Node.js. Recovery files: $previous" >&2
+                return 1
+            fi
+        fi
+        rm -rf -- "$tmp_dir" || warn "  Could not remove portable Node.js staging files at $tmp_dir." >&2
+    }
+    trap cleanup_node_install EXIT
     tmp_tar="$(mktemp "$TMPDIR/akari-node.XXXXXX")" || return 1
     if ! curl -fsSL "$url" -o "$tmp_tar"; then
         err "  Failed to download portable Node.js from $url" >&2
         return 1
     fi
-    tar --no-same-owner -xzf "$tmp_tar" -C "$tmp_dir" || return 1
-    [[ -x "$tmp_dir/$node_name/bin/node" && -x "$tmp_dir/$node_name/bin/npm" ]] || return 1
-    (export PATH="$tmp_dir/$node_name/bin:$PATH"; check_node >&2) || return 1
-    rm -rf -- "$dest_dir" && mv -- "$tmp_dir/$node_name" "$dest_dir" || return 1
+    mkdir -- "$tmp_dir/unpack" || return 1
+    tar --no-same-owner -xzf "$tmp_tar" -C "$tmp_dir/unpack" || return 1
+    check_portable_node "$next/bin" >&2 || return 1
+    if [[ -e "$dest_dir" || -L "$dest_dir" ]]; then
+        rename_runtime_path "$dest_dir" "$previous" || return 1
+    fi
+    rename_runtime_path "$next" "$dest_dir" || return 1
+    # npm must also run from the final location before the backup is cleaned up.
+    if ! check_portable_node "$dest_dir/bin" >&2; then
+        mv -- "$dest_dir" "$next" || return 1
+        return 1
+    fi
+    ready=true
     printf '%s\n' "$dest_dir/bin"
 )
 
@@ -526,8 +570,13 @@ AKARI_HOME="$(CDPATH= cd -L -- "$bin_dir/.." && pwd -P)"
 export AKARI_HOME
 SHIM
         printf 'node_bin=%q\napp_dir=%s\n' "$NODE_BIN" "$app_word" &&
-        printf '%s\n' 'export PATH="${node_bin%/*}${PATH:+:$PATH}"' &&
-        printf '%s\n' 'case "${1:-}" in --preview|-pv) exec /bin/bash "$app_dir/akari.sh" "$@" ;; esac' &&
+        cat <<'SHIM' &&
+case "${node_bin%/*}" in
+    *:*) ;;
+    *) export PATH="${node_bin%/*}${PATH:+:$PATH}" ;;
+esac
+case "${1:-}" in --preview|-pv) exec /bin/bash "$app_dir/akari.sh" "$@" ;; esac
+SHIM
         printf 'exec "$node_bin" "$app_dir/%s" "$@"\n' "$LAUNCHER"
     } > "$temp" || return 1
     chmod 755 "$temp" || return 1
@@ -557,7 +606,7 @@ echo ""
 TARGET_OS="$(os)"
 if ! check_node; then
     if [[ "$SKIP_DEPS" == "false" ]] && portable_bin="$(install_portable_node "$TARGET_OS" "$(uname -m)")"; then
-        export PATH="$portable_bin:$PATH"
+        export PATH="$portable_bin${PATH:+:$PATH}"
     else
         echo ""
         err "  Node.js の準備に失敗しました。npm install 以降を続行できません。"
@@ -660,8 +709,13 @@ if [[ "$npm_install_exit" -ne 0 ]]; then
     echo ""
     if grep -qiE 'gyp ERR|node-gyp|xcode-select|xcrun|CommandLineTools|Python was not found|No Xcode or CLT version detected' "$NPM_INSTALL_LOG"; then
         warn "  ネイティブモジュールのビルド（node-gyp）に失敗しているようです。"
-        warn "  Xcode Command Line Tools が未導入だと発生します。次を実行してから再度お試しください:"
-        warn "    xcode-select --install"
+        case "$TARGET_OS" in
+            macos)
+                warn "  Xcode Command Line Tools が未導入だと発生します。次を実行してから再度お試しください:"
+                warn "    xcode-select --install" ;;
+            linux)
+                warn "  Python 3、make、C/C++ コンパイラーを確認し、不足しているものを導入してから再度お試しください。" ;;
+        esac
     else
         warn "  次の一手:"
         warn "    1. 上のログで原因を確認する"

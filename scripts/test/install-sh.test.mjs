@@ -10,6 +10,7 @@ const repo = fileURLToPath(new URL('../../', import.meta.url));
 const installer = join(repo, 'install.sh');
 const launcher = 'packages/akari-launcher/bin/akari.mjs';
 const renderCut = 'packages/render-cut/bin/render-cut.mjs';
+const portable = 'node-v20.20.2-linux-x64';
 const tarVersion = spawnSync('/usr/bin/tar', ['--version'], { encoding: 'utf8' }).stdout || '';
 const hasBsdTar = tarVersion.includes('bsdtar');
 
@@ -74,6 +75,13 @@ const fakeTools = {
   npm: String.raw`
     if [[ "$1" == --version ]]; then
       case "$0" in
+        */runtime/node-v*/bin/npm)
+          if [[ "$TEST_CHECK_REPLACEMENT" == 1 ]]; then
+            runtime="${'$'}{0%/node-v*/bin/npm}"
+            backup=("$runtime"/.node-install.*/previous/user-data)
+            cat "${'$'}{backup[0]}" > "$TEST_ROOT/runtime-validation" || exit 87
+            [[ "$TEST_REPLACEMENT_FAIL" != 1 ]] || exit 88
+          fi ;;
         */node-v*/bin/npm) ;;
         *) [[ "$TEST_NPM_FAIL" == 0 ]] || exit 1 ;;
       esac
@@ -81,6 +89,7 @@ const fakeTools = {
       exit
     fi
     printf '%s\n' "${'$'}{ONNXRUNTIME_NODE_INSTALL-unset}" "$TMPDIR" "$PWD" "$*" "$npm_config_cache" "$electron_config_cache" >> "$TEST_ROOT/npm"
+    if [[ "$TEST_NPM_GYP_FAIL" == 1 ]]; then echo 'gyp ERR! build error'; exit 42; fi
     echo "fixture npm install"
     [[ "$TEST_ELECTRON" != missing ]] || exit 0
     dist="$PWD/node_modules/electron/dist"
@@ -110,7 +119,6 @@ async function fixture(t, { missing = '', oldLauncher = false, archiveLink = '' 
   const tmp = join(root, 'tmp');
   const akariHome = join(root, 'AKARI data "quoted"');
   const source = join(root, 'release');
-  const portable = 'node-v20.20.2-linux-x64';
   await Promise.all([bin, home, tmp, join(root, portable, 'bin')].map(path => mkdir(path, { recursive: true })));
   for (const [name, body] of Object.entries(fakeTools)) {
     await writeFile(join(bin, name), '#!/bin/bash\n' + body + '\n', { mode: 0o755 });
@@ -191,6 +199,16 @@ function resultLine(result) {
   return JSON.parse(line.slice('AKARI_INSTALL_RESULT '.length));
 }
 
+async function brokenPortableRuntime(f) {
+  const destination = join(f.akariHome, 'runtime', portable);
+  const bin = join(destination, 'bin');
+  await mkdir(bin, { recursive: true });
+  await copyFile(join(f.root, portable, 'bin', 'node'), join(bin, 'node'));
+  await writeFile(join(bin, 'npm'), '#!/bin/bash\nexit 87\n', { mode: 0o755 });
+  await writeFile(join(destination, 'user-data'), 'keep\n');
+  return destination;
+}
+
 test('stops before any download for an unwritable AKARI_HOME', async t => {
   const f = await fixture(t);
   const blocker = join(f.root, 'file');
@@ -254,6 +272,90 @@ test('rejects a PATH Node with unusable npm and uses the portable pair', async t
   assert.match(result.node, /\/runtime\/node-v20\.20\.2-linux-x64\/bin\/node$/);
 });
 
+test('the launcher preserves PATH when the Node directory symlink resolves to colons', async t => {
+  const f = await fixture(t);
+  const physicalBin = join(f.root, 'node::.:build', 'bin');
+  await mkdir(dirname(physicalBin));
+  await rename(f.bin, physicalBin);
+  await symlink(physicalBin, f.bin);
+  const installed = resultLine(f.run({ AKARI_HOME: f.akariHome }));
+  assert.equal(installed.node, join(physicalBin, 'node'));
+  const launch = spawnSync(installed.akari, ['update', '--force'], {
+    env: f.env, cwd: f.root, encoding: 'utf8', timeout: 20_000,
+  });
+  assert.equal(launch.status, 0, launch.stdout + launch.stderr);
+  assert.deepEqual(JSON.parse(launch.stdout), {
+    home: f.akariHome, args: ['update', '--force'], pathHead: f.bin,
+  });
+});
+
+test('rejects a TMPDIR alias within a broken portable runtime before download', async t => {
+  const f = await fixture(t);
+  const destination = await brokenPortableRuntime(f);
+  const nestedTmp = join(destination, 'tmp');
+  const alias = join(f.root, 'tmp-alias');
+  await mkdir(nestedTmp);
+  await writeFile(join(nestedTmp, 'user-data'), 'keep temp\n');
+  await symlink(nestedTmp, alias);
+  const result = f.run({ AKARI_HOME: f.akariHome, TMPDIR: alias, TEST_NPM_FAIL: '1' });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  await assert.rejects(readFile(join(f.root, 'curl')), { code: 'ENOENT' });
+  assert.match(result.stdout + result.stderr, /Set TMPDIR outside the portable Node\.js directory/);
+  assert.equal(await readFile(join(nestedTmp, 'user-data'), 'utf8'), 'keep temp\n');
+  assert.equal(await readFile(join(destination, 'user-data'), 'utf8'), 'keep\n');
+});
+
+for (const scenario of ['success', 'validation failure', 'cleanup failure']) {
+  test(`backs up a broken portable runtime before checking its replacement (${scenario})`, async t => {
+    const f = await fixture(t);
+    const destination = await brokenPortableRuntime(f);
+    if (scenario === 'cleanup failure') {
+      await writeFile(join(f.bin, 'rm'), `#!/bin/bash
+for path in "$@"; do
+  case "$path" in */.node-install.*/previous) exit 89 ;; esac
+done
+exec /bin/rm "$@"
+`, { mode: 0o755 });
+    }
+    const result = f.run({
+      AKARI_HOME: f.akariHome, TEST_NPM_FAIL: '1', TEST_CHECK_REPLACEMENT: '1',
+      TEST_REPLACEMENT_FAIL: scenario === 'validation failure' ? '1' : '0',
+    });
+    assert.equal(await readFile(join(f.root, 'runtime-validation'), 'utf8'), 'keep\n');
+    const runtime = dirname(destination);
+    const entries = await readdir(runtime);
+    if (scenario === 'validation failure') {
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.equal(await readFile(join(destination, 'user-data'), 'utf8'), 'keep\n');
+      assert.deepEqual(entries, [portable]);
+    } else {
+      assert.equal(resultLine(result).node, join(destination, 'bin', 'node'));
+      if (scenario === 'cleanup failure') {
+        assert.match(result.stderr, /Could not remove the previous portable Node\.js/);
+        const backups = entries.filter(entry => entry.startsWith('.node-install.'));
+        assert.equal(backups.length, 1);
+        assert.equal(await readFile(join(runtime, backups[0], 'previous', 'user-data'), 'utf8'), 'keep\n');
+      } else {
+        assert.deepEqual(entries, [portable]);
+      }
+    }
+  });
+}
+
+test('akari.sh uses a supported system Node without inspecting portable Node', async t => {
+  const f = await fixture(t);
+  const installed = resultLine(f.run({ AKARI_HOME: f.akariHome }));
+  const bin = join(f.akariHome, 'runtime', portable, 'bin');
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, 'node'), '#!/bin/bash\n: > "$TEST_ROOT/portable-probed"\necho v20.20.2\n', { mode: 0o755 });
+  const launch = spawnSync('/bin/bash', [join(installed.app, 'akari.sh'), 'update'], {
+    env: f.env, encoding: 'utf8', timeout: 20_000,
+  });
+  assert.equal(launch.status, 0, launch.stdout + launch.stderr);
+  assert.equal(JSON.parse(launch.stdout).pathHead, f.bin);
+  await assert.rejects(readFile(join(f.root, 'portable-probed')), { code: 'ENOENT' });
+});
+
 test('akari.sh skips portable Node for other platforms and unusable matching versions', async t => {
   const f = await fixture(t);
   const installed = resultLine(f.run({ AKARI_HOME: f.akariHome, TEST_NODE_VERSION: 'v20.18.3' }));
@@ -261,6 +363,7 @@ test('akari.sh skips portable Node for other platforms and unusable matching ver
     ['node-v99.0.0-linux-arm64', fakeTools.node],
     ['node-v98.0.0-darwin-x64', fakeTools.node],
     ['node-v97.0.0-linux-x64', 'exit 86'],
+    ['node-v96.0.0-linux-x64', 'if [[ "$1" == --version ]]; then echo v20.18.3; else exit 85; fi'],
   ]) {
     const bin = join(f.akariHome, 'runtime', name, 'bin');
     await mkdir(bin, { recursive: true });
@@ -275,6 +378,22 @@ test('akari.sh skips portable Node for other platforms and unusable matching ver
     home: f.akariHome, args: ['update', '--force'], pathHead: dirname(installed.node),
   });
 });
+
+for (const os of ['Linux', 'Darwin']) {
+  test(`npm native build failure shows ${os} recovery instructions`, async t => {
+    const f = await fixture(t);
+    const result = f.run({ TEST_OS: os, TEST_NPM_GYP_FAIL: '1' });
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, 42, output);
+    assert.match(output, /node-gyp/);
+    if (os === 'Darwin') {
+      assert.match(output, /xcode-select --install/);
+    } else {
+      assert.match(output, /Python 3.*make.*C\/C\+\+/);
+      assert.doesNotMatch(output, /Xcode|xcode-select/);
+    }
+  });
+}
 
 test('uses the stable feed by default and the prerelease feed when beta is requested', async t => {
   const f = await fixture(t);
