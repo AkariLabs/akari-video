@@ -1,9 +1,0 @@
-{
-  "phase": "verified",
-  "engine": "gpu",
-  "color_intake": null,
-  "warnings": [],
-  "render_receipt_path": ".akari/reports/render-receipts/fcada16362f4d92599c907facc773954db4b9d0a7bc219373f23a077709bbd53.json",
-  "verify_verdict": "pass",
-  "output": ".akari/out/e1.mp4"
-}
