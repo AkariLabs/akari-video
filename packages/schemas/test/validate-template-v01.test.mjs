@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { validatePlaybook } from '../validate-playbook.mjs';
-import sample from '../../project-scaffold/test/fixtures/playbook-sample/playbook.json' with { type: 'json' };
+import sample from './fixtures/playbook-sample/playbook.json' with { type: 'json' };
 
 // template v0.1（contract-2026-10-16-template-v0.md の追記）: 複数トラック・slot の葉・設定・再利用メモ。
 function tracksTemplate(media) {
