@@ -36,7 +36,7 @@ test("the vendored edit-lint predicts the GPU bake instead of skipping the expor
       project,
       "--json",
       "--no-reports",
-    ], temporary, { AKARI_LANG: "ja" });
+    ], temporary, { AKARI_LANG: "ja", AKARI_GPU_PART_BAKE: "1" });
     assert.equal(lint.status, 0, lint.stderr || lint.stdout);
 
     const result = JSON.parse(lint.stdout);
