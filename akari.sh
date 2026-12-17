@@ -35,7 +35,7 @@ find_monorepo() {
     echo "$AKARI_MONOREPO"; return 0
   fi
   # Detect installations made by install.sh, including projects moved to a new computer.
-  local install_dir="${AKARI_INSTALL_DIR:-$HOME/.akari/app}"
+  local install_dir="${AKARI_INSTALL_DIR:-${AKARI_HOME:-$HOME/.akari}/app}"
   if [[ -f "$install_dir/packages/akari-launcher/bin/akari.mjs" ]]; then
     echo "$install_dir"; return 0
   fi
@@ -113,23 +113,61 @@ self_heal_and_reexec() {
 
 MONOREPO="$(find_monorepo "$SCRIPT_PATH")" || self_heal_and_reexec
 
+# A managed app can recover its home even in a shell that never loaded the rc file.
+if [[ -z "${AKARI_HOME:-}" && -f "$MONOREPO/.akari-install-ref" ]]; then
+  if [[ -f "$MONOREPO/.akari-install-home" ]]; then
+    AKARI_HOME="$(cat "$MONOREPO/.akari-install-home")"
+  elif [[ "${MONOREPO##*/}" == "app" ]]; then
+    AKARI_HOME="${MONOREPO%/*}"
+  fi
+  export AKARI_HOME
+fi
+
+node_version_supported() {
+  [[ "$1" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]] || return 1
+  [[ "${BASH_REMATCH[1]}" -gt 20 ]] || [[ "${BASH_REMATCH[1]}" -eq 20 && "${BASH_REMATCH[2]}" -ge 19 ]]
+}
+
+find_portable_node() (
+  local runtime_dir="$1" platform arch name candidate version
+  case "$2" in
+    Darwin) platform=darwin ;;
+    Linux) platform=linux ;;
+    *) return 1 ;;
+  esac
+  case "$3" in
+    x86_64|amd64) arch=x64 ;;
+    arm64|aarch64) arch=arm64 ;;
+    *) return 1 ;;
+  esac
+  CDPATH= cd -- "$runtime_dir" 2>/dev/null || return 1
+  while IFS= read -r name; do
+    candidate="$PWD/$name/bin/node"
+    if [[ -f "$candidate" && -x "$candidate" ]] &&
+      version="$("$candidate" --version 2>/dev/null)" && node_version_supported "$version"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(printf '%s\n' node-v*-"$platform-$arch" | sort -Vr)
+  return 1
+)
+
 # ─── Resolve Node.js: system PATH first, then portable Node (install.sh's
-#     ~/.akari/runtime/ fallback for machines without a system Node).
+#     $AKARI_HOME/runtime/ fallback for machines without a usable Node).
 #     Assign `NODE_BIN` directly in the global scope; $(...) uses a subshell,
 #     so exporting PATH inside it does not affect the parent shell. ───
 resolve_node() {
-  if command -v node >/dev/null 2>&1; then
+  local version npm_version candidate bin
+  if version="$(node --version 2>/dev/null)" && node_version_supported "$version" &&
+    npm_version="$(npm --version 2>/dev/null)" && [[ "$npm_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
     NODE_BIN="node"
     return 0
   fi
-  local runtime_dir="$HOME/.akari/runtime"
-  local candidate
-  candidate="$(find "$runtime_dir" -mindepth 1 -maxdepth 1 -type d -name 'node-v*' 2>/dev/null | sort -V | tail -1)"
-  if [[ -n "$candidate" ]] && [[ -x "$candidate/bin/node" ]]; then
-    # Add to PATH for later spawned children (npm and ffmpeg-static lookups).
-    # Keep the portable runtime first.
-    export PATH="$candidate/bin:$PATH"
-    NODE_BIN="$candidate/bin/node"
+  if candidate="$(find_portable_node "${AKARI_HOME:-$HOME/.akari}/runtime" "$(uname -s)" "$(uname -m)")" &&
+    bin="$(CDPATH= cd -P -- "${candidate%/*}" && pwd -P)"; then
+    # A colon in the resolved directory would introduce unintended PATH entries.
+    if [[ "$bin" != *:* ]]; then export PATH="$bin${PATH:+:$PATH}"; fi
+    NODE_BIN="$candidate"
     return 0
   fi
   return 1
@@ -251,7 +289,7 @@ case "$1" in
     echo "  $SCRIPT_NAME --opencode -y             # opencode + auto-confirm"
     exit 0 ;;
   --preview|-pv) shift; cmd_preview "$@" ;;
-  update) exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "update" ;;
+  update) exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "$@" ;;
   sounds) shift; exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "sounds" "$@" ;;
   --opencode) shift; exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "--opencode" "$@" ;;
   --claude|--claudecode) shift; exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "--claude" "$@" ;;

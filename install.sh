@@ -7,7 +7,7 @@ set -euo pipefail
 #
 # brew / git / sudo は一切要求しない（さらのマシンでも 1 行で完結させるため）。
 # Node.js は見つからなければ nodejs.org の公式 tarball を、入れ替え対象の
-# アプリ本体とは別のユーザー領域（~/.akari/runtime/）へ展開する。
+# アプリ本体とは別のユーザー領域（$AKARI_HOME/runtime/）へ展開する。
 # リポジトリ取得は git ではなく GitHub の tarball（codeload.github.com）を使う。
 
 MUTED='\033[0;2m'
@@ -18,8 +18,13 @@ BOLD='\033[1m'
 NC='\033[0m'
 
 REPO="AkariLabs/akari-video"
-INSTALL_DIR="${AKARI_INSTALL_DIR:-$HOME/.akari/app}"
+AKARI_HOME="${AKARI_HOME:-$HOME/.akari}"
+INSTALL_DIR="${AKARI_INSTALL_DIR:-}"
 SKIP_DEPS=false
+NO_AGENT="${AKARI_INSTALL_NO_AGENT:-0}"
+LAUNCHER="packages/akari-launcher/bin/akari.mjs"
+RENDER_CUT="packages/render-cut/bin/render-cut.mjs"
+ENTRYPOINT_MARKER='# Managed by the AKARI Video CLI installer'
 # require(esm) は Node 20.19.0 で有効化された（それ未満だと @theia/cli 等の
 # require('puppeteer-core') が ERR_REQUIRE_ESM で落ちる）。20.x 系のまま
 # 最新パッチへ留めるのは、Electron 側のネイティブモジュール ABI（メジャー
@@ -36,7 +41,8 @@ while [[ $# -gt 0 ]]; do
             echo "Usage: install.sh [options]"
             echo ""
             echo "Options:"
-            echo "  -d, --dir <path>    Install directory (default: ~/.akari/app)"
+            echo "  -d, --dir <path>    Install directory (default: \$AKARI_HOME/app)"
+            echo "      --no-agent      Skip AI agent detection and setup"
             echo "      --skip-deps     Skip dependency checks"
             echo "  -h, --help          Show this help"
             echo ""
@@ -45,6 +51,7 @@ while [[ $# -gt 0 ]]; do
             echo "  curl -fsSL ... | bash -s -- -d ~/my-project"
             exit 0 ;;
         -d|--dir)    INSTALL_DIR="$2"; shift 2 ;;
+        --no-agent)  NO_AGENT=1; shift ;;
         --skip-deps) SKIP_DEPS=true; shift ;;
         *) echo -e "${YELLOW}Unknown option: $1${NC}" >&2; shift ;;
     esac
@@ -54,6 +61,158 @@ info()  { echo -e "${GREEN}$1${NC}"; }
 warn()  { echo -e "${YELLOW}$1${NC}"; }
 err()   { echo -e "${RED}$1${NC}"; }
 has()   { command -v "$1" >/dev/null 2>&1; }
+
+installation_path_error() {
+    err "Cannot write to $1. Set AKARI_HOME=/path/to/writable/directory and run the installer again." >&2
+}
+
+writable_directory() {
+    local probe
+    probe="$(mktemp "$1/.akari-write.XXXXXX" 2>/dev/null)" && rm -f "$probe"
+}
+
+# Resolve symlinks even when the destination has yet to be created.
+physical_directory_path() (
+    local path="$1" parent leaf
+    if [[ ! -d "$path" && ! -e "$path" && ! -L "$path" ]]; then
+        parent="$(physical_directory_path "$(dirname -- "$path")")" || return 1
+        leaf="$(basename -- "$path")"
+        case "$leaf" in
+            .) path="$parent" ;;
+            ..) path="$(dirname -- "$parent")" ;;
+            *) path="${parent%/}/$leaf" ;;
+        esac
+    fi
+    if [[ -d "$path" ]]; then
+        CDPATH= cd -P -- "$path" && path="$(pwd -P)" || return 1
+    elif [[ -e "$path" || -L "$path" ]]; then
+        return 1
+    fi
+    while [[ "$path" == //* ]]; do path="${path#/}"; done
+    printf '%s\n' "$path"
+)
+
+# Use directory identity for existing paths and compare any uncreated suffix
+# relative to the nearest existing ancestors.
+same_directory_path() {
+    local left="$1" right="$2"
+    while [[ "$left" != "$right" && ! "$left" -ef "$right" ]]; do
+        if [[ -e "$left" || -e "$right" || "${left##*/}" != "${right##*/}" ]]; then
+            return 1
+        fi
+        left="${left%/*}"
+        right="${right%/*}"
+        left="${left:-/}"
+        right="${right:-/}"
+    done
+}
+
+at_or_below() {
+    local path="$1"
+    until same_directory_path "$path" "$2"; do
+        [[ "$path" != / ]] || return 1
+        path="${path%/*}"
+        path="${path:-/}"
+    done
+}
+
+managed_akari_entrypoint() {
+    local shebang marker
+    [[ -f "$1" && ! -L "$1" ]] && {
+        IFS= read -r shebang && IFS= read -r marker &&
+            [[ "$shebang" == '#!/bin/bash' && "$marker" == "$ENTRYPOINT_MARKER" ]]
+    } < "$1"
+}
+
+check_entrypoint_destination() {
+    local desktop_bin
+    if desktop_bin="$(physical_directory_path "$HOME/.akari/cli/bin" 2>/dev/null)" &&
+        same_directory_path "$1" "$desktop_bin"; then
+        err "The desktop app uses $HOME/.akari/cli/bin/akari. Choose a different AKARI_HOME and run the installer again." >&2
+        return 1
+    fi
+    if [[ -e "$AKARI_ENTRYPOINT" || -L "$AKARI_ENTRYPOINT" ]] && ! managed_akari_entrypoint "$AKARI_ENTRYPOINT"; then
+        err "An existing launcher at $AKARI_ENTRYPOINT is outside installer management. Choose a different AKARI_HOME and run the installer again." >&2
+        return 1
+    fi
+}
+
+check_install_locations() {
+    local directory physical physical_bin
+    MANAGED_INSTALL=false
+    if [[ ! -L "$MANAGED_APP" ]] && same_directory_path "$INSTALL_DIR" "$MANAGED_APP"; then
+        MANAGED_INSTALL=true
+    fi
+    if at_or_below "$AKARI_HOME" "$INSTALL_DIR" ||
+        { [[ "$MANAGED_INSTALL" != true ]] && at_or_below "$INSTALL_DIR" "$AKARI_HOME"; }; then
+        err "Use separate locations for INSTALL_DIR and AKARI_HOME: choose $MANAGED_APP or an app directory outside AKARI_HOME that does not contain it." >&2
+        return 1
+    fi
+    if [[ "$INSTALL_DIR" == *:* ]]; then
+        err "Cannot add $INSTALL_DIR to PATH because it contains ':'. Choose a different AKARI_INSTALL_DIR (-d) or AKARI_HOME." >&2
+        return 1
+    fi
+    for directory in "$RUNTIME_DIR" "$AKARI_BIN"; do
+        physical="$(physical_directory_path "$directory")" || { installation_path_error "$directory"; return 1; }
+        if at_or_below "$physical" "$INSTALL_DIR" || at_or_below "$INSTALL_DIR" "$physical"; then
+            err "Use separate locations for INSTALL_DIR and AKARI_HOME: $directory overlaps the app directory." >&2
+            return 1
+        fi
+        if [[ "$directory" == *:* || "$physical" == *:* ]]; then
+            err "Cannot add $physical to PATH because its installation path contains ':'. Choose a different AKARI_HOME." >&2
+            return 1
+        fi
+        if [[ "$directory" == "$AKARI_BIN" ]]; then physical_bin="$physical"; fi
+    done
+    if at_or_below "$TMPDIR" "$INSTALL_DIR"; then
+        err "Set TMPDIR outside the app directory ($INSTALL_DIR), which is replaced during updates." >&2
+        return 1
+    fi
+    check_entrypoint_destination "$physical_bin"
+}
+
+# Only the managed app/ subtree is replaceable inside AKARI_HOME.
+APP_HOME_REQUEST="$AKARI_HOME"
+AKARI_HOME="$(physical_directory_path "$APP_HOME_REQUEST")" || { installation_path_error "$APP_HOME_REQUEST"; exit 1; }
+export AKARI_HOME
+MANAGED_APP="${AKARI_HOME%/}/app"
+APP_DIR_REQUEST="${INSTALL_DIR:-$MANAGED_APP}"
+INSTALL_DIR="$(physical_directory_path "$APP_DIR_REQUEST")" || { installation_path_error "$APP_DIR_REQUEST"; exit 1; }
+INSTALL_PARENT="$(dirname -- "$INSTALL_DIR")"
+
+RUNTIME_DIR="${AKARI_HOME%/}/runtime"
+AKARI_BIN="${AKARI_HOME%/}/bin"
+AKARI_ENTRYPOINT="$AKARI_BIN/akari"
+TMPDIR_REQUEST="${TMPDIR:-${AKARI_HOME%/}/tmp}"
+if ! TMPDIR="$(physical_directory_path "$TMPDIR_REQUEST")"; then
+    err "Cannot write to $TMPDIR_REQUEST. Set TMPDIR=/path/to/writable/directory and run the installer again." >&2
+    exit 1
+fi
+check_install_locations || exit 1
+
+# Verify writes before downloads, including on the filesystem used for staging.
+for directory in "$AKARI_HOME" "$INSTALL_PARENT" "$RUNTIME_DIR" "$AKARI_BIN"; do
+    if ! mkdir -p -- "$directory" || ! writable_directory "$directory"; then
+        installation_path_error "$directory"
+        exit 1
+    fi
+done
+if [[ -d "$INSTALL_DIR" ]] && ! writable_directory "$INSTALL_DIR"; then
+    installation_path_error "$INSTALL_DIR"
+    exit 1
+fi
+if ! mkdir -p -- "$TMPDIR" || ! writable_directory "$TMPDIR"; then
+    err "Cannot write to $TMPDIR. Set TMPDIR=/path/to/writable/directory and run the installer again." >&2
+    exit 1
+fi
+export TMPDIR
+
+# Newly created paths can now be compared by identity on case-insensitive filesystems.
+check_install_locations || exit 1
+
+if [[ "$MANAGED_INSTALL" != true ]]; then
+    warn "  [!!] Launcher updates use AKARI_HOME/app ($MANAGED_APP). Re-run the installer to update $INSTALL_DIR."
+fi
 
 OLD_INSTALL_DIR="$HOME/akari-video"
 if [[ -f "$OLD_INSTALL_DIR/.akari-install-ref" ]] \
@@ -92,35 +251,40 @@ echo ""
 #  1. Node.js + npm
 # ═══════════════════════════════════════════════
 
+node_version_supported() {
+    [[ "$1" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]] || return 1
+    [[ "${BASH_REMATCH[1]}" -gt 20 ]] || [[ "${BASH_REMATCH[1]}" -eq 20 && "${BASH_REMATCH[2]}" -ge 19 ]]
+}
+
 check_node() {
-    if has node; then
-        local major
-        major=$(node --version 2>/dev/null | sed 's/v//' | cut -d. -f1)
-        if [[ "$major" -ge 20 ]]; then
-            info "  [OK] Node.js $(node --version)"
-            info "  [OK] npm     $(npm --version 2>/dev/null || echo '?')"
-            return 0
-        else
-            warn "  [!!] Node.js $(node --version) — v20+ required"
-            return 1
-        fi
+    local node_version npm_version
+    if ! node_version="$(node --version 2>/dev/null)"; then
+        err "  [--] Node.js not found or could not be run"
+        return 1
     fi
-    err "  [--] Node.js not found"
-    return 1
+    if ! node_version_supported "$node_version"; then
+        warn "  [!!] Node.js $node_version — v20.19+ required"
+        return 1
+    fi
+    if ! npm_version="$(npm --version 2>/dev/null)" || [[ ! "$npm_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+        warn "  [!!] npm not found or could not be run"
+        return 1
+    fi
+    info "  [OK] Node.js $node_version"
+    info "  [OK] npm     $npm_version"
 }
 
-# sudo にパスワードなしでアクセスできるか（-n はプロンプトを一切出さず即座に
-# 成否だけ返す）。ダイアログ・プロンプトを一切出さないための必須ガード。
-have_passwordless_sudo() {
-    has sudo && sudo -n true >/dev/null 2>&1
-}
+check_portable_node() (
+    local bin="$1"
+    [[ -f "$bin/node" && -x "$bin/node" && -f "$bin/npm" && -x "$bin/npm" ]] || return 1
+    export PATH="$bin${PATH:+:$PATH}"
+    check_node
+)
 
-# nodejs.org の公式 tarball を ~/.akari/runtime/ へ展開する。admin 権限不要・
-# sudo 不使用。以後このプロセス内では PATH の先頭に置いて node/npm を使う。
-install_portable_node() {
-    local target_os arch node_platform node_arch node_name dest_dir url tmp_dir tmp_tar
-    target_os=$(os)
-    arch="$(uname -m)"
+# Install Node and npm together and keep partial downloads out of the runtime.
+install_portable_node() (
+    local target_os="$1" arch="$2" node_platform node_arch node_name dest_dir physical_dest
+    local url tmp_dir tmp_tar="" next previous ready=false
 
     case "$target_os" in
         macos) node_platform="darwin" ;;
@@ -134,65 +298,66 @@ install_portable_node() {
     esac
 
     node_name="node-v${PORTABLE_NODE_VERSION}-${node_platform}-${node_arch}"
-    dest_dir="$HOME/.akari/runtime/${node_name}"
-
-    if [[ -x "$dest_dir/bin/node" ]]; then
-        info "  [OK] Portable Node.js already installed: $dest_dir"
-    else
-        echo ""
-        info "Downloading portable Node.js v${PORTABLE_NODE_VERSION} (${node_platform}-${node_arch})..."
-        info "  → $HOME/.akari/runtime/ (no admin password needed)"
-        mkdir -p "$HOME/.akari/runtime"
-        url="https://nodejs.org/dist/v${PORTABLE_NODE_VERSION}/${node_name}.tar.gz"
-        tmp_dir="$(mktemp -d)"
-        tmp_tar="$tmp_dir/node.tar.gz"
-        if ! curl -fsSL "$url" -o "$tmp_tar"; then
-            err "  Failed to download portable Node.js from $url"
-            rm -rf "$tmp_dir"
-            return 1
-        fi
-        tar -xzf "$tmp_tar" -C "$HOME/.akari/runtime"
-        rm -rf "$tmp_dir"
-    fi
-
-    export PATH="$dest_dir/bin:$PATH"
-    if has node; then
-        info "  Node.js $(node --version) ready (portable — $dest_dir)"
+    dest_dir="$RUNTIME_DIR/$node_name"
+    if check_portable_node "$dest_dir/bin" >/dev/null; then
+        info "  [OK] Portable Node.js already installed: $dest_dir" >&2
+        printf '%s\n' "$dest_dir/bin"
         return 0
     fi
-    err "  Portable Node.js install did not produce a working binary"
-    return 1
-}
-
-install_node() {
-    local target_os
-    target_os=$(os)
-
-    # sudo がパスワードなしで使える Linux だけ、システムパッケージマネージャ
-    # 経由の高速路を試す。それ以外（macOS 全般・sudo 不可の Linux）は最初から
-    # ポータブル Node へ進む — brew / パスワード付き sudo は一切呼ばない。
-    if [[ "$target_os" == "linux" ]] && have_passwordless_sudo; then
-        echo ""
-        info "Installing Node.js (v20 LTS) via system package manager..."
-        if has apt-get; then
-            curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-            sudo apt-get install -y nodejs
-        elif has dnf; then
-            curl -fsSL https://rpm.nodesource.com/setup_20.x | sudo bash -
-            sudo dnf install -y nodejs
-        elif has pacman; then sudo pacman -S --noconfirm nodejs npm
-        elif has apk; then sudo apk add --no-cache nodejs npm
-        elif has zypper; then sudo zypper install --non-interactive nodejs20 npm
+    if [[ -d "$dest_dir" ]]; then
+        physical_dest="$(physical_directory_path "$dest_dir")" || return 1
+        if at_or_below "$TMPDIR" "$physical_dest"; then
+            err "Set TMPDIR outside the portable Node.js directory ($dest_dir), which is replaced during installation." >&2
+            return 1
         fi
-        if has node; then
-            info "  Node.js $(node --version) installed"
-            return 0
-        fi
-        warn "  System package manager install did not produce a usable Node.js — falling back to portable Node.js"
     fi
 
-    install_portable_node
-}
+    info "Downloading portable Node.js v${PORTABLE_NODE_VERSION} (${node_platform}-${node_arch})..." >&2
+    info "  → $RUNTIME_DIR/ (no admin password needed)" >&2
+    url="https://nodejs.org/dist/v${PORTABLE_NODE_VERSION}/${node_name}.tar.gz"
+    tmp_dir="$(mktemp -d "$RUNTIME_DIR/.node-install.XXXXXX")" || return 1
+    next="$tmp_dir/unpack/$node_name"
+    previous="$tmp_dir/previous"
+    rename_runtime_path() {
+        # Use an exact same-filesystem rename, even if the target is a directory.
+        "$next/bin/node" -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$@"
+    }
+    cleanup_node_install() {
+        if [[ -n "$tmp_tar" ]]; then rm -f -- "$tmp_tar" || true; fi
+        if [[ -e "$previous" || -L "$previous" ]]; then
+            if [[ "$ready" == true ]]; then
+                if ! rm -rf -- "$previous"; then
+                    warn "  Could not remove the previous portable Node.js at $previous." >&2
+                    return 0
+                fi
+            elif [[ -e "$dest_dir" || -L "$dest_dir" ]] || ! rename_runtime_path "$previous" "$dest_dir"; then
+                err "  Could not restore the previous portable Node.js. Recovery files: $previous" >&2
+                return 1
+            fi
+        fi
+        rm -rf -- "$tmp_dir" || warn "  Could not remove portable Node.js staging files at $tmp_dir." >&2
+    }
+    trap cleanup_node_install EXIT
+    tmp_tar="$(mktemp "$TMPDIR/akari-node.XXXXXX")" || return 1
+    if ! curl -fsSL "$url" -o "$tmp_tar"; then
+        err "  Failed to download portable Node.js from $url" >&2
+        return 1
+    fi
+    mkdir -- "$tmp_dir/unpack" || return 1
+    tar --no-same-owner -xzf "$tmp_tar" -C "$tmp_dir/unpack" || return 1
+    check_portable_node "$next/bin" >&2 || return 1
+    if [[ -e "$dest_dir" || -L "$dest_dir" ]]; then
+        rename_runtime_path "$dest_dir" "$previous" || return 1
+    fi
+    rename_runtime_path "$next" "$dest_dir" || return 1
+    # npm must also run from the final location before the backup is cleaned up.
+    if ! check_portable_node "$dest_dir/bin" >&2; then
+        mv -- "$dest_dir" "$next" || return 1
+        return 1
+    fi
+    ready=true
+    printf '%s\n' "$dest_dir/bin"
+)
 
 # ═══════════════════════════════════════════════
 #  2. AI Agent — opencode (primary) / Claude Code (secondary)
@@ -240,132 +405,276 @@ check_ffmpeg() {
 #     さらの Mac で git を叩くと Xcode CLT ダイアログが出るため。
 # ═══════════════════════════════════════════════
 
-# AKARI_REF が明示されていればそれを使う。無ければ最新の vX.Y.Z タグ、
-# それも無ければ main ブランチへ落とす（従来の git 版と同じ優先順位）。
-resolve_target_ref() {
-    if [[ -n "${AKARI_REF:-}" ]]; then
-        echo "$AKARI_REF"
-        return 0
-    fi
-    local tags
-    tags="$(curl -fsSL "https://api.github.com/repos/$REPO/tags?per_page=100" 2>/dev/null \
-        | grep -o '"name": *"v[0-9][^"]*"' | sed -E 's/.*"(v[^"]+)"/\1/' || true)"
-    if [[ -n "$tags" ]]; then
-        printf '%s\n' "$tags" | sort -V | tail -1
-        return 0
-    fi
-    echo "main"
+# Keep the feed and channel rules in sync with the launcher. A bootstrap
+# has no local launcher to import yet.
+valid_ref() {
+    local LC_ALL=C
+    [[ "$1" =~ ^[a-zA-Z0-9._/-]{1,200}$ && "$1" != -* && "$1" != *..* ]]
 }
 
-# $ref のソースツリーを $dest へ展開する（$dest は展開前に空でなくてもよい —
-# 既存ファイルは tarball の内容で上書きされる）。
+resolve_target_ref() {
+    if [[ "${AKARI_REF+x}" ]]; then
+        printf '%s\n' "$AKARI_REF"
+        return 0
+    fi
+    local channel feed ref
+    channel="${AKARI_CHANNEL:-$(node -e '
+        try {
+            const prefs = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            if (prefs.channel === "prerelease") console.log("prerelease");
+        } catch {}
+    ' "$AKARI_HOME/update-preferences.json")}"
+    case "$channel" in
+        beta|prerelease) channel=prerelease; feed=prerelease.json ;;
+        *) channel=stable; feed=latest.json ;;
+    esac
+    if ref="$(curl -fsSL --max-time 15 --globoff -- "${AKARI_UPDATE_FEED_URL:-https://github.com/$REPO/releases/download/updates/$feed}" |
+        node -e '
+            try {
+                const { schema, product } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+                if (typeof schema === "number" && typeof product === "string"
+                    && /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(product)
+                    && (process.argv[1] === "prerelease" || !product.includes("-"))) {
+                    console.log("v" + product);
+                } else {
+                    process.exitCode = 1;
+                }
+            } catch { process.exitCode = 1; }
+        ' "$channel")" && valid_ref "$ref"; then
+        printf '%s\n' "$ref"
+        return 0
+    fi
+    err "Cannot resolve the $channel release from the update feed. Re-run with AKARI_REF=vX.Y.Z or AKARI_REF=main." >&2
+    return 1
+}
+
+cli_tar_exclusions() {
+    # Match only root directories inside the archive's wrapper.
+    # bsdtar skips members whose name is replaced with an empty string.
+    if [[ "$1" == *bsdtar* ]]; then
+        printf '%s\n' -s '|^[^/]*/apps\(/.*\)\{0,1\}$||S' -s '|^[^/]*/evidence\(/.*\)\{0,1\}$||S'
+    else
+        printf '%s\n' --anchored --no-wildcards-match-slash --exclude='*/apps' --exclude='*/evidence'
+    fi
+}
+
 fetch_release_tarball() {
-    local ref="$1" dest="$2" url tmp_dir tmp_tar
+    local ref="$1" dest="$2" url tar_version exclusion
+    local tar_args=(-xzf - -C "$dest" --strip-components=1 --no-same-owner)
+    local pipeline_status
     case "$ref" in
         main|master) url="https://codeload.github.com/$REPO/tar.gz/refs/heads/$ref" ;;
         *)           url="https://codeload.github.com/$REPO/tar.gz/refs/tags/$ref" ;;
     esac
-    mkdir -p "$dest"
-    tmp_dir="$(mktemp -d)"
-    tmp_tar="$tmp_dir/archive.tar.gz"
-    if ! curl -fsSL "$url" -o "$tmp_tar"; then
-        rm -rf "$tmp_dir"
+    if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
+        tar_version="$(tar --version 2>/dev/null)" || return 1
+        while IFS= read -r exclusion; do
+            tar_args+=("$exclusion")
+        done < <(cli_tar_exclusions "$tar_version")
+    fi
+    if curl -fsSL --globoff -- "$url" | tar "${tar_args[@]}"; then
+        return 0
+    else
+        pipeline_status=("${PIPESTATUS[@]}")
+        err "  Archive transfer failed (curl exit ${pipeline_status[0]}, tar exit ${pipeline_status[1]})." >&2
         return 1
     fi
-    tar -xzf "$tmp_tar" -C "$dest" --strip-components=1
-    rm -rf "$tmp_dir"
 }
 
-# 既存インストールの更新: node_modules は再利用（この後の npm install が整合
-# させる）、それ以外は取得した新しい内容で丸ごと置き換える（git checkout
-# --force 相当）。
-update_install() {
-    local ref="$1"
-    local tmp_dir
-    tmp_dir="$(mktemp -d)"
-    if ! fetch_release_tarball "$ref" "$tmp_dir"; then
-        rm -rf "$tmp_dir"
-        return 1
+check_app_files() {
+    local file path
+    local required=(package.json akari.sh "$LAUNCHER" "$RENDER_CUT")
+    if [[ "${2:-}" == --staged ]]; then
+        for file in "${required[@]}" .akari-install-ref .akari-install-home; do
+            path="$1/$file"
+            while [[ "$path" != "$1" ]]; do
+                if [[ -L "$path" ]]; then
+                    err "  Unexpected symbolic link in $1: ${path#"$1/"}." >&2
+                    return 1
+                fi
+                path="${path%/*}"
+            done
+        done
     fi
-    find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
-    cp -a "$tmp_dir"/. "$INSTALL_DIR"/
-    rm -rf "$tmp_dir"
-    echo "$ref" > "$INSTALL_DIR/.akari-install-ref"
+    for file in "${required[@]}"; do
+        if [[ ! -f "$1/$file" ]]; then
+            err "  Missing $file in $1." >&2
+            return 1
+        fi
+    done
 }
+
+# Stage and validate on the destination filesystem. Keep the previous app
+# until the rename succeeds, reusing node_modules for the subsequent npm install.
+update_install() (
+    local ref="$1" stage next previous moved_modules=false
+    stage="$(mktemp -d "$INSTALL_PARENT/.akari-install.XXXXXX")" || return 1
+    next="$stage/app"
+    previous="$stage/previous"
+    cleanup_stage() {
+        if [[ -d "$previous" && ! -e "$INSTALL_DIR" ]]; then
+            if [[ "$moved_modules" == "true" ]]; then
+                mv -- "$next/node_modules" "$previous/" || return 1
+            fi
+            mv -- "$previous" "$INSTALL_DIR" || return 1
+        elif [[ -d "$previous" && -d "$next" ]]; then
+            return 1
+        fi
+        rm -rf -- "$stage"
+    }
+    trap 'cleanup_stage || err "  Could not restore the previous installation. Recovery files: $stage" >&2' EXIT
+    mkdir -- "$next" || return 1
+    fetch_release_tarball "$ref" "$next" || return 1
+    check_app_files "$next" --staged || return 1
+    if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
+        apply_cli_workspaces "$next" || return 1
+    fi
+    printf '%s\n' "$ref" > "$next/.akari-install-ref" || return 1
+    if [[ "$MANAGED_INSTALL" != true ]]; then
+        printf '%s\n' "$AKARI_HOME" > "$next/.akari-install-home" || return 1
+    fi
+    if [[ -f "$INSTALL_DIR/.akari-install-ref" ]]; then
+        mv -- "$INSTALL_DIR" "$previous" || return 1
+        if [[ -e "$previous/node_modules" || -L "$previous/node_modules" ]]; then
+            [[ ! -e "$next/node_modules" && ! -L "$next/node_modules" ]] || return 1
+            mv -- "$previous/node_modules" "$next/" || return 1
+            moved_modules=true
+        fi
+    fi
+    # renameSync replaces an empty destination and refuses a non-empty one.
+    node -e 'require("fs").renameSync(process.argv[1], process.argv[2])' "$next" "$INSTALL_DIR"
+)
+
+apply_cli_workspaces() {
+    (cd "$1" && node -e "const fs = require('fs'); const p = 'package.json'; const pkg = JSON.parse(fs.readFileSync(p, 'utf8')); pkg.workspaces = ['packages/*']; fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + '\n');")
+}
+
+write_akari_entrypoint() (
+    local temp app_word physical_bin
+    temp="$(mktemp "$AKARI_BIN/.akari.XXXXXX")" || return 1
+    trap 'rm -f -- "$temp"' EXIT
+    if [[ "$MANAGED_INSTALL" == true ]]; then
+        app_word='"$AKARI_HOME/app"'
+    else
+        printf -v app_word '%q' "$INSTALL_DIR"
+    fi
+    {
+        printf '#!/bin/bash\n%s\n' "$ENTRYPOINT_MARKER" &&
+        cat <<'SHIM' &&
+set -e
+case "$0" in
+    */*) bin_dir="${0%/*}" ;;
+    *) bin_dir=. ;;
+esac
+AKARI_HOME="$(CDPATH= cd -L -- "$bin_dir/.." && pwd -P)"
+export AKARI_HOME
+SHIM
+        printf 'node_bin=%q\napp_dir=%s\n' "$NODE_BIN" "$app_word" &&
+        cat <<'SHIM' &&
+case "${node_bin%/*}" in
+    *:*) ;;
+    *) export PATH="${node_bin%/*}${PATH:+:$PATH}" ;;
+esac
+case "${1:-}" in --preview|-pv) exec /bin/bash "$app_dir/akari.sh" "$@" ;; esac
+SHIM
+        printf 'exec "$node_bin" "$app_dir/%s" "$@"\n' "$LAUNCHER"
+    } > "$temp" || return 1
+    chmod 755 "$temp" || return 1
+    physical_bin="$(physical_directory_path "$AKARI_BIN")" || return 1
+    check_entrypoint_destination "$physical_bin" || return 1
+    if [[ -e "$AKARI_ENTRYPOINT" || -L "$AKARI_ENTRYPOINT" ]]; then
+        managed_akari_entrypoint "$AKARI_ENTRYPOINT" || return 1
+        "$NODE_BIN" -e 'require("fs").renameSync(process.argv[1], process.argv[2])' "$temp" "$AKARI_ENTRYPOINT"
+    else
+        # Publish the first copy without replacing anything created after preflight.
+        "$NODE_BIN" -e 'require("fs").linkSync(process.argv[1], process.argv[2])' "$temp" "$AKARI_ENTRYPOINT"
+    fi
+)
 
 # ═══════════════════════════════════════════════
 #  Main
 # ═══════════════════════════════════════════════
 
+if [[ "${AKARI_REF+x}" ]] && ! valid_ref "$AKARI_REF"; then
+    err "Invalid AKARI_REF. Use 1–200 ASCII letters, digits, dots, underscores, hyphens or slashes, with no leading hyphen or consecutive dots." >&2
+    exit 1
+fi
+
 echo "Checking dependencies..."
 echo ""
 
-node_ok=false; check_node && node_ok=true
-agent_ok=false; check_agent && agent_ok=true
-check_ffmpeg || true
-
-if [[ "$SKIP_DEPS" == "false" ]]; then
-    if [[ "$node_ok" == "false" ]]; then
-        install_node || true
-        has node && node_ok=true
-        if [[ "$node_ok" == "false" ]]; then
-            echo ""
-            err "  Node.js の準備に失敗しました。npm install 以降を続行できません。"
-            err "  手動で Node.js v20.19 以上（または v22 LTS）を導入してから、再度このインストーラを実行してください。"
-            exit 1
-        fi
-    fi
-
-    if [[ "$agent_ok" == "false" ]]; then
+TARGET_OS="$(os)"
+if ! check_node; then
+    if [[ "$SKIP_DEPS" == "false" ]] && portable_bin="$(install_portable_node "$TARGET_OS" "$(uname -m)")"; then
+        export PATH="$portable_bin${PATH:+:$PATH}"
+    else
         echo ""
-        warn "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-        warn "  AI agent is required."
-        warn ""
-        warn "  opencode (free, recommended)"
-        warn "  Claude Code (paid) — https://claude.ai/install.sh"
-        warn "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-        echo ""
-        # /dev/tty はパーミッションビット上は rw に見えても、制御端末を持たない
-        # プロセス（コンテナ・CI・パイプ実行）では open(2) 自体が ENXIO で失敗する。
-        # -r/-w の事前チェックでは検出できないため、read を直接試みて失敗を拾う。
-        if ! read -rp "Install opencode now? [Y/n] " answer 2>/dev/null </dev/tty; then
-            answer=n
-        fi
-        if [[ "${answer:-Y}" =~ ^[Yy] ]]; then
-            install_opencode || true
-        else
-            echo ""
-            warn "  Install manually:"
-            warn "    curl -fsSL https://opencode.ai/install | bash"
-            echo ""
-        fi
-        check_agent && agent_ok=true
+        err "  Node.js の準備に失敗しました。npm install 以降を続行できません。"
+        err "  手動で Node.js v20.19 以上（または v22 LTS）を導入してから、再度このインストーラを実行してください。"
+        exit 1
     fi
 fi
 
-# Clone or update — 配布はリリースタグ固定（既定で main を配らない）
-# main には検収前の変更が入り得るため、版整合ゲートを通過した最新のリリースタグ
-# （vX.Y.Z）へ展開する。開発者が main や特定 ref を追いたい場合は
-# AKARI_REF=main のように環境変数で上書きできる。git は使わない — GitHub の
-# tarball（codeload.github.com）を curl + tar で展開する。
+NODE_BIN="$(command -v node)"
+NODE_BIN="$(CDPATH= cd -P -- "$(dirname -- "$NODE_BIN")" && pwd -P)/$(basename -- "$NODE_BIN")"
+
+TARGET_REF=""
+if [[ -f "$INSTALL_DIR/.akari-install-ref" || ! -d "$INSTALL_DIR" || -z "$(ls -A "$INSTALL_DIR")" ]]; then
+    TARGET_REF="$(resolve_target_ref)" || exit 1
+fi
+
+agent_ok=false
+if [[ "$NO_AGENT" != "1" ]]; then
+    check_agent && agent_ok=true
+fi
+check_ffmpeg || true
+
+if [[ "$SKIP_DEPS" == "false" && "$NO_AGENT" != "1" && "$agent_ok" == "false" ]]; then
+    echo ""
+    warn "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    warn "  AI agent is required."
+    warn ""
+    warn "  opencode (free, recommended)"
+    warn "  Claude Code (paid) — https://claude.ai/install.sh"
+    warn "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo ""
+    # /dev/tty はパーミッションビット上は rw に見えても、制御端末を持たない
+    # プロセス（コンテナ・CI・パイプ実行）では open(2) 自体が ENXIO で失敗する。
+    # -r/-w の事前チェックでは検出できないため、read を直接試みて失敗を拾う。
+    if ! read -rp "Install opencode now? [Y/n] " answer 2>/dev/null </dev/tty; then
+        answer=n
+    fi
+    if [[ "${answer:-Y}" =~ ^[Yy] ]]; then
+        install_opencode || true
+    else
+        echo ""
+        warn "  Install manually:"
+        warn "    curl -fsSL https://opencode.ai/install | bash"
+        echo ""
+    fi
+    check_agent && agent_ok=true
+fi
+
 echo ""
-if [[ -f "$INSTALL_DIR/.akari-install-ref" ]]; then
+if [[ -z "$TARGET_REF" ]]; then
+    warn "Directory exists but was not created by this installer: $INSTALL_DIR — skipping download."
+    check_app_files "$INSTALL_DIR" || exit 1
+    TARGET_REF="$(node -p 'require(process.argv[1]).version' "$INSTALL_DIR/packages/akari-launcher/package.json")"
+    if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
+        apply_cli_workspaces "$INSTALL_DIR"
+    fi
+elif [[ -f "$INSTALL_DIR/.akari-install-ref" ]]; then
     info "Repository exists at $INSTALL_DIR"
     info "Fetching updates..."
-    TARGET_REF="$(resolve_target_ref)"
     if update_install "$TARGET_REF"; then
         info "  Updated to: $TARGET_REF"
     else
         err "Failed to fetch update ($TARGET_REF)"
         exit 1
     fi
-elif [[ -d "$INSTALL_DIR" ]] && [[ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]]; then
-    warn "Directory exists but was not created by this installer: $INSTALL_DIR — skipping download."
 else
-    TARGET_REF="$(resolve_target_ref)"
     info "Downloading $REPO ($TARGET_REF)..."
-    if fetch_release_tarball "$TARGET_REF" "$INSTALL_DIR"; then
-        echo "$TARGET_REF" > "$INSTALL_DIR/.akari-install-ref"
+    if update_install "$TARGET_REF"; then
         info "  Downloaded: $TARGET_REF"
     else
         err "Failed to download $REPO ($TARGET_REF)"
@@ -375,19 +684,16 @@ fi
 
 echo ""
 info "Installing npm dependencies..."
-# 新規・更新とも、展開先だけを CLI 用に絞る（ブラウザプレビューを含む）。
-# AKARI_INSTALL_SHELL=1 の場合だけ、配布元の workspaces をそのまま使う。
-if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
-    (cd "${INSTALL_DIR}" && node -e "const fs = require('fs'); const p = 'package.json'; const pkg = JSON.parse(fs.readFileSync(p, 'utf8')); pkg.workspaces = ['packages/*']; fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + '\n');")
+# Keep installation caches writable when only AKARI_HOME is writable.
+if [[ ! -w "$HOME" ]]; then
+    export npm_config_cache="${npm_config_cache:-${NPM_CONFIG_CACHE:-$AKARI_HOME/cache/npm}}"
+    export electron_config_cache="${electron_config_cache:-$AKARI_HOME/cache/electron}"
 fi
-NPM_INSTALL_LOG="$(mktemp "${TMPDIR:-/tmp}/akari-npm-install.XXXXXX")"
-# pipefail 下で npm install の非ゼロ終了を握りつぶさず拾うため、パイプ全体は
-# 一時的に -e を外して実行し、PIPESTATUS[0]（npm 自身の終了コード。tee/grep の
-# 終了コードではない）を直接読む。tee でログへも残しつつ画面には引き続き
-# リアルタイムでストリーミングする（npm warn 行だけ間引く）。
+NPM_INSTALL_LOG="$(mktemp "$TMPDIR/akari-npm-install.XXXXXX")"
+# Keep optional dependency diagnostics in the log and surface npm's own exit code.
 set +e
-(cd "$INSTALL_DIR" && npm install --no-audit --no-fund --loglevel=error) 2>&1 \
-    | tee "$NPM_INSTALL_LOG" | grep -v "^npm warn"
+(cd "$INSTALL_DIR" && ONNXRUNTIME_NODE_INSTALL="${ONNXRUNTIME_NODE_INSTALL-skip}" npm install --no-audit --no-fund --loglevel=verbose) 2>&1 \
+    | tee "$NPM_INSTALL_LOG" | grep -vE '^npm (warn|verbose|info|http) '
 npm_install_exit="${PIPESTATUS[0]}"
 set -e
 
@@ -403,8 +709,13 @@ if [[ "$npm_install_exit" -ne 0 ]]; then
     echo ""
     if grep -qiE 'gyp ERR|node-gyp|xcode-select|xcrun|CommandLineTools|Python was not found|No Xcode or CLT version detected' "$NPM_INSTALL_LOG"; then
         warn "  ネイティブモジュールのビルド（node-gyp）に失敗しているようです。"
-        warn "  Xcode Command Line Tools が未導入だと発生します。次を実行してから再度お試しください:"
-        warn "    xcode-select --install"
+        case "$TARGET_OS" in
+            macos)
+                warn "  Xcode Command Line Tools が未導入だと発生します。次を実行してから再度お試しください:"
+                warn "    xcode-select --install" ;;
+            linux)
+                warn "  Python 3、make、C/C++ コンパイラーを確認し、不足しているものを導入してから再度お試しください。" ;;
+        esac
     else
         warn "  次の一手:"
         warn "    1. 上のログで原因を確認する"
@@ -413,7 +724,37 @@ if [[ "$npm_install_exit" -ne 0 ]]; then
     echo ""
     exit "$npm_install_exit"
 fi
-rm -f "$NPM_INSTALL_LOG"
+EXPORT_READY=false
+if (cd "$INSTALL_DIR" && node --input-type=module -e '
+    import { constants } from "node:fs";
+    import { access, stat } from "node:fs/promises";
+    import { basename } from "node:path";
+    import { resolveElectronLauncher } from "./packages/osr-export/src/runner.mjs";
+    delete process.env.ELECTRON_OVERRIDE_DIST_PATH;
+    const electron = await resolveElectronLauncher({ allowDesktop: false, async probe(path, { kind }) {
+        try {
+            const entry = await stat(path);
+            if (kind === "dist-entry" && basename(path) === "Electron.app") return entry.isDirectory();
+            if (!entry.isFile()) return false;
+            if (kind === "npm-electron") await access(path, constants.X_OK);
+            return true;
+        } catch { return false; }
+    } });
+    process.exitCode = electron.kind === "npm-electron" ? 0 : 1;
+'); then
+    EXPORT_READY=true
+    rm -f -- "$NPM_INSTALL_LOG"
+else
+    warn "  [!!] Electron is missing or incomplete. Video export requires Electron."
+    warn "       Access to GitHub release downloads may be restricted."
+    warn "       Re-run npm install in $INSTALL_DIR or set AKARI_OSR_ELECTRON=<path>."
+    warn "       npm install log: $NPM_INSTALL_LOG"
+fi
+
+if ! write_akari_entrypoint; then
+    installation_path_error "$AKARI_ENTRYPOINT"
+    exit 1
+fi
 
 echo ""
 echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
@@ -431,23 +772,26 @@ case "$(basename "${SHELL:-bash}")" in
   bash) SHELL_CONFIG="$HOME/.bashrc" ;;
 esac
 
-if [[ -n "$SHELL_CONFIG" ]] && ! grep -q "$INSTALL_DIR" "$SHELL_CONFIG" 2>/dev/null; then
-  echo "" >> "$SHELL_CONFIG"
-  echo "# AKARI Video" >> "$SHELL_CONFIG"
-  echo "export PATH=\"\$PATH:$INSTALL_DIR\"" >> "$SHELL_CONFIG"
-  # このプロセス内にだけ反映される（curl | bash では呼び出し元のシェルへは届かない）
-  export PATH="$PATH:$INSTALL_DIR"
-  info "  PATH を通しました: $SHELL_CONFIG"
-  warn "  ※ 今開いているターミナルにはまだ反映されていません（akari.sh: command not found になります）"
-  warn "     新しいターミナルを開くか、次を実行してから akari.sh を使ってください:"
-  warn "       source $SHELL_CONFIG"
+# Keep the app directory on PATH for scripts that call akari.sh directly.
+PATH_LINE="$(printf 'export PATH=%q${PATH:+":$PATH"}:%q' "$AKARI_BIN" "$INSTALL_DIR")"
+if [[ -n "$SHELL_CONFIG" ]] && ! grep -Fxq -- "$PATH_LINE" "$SHELL_CONFIG" 2>/dev/null; then
+  if { printf '\n# AKARI Video\n%s\n' "$PATH_LINE" >> "$SHELL_CONFIG"; } 2>/dev/null; then
+    info "  PATH を通しました: $SHELL_CONFIG"
+    warn "  ※ 今開いているターミナルにはまだ反映されていません（akari: command not found になります）"
+    warn "     新しいターミナルを開くか、次を実行してから akari を使ってください:"
+    warn "       source $SHELL_CONFIG"
+  else
+    warn "  Could not add AKARI Video to PATH in $SHELL_CONFIG. Use $AKARI_ENTRYPOINT directly."
+    SHELL_CONFIG=""
+  fi
 elif [[ -z "$SHELL_CONFIG" ]]; then
   warn "  PATH の自動登録に対応していないシェルです。手動で以下を PATH に追加してください:"
-  warn "    $INSTALL_DIR"
+  warn "    $AKARI_BIN"
 fi
+export PATH="$AKARI_BIN${PATH:+:$PATH}:$INSTALL_DIR"
 
 # 入口スキルだけをユーザー領域へ配置する（失敗しても本体導入は成功）。
-if ! node "$INSTALL_DIR/packages/akari-launcher/bin/akari.mjs" skills install --entry >/dev/null 2>&1; then
+if [[ "$NO_AGENT" != "1" ]] && ! node "$INSTALL_DIR/$LAUNCHER" skills install --entry >/dev/null 2>&1; then
   warn "入口スキルの配置に失敗しました。akari skills install --entry で再試行できます。"
 fi
 
@@ -455,13 +799,13 @@ fi
 if [[ -n "$SHELL_CONFIG" ]]; then
   PATH_REFRESH_HINT="source $SHELL_CONFIG"
 else
-  PATH_REFRESH_HINT="PATH に $INSTALL_DIR を追加"
+  PATH_REFRESH_HINT="PATH に $AKARI_BIN を追加"
 fi
 
 # ─── Detect primary AI agent for Quick Start ───
-if has claude; then
+if [[ "$NO_AGENT" != "1" ]] && has claude; then
   AGENT_NAME="Claude Code"
-elif has opencode; then
+elif [[ "$NO_AGENT" != "1" ]] && has opencode; then
   AGENT_NAME="opencode"
 else
   AGENT_NAME="AI エージェント"
@@ -469,22 +813,33 @@ fi
 
 echo ""
 echo -e "  ${BOLD}Quick start:${NC}"
-echo "    どのフォルダでも AI エージェントに『動画を作りたい』と言えば始まります。"
+if [[ "$NO_AGENT" != "1" ]]; then
+    echo "    どのフォルダでも AI エージェントに『動画を作りたい』と言えば始まります。"
+fi
 echo ""
 echo -e "    0. 新しいターミナルを開く（または今のターミナルで PATH を反映する）"
 echo -e "       ${MUTED}${PATH_REFRESH_HINT}${NC}"
 echo ""
 echo -e "    1. ヘルプを表示（サブコマンド一覧）"
-echo -e "       ${MUTED}akari.sh --help${NC}"
+echo -e "       ${MUTED}akari --help${NC}"
 echo ""
 echo -e "    2. 作業用ディレクトリを作って移動"
 echo -e "       ${MUTED}mkdir ~/my-first-video && cd ~/my-first-video${NC}"
 echo ""
-echo -e "    3. ${AGENT_NAME} を起動（プロジェクトが自動生成される）"
-echo -e "       ${MUTED}akari.sh${NC}"
-echo ""
+if [[ "$NO_AGENT" != "1" ]]; then
+    echo -e "    3. ${AGENT_NAME} を起動（プロジェクトが自動生成される）"
+    echo -e "       ${MUTED}akari${NC}"
+    echo ""
+fi
 echo -e "    4. 別の端末でプレビューサーバーを起動"
-echo -e "       ${MUTED}akari.sh --preview${NC}"
+echo -e "       ${MUTED}akari --preview${NC}"
 echo ""
 echo -e "${MUTED}Docs: https://github.com/$REPO/blob/main/docs/getting-started.ja.md${NC}"
 echo ""
+
+"$NODE_BIN" -e '
+    const [app, akari, node, ref, akari_home, render_cut, ready] = process.argv.slice(1);
+    console.log("AKARI_INSTALL_RESULT " + JSON.stringify({
+        app, akari, node, ref, akari_home, render_cut, export_ready: ready === "true",
+    }));
+' "$INSTALL_DIR" "$AKARI_ENTRYPOINT" "$NODE_BIN" "$TARGET_REF" "$AKARI_HOME" "$INSTALL_DIR/$RENDER_CUT" "$EXPORT_READY"
