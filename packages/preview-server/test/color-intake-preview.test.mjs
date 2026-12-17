@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -103,4 +104,104 @@ test("preview: タグなし H.264 と ProRes の sources[].path を派生物へ�
   // 差し替え先はプロジェクト内に実在し、frame-engine の /media/ から読める相対パスである。
   const bytes = await readFile(join(root, byId.get("p").proxy));
   assert.ok(bytes.length > 0);
+});
+
+test("preview /api/summary: アルファ取り込みが宣言済みマスク原本を上書きしない", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 180_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-preview-alpha-declared-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const realMov = join(root, "person.mov");
+  runFfmpeg([
+    "-f", "lavfi", "-i", "testsrc2=size=96x54:rate=12:duration=1",
+    "-f", "lavfi", "-i", "nullsrc=size=96x54:rate=12:duration=1,geq=lum='if(gt(Y,2*N),255,0)'",
+    "-filter_complex", "[0:v][1:v]alphamerge,format=yuva444p10le",
+    "-an", "-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le", realMov,
+  ]);
+  await symlink(realMov, join(root, "alias.mov"));
+  runFfmpeg([
+    "-f", "lavfi", "-i", "testsrc2=size=96x54:rate=12:duration=1",
+    "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    join(root, "other.mp4"),
+  ]);
+  const explicitMask = join(root, "person.mask.mp4");
+  runFfmpeg([
+    "-f", "lavfi", "-i", "nullsrc=size=96x54:rate=12:duration=1,geq=lum='128':cb=128:cr=128",
+    "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", explicitMask,
+  ]);
+  const past = new Date(Date.now() - 60_000);
+  await utimes(explicitMask, past, past);
+  const explicitBytes = await readFile(explicitMask);
+
+  const edit = {
+    version: 2,
+    output: { width: 96, height: 54, fps: 12 },
+    sources: [
+      { id: "person", path: "alias.mov" },
+      { id: "other", path: "other.mp4" },
+      { id: "mask", path: "person.mask.mp4" },
+    ],
+    tracks: [
+      {
+        id: "v1",
+        lane: "visual",
+        items: [
+          { id: "l-other", at: 0, duration: 12, source: { kind: "media", src: "other", in: 0, out: 1 }, mask: "mask" },
+        ],
+      },
+      {
+        id: "v2",
+        lane: "visual",
+        items: [
+          { id: "l-person", at: 0, duration: 12, source: { kind: "media", src: "person", in: 0, out: 1 }, blend: "screen" },
+        ],
+      },
+    ],
+  };
+  await writeFile(join(root, "edit.json"), JSON.stringify(edit, null, 2));
+
+  const port = await new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port: assigned } = server.address();
+      server.close(() => resolve(assigned));
+    });
+  }).catch((error) => {
+    if (error?.code === "EPERM") return null;
+    throw error;
+  });
+  if (port === null) {
+    t.skip("local TCP listener is unavailable in this sandbox");
+    return;
+  }
+
+  const serverScript = new URL("../src/server.mjs", import.meta.url).pathname;
+  const child = spawn(process.execPath, [serverScript, root, "--port", String(port), "--no-lint"], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(async () => {
+    if (child.exitCode !== null) return;
+    child.kill("SIGTERM");
+    await new Promise((resolve) => child.once("exit", resolve));
+  });
+
+  const base = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 20_000;
+  let ready = false;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${base}/api/raw-edit.json`, { signal: AbortSignal.timeout(1_000) });
+      if (res.ok) { ready = true; break; }
+    } catch { /* retry */ }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(ready, true, "preview-server did not start");
+
+  const summaryRes = await fetch(`${base}/api/summary`);
+  assert.equal(summaryRes.status, 200);
+  const summary = await summaryRes.json();
+  assert.deepEqual(await readFile(explicitMask), explicitBytes, "宣言済みマスク原本を上書きしない");
+  assert.match(summary.frameEngine?.intake?.["l-person"]?.mask ?? "", /^\.akari\/cache\/media\/person\.[0-9a-f]{12}\.mask\.mp4$/u);
 });

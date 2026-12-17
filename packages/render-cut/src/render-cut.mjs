@@ -801,6 +801,7 @@ export async function renderProject(input, options = {}, io = console) {
     const alphaLayers = await prepareAlphaLayers(edit, {
       projectRoot,
       env,
+      declaredInputs,
       resolveInput: createDeclaredMediaResolver(projectRoot, { env }),
     });
     for (const warning of alphaLayers.warnings) addWarning(state, warning);

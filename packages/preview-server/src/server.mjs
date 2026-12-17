@@ -28,7 +28,7 @@ import {
 import { loadTextstyleCatalogSync } from '../../edit-store/lib/textstyle-library-node.js';
 import { resolveFfmpeg, resolveFfprobe } from '../../media-bin/src/index.mjs';
 import { prepareAlphaLayers } from '../../media-bin/src/alpha-intake.mjs';
-import { createDeclaredMediaResolver } from '../../render-cut/src/render-inputs.mjs';
+import { createDeclaredMediaResolver, enumerateDeclaredRenderInputs } from '../../render-cut/src/render-inputs.mjs';
 import {
   requestPreviewAudioSidecar,
   promotePreviewAudioSidecars,
@@ -448,8 +448,18 @@ async function readFrameEnginePreviewEdit(filePath) {
   for (const warning of colorIntake.warnings) console.warn('[preview] ' + warning);
   const colorEdit = colorIntake.edit;
   // アルファ取り込みも色取り込みと同じ宣言済み入力の resolver を通す（拒否は probe も変換もしない）。
+  const hasAlphaCandidate = Array.isArray(colorEdit?.layers)
+    && colorEdit.layers.some(layer => typeof layer?.src === 'string' && /\.(?:webm|mov)$/iu.test(layer.src));
+  const declaredInputs = hasAlphaCandidate
+    ? await enumerateDeclaredRenderInputs({
+        projectRoot,
+        edit: read.data,
+        env: process.env,
+      }).catch(() => null)
+    : null;
   const prepared = await prepareAlphaLayers(colorEdit, {
     projectRoot,
+    declaredInputs,
     resolveInput: createDeclaredMediaResolver(projectRoot, { env: process.env }),
   });
   const audioSummary = prepareFrameEngineAudioSummary(read.data, {

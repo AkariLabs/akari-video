@@ -376,6 +376,166 @@ test("B14: リンク経由のプロジェクト root でも相対パスの .mov 
   assert.ok((await stat(join(projectRoot, "footage", "person-mov.mask.mp4"))).isFile());
 });
 
+test("alpha intake: 明示マスクがある層では自動マスクを作らず、宣言済みマスクを上書きしない", {
+  timeout: 180_000,
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-explicit-mask-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const real = join(directory, "person.mov");
+  generateAlphaMov(real);
+  await symlink(real, join(directory, "alias.mov"));
+  const explicitMask = join(directory, "person.mask.mp4");
+  const explicitBytes = Buffer.from("user-authored-explicit-mask");
+  await writeFile(explicitMask, explicitBytes);
+  const past = new Date(Date.now() - 60_000);
+  await utimes(explicitMask, past, past);
+
+  const prepared = await prepareAlphaLayers({
+    layers: [{ id: "person", src: "alias.mov", mask: "person.mask.mp4" }],
+  }, { projectRoot: directory });
+
+  assert.deepEqual(prepared.warnings, []);
+  const layer = prepared.edit.layers[0];
+  assert.equal(layer.mask, "person.mask.mp4");
+  assert.equal(layer.src, "person.color.mp4");
+  assert.deepEqual(await readFile(explicitMask), explicitBytes, "宣言済みマスクを書き換えない");
+  assert.ok((await stat(join(directory, layer.src))).isFile());
+});
+
+test("alpha intake: 別レイヤーが宣言するマスクと同じ実体には書かず、専用キャッシュの別名へ作る", {
+  timeout: 180_000,
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-declared-mask-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const real = join(directory, "person.mov");
+  generateAlphaMov(real);
+  await symlink(real, join(directory, "alias.mov"));
+  generateOpaqueMov(join(directory, "other.mov"));
+  const explicitMask = join(directory, "person.mask.mp4");
+  const explicitBytes = Buffer.from("mask-used-by-another-layer");
+  await writeFile(explicitMask, explicitBytes);
+  const past = new Date(Date.now() - 60_000);
+  await utimes(explicitMask, past, past);
+
+  const prepared = await prepareAlphaLayers({
+    layers: [
+      { id: "person", src: "alias.mov" },
+      { id: "other", src: "other.mov", mask: "person.mask.mp4" },
+    ],
+  }, { projectRoot: directory });
+
+  assert.deepEqual(prepared.warnings, []);
+  const byId = new Map(prepared.edit.layers.map((layer) => [layer.id, layer]));
+  assert.equal(byId.get("other").mask, "person.mask.mp4");
+  assert.match(byId.get("person").mask, /^\.akari\/cache\/media\/person\.[0-9a-f]{12}\.mask\.mp4$/u);
+  assert.ok((await stat(join(directory, byId.get("person").mask))).isFile());
+  assert.deepEqual(await readFile(explicitMask), explicitBytes, "宣言済みマスクを書き換えない");
+});
+
+test("alpha intake: 目印のない既存の派生物は新しければ作り直さずそのまま使う", {
+  timeout: 180_000,
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-legacy-fresh-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const input = join(directory, "person.webm");
+  generateAlphaWebm(input);
+  const first = await ensureAlphaIntake(input, { ffmpeg, ffprobe });
+  assert.equal(first.ok, true, first.reason);
+  // 旧版が書いた派生物（メタデータなし）を作る。
+  await rm(`${first.colorPath}.json`, { force: true });
+  await rm(`${first.maskPath}.json`, { force: true });
+  const colorBefore = await stat(first.colorPath);
+  const maskBefore = await stat(first.maskPath);
+
+  const prepared = await prepareAlphaLayers({
+    layers: [{ id: "person", src: "person.webm" }],
+  }, { projectRoot: directory });
+  assert.deepEqual(prepared.warnings, []);
+  assert.equal(prepared.edit.layers[0].src, "person.color.mp4");
+  assert.equal(prepared.edit.layers[0].mask, "person.mask.mp4");
+  assert.equal((await stat(first.colorPath)).mtimeMs, colorBefore.mtimeMs);
+  assert.equal((await stat(first.maskPath)).mtimeMs, maskBefore.mtimeMs);
+});
+
+test("alpha intake: 目印のない古い派生物は書き換えず専用キャッシュへ作る", {
+  timeout: 180_000,
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-legacy-stale-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const input = join(directory, "person.mov");
+  generateAlphaMov(input);
+  const legacyColor = colorPathFor(input);
+  const legacyMask = alphaMaskPathFor(input);
+  const colorBytes = Buffer.from("legacy-unconfirmed-color");
+  const maskBytes = Buffer.from("legacy-unconfirmed-mask");
+  await writeFile(legacyColor, colorBytes);
+  await writeFile(legacyMask, maskBytes);
+  const past = new Date(Date.now() - 60_000);
+  await utimes(legacyColor, past, past);
+  await utimes(legacyMask, past, past);
+
+  const first = await ensureAlphaIntake(input, { ffmpeg, ffprobe });
+  assert.equal(first.ok, true, first.reason);
+  assert.match(first.colorPath, /^.*\.akari[\\/]cache[\\/]media[\\/]person\.[0-9a-f]{12}\.color\.mp4$/u);
+  assert.match(first.maskPath, /^.*\.akari[\\/]cache[\\/]media[\\/]person\.[0-9a-f]{12}\.mask\.mp4$/u);
+  assert.equal(first.probe.color.pix_fmt, "yuv444p");
+  assert.deepEqual(await readFile(legacyColor), colorBytes, "目印のない古い色 mp4 を書き換えない");
+  assert.deepEqual(await readFile(legacyMask), maskBytes, "目印のない古いマスクを書き換えない");
+
+  const second = await ensureAlphaIntake(input, { ffmpeg, ffprobe });
+  assert.equal(second.ok, true, second.reason);
+  assert.equal(second.skipped, true);
+  assert.equal(second.colorPath, first.colorPath);
+  assert.equal(second.maskPath, first.maskPath);
+
+  const prepared = await prepareAlphaLayers({
+    layers: [{ id: "person", src: "person.mov" }],
+  }, { projectRoot: directory });
+  assert.deepEqual(prepared.warnings, []);
+  assert.match(prepared.edit.layers[0].src, /^\.akari\/cache\/media\//u);
+  assert.match(prepared.edit.layers[0].mask, /^\.akari\/cache\/media\//u);
+});
+
+test("alpha intake: 4:4:4 入力で更新日の新しい目印なし 4:2:0 色 mp4 も置き換えずキャッシュへ作る", {
+  timeout: 180_000,
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-legacy-420-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const input = join(directory, "person.mov");
+  generateAlphaMov(input);
+  const first = await ensureAlphaIntake(input, { ffmpeg, ffprobe });
+  assert.equal(first.ok, true, first.reason);
+  const colorPath = first.colorPath;
+  const maskPath = first.maskPath;
+  // 旧版の目印なし状態にして、色だけを更新日の新しい 4:2:0 に差し替える。
+  await rm(`${colorPath}.json`, { force: true });
+  await rm(`${maskPath}.json`, { force: true });
+  const converted = spawnSync(ffmpeg, [
+    "-hide_banner", "-loglevel", "error", "-y", "-i", input,
+    "-map", "0:v:0", "-an", "-vf", "setpts=PTS-STARTPTS,format=yuv420p",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "30",
+    "-threads", "1", colorPath,
+  ], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(converted.status, 0, converted.stderr || converted.error?.message);
+  const legacyColorBytes = await readFile(colorPath);
+  const maskBefore = await stat(maskPath);
+
+  const second = await ensureAlphaIntake(input, { ffmpeg, ffprobe });
+  assert.equal(second.ok, true, second.reason);
+  assert.equal(second.probe.color.pix_fmt, "yuv444p");
+  assert.match(second.colorPath, /^.*\.akari[\\/]cache[\\/]media[\\/]person\.[0-9a-f]{12}\.color\.mp4$/u);
+  assert.equal(second.maskPath, maskPath, "新しさの条件を満たす目印なしマスクはそのまま使う");
+  assert.deepEqual(await readFile(colorPath), legacyColorBytes, "目印のない 4:2:0 色 mp4 を書き換えない");
+  assert.equal((await stat(maskPath)).mtimeMs, maskBefore.mtimeMs);
+
+  const prepared = await prepareAlphaLayers({
+    layers: [{ id: "person", src: "person.mov" }],
+  }, { projectRoot: directory });
+  assert.deepEqual(prepared.warnings, []);
+  assert.match(prepared.edit.layers[0].src, /^\.akari\/cache\/media\//u);
+  assert.equal(prepared.edit.layers[0].mask, "person.mask.mp4");
+});
+
 test("alpha intake: 古い非空ロックは中身ごと消さず、取り込みを見送って警告する", {
   timeout: 120_000,
 }, async (t) => {
@@ -453,6 +613,150 @@ test("alpha intake: 別プロセスが保持する正当なロックを待って
   assert.deepEqual(prepared.warnings, []);
   assert.equal(prepared.edit.layers.length, 1);
   assert.equal(prepared.edit.layers[0].src, "footage/person.color.mp4");
+});
+
+test("alpha intake: 目印のない新鮮な通常ファイルでも派生物と確認できなければ書き換えずキャッシュへ作る", {
+  timeout: 120_000,
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-unconfirmed-fresh-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const input = join(directory, "person.webm");
+  generateAlphaWebm(input);
+  const colorPath = colorPathFor(input);
+  const maskPath = alphaMaskPathFor(input);
+  const colorBytes = Buffer.from("not-a-color-derivative");
+  const maskBytes = Buffer.from("not-a-mask-derivative");
+  await writeFile(colorPath, colorBytes);
+  await writeFile(maskPath, maskBytes);
+
+  const prepared = await prepareAlphaLayers({
+    layers: [{ id: "person", src: "person.webm" }],
+  }, { projectRoot: directory });
+
+  assert.deepEqual(prepared.warnings, []);
+  const layer = prepared.edit.layers[0];
+  assert.match(layer.src, /^\.akari\/cache\/media\/person\.[0-9a-f]{12}\.color\.mp4$/u);
+  assert.match(layer.mask, /^\.akari\/cache\/media\/person\.[0-9a-f]{12}\.mask\.mp4$/u);
+  assert.ok((await stat(join(directory, layer.src))).isFile());
+  assert.ok((await stat(join(directory, layer.mask))).isFile());
+  assert.deepEqual(await readFile(colorPath), colorBytes);
+  assert.deepEqual(await readFile(maskPath), maskBytes);
+});
+
+test("alpha intake: 宣言済み入力と衝突する色の派生先にも書かず、キャッシュの別名へ作る", {
+  timeout: 120_000,
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-color-conflict-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const real = join(directory, "person.mov");
+  generateAlphaMov(real);
+  await symlink(real, join(directory, "alias.mov"));
+  const declaredColor = join(directory, "person.color.mp4");
+  const declaredBytes = Buffer.from("declared-color-material");
+  await writeFile(declaredColor, declaredBytes);
+
+  const prepared = await prepareAlphaLayers({
+    layers: [
+      { id: "person", src: "alias.mov" },
+      { id: "declared", src: "person.color.mp4" },
+    ],
+  }, { projectRoot: directory });
+
+  assert.deepEqual(prepared.warnings, []);
+  const byId = new Map(prepared.edit.layers.map((layer) => [layer.id, layer]));
+  assert.match(byId.get("person").src, /^\.akari\/cache\/media\/person\.[0-9a-f]{12}\.color\.mp4$/u);
+  assert.equal(byId.get("person").mask, "person.mask.mp4");
+  assert.equal(byId.get("declared").src, "person.color.mp4");
+  assert.deepEqual(await readFile(declaredColor), declaredBytes);
+});
+
+test("alpha intake: 同じアルファ素材を明示マスクあり層となし層が同時に使うときも両方のマスクが揃う", {
+  timeout: 180_000,
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-shared-source-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const input = join(directory, "person.webm");
+  generateAlphaWebm(input);
+  const customMask = join(directory, "custom.mask.mp4");
+  const customBytes = Buffer.from("custom-mask-bytes");
+  await writeFile(customMask, customBytes);
+
+  const prepared = await prepareAlphaLayers({
+    layers: [
+      { id: "with-explicit", src: "person.webm", mask: "custom.mask.mp4" },
+      { id: "with-auto", src: "person.webm" },
+    ],
+  }, { projectRoot: directory });
+
+  assert.deepEqual(prepared.warnings, []);
+  const byId = new Map(prepared.edit.layers.map((layer) => [layer.id, layer]));
+  assert.equal(byId.get("with-explicit").src, "person.color.mp4");
+  assert.equal(byId.get("with-explicit").mask, "custom.mask.mp4");
+  assert.equal(byId.get("with-auto").src, "person.color.mp4");
+  assert.equal(byId.get("with-auto").mask, "person.mask.mp4");
+  assert.ok((await stat(join(directory, "person.mask.mp4"))).isFile());
+  assert.deepEqual(await readFile(customMask), customBytes);
+});
+
+test("alpha intake: 派生物やメタデータが FIFO・シンボリックリンクのときは読まずに見送り警告する", {
+  timeout: 120_000,
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-terminal-safety-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const inputA = join(directory, "fifo-meta.webm");
+  const inputB = join(directory, "symlink-out.webm");
+  generateAlphaWebm(inputA);
+  generateAlphaWebm(inputB);
+
+  const outside = join(directory, "outside-target.mp4");
+  await writeFile(outside, "keep-outside");
+  await symlink(outside, colorPathFor(inputB));
+  const symlinkPrepared = await prepareAlphaLayers({
+    layers: [{ id: "sym", src: "symlink-out.webm" }],
+  }, { projectRoot: directory });
+  assert.equal(symlinkPrepared.edit.layers.length, 0);
+  assert.equal(symlinkPrepared.warnings.length, 1);
+  assert.match(symlinkPrepared.warnings[0], /シンボリック|末端/u);
+  assert.equal(await readFile(outside, "utf8"), "keep-outside");
+  assert.equal((await lstat(colorPathFor(inputB))).isSymbolicLink(), true);
+
+  await writeFile(colorPathFor(inputA), "existing-color");
+  const metaFifo = `${colorPathFor(inputA)}.json`;
+  const mkfifo = spawnSync("mkfifo", [metaFifo], { encoding: "utf8" });
+  if (mkfifo.error || mkfifo.status !== 0) {
+    t.skip(`mkfifo が使えない環境です: ${mkfifo.error?.message ?? mkfifo.stderr}`);
+    return;
+  }
+  const moduleUrl = new URL("../src/alpha-intake.mjs", import.meta.url).href;
+  const script = `
+    import { ensureAlphaIntake, prepareAlphaLayers } from ${JSON.stringify(moduleUrl)};
+    const projectRoot = ${JSON.stringify(directory)};
+    const input = ${JSON.stringify(inputA)};
+    const direct = await ensureAlphaIntake(input, { projectRoot });
+    const prepared = await prepareAlphaLayers({
+      layers: [{ id: "fifo", src: "fifo-meta.webm" }],
+    }, { projectRoot });
+    console.log(JSON.stringify({
+      ok: direct.ok,
+      reason: direct.reason,
+      layers: prepared.edit.layers.length,
+      warnings: prepared.warnings,
+    }));
+  `;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: directory,
+    encoding: "utf8",
+    timeout: 15_000,
+    killSignal: "SIGKILL",
+  });
+  assert.equal(result.error, undefined, `child did not finish in time: ${result.error?.message ?? ""}`);
+  assert.equal(result.status, 0, result.stderr);
+  const parsed = JSON.parse(result.stdout.trim().split("\n").at(-1));
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.reason, /通常ファイル|シンボリック|メタデータ/u);
+  assert.equal(parsed.layers, 0);
+  assert.equal(parsed.warnings.length, 1);
+  assert.equal((await lstat(metaFifo)).isFIFO(), true);
 });
 
 test("alpha intake: ロック解放時も中身のあるロックディレクトリを削除しない", {
