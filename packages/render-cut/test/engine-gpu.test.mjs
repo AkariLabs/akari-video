@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { FALLBACK_REASONS } from "../../gpu-export/src/index.mjs";
+import { attachGpuFailureContext, FALLBACK_REASONS } from "../../gpu-export/src/index.mjs";
 
 import {
   assertGpuEligibility,
@@ -80,6 +80,36 @@ test("explicit gpu remains fail-closed", async () => {
     }),
     error,
   );
+});
+
+test("H.264 hardware encoding failure without a DOM fallback reason falls back only in auto", async (t) => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "render-gpu-h264-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const runPath = join(projectRoot, "run.json");
+  const cause = "WebCodecs H.264 config is unsupported: prefer-hardware (avc1.640028) renderer=SwiftShader";
+  const expectedReason = "h264-encoder-unsupported";
+  for (const reasonCode of [expectedReason, undefined]) {
+    await writeFile(runPath, JSON.stringify({ status: "failed", error: cause, reasonCode }));
+    const error = new Error("GPU Electron exited 1");
+    await attachGpuFailureContext(error, runPath, projectRoot);
+    assert.equal(error.reasonCode, expectedReason);
+    assert.match(error.message, /--engine osr/u);
+
+    const runGpu = async () => { throw error; };
+    const automatic = await runGpuWithRuntimeFallback({
+      engineRequested: "auto", runGpu,
+      runOsr: async (reason) => {
+        assert.equal(reason, expectedReason);
+        return { receipt: { engine: "osr" } };
+      },
+    });
+    assert.equal(automatic.engine, "osr");
+    assert.equal(automatic.fallback.reason, expectedReason);
+    assert.equal(automatic.gpuFailureRunPath, ".akari/gpu-run-failed.json");
+    await assert.rejects(runGpuWithRuntimeFallback({
+      engineRequested: "gpu", runGpu, runOsr: async () => assert.fail("explicit GPU must not fall back"),
+    }), (failure) => failure === error);
+  }
 });
 
 test("explicit gpu rejects an ineligible project", () => {

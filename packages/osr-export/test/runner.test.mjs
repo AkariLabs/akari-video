@@ -932,7 +932,7 @@ test("darwin / linux / soft / off / OSR 出口の auto は registry に触らず
     const out = join(root, "video.mp4");
     const cases = [
       { platform: "darwin", options: {}, env: {}, reason: "platform" },
-      { platform: "linux", options: { exit: "gpu" }, env: {}, reason: "platform" },
+      { platform: "linux", options: { exit: "gpu" }, env: { DISPLAY: ":1" }, reason: "platform" },
       { platform: "win32", options: { soft: true, exit: "gpu" }, env: {}, reason: "soft" },
       { platform: "win32", options: { exit: "gpu" }, env: { AKARI_EXPORT_GPU_PREFERENCE: "off" }, reason: "policy-off" },
       { platform: "win32", options: { exit: "osr", gpuPreference: "auto" }, env: {}, reason: "not-gpu-exit" },
@@ -943,7 +943,8 @@ test("darwin / linux / soft / off / OSR 出口の auto は registry に触らず
       const calls = [];
       const launchOptions = { ...exportOptions(out), ...options, userDataDir: join(root, "explicit-user-data") };
       const result = await launchElectronExport({ tier: 2, executable: WINDOWS_ELECTRON }, launchOptions, {
-        spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }), env: { AKARI_HOME: root, ...env }, platform, ...mocks,
+        spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }), env: { AKARI_HOME: root, ...env }, platform,
+        getEffectiveUid: () => 1000, ...mocks,
       });
       assert.equal(mocks.log.filter(([name]) => name === "write" || name === "remove").length, 0, `${platform}/${reason}`);
       assert.equal(result.gpuPreference.reason, reason);
@@ -1054,6 +1055,144 @@ test("win32: OSR 出口（exit osr）の auto は registry に書かず、記録
 function gpuDllStderr(code = -1073741515, marker = "") {
   return `[123:ERROR:content\\browser\\gpu\\gpu_process_host.cc:999] GPU process exited unexpectedly: exit_code=${code}\r\n`
     + `[123:FATAL:content\\browser\\gpu\\gpu_data_manager_impl_private.cc:415] GPU process isn't usable. Goodbye. ${marker}\r\n`;
+}
+
+const LINUX_HEADLESS_SWITCH = "--ozone-platform=headless";
+const MISSING_DISPLAY = "Missing X server or $DISPLAY\n";
+const OZONE_FAILURE = "The platform failed to initialize. Exiting.\n";
+
+test("Linux display mode honors X11, Wayland and explicit overrides", () => {
+  const scenarios = [
+    ["linux", {}, "headless"],
+    ["linux", { DISPLAY: "", WAYLAND_DISPLAY: "", AKARI_EXPORT_LINUX_DISPLAY: "auto" }, "headless"],
+    ["linux", { DISPLAY: ":1" }, "none"],
+    ["linux", { WAYLAND_DISPLAY: "wayland-0" }, "none"],
+    ["linux", { DISPLAY: ":1", AKARI_EXPORT_LINUX_DISPLAY: "headless" }, "headless"],
+    ["linux", { WAYLAND_DISPLAY: "wayland-0", AKARI_EXPORT_LINUX_DISPLAY: "xvfb" }, "xvfb"],
+    ["linux", { AKARI_EXPORT_LINUX_DISPLAY: "none" }, "none"],
+    ["darwin", { AKARI_EXPORT_LINUX_DISPLAY: "headless" }, "none"],
+    ["win32", { AKARI_EXPORT_LINUX_DISPLAY: "xvfb" }, "none"],
+  ];
+  for (const [platform, env, expected] of scenarios) {
+    assert.equal(runner.resolveLinuxDisplayMode({ platform, env }), expected);
+  }
+});
+
+for (const tier of [1, 2]) {
+  test(`Linux headless and root switches are in the Chromium argument group at tier ${tier}`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "osr-linux-args-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const out = join(root, "out.mp4");
+    const mainScript = "/repo/packages/gpu-export/src/electron-main.mjs";
+    const calls = [];
+    const warnings = [];
+    await launchElectronExport({ tier, executable: "/electron" }, { ...exportOptions(out), mainScript }, {
+      platform: "linux", env: {}, getEffectiveUid: () => 0,
+      stderr: { write: (line) => warnings.push(line) },
+      spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }),
+    });
+
+    assert.equal(calls.length, 1);
+    const [{ args }] = calls;
+    for (const flag of [LINUX_HEADLESS_SWITCH, "--no-sandbox"]) {
+      assert.equal(args.filter((arg) => arg === flag).length, 1);
+      assert.ok(args.indexOf(flag) < args.indexOf(tier === 1 ? "--akari-main" : "--render"));
+      if (tier === 2) assert.ok(args.indexOf(flag) > args.indexOf(mainScript));
+    }
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /warning:.*root.*--no-sandbox/u);
+  });
+}
+
+for (const { name, platform = "linux", env = {}, uid = 1000, extraArgs = [], headless = false, noSandbox = false } of [
+  { name: "X11", env: { DISPLAY: ":1" } },
+  { name: "Wayland", env: { WAYLAND_DISPLAY: "wayland-0" } },
+  { name: "root already has the switch", uid: 0, extraArgs: ["--no-sandbox"], headless: true, noSandbox: true },
+  { name: "forced headless", env: { DISPLAY: ":1", AKARI_EXPORT_LINUX_DISPLAY: "headless" }, headless: true },
+  { name: "forced none", env: { AKARI_EXPORT_LINUX_DISPLAY: "none" } },
+  { name: "macOS", platform: "darwin", env: { AKARI_EXPORT_LINUX_DISPLAY: "headless" }, uid: 0 },
+  { name: "Windows", platform: "win32", env: { AKARI_EXPORT_LINUX_DISPLAY: "xvfb" }, uid: 0 },
+]) {
+  test(`Electron display and sandbox arguments for ${name}`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "osr-linux-args-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const out = join(root, "out.mp4");
+    const calls = [];
+    const warnings = [];
+    await launchElectronExport({ tier: 2, executable: "/electron" }, { ...exportOptions(out), extraArgs }, {
+      platform, env, getEffectiveUid: () => uid, guiSession: { probe: () => "Aqua" },
+      stderr: { write: (line) => warnings.push(line) },
+      spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }),
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].command, "/electron");
+    assert.equal(calls[0].args.filter((arg) => arg === LINUX_HEADLESS_SWITCH).length, Number(headless));
+    assert.equal(calls[0].args.filter((arg) => arg === "--no-sandbox").length, Number(noSandbox));
+    assert.equal(warnings.length, Number(noSandbox));
+  });
+}
+
+for (const { name, mode, xvfbInstalled, firstFailure, retryFailure, attempts, hasHint = false } of [
+  { name: "auto retries Missing X", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, attempts: 2 },
+  { name: "auto retries ozone initialization failure once", xvfbInstalled: true, firstFailure: OZONE_FAILURE, retryFailure: OZONE_FAILURE, attempts: 2, hasHint: true },
+  { name: "auto reports a missing display without xvfb-run", firstFailure: MISSING_DISPLAY, attempts: 1, hasHint: true },
+  { name: "auto ignores unrelated child failures", xvfbInstalled: true, firstFailure: "render failed\n", attempts: 1 },
+  { name: "forced headless does not retry", mode: "headless", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, attempts: 1, hasHint: true },
+  { name: "forced xvfb wraps the initial launch", mode: "xvfb", xvfbInstalled: true, attempts: 1 },
+  { name: "forced xvfb reports a missing executable", mode: "xvfb", attempts: 0, hasHint: true },
+  { name: "forced none disables display handling", mode: "none", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, attempts: 1 },
+]) {
+  test(`Linux display launch: ${name}`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "osr-linux-display-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const out = join(root, "out.mp4");
+    const xvfbRun = join(root, "xvfb-run");
+    await writeFile(xvfbRun, "#!/bin/sh\n", { mode: xvfbInstalled ? 0o755 : 0o644 });
+    const calls = [];
+    const warnings = [];
+    const launched = launchElectronExport({ tier: 2, executable: "/electron" }, exportOptions(out), {
+      platform: "linux", env: { PATH: root, AKARI_EXPORT_LINUX_DISPLAY: mode }, getEffectiveUid: () => 1000,
+      stderr: { write: (line) => warnings.push(line) }, temporaryDirectory: () => root,
+      spawnImpl: (command, args, options) => {
+        const failure = calls.length === 0 ? firstFailure : retryFailure;
+        const stderr = failure === MISSING_DISPLAY
+          ? [failure.slice(0, 12), failure.slice(12), "x".repeat(4096)]
+          : failure ? [failure] : [];
+        return spawnMock({
+          calls, code: failure ? 1 : 0, stderr,
+          beforeClose: failure ? undefined : () => writeFile(out, "video"),
+        })(command, args, options);
+      },
+    });
+    if (hasHint || (firstFailure && attempts === 1)) {
+      await assert.rejects(launched, (error) => {
+        assert.equal(/画面.*xvfb.*DISPLAY/u.test(error.message), hasHint);
+        return true;
+      });
+    } else {
+      await launched;
+    }
+
+    assert.equal(calls.length, attempts);
+    const first = calls[0];
+    if (first && mode !== "xvfb") {
+      assert.equal(first.command, "/electron");
+      assert.equal(first.args.includes(LINUX_HEADLESS_SWITCH), mode !== "none");
+    }
+    if (attempts === 2 || (mode === "xvfb" && first)) {
+      const wrapped = calls.at(-1);
+      assert.equal(wrapped.command, xvfbRun);
+      assert.deepEqual(wrapped.args.slice(0, 2), ["-a", "/electron"]);
+      assert.equal(wrapped.args.includes(LINUX_HEADLESS_SWITCH), false);
+      if (attempts === 2) assert.deepEqual(wrapped.args.slice(2), first.args.filter((arg) => arg !== LINUX_HEADLESS_SWITCH));
+    }
+    assert.equal(warnings.length, attempts === 2 ? 1 : 0);
+    if (attempts === 2) assert.match(warnings[0], /warning:.*xvfb-run.*再試行/u);
+    for (const { args } of calls) {
+      const arg = args.find((value) => value.startsWith("--user-data-dir="));
+      assert.equal(existsSync(arg.slice("--user-data-dir=".length)), false);
+    }
+  });
 }
 
 test("GPU sandbox retry predicate accepts only Windows GPU DLL load failures without the switch", () => {

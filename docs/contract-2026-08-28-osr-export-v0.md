@@ -293,6 +293,22 @@ RTX 上でも同型。更新後のインストール済みアプリ v0.1.32 の 
 
 範囲外: 空 paint の根本原因（合成器の起動過渡）の解明、gpu-export 側、paint timeout（10 s）の変更、render-cut 側のリトライ追加。
 
+### 11.9 Linux での書き出し
+
+- `DISPLAY` と `WAYLAND_DISPLAY` が両方空なら、GPU と OSR が共有する Electron 起動経路は
+  `--ozone-platform=headless` を付ける。画面初期化に失敗し、PATH に `xvfb-run` があれば、
+  headless スイッチを外して `xvfb-run -a` で 1 回再試行する。再試行は警告に記録する。
+  起動できなければ、xvfb の導入か利用可能な `DISPLAY` の設定を案内する。
+- 実効 UID が 0 のときは、Electron を `--no-sandbox` 付きで起動する旨を警告する。
+  同じスイッチが渡されていればその指定を使う。
+- GPU 経路でハードウェア H.264 エンコーダが使えない場合、`--engine auto` は
+  `h264-encoder-unsupported` を記録して OSR に切り替える。Linux の OSR は既定で ffmpeg の
+  libx264 で符号化する。ソフトウェア描画は `AKARI_OSR_SOFT=1` か、OSR 単体 CLI の `--soft` で指定できる。
+
+`AKARI_EXPORT_LINUX_DISPLAY` は画面の選び方を指定する。既定の `auto` は上記の自動判定を行う。
+`headless` は headless 固定、`xvfb` は最初から `xvfb-run -a` で起動する。
+`none` は画面関連のスイッチ追加と再試行を無効にする。実効 UID の判定はこの設定から独立している。
+
 ## 12. GPU 直結出口との共有境界（2026-08-28 追記）
 
 [GPU 直結書き出し v0](./contract-2026-08-28-gpu-export-v0.md) は、本契約の launcher 3 段、static

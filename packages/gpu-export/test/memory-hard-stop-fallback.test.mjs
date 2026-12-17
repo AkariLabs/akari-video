@@ -8,6 +8,15 @@ import { DOM_FRAGMENT_RUNTIME_REASON } from "../src/eligibility.mjs";
 import { gpuFailureReasonCode } from "../src/electron-main.mjs";
 import { FALLBACK_REASONS, gpuRuntimeFallbackReason } from "../src/index.mjs";
 
+test("GPU runtime classifies unsupported hardware H.264 before the DOM fallback", () => {
+  const error = new Error("WebCodecs H.264 config is unsupported: prefer-hardware (avc1.640028) renderer=SwiftShader");
+  for (const entries of [[], [{ classification: "dom" }], [{ classification: "dom-isolated" }]]) {
+    assert.equal(gpuFailureReasonCode(error, { eligibility: { entries } }), "h264-encoder-unsupported");
+  }
+  const softwareError = new Error(error.message.replace("prefer-hardware", "prefer-software"));
+  assert.equal(gpuFailureReasonCode(softwareError), null);
+});
+
 test("RSS hard stop は reasonCode になり、auto なら OSR へフォールバックする", () => {
   const error = memoryHardStopError(4_313_530_368);
   assert.match(error.message, /^RSS hard stop: 4313530368 bytes$/u);

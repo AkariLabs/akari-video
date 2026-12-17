@@ -16,7 +16,7 @@ import { createIncrementalMp4Writer } from "./mp4-mux.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
 import { isReadbackSinkCodec, startReadbackSink } from "./readback-sink.mjs";
 import { CAPTION_MEASURE_UNSTABLE_REASON, DOM_FRAGMENT_RUNTIME_REASON } from "./eligibility.mjs";
-import { describeError, extractGpuDiagnostics, stripGpuDiagnosticsMarker } from "./gpu-diagnostics.mjs";
+import { describeError, extractGpuDiagnostics, H264_ENCODER_UNSUPPORTED_REASON, isH264HardwareEncoderUnsupported, stripGpuDiagnosticsMarker } from "./gpu-diagnostics.mjs";
 import { resolveDecoderOptions } from "./decoder-options.mjs";
 import { DOM_LAYER_UNAVAILABLE_REASON, runDomCapabilityProbe } from "./dom-capability-probe.js";
 import { readCapabilityCache } from "./capability-cache.mjs";
@@ -606,6 +606,7 @@ export async function runGpuExport(options) {
 export function gpuFailureReasonCode(error, { eligibility = null } = {}) {
   const message = describeError(error);
   if (message.includes(HEVC_UNSUPPORTED_REASON)) return HEVC_UNSUPPORTED_REASON;
+  if (isH264HardwareEncoderUnsupported(message)) return H264_ENCODER_UNSUPPORTED_REASON;
   // RSS hard stop は「この機械では GPU 経路が通らない」であって編集の不備ではないので、
   // auto なら OSR で完走させる（issue #52）
   if (message.includes(MEMORY_HARD_STOP_MARKER)) return MEMORY_HARD_STOP_REASON;
