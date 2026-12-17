@@ -14,7 +14,7 @@ test('the catalog covers the contracted action families and preserves the 33 bas
         for (let n = 1; n <= length; n++) assert.ok(ids.has(`${letter}${n}`));
     }
     for (const prefix of ['roughCanvas.', 'browser.', 'scratch.']) assert.ok([...ids].some(id => id.startsWith(prefix)));
-    assert.equal(derivedAllowedCommandIds(catalog).length, 49);
+    assert.equal(derivedAllowedCommandIds(catalog).length, 50);
     assert.deepEqual(derivedAllowedCommandIds(catalog).slice(0, 33), catalog.baseAllowedCommandIds);
     assert.equal(catalog.baseAllowedCommandIds.length, 33);
     assert.ok(Object.isFrozen(catalog.actions[0].valueSchema));

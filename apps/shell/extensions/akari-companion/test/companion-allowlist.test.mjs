@@ -63,7 +63,8 @@ const valid = {
   'akari.sketch.submit': { mode: 'task' },
   'akari.browser.search': { engine: 'google-images', query: '朝食' },
   'akari.browser.pickMode': { on: true },
-  'akari.browser.close': {}
+  'akari.browser.close': {},
+  'akari.refs.fetchPlaybook': { id: 'ig_Dc6IoaeSVHw' }
 };
 
 test('許可された全コマンドの正常な引数を受ける', () => {
@@ -116,6 +117,16 @@ test('素材取り込みの引数を厳密に検査する', () => {
   assert.equal(validateCommandArgs('akari.catalog.importAsset', undefined).ok, false);
   assert.equal(validateCommandArgs('akari.catalog.importAsset', { assetId: 'x'.repeat(513) }).ok, false);
   assert.equal(validateCommandArgs('akari.catalog.importAsset', { assetId: 1 }).ok, false);
+});
+
+test('動画の設計図取得の引数を厳密に検査する', () => {
+  assert.equal(validateCommandArgs('akari.refs.fetchPlaybook', { id: 'ig_Dc6IoaeSVHw' }).ok, true);
+  assert.equal(validateCommandArgs('akari.refs.fetchPlaybook', { id: '../x' }).ok, false);
+  assert.equal(validateCommandArgs('akari.refs.fetchPlaybook', { id: 'a'.repeat(65) }).ok, false);
+  assert.equal(validateCommandArgs('akari.refs.fetchPlaybook', { id: 'x', force: true }).ok, false);
+  assert.equal(validateCommandArgs('akari.refs.fetchPlaybook', {}).ok, false);
+  assert.equal(validateCommandArgs('akari.refs.fetchPlaybook', undefined).ok, false);
+  assert.equal(validateCommandArgs('akari.refs.fetchPlaybook', { id: 1 }).ok, false);
 });
 
 test('インスペクターの単独表示指定を検査する', () => {
