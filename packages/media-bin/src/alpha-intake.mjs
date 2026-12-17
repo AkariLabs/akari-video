@@ -6,6 +6,17 @@ import { ensureMask, probeAlphaSource } from "../../../skills/analyze-footage/bi
 import { MASK_CRF, MASK_FORMAT } from "../../../skills/analyze-footage/bin/person-matte/mask-format.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "./index.mjs";
 
+// ベイク部品（telop.baked など、ベイク由来のレイヤー）のアルファ取り込み失敗の理由コード。
+// 通常の透明素材は従来どおり警告してその層だけ外すが、ベイク部品の欠落は書き出しの失敗にする（B5）。
+export const BAKED_ALPHA_INTAKE_REASON = "baked-alpha-intake-failed";
+
+export function isBakedLayer(layer) {
+  if (!layer || typeof layer !== "object") return false;
+  return layer.kind === "baked"
+    || layer.baked === true
+    || (layer.kind === "telop" && layer.baked !== undefined);
+}
+
 const inFlight = new Map();
 const ALPHA_CONTAINER_PATTERN = /\.(?:webm|mov)$/iu;
 const LOCK_STALE_MS = 30 * 60 * 1000;
@@ -306,9 +317,17 @@ export async function prepareAlphaLayers(edit, { projectRoot, ensure = ensureAlp
     return { index, layer: prepared, originalLayer: layer, candidate: true, ok: true, intake };
   }));
   const warnings = layerResults.flatMap(result => result.warning ? [result.warning] : []);
+  const bakedFailures = layerResults
+    .filter(result => !result.ok && isBakedLayer(result.layer))
+    .map(result => ({
+      id: result.layer?.id ?? null,
+      index: result.index,
+      reason: result.intake?.reason ?? "alpha intake failed",
+    }));
   return {
     edit: { ...edit, layers: layerResults.filter(result => result.ok).map(result => result.layer) },
     warnings,
     layerResults,
+    bakedFailures,
   };
 }

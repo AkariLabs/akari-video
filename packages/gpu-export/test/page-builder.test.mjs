@@ -789,3 +789,31 @@ test("GPU 実読込点の captionOverlays は style_preset 参照と値焼き込
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+test("a baked layer whose alpha intake fails rejects the GPU page with baked-alpha-intake-failed", async (t) => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "gpu-page-baked-alpha-fail-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  await writeFile(join(projectRoot, "edit.json"), JSON.stringify({
+    version: 2,
+    output: { width: 320, height: 180, fps: 30 },
+    sources: [],
+    tracks: [{
+      id: "visual",
+      lane: "visual",
+      items: [{
+        id: "bake-o1", at: 0, duration: 30,
+        source: { kind: "telop", preset: "part-bake", baked: "missing-baked.mov" },
+        opacity: 1, blend: "normal",
+      }],
+    }],
+  }));
+  await assert.rejects(
+    () => loadAndBuildGpuPage({ projectRoot, duration: 1 }),
+    (error) => {
+      assert.match(error.message, /baked-alpha-intake-failed/u);
+      assert.match(error.message, /bake-o1/u);
+      assert.equal(error.reasonCode, "baked-alpha-intake-failed");
+      return true;
+    },
+  );
+});

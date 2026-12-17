@@ -14,7 +14,7 @@ import { inlineFragmentScripts } from "./inline-fragment-scripts.mjs";
 import { replaceDeclarations, runtimeRoot, runtimeTable, runtimes } from "../../overlay-runtime/runtimes.mjs";
 import { resolveDeclaredProjectInput, resolveLutPath } from "../../render-cut/src/render-inputs.mjs";
 import { readRenderEdit } from "../../render-cut/src/internal-render.mjs";
-import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
+import { BAKED_ALPHA_INTAKE_REASON, prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
 import { classifyCaptionWordMode, evaluateGpuEligibility } from "./eligibility.mjs";
 import { virtualClockScript } from "./virtual-clock.js";
 import { parseThreeEntrance } from "./three-entrance.mjs";
@@ -547,6 +547,16 @@ export async function loadAndBuildGpuPage({
   });
   const projectedEdit = renderEdit.edit;
   const prepared = await prepareAlphaLayers(projectedEdit, { projectRoot });
+  if ((prepared.bakedFailures?.length ?? 0) > 0) {
+    // ベイク部品の取り込み失敗は層を黙って落とさない。ページ構築を失敗にし、auto は
+    // 既存の退避（元の edit の全体 OSR）へ、明示 gpu は書き出し失敗にする（B5）。
+    const detail = prepared.bakedFailures
+      .map((failure) => `layer ${failure.id ?? failure.index}: ${failure.reason}`)
+      .join("; ");
+    const error = new Error(`${BAKED_ALPHA_INTAKE_REASON}: baked part alpha intake failed (${detail})`);
+    error.reasonCode = BAKED_ALPHA_INTAKE_REASON;
+    throw error;
+  }
   const trackZByItemId = collectTrackZByItemId(renderEdit.internal.tracks);
   // プリセット適用と除外フィルタは animator 射影の入力に要るのでここでも通す。
   // buildGpuPage 側の resolveCaptionPlan が同じ前段をもう一度かけるが、どちらも冪等。
