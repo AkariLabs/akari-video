@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import test, { afterEach, beforeEach } from "node:test";
@@ -213,7 +213,7 @@ test("GPU export muxes audio by stream copy contract and removes the video-only 
     launcherRunner: async (_launcher, options) => {
       launchOptions = options;
       await writeFile(options.out, "encoded-video");
-      await writeFile(join(renderDirectory, "run.json"), JSON.stringify({
+      await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({
         status: "completed", gpu: { uploadPath: "direct", quality: options.quality, bitrate: options.bitrate, queueDepth: 4 }, memory: { peakBytes: 10 },
         luma: { ymin: [16], ymax: [235] }, timing: { electron_ready: 12 },
       }));
@@ -232,7 +232,7 @@ test("GPU export muxes audio by stream copy contract and removes the video-only 
       };
     },
   });
-  assert.equal(muxOptions.videoPath, `${out}.gpu-video.mp4`);
+  assert.equal(muxOptions.videoPath, launchOptions.out);
   assert.equal(muxOptions.audioPath, join(projectRoot, "cut.mp4"));
   assert.equal(muxOptions.outputPath, out);
   assert.equal(finalVerifyOptions.requireAudio, true);
@@ -250,7 +250,7 @@ test("GPU export muxes audio by stream copy contract and removes the video-only 
   assert.equal(Number.isInteger(result.run.timing.final_ffprobe), true);
   assert.deepEqual(result.receipt.audio, { mode: "copy", source: "cut.mp4", source_has_audio: true });
   assert.equal(await readFile(out, "utf8"), "final-with-audio");
-  await assert.rejects(access(`${out}.gpu-video.mp4`));
+  await assert.rejects(access(launchOptions.out));
   await rm(projectRoot, { recursive: true, force: true });
 });
 
@@ -265,13 +265,15 @@ test("GPU export without an audio source tags the video-only result and records 
     let tagCalls = 0;
     let tagOptions;
     let finalVerifyOptions;
+    let launchOptions;
     const result = await exportWithGpu({
       projectRoot, out, fps: 30, width: 320, height: 180, duration: 1, frames: 30,
       eligibility: { eligible: true, entries: [] },
       launcher: { tier: 2, kind: "npm-electron", executable: "/electron" },
       launcherRunner: async (_launcher, options) => {
+        launchOptions = options;
         await writeFile(options.out, "encoded-video");
-        await writeFile(join(renderDirectory, "run.json"), JSON.stringify({ status: "completed", gpu: {}, memory: {} }));
+        await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({ status: "completed", gpu: {}, memory: {} }));
       },
       videoTagger: async (options) => {
         tagCalls += 1;
@@ -292,7 +294,7 @@ test("GPU export without an audio source tags the video-only result and records 
     assert.equal(muxCalls, 0);
     assert.equal(finalVerifyOptions.requireAudio, false);
     assert.equal(tagCalls, 1);
-    assert.equal(tagOptions.videoPath, `${out}.gpu-video.mp4`);
+    assert.equal(tagOptions.videoPath, launchOptions.out);
     assert.equal(tagOptions.outputPath, out);
     assert.deepEqual(tagOptions.videoTagArgs, [...H264_COLOR_TAG_BSF, ...COLOR_ARGS]);
     assert.equal(await readFile(out, "utf8"), "tagged-video");
@@ -303,7 +305,7 @@ test("GPU export without an audio source tags the video-only result and records 
     const persistentRun = JSON.parse(await readFile(join(projectRoot, ".akari", "gpu-run.json"), "utf8"));
     assert.deepEqual(persistentRun.audio, expectedAudio);
     assert.deepEqual(persistentRun.finalVerify.avTermination, { matched: true, skipped: "no-audio" });
-    await assert.rejects(access(`${out}.gpu-video.mp4`));
+    await assert.rejects(access(launchOptions.out));
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
   }
@@ -324,7 +326,7 @@ test("GPU export records and reports a silent carrier when an explicit source ha
       launcher: { tier: 2, kind: "npm-electron", executable: "/electron" },
       launcherRunner: async (_launcher, options) => {
         await writeFile(options.out, "encoded-video");
-        await writeFile(join(renderDirectory, "run.json"), JSON.stringify({ status: "completed", gpu: {}, memory: {} }));
+        await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({ status: "completed", gpu: {}, memory: {} }));
       },
       audioMuxer: async (options) => { await writeFile(options.outputPath, "final-with-silence"); return false; },
       finalVerifier: async (options) => {
@@ -363,7 +365,7 @@ test("GPU export preserves a failed run and attaches its closed reason to the er
         eligibility: { eligible: true, entries: [] },
         launcher: { tier: 2, executable: "/electron" },
         launcherRunner: async (_launcher, options) => {
-          await writeFile(join(projectRoot, "render", "run.json"), JSON.stringify({
+          await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({
             status: "failed", reasonCode: "caption-measure-unstable",
             gpu: { captionMeasureDiffs: { totalCount: 1, shownCount: 1, truncated: false, entries: [] } },
           }));
@@ -410,7 +412,7 @@ test("GPU export forwards gpuPreference to the launcher and records its return v
       launcherRunner: async (launcher, options) => {
         launchOptions = options;
         await writeFile(options.out, "encoded-video");
-        await writeFile(join(renderDirectory, "run.json"), JSON.stringify({ status: "completed", gpu: { uploadPath: "direct" }, memory: { peakBytes: 10 } }));
+        await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({ status: "completed", gpu: { uploadPath: "direct" }, memory: { peakBytes: 10 } }));
         return { launcher, gpuPreference: {
           platform: "win32", policy: "force", exit: "gpu", executable: "C:\\x\\electron.exe", applied: true, previous: "GpuPreference=1;", restored: true, reason: "forced", recovered_stale: false,
         } };
@@ -440,8 +442,8 @@ test("GPU export replaces the hardware-encoder failure message with the Japanese
         projectRoot, out, fps: 30, width: 1280, height: 720, duration: 1, frames: 30,
         eligibility: { eligible: true, entries: [] },
         launcher: { tier: 2, executable: "/electron" },
-        launcherRunner: async () => {
-          await writeFile(join(renderDirectory, "run.json"), JSON.stringify({
+        launcherRunner: async (_launcher, options) => {
+          await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({
             status: "failed", error: UNSUPPORTED_ERROR,
             gpu: {
               platform: "win32", chromium: "142.0.0.0",
@@ -480,8 +482,8 @@ test("GPU export leaves other failure messages untouched", async () => {
       projectRoot, out, fps: 30, width: 16, height: 16, duration: 1, frames: 30,
       eligibility: { eligible: true, entries: [] },
       launcher: { tier: 2, executable: "/electron" },
-      launcherRunner: async () => {
-        await writeFile(join(renderDirectory, "run.json"), JSON.stringify({ status: "failed", error: "Error: GPU renderer process gone: crashed", gpu: { devices: HYBRID_IGPU_DEVICES } }));
+      launcherRunner: async (_launcher, options) => {
+        await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({ status: "failed", error: "Error: GPU renderer process gone: crashed", gpu: { devices: HYBRID_IGPU_DEVICES } }));
         throw new Error("OSR Electron exited 1 (no signal)");
       },
     }), (error) => {
@@ -511,8 +513,8 @@ test("GPU export surfaces a failed run's threeError in the error and gpu-run-fai
         projectRoot, out, fps: 30, width: 16, height: 16, duration: 1, frames: 30,
         eligibility: { eligible: true, entries: [] },
         launcher: { tier: 2, executable: "/electron" },
-        launcherRunner: async () => {
-          await writeFile(join(renderDirectory, "run.json"), JSON.stringify({
+        launcherRunner: async (_launcher, options) => {
+          await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({
             status: "failed",
             error: "Error: 3D overlay t1 failed to initialize: threeRuntime status=error: 3D overlay fragment は単一ルートである必要があります",
             threeError,

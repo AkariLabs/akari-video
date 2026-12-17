@@ -901,18 +901,25 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
 - **main 側**（新規 `packages/gpu-export/src/readback-sink.mjs`）:
   - prores422: `-f rawvideo -pixel_format rgba -video_size WxH -framerate fps -i pipe:0` で ffmpeg を
     起こし、`osr-export/src/encode.mjs` の `resolveOsrVideoEncodeArgs` が返す映像引数 + bt709 の
-    `COLOR_ARGS` + `-movflags +faststart` で `${out}.gpu-video.mov` を書く。bounded queue と
-    stdin drain は `encode.mjs` の `BoundedAsyncQueue` / `writeWithDrain` を再利用する。
-  - png: capture 経路と **同じ `encodeRgbaPng`** で `${out}.gpu-frames/frame-%05d.png`（OSR の
-    image2 と同じ **1 始まり**）を書く。ffmpeg の PNG は pHYs チャンクと zlib 実装差で capture の
+    `COLOR_ARGS` + `-movflags +faststart` で、実行ごとに排他作成した一時ディレクトリ配下の
+    `video.mov` を書く。bounded queue と stdin drain は `encode.mjs` の
+    `BoundedAsyncQueue` / `writeWithDrain` を再利用する。
+  - png: capture 経路と **同じ `encodeRgbaPng`** で同じ一時ディレクトリ配下の
+    `frames/frame-%05d.png`（OSR の image2 と同じ **1 始まり**）を書く。ffmpeg の PNG は pHYs チャンクと zlib 実装差で capture の
     PNG とバイト一致しないため、
     受け入れ条件「sink の png が capture の PNG と bit 一致」を満たすには同じエンコーダを使う必要が
     ある。出力サイズが描画サイズと違うときだけ ffmpeg で `scale` した RGBA を stdout から受け、
     同じ `encodeRgbaPng` で書く。
+  - webcodecs 経路を含め、中間の video-only ファイルと `run.json` は実行ごとに排他作成した一時ディレクトリ
+    （出力先の親配下）へ置き、`finally` ではその実行が作った一時ディレクトリだけを削除する。
+    出力先の隣の固定名（`${out}.gpu-video.mp4` 等）には書かず、既存の同名ディレクトリやファイルを削除しない。
 - **後処理**（`osr-export` と同じ作法）: prores422 は `muxSourceAudio(..., "prores422")` で
   `pcm_s16le` 48 kHz を mux し、`verifyFinalVideoWithDecode`（`normalizeCodecVerification` が
-  `prores` を照合）。png はディレクトリを `out` に rename し、`exportPcmAudio` で `audio.wav` を
-  書いて `verifyPngSequence`。以後の render-cut の audio-mix stage は engine に依らず従来どおり。
+  `prores` を照合）。png は出力先の検査（`render-cut` と同じ規則。宣言済み入力・プロジェクト root・
+  `edit.json` のあるディレクトリ・シンボリックリンクを拒否し、印の無い非空ディレクトリを拒否する）を
+  通してから、印 `.akari-render-receipt.json` を書いたディレクトリを `out` に rename し、
+  `exportPcmAudio` で `audio.wav` を書いて `verifyPngSequence`。以後の render-cut の audio-mix stage は engine に依らず従来どおり。
+  render-cut は自身の実行専用一時ディレクトリを `out` に渡すため、この検査で二重に拒否しない。
 
 - **overlay-only も同じ出口**（2026-10-22 追加）: cuts を持たない（`sources: []`）プロジェクトでも、
   render-cut の `buildOverlayOnlyGpuArguments` は通常経路と同じ `buildGpuOutputArguments` を共有して

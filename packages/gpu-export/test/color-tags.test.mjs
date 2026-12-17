@@ -18,6 +18,7 @@ async function runCase({ codec, withAudio, soft, defaultTagger = false, defaultM
   await mkdir(renderDirectory);
   let tagOptions;
   let muxOptions;
+  let launchOptions;
   try {
     await exportWithGpu({
       projectRoot, out, codec, soft,
@@ -28,8 +29,9 @@ async function runCase({ codec, withAudio, soft, defaultTagger = false, defaultM
       io: { log() {}, error() {} },
       launcher: { tier: 2, kind: "fixture", executable: "electron-fixture" },
       launcherRunner: async (_launcher, options) => {
+        launchOptions = options;
         await writeFile(options.out, "encoded-video");
-        await writeFile(join(renderDirectory, "run.json"), JSON.stringify({ status: "completed", gpu: {}, memory: {} }));
+        await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({ status: "completed", gpu: {}, memory: {} }));
       },
       ...(!defaultTagger ? { videoTagger: async (options) => {
         tagOptions = options;
@@ -48,7 +50,7 @@ async function runCase({ codec, withAudio, soft, defaultTagger = false, defaultM
         ] },
       }),
     });
-    return { tagOptions, muxOptions, out, content: await readFile(out, "utf8") };
+    return { tagOptions, muxOptions, launchOptions, out, content: await readFile(out, "utf8") };
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
   }
@@ -78,7 +80,7 @@ test("default video tagger streams a video-only MP4 through ffmpeg", async () =>
       assert.equal(result.content, "tagged-video");
       assert.deepEqual(calls.at(-1), {
         command: "ffmpeg-fixture",
-        args: ["-hide_banner", "-loglevel", "warning", "-y", "-i", `${result.out}.gpu-video.mp4`,
+        args: ["-hide_banner", "-loglevel", "warning", "-y", "-i", result.launchOptions.out,
           "-map", "0:v:0", "-c:v", "copy", ...(codec === "h264" ? H264_COLOR_TAG_BSF : HEVC_COLOR_TAG_BSF),
           ...COLOR_ARGS, result.out],
       });
@@ -93,7 +95,7 @@ test("default video tagger reports ffmpeg failure without copying the untagged v
   const projectRoot = await mkdtemp(join(tmpdir(), "gpu-color-tags-"));
   const renderDirectory = join(projectRoot, "render");
   const out = join(renderDirectory, "composite.mp4");
-  const videoOnlyPath = `${out}.gpu-video.mp4`;
+  let videoOnlyPath;
   const originalSpawn = childProcess.spawn;
   await mkdir(renderDirectory);
   childProcess.spawn = () => {
@@ -114,8 +116,9 @@ test("default video tagger reports ffmpeg failure without copying the untagged v
       eligibility: { eligible: true, entries: [] },
       launcher: { tier: 2, kind: "fixture", executable: "electron-fixture" },
       launcherRunner: async (_launcher, options) => {
+        videoOnlyPath = options.out;
         await writeFile(options.out, "encoded-video");
-        await writeFile(join(renderDirectory, "run.json"), JSON.stringify({ status: "completed", gpu: {}, memory: {} }));
+        await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({ status: "completed", gpu: {}, memory: {} }));
       },
       finalVerifier: async () => assert.fail("failed tagging must stop before final verification"),
     }), /tagging failed/u);
@@ -167,8 +170,8 @@ test("default audio muxer tags copied GPU video and leaves soft output unchanged
             ...(codec === "h264" ? H264_COLOR_TAG_BSF : HEVC_COLOR_TAG_BSF), ...COLOR_ARGS,
           ];
           const inputs = hasAudio
-            ? ["-i", `${result.out}.gpu-video.mp4`, "-i", join(dirname(dirname(result.out)), "audio.mp4")]
-            : ["-i", `${result.out}.gpu-video.mp4`, "-f", "lavfi", "-t", "1", "-i", "anullsrc=r=48000:cl=stereo"];
+            ? ["-i", result.launchOptions.out, "-i", join(dirname(dirname(result.out)), "audio.mp4")]
+            : ["-i", result.launchOptions.out, "-f", "lavfi", "-t", "1", "-i", "anullsrc=r=48000:cl=stereo"];
           const expected = [
             "-hide_banner", "-loglevel", "warning", "-y", ...inputs,
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", ...tags,
@@ -191,7 +194,7 @@ for (const codec of ["h264", "hevc"]) {
   test(`GPU ${codec} video-only tags the final output`, async () => {
     const result = await runCase({ codec, withAudio: false, soft: false });
     assert.equal(result.tagOptions.ffmpegCommand, "ffmpeg-fixture");
-    assert.equal(result.tagOptions.videoPath, `${result.out}.gpu-video.mp4`);
+    assert.equal(result.tagOptions.videoPath, result.launchOptions.out);
     assert.equal(result.tagOptions.outputPath, result.out);
     assert.deepEqual(result.tagOptions.videoTagArgs, expected);
     assert.equal(result.muxOptions, undefined);

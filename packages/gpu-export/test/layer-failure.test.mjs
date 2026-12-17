@@ -98,13 +98,15 @@ test("GPU export は completed でも skippedLayers が残る run を失敗に�
   await mkdir(renderDirectory, { recursive: true });
   try {
     let verified = false;
+    let videoOnlyPath;
     await assert.rejects(exportWithGpu({
       projectRoot, out, fps: 30, width: 320, height: 180, duration: 1, frames: 30,
       eligibility: { eligible: true, entries: [] },
       launcher: { tier: 2, kind: "npm-electron", executable: "/electron" },
       launcherRunner: async (_launcher, options) => {
+        videoOnlyPath = options.out;
         await writeFile(options.out, "encoded-video");
-        await writeFile(join(renderDirectory, "run.json"), JSON.stringify({
+        await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({
           status: "completed", gpu: {}, memory: {}, frameEngineMetrics: { skippedLayers: 12 },
         }));
       },
@@ -112,7 +114,7 @@ test("GPU export は completed でも skippedLayers が残る run を失敗に�
     }), /skipped 12 layer draw\(s\)/u);
     assert.equal(verified, false);
     await assert.rejects(access(out));
-    await assert.rejects(access(`${out}.gpu-video.mp4`));
+    await assert.rejects(access(videoOnlyPath));
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
   }
