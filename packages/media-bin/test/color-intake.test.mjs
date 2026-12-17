@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -610,4 +610,40 @@ test("非 blocker 1: collectUsedSourceIds は item.mask と regions[].maskRef �
   });
   assert.deepEqual(result.results.map(entry => entry.id), ["main", "mask", "region-mask"]);
   assert.equal(ensured.length, 3);
+});
+
+test("B14: リンク経由のプロジェクト root でも色取り込みのキャッシュ検査が誤拒否しない", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const base = await mkdtemp(join(tmpdir(), "akari-color-link-root-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const projectRoot = join(base, "project");
+  const linkedRoot = join(base, "link");
+  await mkdir(join(projectRoot, "footage"), { recursive: true });
+  await symlink(projectRoot, linkedRoot, "dir");
+  await makeFixture(projectRoot, join("footage", "untagged.mp4"), "untagged");
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [{ id: "u", path: "footage/untagged.mp4" }],
+    tracks: tracksFor("u"),
+  };
+
+  // 字句 root 配下のキャッシュ（従来の既定）。
+  const lexical = await applyColorIntakeToEdit(edit, { projectRoot: linkedRoot });
+  assert.equal(lexical.warnings.length, 0, JSON.stringify(lexical.warnings));
+  assert.equal(lexical.results[0].action, "tagged");
+  assert.match(lexical.edit.sources[0].path, /^\.akari\/cache\/media\/untagged\.[0-9a-f]{12}\.tagged\.mp4$/u);
+
+  // 実体 root 配下のキャッシュを明示しても同じ判定になる。
+  const realCacheDir = join(await realpath(projectRoot), ".akari", "cache", "media");
+  const real = await applyColorIntakeToEdit(edit, {
+    projectRoot: linkedRoot,
+    cacheDir: realCacheDir,
+  });
+  assert.equal(real.warnings.length, 0, JSON.stringify(real.warnings));
+  assert.equal(real.results[0].action, "tagged");
+  assert.match(real.edit.sources[0].path, /^\.akari\/cache\/media\/untagged\.[0-9a-f]{12}\.tagged\.mp4$/u);
+  assert.ok((await stat(join(projectRoot, real.edit.sources[0].path))).isFile());
 });
