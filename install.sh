@@ -504,18 +504,18 @@ fetch_release_tarball() {
     while :; do
         # Keep the HTTP status off the archive stream. Diagnostics from a tag
         # miss are discarded when we retry with the generic ref URL.
-        if curl -fsSL --write-out '%{stderr}HTTP %{http_code}\n' --globoff -- "$base/$path" 2>"$curl_log" |
+        if curl -fsSL --write-out '%{stderr}AKARI_CURL_HTTP_STATUS=%{http_code}\n' --globoff -- "$base/$path" 2>"$curl_log" |
             tar "${tar_args[@]}" 2>"$tar_log"; then
             pipeline_status=(0 0)
         else
             pipeline_status=("${PIPESTATUS[@]}")
         fi
-        if [[ "${AKARI_REF+x}" && "$path" == "refs/tags/$ref" && "${pipeline_status[0]}" == 22 &&
-            "$(tail -n 1 "$curl_log")" == 'HTTP 404' ]]; then
+        if [[ "${AKARI_REF+x}" && "$path" == "refs/tags/$ref" && "${pipeline_status[0]}" == 22 ]] &&
+            grep -Fxq 'AKARI_CURL_HTTP_STATUS=404' "$curl_log"; then
             path="$ref"
             continue
         fi
-        sed '/^HTTP [0-9][0-9][0-9]$/d' "$curl_log" >&2
+        sed '/^AKARI_CURL_HTTP_STATUS=[0-9][0-9][0-9]$/d' "$curl_log" >&2
         cat "$tar_log" >&2
         if [[ "${pipeline_status[0]}" == 0 && "${pipeline_status[1]}" == 0 ]]; then
             return 0
@@ -843,7 +843,8 @@ fi
 export PATH="$AKARI_BIN${PATH:+:$PATH}:$INSTALL_DIR"
 
 # 入口スキルだけをユーザー領域へ配置する（失敗しても本体導入は成功）。
-if [[ "$NO_AGENT" != "1" ]] && ! node "$INSTALL_DIR/$LAUNCHER" skills install --entry >/dev/null 2>&1; then
+# Keep the installed ref in place while the launcher installs the entry skill.
+if [[ "$NO_AGENT" != "1" ]] && ! AKARI_NO_AUTO_UPDATE=1 node "$INSTALL_DIR/$LAUNCHER" skills install --entry >/dev/null 2>&1; then
   warn "入口スキルの配置に失敗しました。akari skills install --entry で再試行できます。"
 fi
 
