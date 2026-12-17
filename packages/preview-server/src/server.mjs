@@ -507,6 +507,232 @@ function writeJson(filePath, obj) {
   }
 }
 
+// --- レビュー録音セッション（Web UI） ---
+// アプリ版 review-session-writer と同じファイル契約（session.json / edit.snapshot.json /
+// events.jsonl / audio.*）を書く。Web の録音を後段の review-from-recording へそのまま渡せるようにする。
+const REVIEW_SESSION_ID_PATTERN = /^s-\d{4}$/;
+function reviewSessionDir(rootDir, sessionId) {
+  return path.join(rootDir, 'review', 'sessions', sessionId);
+}
+function reviewSessionPath(rootDir, sessionId) {
+  return path.join(reviewSessionDir(rootDir, sessionId), 'session.json');
+}
+function reviewSnapshotPath(rootDir, sessionId) {
+  return path.join(reviewSessionDir(rootDir, sessionId), 'edit.snapshot.json');
+}
+function reviewEventsPath(rootDir, sessionId) {
+  return path.join(reviewSessionDir(rootDir, sessionId), 'events.jsonl');
+}
+function reviewAudioPath(rootDir, sessionId, name) {
+  return path.join(reviewSessionDir(rootDir, sessionId), name);
+}
+function reviewHash(buffer) {
+  return `sha256:${crypto.createHash('sha256').update(buffer).digest('hex')}`;
+}
+function emptyWavHeader() {
+  const buffer = Buffer.alloc(44);
+  buffer.write('RIFF', 0, 'ascii');
+  buffer.writeUInt32LE(36, 4);
+  buffer.write('WAVE', 8, 'ascii');
+  buffer.write('fmt ', 12, 'ascii');
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(16000, 24);
+  buffer.writeUInt32LE(32000, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36, 'ascii');
+  buffer.writeUInt32LE(0, 40);
+  return buffer;
+}
+function isWavBuffer(buffer) {
+  return Buffer.isBuffer(buffer) && buffer.length >= 12
+    && buffer.toString('ascii', 0, 4) === 'RIFF'
+    && buffer.toString('ascii', 8, 12) === 'WAVE';
+}
+function readReviewSessionState(rootDir, sessionId) {
+  const r = readJson(reviewSessionPath(rootDir, sessionId));
+  return r.error ? null : r.data;
+}
+function writeReviewSessionState(rootDir, sessionId, state) {
+  writeJson(reviewSessionPath(rootDir, sessionId), state);
+}
+function startReviewSession({ rootDir, startedAt, timelineT, playing }) {
+  if (!rootDir || typeof rootDir !== 'string') {
+    const error = new Error('Invalid review session start request');
+    error.status = 400;
+    throw error;
+  }
+  if (!Number.isFinite(timelineT) || typeof playing !== 'boolean') {
+    const error = new Error('Invalid review session start request: timelineT and playing are required');
+    error.status = 400;
+    throw error;
+  }
+  const sessionsRoot = path.join(rootDir, 'review', 'sessions');
+  ensureDir(sessionsRoot);
+  const dirs = fs.readdirSync(sessionsRoot).filter(d => REVIEW_SESSION_ID_PATTERN.test(d));
+  const maxNum = dirs.reduce((m, d) => Math.max(m, parseInt(d.slice(2), 10)), 0);
+  const id = `s-${String(maxNum + 1).padStart(4, '0')}`;
+  const sessionDir = reviewSessionDir(rootDir, id);
+  const snapshot = fs.readFileSync(path.join(rootDir, 'edit.json'));
+  const editHash = reviewHash(snapshot);
+  const started = typeof startedAt === 'string' && !Number.isNaN(Date.parse(startedAt))
+    ? startedAt
+    : new Date().toISOString();
+  fs.mkdirSync(sessionDir, { recursive: true });
+  fs.writeFileSync(reviewSnapshotPath(rootDir, id), snapshot);
+  fs.writeFileSync(reviewAudioPath(rootDir, id, 'audio.wav'), emptyWavHeader());
+  fs.writeFileSync(reviewEventsPath(rootDir, id), `${JSON.stringify({
+    recT: 0,
+    type: 'start',
+    timelineT,
+    playing,
+  })}\n`, 'utf8');
+  writeReviewSessionState(rootDir, id, {
+    version: 1,
+    id,
+    startedAt: started,
+    editHash,
+    audio: 'audio.wav',
+    editSnapshot: 'edit.snapshot.json',
+    status: 'recorded',
+  });
+  return { id, startedAt: started, editHash };
+}
+function snapshotReviewSession({ rootDir, sessionId }) {
+  try {
+    const sessionDir = reviewSessionDir(rootDir, sessionId);
+    if (!fs.existsSync(sessionDir)) return { status: 404, body: { error: 'Session not found' } };
+    const snapshotPath = reviewSnapshotPath(rootDir, sessionId);
+    if (!fs.existsSync(snapshotPath)) {
+      const raw = fs.readFileSync(path.join(rootDir, 'edit.json'));
+      fs.writeFileSync(snapshotPath, raw);
+      const state = readReviewSessionState(rootDir, sessionId) || { version: 1, id: sessionId };
+      state.editHash = reviewHash(raw);
+      if (state.audio === undefined) state.audio = 'audio.wav';
+      writeReviewSessionState(rootDir, sessionId, state);
+    }
+    const state = readReviewSessionState(rootDir, sessionId);
+    const stored = fs.readFileSync(snapshotPath);
+    return { status: 200, body: { ok: true, editHash: state?.editHash || reviewHash(stored) } };
+  } catch (e) {
+    return { status: 500, body: { error: e.message } };
+  }
+}
+function appendReviewSessionEvents({ rootDir, sessionId, events }) {
+  try {
+    const sessionDir = reviewSessionDir(rootDir, sessionId);
+    if (!fs.existsSync(sessionDir)) return { status: 404, body: { error: 'Session not found' } };
+    if (!Array.isArray(events)) return { status: 400, body: { error: 'Invalid review session events' } };
+    const lines = events.map(e => JSON.stringify(e)).join('\n') + (events.length ? '\n' : '');
+    fs.appendFileSync(reviewEventsPath(rootDir, sessionId), lines, 'utf8');
+    return { status: 200, body: { ok: true } };
+  } catch (e) {
+    return { status: 500, body: { error: e.message } };
+  }
+}
+function saveReviewSessionAudio({ rootDir, sessionId, buffer, ffmpegAvailable = false, ffmpegPath: binaryPath = null }) {
+  try {
+    const sessionDir = reviewSessionDir(rootDir, sessionId);
+    if (!fs.existsSync(sessionDir)) return { status: 404, body: { error: 'Session not found' } };
+    const data = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer ?? []);
+    const state = readReviewSessionState(rootDir, sessionId) || { version: 1, id: sessionId };
+    const wavPath = reviewAudioPath(rootDir, sessionId, 'audio.wav');
+    const webmPath = reviewAudioPath(rootDir, sessionId, 'audio.webm');
+    if (isWavBuffer(data)) {
+      fs.writeFileSync(wavPath, data);
+      fs.rmSync(webmPath, { force: true });
+      state.audio = 'audio.wav';
+      writeReviewSessionState(rootDir, sessionId, state);
+      return { status: 200, body: { ok: true, audio: 'audio.wav' } };
+    }
+    fs.writeFileSync(webmPath, data);
+    if (!ffmpegAvailable || !binaryPath) {
+      fs.rmSync(wavPath, { force: true });
+      state.audio = 'audio.webm';
+      writeReviewSessionState(rootDir, sessionId, state);
+      return {
+        status: 422,
+        body: {
+          error: 'ffmpeg が見つからないため、録音音声（WebM）を WAV に変換できません。録音は audio.webm として保存しました。',
+        },
+      };
+    }
+    const tool = toolCommand(binaryPath, [
+      '-y', '-i', webmPath, '-acodec', 'pcm_s16le', '-ar', '16000', '-ac', '1', wavPath,
+    ]);
+    let converted = null;
+    try {
+      converted = spawnSync(tool.command, tool.args, { stdio: 'ignore', timeout: 30000 });
+    } catch (error) {
+      converted = { status: 1, error };
+    }
+    if (!converted || converted.status !== 0 || !fs.existsSync(wavPath)) {
+      fs.rmSync(wavPath, { force: true });
+      state.audio = 'audio.webm';
+      writeReviewSessionState(rootDir, sessionId, state);
+      return {
+        status: 422,
+        body: {
+          error: 'ffmpeg による録音音声の WAV 変換に失敗しました。録音は audio.webm として保存しました。',
+        },
+      };
+    }
+    fs.rmSync(webmPath, { force: true });
+    state.audio = 'audio.wav';
+    writeReviewSessionState(rootDir, sessionId, state);
+    return { status: 200, body: { ok: true, audio: 'audio.wav' } };
+  } catch (e) {
+    return { status: 500, body: { error: e.message } };
+  }
+}
+function endReviewSession({ rootDir, sessionId, endedAt, recT, timelineT, editHash }) {
+  try {
+    const sessionPath = reviewSessionPath(rootDir, sessionId);
+    if (!fs.existsSync(sessionPath)) return { status: 404, body: { error: 'Session not found' } };
+    if (!Number.isFinite(recT) || recT < 0 || !Number.isFinite(timelineT)) {
+      return { status: 400, body: { error: 'Invalid review session end request' } };
+    }
+    const existing = readJson(sessionPath).data || {};
+    const ended = typeof endedAt === 'string' && !Number.isNaN(Date.parse(endedAt))
+      ? endedAt
+      : new Date().toISOString();
+    fs.appendFileSync(reviewEventsPath(rootDir, sessionId), `${JSON.stringify({
+      recT,
+      type: 'end',
+      timelineT,
+    })}\n`, 'utf8');
+    let hash = existing.editHash;
+    if (typeof hash !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(hash)) {
+      const snapshotPath = reviewSnapshotPath(rootDir, sessionId);
+      if (fs.existsSync(snapshotPath)) hash = reviewHash(fs.readFileSync(snapshotPath));
+      else if (typeof editHash === 'string') hash = editHash;
+    }
+    let audio = existing.audio;
+    if (typeof audio !== 'string' || !audio) {
+      audio = fs.existsSync(reviewAudioPath(rootDir, sessionId, 'audio.wav'))
+        ? 'audio.wav'
+        : fs.existsSync(reviewAudioPath(rootDir, sessionId, 'audio.webm')) ? 'audio.webm' : 'audio.wav';
+    }
+    const manifest = {
+      version: 1,
+      id: sessionId,
+      startedAt: existing.startedAt || new Date().toISOString(),
+      endedAt: ended,
+      audio,
+      editSnapshot: 'edit.snapshot.json',
+      editHash: hash,
+      status: 'recorded',
+      compiledAnnotations: null,
+    };
+    writeJson(sessionPath, manifest);
+    return { status: 200, body: { ok: true } };
+  } catch (e) {
+    return { status: 500, body: { error: e.message } };
+  }
+}
+
 function addOutputRoutes(routes) {
   const editFile = () => path.join(projectRoot, 'edit.output.json');
   const captionsFile = () => path.join(projectRoot, 'captions.output.json');
@@ -873,67 +1099,44 @@ const router = {
   'POST /api/review/start': async (req, res) => {
     try {
       const body = await collectBody(req);
-      const { startedAt } = JSON.parse(body);
-      ensureDir(path.join(projectRoot, 'review', 'sessions'));
-      const dirs = fs.readdirSync(path.join(projectRoot, 'review', 'sessions'))
-        .filter(d => /^s-\d{4}$/.test(d));
-      const maxNum = dirs.reduce((m, d) => Math.max(m, parseInt(d.slice(2), 10)), 0);
-      const id = `s-${String(maxNum + 1).padStart(4, '0')}`;
-      const sessionDir = path.join(projectRoot, 'review', 'sessions', id);
-      fs.mkdirSync(sessionDir, { recursive: true });
-      const session = { version: 1, id, startedAt: startedAt || new Date().toISOString(), status: 'recorded' };
-      writeJson(path.join(sessionDir, 'session.json'), session);
-      respond(res, 200, { id });
+      const parsed = JSON.parse(body);
+      const started = startReviewSession({ rootDir: projectRoot, ...parsed });
+      respond(res, 200, started);
     } catch (e) {
-      respond(res, 500, { error: e.message });
+      respond(res, e?.status || 500, { error: e.message });
     }
   },
 };
 const REVIEW_ROUTES = [
   { method: 'POST', pattern: /^\/api\/review\/(s-\d{4})\/audio$/, fn: async (req, res, m) => {
-    const sessionDir = path.join(projectRoot, 'review', 'sessions', m[1]);
-    if (!fs.existsSync(sessionDir)) return respond(res, 404, { error: 'Session not found' });
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const buf = Buffer.concat(chunks);
-    const wavPath = path.join(sessionDir, 'audio.wav');
-    // Save as webm first, convert to wav via ffmpeg if available
-    fs.writeFileSync(path.join(sessionDir, 'audio.webm'), buf);
-    if (hasFfmpeg) {
-      const tool = toolCommand(ffmpegPath, ['-y', '-i', path.join(sessionDir, 'audio.webm'), '-acodec', 'pcm_s16le', '-ar', '16000', '-ac', '1', wavPath]);
-      const r = spawnSync(tool.command, tool.args, { stdio: 'ignore', timeout: 30000 });
-      if (r.status !== 0) console.warn('[review] ffmpeg audio conversion failed');
-    } else {
-      // Without ffmpeg, save raw blob as wav (likely not playable but preserves data)
-      fs.writeFileSync(wavPath, buf);
-    }
-    respond(res, 200, { ok: true });
+    const result = saveReviewSessionAudio({
+      rootDir: projectRoot,
+      sessionId: m[1],
+      buffer: Buffer.concat(chunks),
+      ffmpegAvailable: hasFfmpeg,
+      ffmpegPath,
+    });
+    respond(res, result.status, result.body);
   }},
   { method: 'POST', pattern: /^\/api\/review\/(s-\d{4})\/events$/, fn: async (req, res, m) => {
-    const sessionDir = path.join(projectRoot, 'review', 'sessions', m[1]);
-    if (!fs.existsSync(sessionDir)) return respond(res, 404, { error: 'Session not found' });
-    const events = JSON.parse(await collectBody(req));
-    const lines = Array.isArray(events) ? events.map(e => JSON.stringify(e)).join('\n') + '\n' : '';
-    fs.appendFileSync(path.join(sessionDir, 'events.jsonl'), lines, 'utf-8');
-    respond(res, 200, { ok: true });
+    let events;
+    try { events = JSON.parse(await collectBody(req)); }
+    catch (e) { return respond(res, 400, { error: e.message }); }
+    const result = appendReviewSessionEvents({ rootDir: projectRoot, sessionId: m[1], events });
+    respond(res, result.status, result.body);
   }},
   { method: 'POST', pattern: /^\/api\/review\/(s-\d{4})\/snapshot$/, fn: async (req, res, m) => {
-    const sessionDir = path.join(projectRoot, 'review', 'sessions', m[1]);
-    if (!fs.existsSync(sessionDir)) return respond(res, 404, { error: 'Session not found' });
-    const r = readJson(path.join(projectRoot, 'edit.json'));
-    if (r.error) return respond(res, 500, { error: r.error });
-    writeJson(path.join(sessionDir, 'edit.snapshot.json'), r.data);
-    const hash = crypto.createHash('sha256').update(JSON.stringify(r.data)).digest('hex');
-    respond(res, 200, { ok: true, editHash: `sha256:${hash}` });
+    const result = snapshotReviewSession({ rootDir: projectRoot, sessionId: m[1] });
+    respond(res, result.status, result.body);
   }},
   { method: 'POST', pattern: /^\/api\/review\/(s-\d{4})\/end$/, fn: async (req, res, m) => {
-    const sessionDir = path.join(projectRoot, 'review', 'sessions', m[1]);
-    const sessionPath = path.join(sessionDir, 'session.json');
-    if (!fs.existsSync(sessionPath)) return respond(res, 404, { error: 'Session not found' });
-    const { endedAt, editHash } = JSON.parse(await collectBody(req));
-    const existing = readJson(sessionPath).data || {};
-    writeJson(sessionPath, { ...existing, endedAt: endedAt || new Date().toISOString(), ...(editHash ? { editHash } : {}) });
-    respond(res, 200, { ok: true });
+    let parsed;
+    try { parsed = JSON.parse(await collectBody(req)); }
+    catch (e) { return respond(res, 400, { error: e.message }); }
+    const result = endReviewSession({ rootDir: projectRoot, sessionId: m[1], ...parsed });
+    respond(res, result.status, result.body);
   }},
 ];
 addOutputRoutes(router);
@@ -1185,7 +1388,18 @@ function isEntrypoint() {
   }
 }
 
-export const __testing = { hasMoovBox, usableProxy, toolCommand, MAX_PROXY_BOX_SCAN, watchedOverlayPaths };
+export const __testing = {
+  hasMoovBox,
+  usableProxy,
+  toolCommand,
+  MAX_PROXY_BOX_SCAN,
+  watchedOverlayPaths,
+  startReviewSession,
+  snapshotReviewSession,
+  appendReviewSessionEvents,
+  saveReviewSessionAudio,
+  endReviewSession,
+};
 
 if (isEntrypoint()) {
   audioSweepStartup = setTimeout(() => {

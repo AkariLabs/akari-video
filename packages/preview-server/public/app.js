@@ -4675,7 +4675,11 @@ async function toggleReviewRecording() {
   try {
     const r = await fetch('/api/review/start', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ startedAt }),
+      body: JSON.stringify({
+        startedAt,
+        timelineT: +outputTime.toFixed(3),
+        playing: Boolean(isPlaying),
+      }),
     });
     if (!r.ok) throw new Error(await apiReadError(r, 'レビュー録音開始'));
     const data = await r.json();
@@ -4741,9 +4745,15 @@ async function sendReviewEvents() {
   if (!res.ok) throw new Error(await apiReadError(res, '録音イベントの送信'));
 }
 async function sendReviewEnd() {
+  const recT = +Math.max(0, (performance.now() - reviewRecStart) / 1000).toFixed(3);
   const res = await fetch('/api/review/' + reviewSession + '/end', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ endedAt: new Date().toISOString(), editHash: reviewStartEditHash }),
+    body: JSON.stringify({
+      endedAt: new Date().toISOString(),
+      editHash: reviewStartEditHash,
+      recT,
+      timelineT: +outputTime.toFixed(3),
+    }),
   });
   if (!res.ok) throw new Error(await apiReadError(res, '録音セッションの終了'));
 }
