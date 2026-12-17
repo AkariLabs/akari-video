@@ -1174,7 +1174,18 @@ function collectUsedSourceIds(edit) {
     if (!Array.isArray(items)) return;
     for (const item of items) {
       if (!item || typeof item !== "object") continue;
-      if (item.source?.kind === "media" && typeof item.source.src === "string") ids.add(item.source.src);
+      if (item.source?.kind === "media") {
+        if (typeof item.source.src === "string") ids.add(item.source.src);
+        // mask と regions[].maskRef も sources[].id を指す（edit-v2 の media item）。
+        if (typeof item.mask === "string" && item.mask !== "") ids.add(item.mask);
+        if (Array.isArray(item.regions)) {
+          for (const region of item.regions) {
+            if (region && typeof region === "object" && typeof region.maskRef === "string" && region.maskRef !== "") {
+              ids.add(region.maskRef);
+            }
+          }
+        }
+      }
       if (Array.isArray(item.items)) visit(item.items);
     }
   };

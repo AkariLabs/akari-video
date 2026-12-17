@@ -575,3 +575,39 @@ test("B13: キャッシュ保存先がプロジェクト外を指すと色取り
   assert.match(direct2.reason, /キャッシュ保存先/u);
   await assert.rejects(stat(join(root2, ".akari", "cache", "media")), { code: "ENOTDIR" });
 });
+
+test("非 blocker 1: collectUsedSourceIds は item.mask と regions[].maskRef も使用 source に含める", async () => {
+  const ensured = [];
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [
+      { id: "main", path: "main.mp4" },
+      { id: "mask", path: "mask.mp4" },
+      { id: "region-mask", path: "region-mask.mp4" },
+      { id: "unused", path: "unused.mp4" },
+    ],
+    tracks: [{
+      id: "v1",
+      lane: "visual",
+      items: [{
+        id: "cut-1", at: 0, duration: 30,
+        source: { kind: "media", src: "main", in: 0, out: 1 },
+        mask: "mask",
+        regions: [{ id: "r1", maskRef: "region-mask" }],
+      }],
+    }],
+  };
+  const result = await applyColorIntakeToEdit(edit, {
+    projectRoot: "/",
+    ensure: async (input) => {
+      ensured.push(input);
+      return {
+        ok: true, action: "none", applied: false, skipped: true, input, originalPath: null,
+        outputPath: input, inputSha256: null, reason: "spy", classification: null, elapsedMs: 0,
+      };
+    },
+  });
+  assert.deepEqual(result.results.map(entry => entry.id), ["main", "mask", "region-mask"]);
+  assert.equal(ensured.length, 3);
+});
