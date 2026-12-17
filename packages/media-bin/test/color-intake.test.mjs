@@ -32,6 +32,19 @@ function sha256File(file) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
+function tracksFor(...ids) {
+  return [{
+    id: "visual",
+    lane: "visual",
+    items: ids.map((id, index) => ({
+      id: `cut-${index + 1}`,
+      at: index * 30,
+      duration: 30,
+      source: { kind: "media", src: id, in: 0, out: 1 },
+    })),
+  }];
+}
+
 function runFfmpeg(args) {
   const result = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args], {
     encoding: "utf8",
@@ -286,7 +299,7 @@ test("applyColorIntakeToEdit: sources[].path を差し替え、既存 proxy と�
       { id: "declared", path: "assets/tagged.mp4", proxy: "assets/tagged.mp4" },
       { id: "still", path: "assets/still.png" },
     ],
-    tracks: [],
+    tracks: tracksFor("u", "t", "p", "declared", "still"),
   };
   const result = await applyColorIntakeToEdit(edit, { projectRoot: root });
   const byId = new Map(result.results.map(entry => [entry.id, entry]));
@@ -311,7 +324,7 @@ test("applyColorIntakeToEdit: 失敗しても元のパスを残して warning �
     version: 2,
     output: { width: 64, height: 64, fps: 30 },
     sources: [{ id: "broken", path: "missing.mp4" }],
-    tracks: [],
+    tracks: tracksFor("broken"),
   }, {
     projectRoot: "/tmp/akari-color-missing",
     ensure: async () => ({ ok: false, applied: false, skipped: false, reason: "boom", input: "/tmp/akari-color-missing/missing.mp4", outputPath: "/tmp/akari-color-missing/missing.mp4" }),
@@ -353,7 +366,7 @@ test("applyColorIntakeToEdit: target=proxy は path を変えず proxy に派生
     version: 2,
     output: { width: 160, height: 90, fps: 30 },
     sources: [{ id: "u", path: "assets/untagged.mp4" }],
-    tracks: [],
+    tracks: tracksFor("u"),
   };
   const result = await applyColorIntakeToEdit(edit, { projectRoot: root, target: "proxy" });
   assert.equal(result.edit.sources[0].path, "assets/untagged.mp4");
@@ -432,7 +445,7 @@ test("applyColorIntakeToEdit: proxyPolicy=never は HEVC / ProRes を元素材�
       { id: "h", path: "assets/hevc.mp4" },
       { id: "f", path: "assets/fullrange.mp4" },
     ],
-    tracks: [],
+    tracks: tracksFor("u", "p", "h", "f"),
   };
   const result = await applyColorIntakeToEdit(edit, { projectRoot: root, proxyPolicy: "never" });
   const byId = new Map(result.results.map(entry => [entry.id, entry]));
@@ -470,7 +483,7 @@ test("applyColorIntakeToEdit: proxyPolicy=probe-aware は HEVC を元素材の�
       { id: "p", path: "assets/prores.mov" },
       { id: "h", path: "assets/hevc.mp4" },
     ],
-    tracks: [],
+    tracks: tracksFor("u", "p", "h"),
   };
   const result = await applyColorIntakeToEdit(edit, { projectRoot: root, target: "proxy", proxyPolicy: "probe-aware" });
   const byId = new Map(result.results.map(entry => [entry.id, entry]));

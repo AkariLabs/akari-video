@@ -80,7 +80,11 @@ function libraryEdit(declaredPath, id = "main") {
     version: 2,
     output: { width: 160, height: 90, fps: 30 },
     sources: [{ id, path: declaredPath }],
-    tracks: [{ id: "v1", lane: "visual", items: [] }],
+    tracks: [{
+      id: "v1",
+      lane: "visual",
+      items: [{ id: `cut-${id}`, at: 0, duration: 30, source: { kind: "media", src: id, in: 0, out: 1 } }],
+    }],
   };
 }
 

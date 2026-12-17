@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -76,7 +76,16 @@ async function makeLibraryProject() {
       { id: "s3", path: "assets/video/intro/S3.mp4" },
       { id: "s5", path: "assets/video/intro/S5.mov" },
     ],
-    tracks: [],
+    tracks: [{
+      id: "visual",
+      lane: "visual",
+      items: ["s3", "s5"].map((id, index) => ({
+        id: `cut-${index + 1}`,
+        at: index * 30,
+        duration: 30,
+        source: { kind: "media", src: id, in: 0, out: 1 },
+      })),
+    }],
   };
   return { root, projectRoot, home, library, edit, env: { ...process.env, AKARI_HOME: home } };
 }
@@ -109,4 +118,49 @@ test("preview: ライブラリ参照のタグなし H.264 と ProRes を project
   assert.ok((await readFile(join(fixture.projectRoot, byId.get("s5").proxy))).length > 0);
   assert.deepEqual(await listTree(fixture.library), before, "ライブラリ root にファイルを増やさない");
   assert.equal(await sha256File(join(fixture.library, "S3.mp4")), beforeHash);
+});
+
+test("preview: プロジェクト外を指す source と外へ出るシンボリックリンクは取り込まない", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-preview-color-rejected-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const projectRoot = join(root, "project");
+  const outside = join(root, "outside");
+  await mkdir(join(projectRoot, "assets"), { recursive: true });
+  await mkdir(outside, { recursive: true });
+  runFfmpeg([
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+    "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    "-x264-params", "colorprim=bt709",
+    join(outside, "S3.mp4"),
+  ]);
+  await symlink(join(outside, "S3.mp4"), join(projectRoot, "assets", "link.mp4"));
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [
+      { id: "outside", path: "../outside/S3.mp4" },
+      { id: "symlink", path: "assets/link.mp4" },
+    ],
+    tracks: [{
+      id: "visual",
+      lane: "visual",
+      items: [
+        { id: "cut-1", at: 0, duration: 30, source: { kind: "media", src: "outside", in: 0, out: 1 } },
+        { id: "cut-2", at: 30, duration: 30, source: { kind: "media", src: "symlink", in: 0, out: 1 } },
+      ],
+    }],
+  };
+  const intake = await applyPreviewColorIntake(edit, { projectRoot });
+  assert.equal(intake.warnings.length, 2, JSON.stringify(intake.warnings));
+  assert.match(intake.warnings[0], /source outside.*拒否/u);
+  assert.match(intake.warnings[1], /source symlink.*拒否/u);
+  for (const source of intake.edit.sources) {
+    assert.equal(source.proxy, undefined);
+  }
+  assert.equal(intake.edit.sources[0].path, "../outside/S3.mp4");
+  assert.equal(intake.edit.sources[1].path, "assets/link.mp4");
+  await assert.rejects(stat(join(projectRoot, ".akari", "cache")), { code: "ENOENT" });
 });

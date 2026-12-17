@@ -65,7 +65,16 @@ function previewEdit() {
       { id: "p", path: "assets/prores.mov" },
       { id: "h", path: "assets/hevc.mp4" },
     ],
-    tracks: [],
+    tracks: [{
+      id: "visual",
+      lane: "visual",
+      items: ["u", "t", "p", "h"].map((id, index) => ({
+        id: `cut-${index + 1}`,
+        at: index * 30,
+        duration: 30,
+        source: { kind: "media", src: id, in: 0, out: 1 },
+      })),
+    }],
   };
 }
 

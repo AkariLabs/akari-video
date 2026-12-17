@@ -229,6 +229,12 @@ BT.709 と解釈し、`direct` でも 6.0 ずれる。ProRes 422 は WebCodecs �
   `provenance.color_intake[]` は `scope: "library"` と `library_root` を持ち、`source:<id>` はライブラリ
   実体を指す。`edit-lint --media` は実体を解決できたライブラリ参照にも同じ 2 warning を出し、解決できない
   ときは既存の参照切れ検査に任せる（色の warning を重ねない）。
+- **実体の束縛検査と拒否（2026-12-17 追加）**: `resolveInput` を渡す経路（書き出し・プレビュー）は、
+  宣言済み入力と同じ束縛規則（プロジェクト内の realpath、またはライブラリ fallback）を通った実体だけを
+  probe / 変換に使う。実体の不在は `missing-input` の no-op、範囲外・外へ出るシンボリックリンク・通常
+  ファイルでない実体は拒否として warning にし、宣言パスへ戻って probe や派生物作成をしない。
+  `tracks[]` / `cuts[]` を持つ edit では、タイムラインから参照されない `sources[]` は取り込み対象にしない
+  （宣言済み入力・lint と同じ used 基準）。
 
 ## 3. 適合状況
 

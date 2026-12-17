@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -198,4 +198,56 @@ test("render: ライブラリ参照の receipt が scope library と library_roo
   assert.ok(state.verify.verdict === "pass" || state.verify.verdict === "warning", JSON.stringify(state.verify));
   assert.deepEqual(await listTree(fixture.libraryRoot), before, "ライブラリ root にファイルを増やさない");
   assert.equal(await sha256File(fixture.libraryFile), beforeHash);
+});
+
+test("prepare: プロジェクト外を指す source と外へ出るシンボリックリンクは probe せず派生物も作らない", {
+  timeout: 120_000,
+}, async t => {
+  const base = await mkdtemp(join(tmpdir(), "akari-render-color-rejected-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const projectRoot = join(base, "project");
+  const outsideDirectory = join(base, "outside");
+  await mkdir(join(projectRoot, "assets"), { recursive: true });
+  await mkdir(outsideDirectory, { recursive: true });
+  const outsideFile = join(outsideDirectory, "clip.mp4");
+  await writeFile(outsideFile, "outside-bytes");
+  await symlink(outsideFile, join(projectRoot, "assets", "link.mp4"));
+
+  const ensured = [];
+  const ensureSpy = async (inputPath) => {
+    ensured.push(inputPath);
+    return {
+      ok: true, action: "none", applied: false, skipped: true, input: inputPath,
+      originalPath: null, outputPath: inputPath, inputSha256: null, reason: "spy",
+      classification: null, elapsedMs: 0,
+    };
+  };
+  const editFor = (id, sourcePath) => ({
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [{ id, path: sourcePath }],
+    tracks: [{
+      id: "visual",
+      lane: "visual",
+      items: [{
+        id: `cut-${id}`, at: 0, duration: 30,
+        source: { kind: "media", src: id, in: 0, out: 1 },
+      }],
+    }],
+  });
+
+  for (const [id, sourcePath] of [["outside", "../outside/clip.mp4"], ["symlink", "assets/link.mp4"]]) {
+    const intake = await applyColorIntakeToEdit(editFor(id, sourcePath), {
+      projectRoot,
+      resolveInput: createDeclaredMediaResolver(projectRoot),
+      ensure: ensureSpy,
+    });
+    assert.deepEqual(ensured, [], `rejected source ${id} must not reach probe/intake`);
+    assert.equal(intake.edit.sources[0].path, sourcePath);
+    assert.equal(intake.results[0].reason, "rejected-input");
+    assert.equal(intake.results[0].action, "none");
+    assert.equal(intake.warnings.length, 1, JSON.stringify(intake.warnings));
+    assert.match(intake.warnings[0], new RegExp(`source ${id}.*拒否`, "u"));
+  }
+  await assert.rejects(stat(join(projectRoot, ".akari", "cache")), { code: "ENOENT" });
 });
