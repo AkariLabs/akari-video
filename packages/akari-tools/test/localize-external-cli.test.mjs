@@ -554,3 +554,45 @@ test('a concurrently created asset file is not overwritten; the new asset gets a
   assert.match(paths[0], /^assets\/external\/evil\.test\/race-[0-9a-f]{8}\.png$/u);
   assert.equal(await readFile(join(project, ...paths[0].split('/')), 'utf8'), 'fetched-bytes');
 });
+
+// --- B7: 台帳の SHA-256 と実体が一致しない既存ファイルは所有していると見なさない ---
+
+test('B7: a mismatched existing ledger target is not overwritten; the refetch gets an exclusive alias', async (t) => {
+  const existingPath = 'assets/external/evil.test/logo.png';
+  const project = await craftedProject(t, [{ ...craftedEntry(existingPath), url: 'https://evil.test/logo.png' }]);
+  await writeFile(join(project, 'overlays', 'part.html'),
+    '<img src="https://evil.test/logo.png" alt="">');
+  await mkdir(join(project, 'assets', 'external', 'evil.test'), { recursive: true });
+  const existingFile = join(project, ...existingPath.split('/'));
+  await writeFile(existingFile, 'keep-me');
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  assert.equal(await readFile(existingFile, 'utf8'), 'keep-me');
+  const paths = await readLedgerPaths(project);
+  assert.equal(paths.length, 1);
+  assert.match(paths[0], /^assets\/external\/evil\.test\/logo-[0-9a-f]{8}\.png$/u);
+  assert.equal(await readFile(join(project, ...paths[0].split('/')), 'utf8'), 'fetched-bytes');
+  assert.match(await readFile(join(project, 'overlays', 'part.html'), 'utf8'),
+    /src="\.\.\/assets\/external\/evil\.test\/logo-[0-9a-f]{8}\.png"/u);
+});
+
+test('B7: a ledger entry whose path differs only by case from an unregistered file never overwrites it', async (t) => {
+  const ledgerPath = 'assets/external/evil.test/Logo.png';
+  const actualPath = 'assets/external/evil.test/logo.png';
+  const project = await craftedProject(t, [{ ...craftedEntry(ledgerPath), url: 'https://evil.test/logo.png' }]);
+  await writeFile(join(project, 'overlays', 'part.html'),
+    '<img src="https://evil.test/logo.png" alt="">');
+  await mkdir(join(project, 'assets', 'external', 'evil.test'), { recursive: true });
+  const actualFile = join(project, ...actualPath.split('/'));
+  await writeFile(actualFile, 'keep-me');
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  assert.equal(await readFile(actualFile, 'utf8'), 'keep-me');
+  const paths = await readLedgerPaths(project);
+  assert.equal(paths.length, 1);
+  assert.notEqual(paths[0].toLowerCase(), ledgerPath.toLowerCase());
+  assert.match(paths[0], /^assets\/external\/evil\.test\/logo-[0-9a-f]{8}\.png$/u);
+  assert.equal(await readFile(join(project, ...paths[0].split('/')), 'utf8'), 'fetched-bytes');
+});
