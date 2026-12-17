@@ -39,6 +39,11 @@ function isWithin(root, candidate) {
   return candidate === root || candidate.startsWith(`${root}${sep}`);
 }
 
+/** 大文字小文字を区別しない FS（macOS / Windows）でも同じ実体になり得るパスの比較キー。 */
+export function externalPathKey(value) {
+  return String(value ?? '').normalize('NFC').toLowerCase();
+}
+
 /** 存在しない末尾を許して realpath を解決する（既存の祖先は実体で見る）。 */
 async function realpathAllowMissing(target) {
   const missing = [];
@@ -176,7 +181,9 @@ export function assignExternalPath({ url, sha256, ledger, contentType = '', exis
   const key = typeof url === 'string' ? url : url.toString();
   const items = ledger?.items ?? [];
   const free = (candidate) => {
-    const recorded = items.find((item) => item.path === candidate);
+    const candidateKey = externalPathKey(candidate);
+    const recorded = items.find((item) => typeof item?.path === 'string'
+      && externalPathKey(item.path) === candidateKey);
     if (recorded) return recorded.url === key;
     return typeof exists === 'function' ? !exists(candidate) : true;
   };

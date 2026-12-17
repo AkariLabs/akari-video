@@ -288,9 +288,13 @@ export function resolveDeclaredProjectInput(
 
 function resolveDeclaredProjectInputBinding(projectRoot, value, label, env) {
   const root = realpathSync(resolve(projectRoot));
-  if (typeof value !== "string" || value.trim() === "") throw new RenderInputError(`${label} path is required`);
+  if (typeof value !== "string" || value.trim() === "") {
+    throw renderInputFailure(`${label} path is required`, "absent");
+  }
   const lexical = isAbsolute(value) ? resolve(value) : resolve(root, value);
-  if (!isWithin(root, lexical)) throw new RenderInputError(`${label} escapes the project root`);
+  if (!isWithin(root, lexical)) {
+    throw renderInputFailure(`${label} escapes the project root`, "rejected");
+  }
   let actual;
   try {
     actual = realpathSync(lexical);
@@ -309,19 +313,27 @@ function resolveDeclaredProjectInputBinding(projectRoot, value, label, env) {
           scope: "library",
         };
       }
+      throw renderInputFailure(`${label} could not be resolved: ${messageOf(error)}`, "absent");
     }
-    throw new RenderInputError(`${label} could not be resolved: ${messageOf(error)}`);
+    throw renderInputFailure(`${label} could not be resolved: ${messageOf(error)}`, "rejected");
   }
   if (!isWithin(root, actual) || !lstatSync(actual).isFile()) {
-    throw new RenderInputError(`${label} is not a regular project file`);
+    throw renderInputFailure(`${label} is not a regular project file`, "rejected");
   }
   return { absolute: actual, lexical, libraryRoot: null, scope: "project" };
 }
 
+function renderInputFailure(message, kind) {
+  const error = new RenderInputError(message);
+  error.kind = kind;
+  return error;
+}
+
 /**
  * 色の取り込み（media-bin `color-intake`）が使う「実体の解決」の口。
- * 宣言済み入力と同じ束縛規則（project 内の実体 → ライブラリ fallback）で 1 本だけ解決し、
- * 見つからなければ `null`（呼び出し側は従来の宣言パスのまま no-op にできる）。
+ * 宣言済み入力と同じ束縛規則（project 内の実体 → ライブラリ fallback）で 1 本だけ解決する。
+ * 不在は `null`、範囲外・外へ出るシンボリックリンク・通常ファイルでない実体は
+ * `{ rejected: true, reason }` を返す（呼び出し側は不在と拒否を区別し、拒否は probe しない）。
  * ライブラリの実体は読むだけで、派生物は project の `.akari/cache/media/` に置く。
  */
 export function resolveDeclaredMediaEntity(projectRoot, value, { env = process.env } = {}) {
@@ -333,8 +345,9 @@ export function resolveDeclaredMediaEntity(projectRoot, value, { env = process.e
       scope: binding.scope,
       libraryRoot: binding.libraryRoot ?? null,
     };
-  } catch {
-    return null;
+  } catch (error) {
+    if (error?.kind === "absent") return null;
+    return { rejected: true, reason: error?.message ?? "unsafe color-intake input" };
   }
 }
 

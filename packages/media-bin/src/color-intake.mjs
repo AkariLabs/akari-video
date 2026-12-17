@@ -851,6 +851,10 @@ export function colorIntakeRole(result) {
  * 宣言済み入力と同じ束縛規則で解決した実体（`{ absolute, scope, libraryRoot }`）を渡せる。
  * **ライブラリ側は読むだけで、派生物は常に project の `cacheDir` に置く。**
  * `resolveInput` を省略したときは従来どおり project 相対の宣言パスを使う（結果は byte 不変）。
+ * `resolveInput` を渡したときは検査を通った実体だけで probe / 変換する。未解決（`null`）は
+ * 不在の no-op、`{ rejected: true, reason }` は取り込まず warning にする（宣言パスへ戻らない）。
+ * v2 `tracks[]` / v1 `cuts[]` を持つ edit では、タイムラインから参照されない `sources[]` は
+ * 取り込み対象にしない（宣言済み入力・lint と同じ used 基準）。
  *
  * @param {{
  *   projectRoot?: string,
@@ -862,7 +866,7 @@ export function colorIntakeRole(result) {
  *   isStillImage?: (value: string) => boolean,
  *   logger?: ((message: string) => void) | null,
  *   target?: "path" | "proxy",
- *   resolveInput?: ((id: string, source: object) => ({absolute: string, scope?: string, libraryRoot?: string|null}|null)) | null,
+ *   resolveInput?: ((id: string, source: object) => ({absolute?: string, scope?: string, libraryRoot?: string|null, rejected?: boolean, reason?: string}|null)) | null,
  * }} [options]
  * @returns {Promise<{edit:object, results:Array<object>, warnings:string[]}>}
  */
@@ -888,28 +892,55 @@ export async function applyColorIntakeToEdit(edit, {
     ? copy.sources
     : (copy?.source && typeof copy.source === "object" ? [{ id: "default", ...copy.source }] : []);
   const legacy = !Array.isArray(copy?.sources) && sources.length === 1;
+  const usedSourceIds = collectUsedSourceIds(copy);
 
   for (const source of sources) {
     if (!source || typeof source.path !== "string" || source.path === "") continue;
     const id = typeof source.id === "string" && source.id !== "" ? source.id : "default";
-    // 実体の解決。ライブラリ参照は project の外に実体があるので、宣言パスではなく
-    // 解決済みの絶対パスを probe / intake へ渡す。解決できなければ従来どおり宣言パスを見る
-    // （不在なら `missing-input` の no-op で、エラーは実体解決の側が扱う）。
+    if (usedSourceIds !== null && !usedSourceIds.has(id)) continue;
+    // 実体の解決。`resolveInput` が渡された場合は、その検査を通った実体だけを probe / 変換に使う。
+    // 不在（null）は宣言パスへ戻らず `missing-input` の no-op、拒否（`rejected`）は warning にする。
     const resolved = typeof resolveInput === "function" ? resolveInput(id, source) : null;
-    const libraryScope = resolved?.scope === "library";
+    const fallbackInput = resolveProjectPath(root, source.path);
+    const declaredFallback = path.relative(root, fallbackInput).split(path.sep).join("/");
+    const resolvedAbsolute = typeof resolved?.absolute === "string" && resolved.absolute !== ""
+      ? path.resolve(resolved.absolute)
+      : null;
+    const noopRecord = (reason) => ({
+      ok: true,
+      action: "none",
+      applied: false,
+      skipped: true,
+      input: resolvedAbsolute ?? fallbackInput,
+      originalPath: declaredFallback,
+      outputPath: resolvedAbsolute ?? fallbackInput,
+      inputSha256: null,
+      reason,
+      classification: null,
+      elapsedMs: 0,
+    });
+    if (resolved?.rejected === true) {
+      const warning = `source ${id}: 色の取り込みを拒否しました（プロジェクトの許可範囲外または安全でないパスです）: ${resolved.reason ?? "unsafe-input"}`;
+      warnings.push(warning);
+      if (logger) logger(warning);
+      results.push({ id, ...noopRecord("rejected-input"), role: null });
+      continue;
+    }
+    if (typeof resolveInput === "function" && resolvedAbsolute === null) {
+      results.push({ id, ...noopRecord("missing-input"), role: null });
+      continue;
+    }
+    const libraryScope = resolved?.scope === "library" && resolvedAbsolute !== null;
     const libraryRoot = libraryScope && typeof resolved.libraryRoot === "string"
       ? path.resolve(resolved.libraryRoot)
       : null;
-    // project 内の素材は従来どおり宣言パスから解決する（realpath の有無で結果を動かさない・byte 不変）。
-    // ライブラリ参照だけが解決済みの絶対パス（project の外）を使う。
-    const input = libraryScope && typeof resolved?.absolute === "string" && resolved.absolute !== ""
-      ? path.resolve(resolved.absolute)
-      : resolveProjectPath(root, source.path);
+    // 宣言済み入力と同じく、解決済みの実体（project 内は realpath、ライブラリは project の外）を使う。
+    const input = resolvedAbsolute ?? fallbackInput;
     // ライブラリ参照の宣言パスは project の外を指すので、project 相対へ潰さず宣言のまま残す
     // （receipt の `source:<id>` がこのパスを同じ規則で実体へ解決する）。
     const declaredPath = libraryScope
       ? source.path.replaceAll("\\", "/")
-      : path.relative(root, input).split(path.sep).join("/");
+      : declaredFallback;
     const scopeFields = libraryScope
       ? { scope: "library", ...(libraryRoot ? { libraryRoot } : {}) }
       : {};
@@ -965,6 +996,25 @@ export async function applyColorIntakeToEdit(edit, {
 
 function resolveProjectPath(root, value) {
   return path.isAbsolute(value) ? path.resolve(value) : path.resolve(root, value);
+}
+
+/** タイムライン（v2 `tracks[]` / v1 `cuts[]`）が参照する source ID。時間軸情報が無ければ null。 */
+function collectUsedSourceIds(edit) {
+  if (!Array.isArray(edit?.tracks) && !Array.isArray(edit?.cuts)) return null;
+  const ids = new Set();
+  const visit = (items) => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      if (item.source?.kind === "media" && typeof item.source.src === "string") ids.add(item.source.src);
+      if (Array.isArray(item.items)) visit(item.items);
+    }
+  };
+  for (const track of edit?.tracks ?? []) visit(track?.items);
+  for (const cut of edit?.cuts ?? []) {
+    if (typeof cut?.src === "string") ids.add(cut.src);
+  }
+  return ids;
 }
 
 export function defaultIsStillImage(value) {
