@@ -86,7 +86,8 @@ async function startServer(t, projectArg, { cleanupRoot, env, lint = true } = {}
       child.kill('SIGTERM');
       await new Promise(resolve => child.once('exit', resolve));
     }
-    if (cleanupRoot) await rm(cleanupRoot, { recursive: true, force: true });
+    // 停止直後もサーバーが起こした音声の下ごしらえが .akari/cache へ書いていることがあるので、再試行して消す。
+    if (cleanupRoot) await rm(cleanupRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const base = `http://127.0.0.1:${port}`;
   await waitForServer(`${base}/api/summary`);
