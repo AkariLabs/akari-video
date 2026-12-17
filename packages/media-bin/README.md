@@ -4,8 +4,9 @@
 
 Resolves the `ffmpeg` / `ffprobe` / `whisper-cli` binaries for every AKARI Video package (`src/index.mjs`). ffmpeg and ffprobe are searched as `AKARI_FFMPEG_BIN` / `AKARI_FFPROBE_BIN` → `FFMPEG_PATH` (ffmpeg only, legacy) → `PATH` → the bundled `vendor/` binary pinned by `binary-manifest.mjs`; `whisper-cli` is searched as `AKARI_WHISPER_BIN` → bundled binary → `PATH`. When nothing is found the error says what to install instead of silently falling back to a command name.
 
-`postinstall` (`scripts/fetch-binaries.mjs`) downloads, checks (`sha256`), and extracts the pinned archives into `vendor/` (passing `--no-same-owner` to GNU `tar` on Linux, with a one-shot `python3` `lzma` + `tarfile` fallback when `xz` is missing).
-On Linux only, if `postinstall` cannot fetch or extract the bundled archive and both `ffmpeg` and `ffprobe` already work via `PATH` or `AKARI_FFMPEG_BIN` / `AKARI_FFPROBE_BIN` (`-version`), it logs a warning and exits `0` (`sha256` mismatches and manifest inconsistencies still fail on every OS).
+`postinstall` (`scripts/fetch-binaries.mjs`) validates the manifest before reusing cached binaries or downloading archives. It checks each download's SHA-256 before extracting it into `vendor/`.
+On Linux, GNU `tar` uses `--no-same-owner`. If it fails to extract a `.tar.xz` archive, `postinstall` tries `python3` with `lzma` and `tarfile` once.
+If the download or extraction fails on Linux, `postinstall` warns and exits `0` when both binaries pass `-version` within 5 seconds each via `PATH` or `AKARI_FFMPEG_BIN` / `AKARI_FFPROBE_BIN`. Manifest errors and SHA-256 mismatches fail on every OS.
 Set `AKARI_MEDIA_BIN_STRICT=1` to disable this Linux `postinstall` fallback; importing `ensureVendorBinaries()` directly (for desktop app bundling) always stays strict and throws on failure.
 
 ## Preview audio sidecars (`src/preview-audio-sidecar.mjs`)

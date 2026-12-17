@@ -9,17 +9,19 @@
 // CDN である *.githubusercontent.com）。sha256 不一致は即エラーで停止する（サイレント続行しない）。
 
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, realpathSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 import { BINARY_MANIFEST, VENDOR_ROOT, currentTarget, vendorBinaryPath } from "../src/binary-manifest.mjs";
 
 const MAX_REDIRECTS = 5;
+const VERSION_TIMEOUT_MS = 5_000;
 const ERR_SHA256_MISMATCH = "AKARI_MEDIA_BIN_SHA256_MISMATCH";
 const ERR_MANIFEST_INCONSISTENT = "AKARI_MEDIA_BIN_MANIFEST_INCONSISTENT";
 
@@ -69,24 +71,21 @@ with lzma.open(archive_path, "rb") as xz_stream:
                 found.add(norm)
                 if found == wanted:
                     break
+
+missing = wanted - found
+if missing:
+    raise RuntimeError("missing tar members: " + ", ".join(sorted(missing)))
 `.trim();
 
-function createFatalError(code, message) {
-  const err = new Error(message);
-  err.code = code;
-  err.fatal = true;
-  return err;
+class IntegrityError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+    this.fatal = true;
+  }
 }
 
-export function isFatalIntegrityError(error) {
-  if (!error) return false;
-  if (error.fatal === true) return true;
-  if (error.code === ERR_SHA256_MISMATCH || error.code === ERR_MANIFEST_INCONSISTENT) {
-    return true;
-  }
-  const msg = String(error.message ?? "");
-  return msg.includes("sha256 不一致") || msg.includes("manifest 不整合");
-}
+class VendorAcquisitionError extends Error {}
 
 function firstLine(text) {
   return (
@@ -105,38 +104,48 @@ function lastNonEmptyLine(text) {
   return lines.at(-1) ?? "";
 }
 
-function download(url, destPath) {
+function downloadResponse(url, destPath) {
   return new Promise((resolve, reject) => {
-    const attempt = (currentUrl, redirectsLeft) => {
-      const request = https.get(
-        currentUrl,
-        { headers: { "user-agent": "akari-video-media-bin-fetch (+https://github.com)" } },
-        (res) => {
-          const { statusCode } = res;
-          if (statusCode >= 300 && statusCode < 400 && res.headers.location) {
-            res.resume();
-            if (redirectsLeft <= 0) {
-              reject(new Error(`too many redirects fetching ${url}`));
-              return;
-            }
-            attempt(new URL(res.headers.location, currentUrl).toString(), redirectsLeft - 1);
-            return;
+    let receivedResponse = false;
+    const request = https.get(
+      url,
+      { headers: { "user-agent": "akari-video-media-bin-fetch (+https://github.com)" } },
+      async (res) => {
+        receivedResponse = true;
+        try {
+          if (res.statusCode === 200) {
+            await pipeline(res, createWriteStream(destPath));
+          } else {
+            res.destroy();
           }
-          if (statusCode !== 200) {
-            res.resume();
-            reject(new Error(`GET ${currentUrl} -> HTTP ${statusCode}`));
-            return;
-          }
-          const file = createWriteStream(destPath);
-          res.pipe(file);
-          file.on("finish", () => file.close((err) => (err ? reject(err) : resolve())));
-          file.on("error", reject);
-        },
-      );
-      request.on("error", reject);
-    };
-    attempt(url, MAX_REDIRECTS);
+          resolve(res);
+        } catch (cause) {
+          reject(new VendorAcquisitionError(cause.message, { cause }));
+        }
+      },
+    );
+    request.on("error", (cause) => {
+      if (!receivedResponse) reject(new VendorAcquisitionError(cause.message, { cause }));
+    });
   });
+}
+
+async function download(url, destPath) {
+  let currentUrl = url;
+  for (let redirectsLeft = MAX_REDIRECTS; ; redirectsLeft -= 1) {
+    const { statusCode, headers } = await downloadResponse(currentUrl, destPath);
+    if (statusCode === 200) return;
+    if (statusCode < 300 || statusCode >= 400 || !headers.location) {
+      throw new VendorAcquisitionError(`GET ${currentUrl} -> HTTP ${statusCode}`);
+    }
+    if (redirectsLeft === 0) throw new VendorAcquisitionError(`too many redirects fetching ${url}`);
+
+    const nextUrl = URL.canParse(headers.location, currentUrl) ? new URL(headers.location, currentUrl) : null;
+    if (nextUrl?.protocol !== "https:") {
+      throw new VendorAcquisitionError(`invalid HTTPS redirect fetching ${currentUrl}`);
+    }
+    currentUrl = nextUrl.href;
+  }
 }
 
 function sha256File(filePath) {
@@ -181,9 +190,19 @@ export function extractArchive(
   const tarFailure = result.error
     ? `tar の起動に失敗しました（${archivePath} の展開に必要です）: ${result.error.message}`
     : `tar ${tarArgs.join(" ")} が失敗しました（exit ${result.status}）`;
+  if (platform !== "linux" || !archivePath.endsWith(".tar.xz")) {
+    throw new VendorAcquisitionError(tarFailure);
+  }
 
   // xz コマンドが無い環境向けに、python3 の lzma + tarfile で必要な member だけを
   // 取り出す代替を 1 回だけ試す（python3 は必須条件にはしない）。
+  try {
+    rmSync(destDir, { recursive: true, force: true });
+    mkdirSync(destDir, { recursive: true });
+  } catch (cause) {
+    throw new VendorAcquisitionError(`${tarFailure} / 展開先の再作成に失敗: ${cause.message}`, { cause });
+  }
+
   const pyResult = spawn("python3", ["-c", PYTHON_EXTRACT_XZ_SCRIPT, archivePath, destDir, ...members], {
     stdio: "pipe",
     encoding: "utf8",
@@ -197,7 +216,55 @@ export function extractArchive(
   const pyFailure = pyResult.error
     ? `python3 代替も起動不可: ${pyResult.error.message}`
     : `python3 代替も失敗: exit ${pyResult.status}${pyReason ? ` (${pyReason})` : ""}`;
-  throw new Error(`${tarFailure} / ${pyFailure}`);
+  throw new VendorAcquisitionError(`${tarFailure} / ${pyFailure}`);
+}
+
+function manifestError(target, detail) {
+  return new IntegrityError(ERR_MANIFEST_INCONSISTENT, `manifest 不整合: ${target} — ${detail}`);
+}
+
+function isRelativeMember(member) {
+  return typeof member === "string" &&
+    !/[\\:<>"|?*\u0000-\u001f\u007f]/u.test(member) &&
+    member.split("/").every((part) => part && !/[. ]$/u.test(part));
+}
+
+function groupManifestEntries(target, entries) {
+  if (!entries || !Object.hasOwn(entries, "ffmpeg") || !Object.hasOwn(entries, "ffprobe")) {
+    throw manifestError(target, "entries に ffmpeg / ffprobe が必要です");
+  }
+
+  const byUrl = new Map();
+  for (const [name, entry] of Object.entries(entries)) {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name) || name === "supported") {
+      throw manifestError(target, `バイナリ名が不正です: ${name}`);
+    }
+    const url = typeof entry?.url === "string" && URL.canParse(entry.url) ? new URL(entry.url) : null;
+    const archiveName = url && path.posix.basename(url.pathname);
+    if (url?.protocol !== "https:" || url.username || url.password || url.hash ||
+        url.pathname.endsWith("/") || !isRelativeMember(archiveName)) {
+      throw manifestError(target, `${name} の取得 URL が不正です`);
+    }
+    if (typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/iu.test(entry.sha256)) {
+      throw manifestError(target, `${name} の SHA-256 が不正です`);
+    }
+    if (!isRelativeMember(entry.member)) {
+      throw manifestError(target, `${name} の member が不正です`);
+    }
+    if (entry.extraMembers !== undefined &&
+        (!Array.isArray(entry.extraMembers) || ![...entry.extraMembers].every(isRelativeMember))) {
+      throw manifestError(target, `${name} の extraMembers が不正です`);
+    }
+
+    const expectedSha = entry.sha256.toLowerCase();
+    const group = byUrl.get(url.href) ?? { archiveName, expectedSha, entries: [] };
+    if (group.expectedSha !== expectedSha) {
+      throw manifestError(target, `同一 URL (${url.href}) に対して ${name} の sha256 が食い違っています`);
+    }
+    group.entries.push([name, entry]);
+    byUrl.set(url.href, group);
+  }
+  return byUrl;
 }
 
 function resolveVendorBinaryPath(name, targetName, vendorRoot) {
@@ -218,35 +285,13 @@ export async function fetchVendorBinaries({
   downloadFile = download,
   spawn = spawnSync,
 } = {}) {
-  const config = manifest[target];
-  if (!config) {
+  if (!Object.hasOwn(manifest, target)) {
     log(`media-bin: ${target} 向けの取得先ピン留めが manifest にありません。PATH の ffmpeg/ffprobe に委ねます。`);
     return { ffmpeg: null, ffprobe: null, supported: false };
   }
 
-  if (!config.entries || typeof config.entries !== "object") {
-    throw createFatalError(ERR_MANIFEST_INCONSISTENT, `manifest 不整合: ${target} に entries がありません`);
-  }
-
-  const byUrl = new Map();
-  for (const [name, entry] of Object.entries(config.entries)) {
-    if (
-      !entry ||
-      typeof entry.url !== "string" ||
-      !entry.url ||
-      typeof entry.sha256 !== "string" ||
-      !entry.sha256 ||
-      typeof entry.member !== "string" ||
-      !entry.member
-    ) {
-      throw createFatalError(
-        ERR_MANIFEST_INCONSISTENT,
-        `manifest 不整合: ${target} の ${name} エントリに必須フィールド（url / sha256 / member）がありません`,
-      );
-    }
-    if (!byUrl.has(entry.url)) byUrl.set(entry.url, []);
-    byUrl.get(entry.url).push([name, entry]);
-  }
+  const targetEntries = manifest[target]?.entries;
+  const byUrl = groupManifestEntries(target, targetEntries);
 
   // entry.extraMembers（例: whisper-cli.exe が実行時に必要とする ggml/whisper の DLL 群）は
   // vendorBinaryPath の隣に basename でコピーされる、名前解決されないコンパニオンファイル。
@@ -255,7 +300,7 @@ export async function fetchVendorBinaries({
   const extraDestPath = (name, extraMember, targetName) =>
     path.join(path.dirname(resolveVendorBinaryPath(name, targetName, vendorRoot)), path.basename(extraMember));
 
-  for (const [url, entries] of byUrl) {
+  for (const [url, { archiveName, expectedSha, entries }] of byUrl) {
     const alreadyPresent = entries.every(
       ([name, entry]) =>
         existsSync(resolveVendorBinaryPath(name, target, vendorRoot)) &&
@@ -263,29 +308,22 @@ export async function fetchVendorBinaries({
     );
     if (alreadyPresent && !force) continue;
 
-    const expectedSha = entries[0][1].sha256;
-    for (const [name, entry] of entries) {
-      if (entry.sha256 !== expectedSha) {
-        throw createFatalError(
-          ERR_MANIFEST_INCONSISTENT,
-          `manifest 不整合: 同一 URL (${url}) に対して ${name} の sha256 が食い違っています`,
-        );
-      }
-    }
-
     const requiredMembers = [
       ...new Set(entries.flatMap(([, entry]) => [entry.member, ...(entry.extraMembers ?? [])])),
     ];
 
-    const tmpDir = await mkdtemp(path.join(tmpdir(), "akari-media-bin-"));
+    const tmpDir = await mkdtemp(path.join(tmpdir(), "akari-media-bin-")).catch((cause) => {
+      throw new VendorAcquisitionError(cause.message, { cause });
+    });
+    let failed = false;
     try {
-      const archivePath = path.join(tmpDir, path.basename(new URL(url).pathname));
+      const archivePath = path.join(tmpDir, archiveName);
       log(`media-bin: 取得中 ${url}`);
       await downloadFile(url, archivePath);
 
       const actualSha = await sha256File(archivePath);
       if (actualSha !== expectedSha) {
-        throw createFatalError(
+        throw new IntegrityError(
           ERR_SHA256_MISMATCH,
           `sha256 不一致: ${url}\n  期待値: ${expectedSha}\n  実際値: ${actualSha}\n` +
             "配布元の内容が変わった、またはダウンロードが破損しています。取得を中止しました。",
@@ -293,7 +331,9 @@ export async function fetchVendorBinaries({
       }
 
       const extractDir = path.join(tmpDir, "extract");
-      await mkdir(extractDir, { recursive: true });
+      await mkdir(extractDir, { recursive: true }).catch((cause) => {
+        throw new VendorAcquisitionError(cause.message, { cause });
+      });
       extractArchive(archivePath, extractDir, {
         platform,
         members: requiredMembers,
@@ -307,7 +347,7 @@ export async function fetchVendorBinaries({
       for (const [name, entry] of entries) {
         const src = path.join(extractDir, entry.member);
         if (!existsSync(src)) {
-          throw new Error(`展開後に想定したファイルがありません: ${entry.member}（アーカイブ: ${url}）`);
+          throw new VendorAcquisitionError(`展開後に想定したファイルがありません: ${entry.member}（アーカイブ: ${url}）`);
         }
         const dest = resolveVendorBinaryPath(name, target, vendorRoot);
         await copyFile(src, dest);
@@ -319,20 +359,30 @@ export async function fetchVendorBinaries({
         for (const extraMember of entry.extraMembers ?? []) {
           const extraSrc = path.join(extractDir, extraMember);
           if (!existsSync(extraSrc)) {
-            throw new Error(`展開後に想定した同梱ファイルがありません: ${extraMember}（アーカイブ: ${url}）`);
+            throw new VendorAcquisitionError(
+              `展開後に想定した同梱ファイルがありません: ${extraMember}（アーカイブ: ${url}）`,
+            );
           }
           const extraDest = extraDestPath(name, extraMember, target);
           await copyFile(extraSrc, extraDest);
           log(`media-bin: ${name} (companion) -> ${path.relative(vendorRoot, extraDest)}`);
         }
       }
+    } catch (error) {
+      failed = true;
+      throw error;
     } finally {
-      await rm(tmpDir, { recursive: true, force: true });
+      try {
+        await rm(tmpDir, { recursive: true, force: true });
+      } catch (cleanupError) {
+        if (!failed) throw cleanupError;
+        log(`media-bin: 一時ディレクトリの削除に失敗しました — ${firstLine(cleanupError.message)}`);
+      }
     }
   }
 
   const result = { supported: true };
-  for (const name of Object.keys(config.entries)) {
+  for (const name of Object.keys(targetEntries)) {
     result[name] = resolveVendorBinaryPath(name, target, vendorRoot);
   }
   return result;
@@ -348,7 +398,12 @@ export async function ensureVendorBinaries({ target = currentTarget(), force = f
 
 function canRunVersion(command, { env = process.env, spawn = spawnSync } = {}) {
   try {
-    const result = spawn(command, ["-version"], { stdio: "ignore", env });
+    const result = spawn(command, ["-version"], {
+      stdio: "ignore",
+      env,
+      timeout: VERSION_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
     return !result?.error && result?.status === 0;
   } catch {
     return false;
@@ -388,7 +443,7 @@ export async function runPostinstall({
     log(`media-bin: 完了（ffmpeg: ${result.ffmpeg} / ffprobe: ${result.ffprobe}）`);
     return 0;
   } catch (error) {
-    if (!isFatalIntegrityError(error) && env.AKARI_MEDIA_BIN_STRICT !== "1" && platform === "linux") {
+    if (error instanceof VendorAcquisitionError && env.AKARI_MEDIA_BIN_STRICT !== "1" && platform === "linux") {
       const system = probeSystemFfmpeg({ env, spawn });
       if (system.ok) {
         const reason = firstLine(error?.message ?? error);

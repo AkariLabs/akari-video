@@ -3,17 +3,20 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 import * as fetchBinaries from "../scripts/fetch-binaries.mjs";
-import { VENDOR_ROOT } from "../src/binary-manifest.mjs";
 
-const FETCH_SCRIPT_PATH = fileURLToPath(new URL("../scripts/fetch-binaries.mjs", import.meta.url));
+const FETCH_SCRIPT = new URL("../scripts/fetch-binaries.mjs", import.meta.url);
+const MANIFEST_MODULE = new URL("../src/binary-manifest.mjs", import.meta.url);
+const POSTINSTALL_PRELOAD = new URL("./fixtures/fetch-binaries-preload.mjs", import.meta.url);
+const TARGET = "linux-x64";
+const ARCHIVE_URL = "https://github.com/example/ffmpeg.tar.xz";
 
 function hasPythonLzma() {
   const res = spawnSync("python3", ["-c", "import lzma, tarfile"], { stdio: "ignore" });
@@ -22,6 +25,30 @@ function hasPythonLzma() {
 
 function sha256Hex(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
+}
+
+function fixtureEntries(sha256 = "a".repeat(64)) {
+  return {
+    ffmpeg: { url: ARCHIVE_URL, sha256, member: "pkg/bin/ffmpeg" },
+    ffprobe: { url: ARCHIVE_URL, sha256, member: "pkg/bin/ffprobe" },
+  };
+}
+
+async function createIsolatedMediaBinCopy(dir) {
+  await mkdir(path.join(dir, "scripts"));
+  await mkdir(path.join(dir, "src"));
+  const scriptPath = path.join(dir, "scripts", "fetch-binaries.mjs");
+  await copyFile(FETCH_SCRIPT, scriptPath);
+  await copyFile(MANIFEST_MODULE, path.join(dir, "src", "binary-manifest.mjs"));
+  return scriptPath;
+}
+
+async function seedVendor(dir, target) {
+  const targetDir = path.join(dir, "vendor", target);
+  await mkdir(targetDir, { recursive: true });
+  for (const name of ["ffmpeg", "ffprobe"]) {
+    await writeFile(path.join(targetDir, name), "existing vendor binary");
+  }
 }
 
 async function withTempDir(prefix, fn) {
@@ -84,22 +111,7 @@ test("extractArchive: tar が失敗したら python3 (lzma + tarfile) の代替�
     const vendorRoot = path.join(dir, "vendor");
     const archiveBytes = Buffer.from("fake-tar-xz-payload");
     const expectedSha = sha256Hex(archiveBytes);
-    const manifest = {
-      "linux-x64": {
-        entries: {
-          ffmpeg: {
-            url: "https://github.com/example/ffmpeg.tar.xz",
-            sha256: expectedSha,
-            member: "pkg/bin/ffmpeg",
-          },
-          ffprobe: {
-            url: "https://github.com/example/ffmpeg.tar.xz",
-            sha256: expectedSha,
-            member: "pkg/bin/ffprobe",
-          },
-        },
-      },
-    };
+    const manifest = { [TARGET]: { entries: fixtureEntries(expectedSha) } };
 
     const calls = [];
     const fakeSpawn = (cmd, args) => {
@@ -166,26 +178,25 @@ test("extractArchive: tar が失敗したら python3 (lzma + tarfile) の代替�
   });
 });
 
-test("extractArchive: tar も python3 も失敗（または python3 不在）なら 1 回だけ試して例外を投げる", () => {
-  assert.equal(typeof fetchBinaries.extractArchive, "function", "extractArchive が公開されている");
-
-  const calls = [];
-  assert.throws(
-    () =>
-      fetchBinaries.extractArchive("/tmp/fake.tar.xz", "/tmp/out", {
-        platform: "linux",
-        members: ["pkg/bin/ffmpeg"],
-        spawn: (cmd) => {
-          calls.push(cmd);
-          if (cmd === "tar") return { status: 2 };
-          const err = new Error("spawn python3 ENOENT");
-          err.code = "ENOENT";
-          return { error: err, status: null };
-        },
-      }),
-    /tar .*失敗[\s\S]*python3/,
-  );
-  assert.deepEqual(calls, ["tar", "python3"]);
+test("extractArchive: tar と python3 が両方失敗したら例外を投げる", async () => {
+  await withTempDir("akari-fetch-bin-python-missing-", async (dir) => {
+    const calls = [];
+    assert.throws(
+      () =>
+        fetchBinaries.extractArchive(path.join(dir, "fixture.tar.xz"), path.join(dir, "out"), {
+          platform: "linux",
+          members: ["pkg/bin/ffmpeg"],
+          spawn: (cmd) => {
+            calls.push(cmd);
+            if (cmd === "tar") return { status: 2 };
+            const error = Object.assign(new Error("spawn python3 ENOENT"), { code: "ENOENT" });
+            return { error, status: null };
+          },
+        }),
+      /tar .*失敗[\s\S]*python3/u,
+    );
+    assert.deepEqual(calls, ["tar", "python3"]);
+  });
 });
 
 test(
@@ -259,386 +270,328 @@ with lzma.open(sys.argv[1], "wb") as xz:
   },
 );
 
-test("runPostinstall: linux + PATH に ffmpeg/ffprobe 両方あり → 警告を出して exit 0", async () => {
-  assert.equal(typeof fetchBinaries.runPostinstall, "function", "runPostinstall が公開されている");
-
-  const warnings = [];
-  const errors = [];
-  const code = await fetchBinaries.runPostinstall({
-    platform: "linux",
-    env: { PATH: "/usr/bin" },
-    ensure: async () => {
-      throw new Error("tar --no-same-owner -xf /tmp/ffmpeg.tar.xz が失敗しました（exit 2）\n2行目の詳細");
-    },
-    spawn: (cmd, args) => {
-      if ((cmd === "ffmpeg" || cmd === "ffprobe") && args[0] === "-version") {
-        return { status: 0 };
-      }
-      return { status: 1 };
-    },
-    warn: (msg) => warnings.push(msg),
-    errorLog: (msg) => errors.push(msg),
-  });
-
-  assert.equal(code, 0);
-  assert.equal(errors.length, 0);
-  assert.equal(warnings.length, 1);
-  assert.ok(!warnings[0].includes("\n"), "警告は 1 行であること");
-  assert.match(warnings[0], /同梱版/);
-  assert.match(warnings[0], /PATH/);
-  assert.match(warnings[0], /tar --no-same-owner -xf \/tmp\/ffmpeg\.tar\.xz が失敗しました（exit 2）/);
-  assert.doesNotMatch(warnings[0], /2行目の詳細/);
-});
-
-test("runPostinstall: linux + AKARI_FFMPEG_BIN / AKARI_FFPROBE_BIN 明示指定が両方有効なら exit 0、無効なら exit 1", async () => {
-  assert.equal(typeof fetchBinaries.runPostinstall, "function", "runPostinstall が公開されている");
-
-  const warnings = [];
-  const okCode = await fetchBinaries.runPostinstall({
-    platform: "linux",
-    env: {
-      PATH: "",
-      AKARI_FFMPEG_BIN: "/opt/custom/ffmpeg",
-      AKARI_FFPROBE_BIN: "/opt/custom/ffprobe",
-    },
-    ensure: async () => {
-      throw new Error("GET https://github.com/example.tar.xz -> HTTP 503");
-    },
-    spawn: (cmd, args) => {
-      if ((cmd === "/opt/custom/ffmpeg" || cmd === "/opt/custom/ffprobe") && args[0] === "-version") {
-        return { status: 0 };
-      }
-      return { status: 127 };
-    },
-    warn: (msg) => warnings.push(msg),
-    errorLog: () => {},
-  });
-  assert.equal(okCode, 0);
-  assert.equal(warnings.length, 1);
-
-  // AKARI_FFMPEG_BIN が壊れているとき、PATH 上の ffmpeg に勝手に逃げて成功扱いしないこと
-  const badExplicitCode = await fetchBinaries.runPostinstall({
-    platform: "linux",
-    env: {
-      PATH: "/usr/bin",
-      AKARI_FFMPEG_BIN: "/no/such/ffmpeg",
-    },
-    ensure: async () => {
-      throw new Error("GET https://github.com/example.tar.xz -> HTTP 503");
-    },
-    spawn: (cmd, args) => {
-      if ((cmd === "ffmpeg" || cmd === "ffprobe") && args[0] === "-version") {
-        return { status: 0 };
-      }
-      const err = new Error("ENOENT");
-      err.code = "ENOENT";
-      return { error: err, status: null };
-    },
-    warn: () => {},
-    errorLog: () => {},
-  });
-  assert.equal(badExplicitCode, 1);
-});
-
-test("runPostinstall: linux でも ffmpeg / ffprobe の片方でも欠ける・-version 失敗なら exit 1", async () => {
-  assert.equal(typeof fetchBinaries.runPostinstall, "function", "runPostinstall が公開されている");
-
-  for (const available of [new Set(["ffmpeg"]), new Set(["ffprobe"]), new Set()]) {
-    const warnings = [];
-    const errors = [];
-    const code = await fetchBinaries.runPostinstall({
-      platform: "linux",
-      env: { PATH: "/usr/bin" },
-      ensure: async () => {
-        throw new Error("network down");
-      },
-      spawn: (cmd, args) => {
-        if (available.has(cmd) && args[0] === "-version") return { status: 0 };
-        const err = new Error(`spawn ${cmd} ENOENT`);
-        err.code = "ENOENT";
-        return { error: err, status: null };
-      },
-      warn: (msg) => warnings.push(msg),
-      errorLog: (msg) => errors.push(msg),
-    });
-    assert.equal(code, 1, `available=${[...available].join(",")}`);
-    assert.equal(warnings.length, 0);
-    assert.equal(errors.length, 1);
-  }
-});
-
-test("runPostinstall: darwin / win32 では PATH に両方あっても従来どおり exit 1", async () => {
-  assert.equal(typeof fetchBinaries.runPostinstall, "function", "runPostinstall が公開されている");
-
-  for (const platform of ["darwin", "win32"]) {
-    const warnings = [];
-    const errors = [];
-    const code = await fetchBinaries.runPostinstall({
-      platform,
-      env: { PATH: "/usr/bin" },
-      ensure: async () => {
-        throw new Error("download failed");
-      },
-      spawn: () => ({ status: 0 }),
-      warn: (msg) => warnings.push(msg),
-      errorLog: (msg) => errors.push(msg),
-    });
-    assert.equal(code, 1, `platform=${platform}`);
-    assert.equal(warnings.length, 0);
-    assert.equal(errors.length, 1);
-  }
-});
-
-test("runPostinstall: sha256 不一致と manifest 不整合は linux + PATH 完備でも必ず exit 1", async () => {
-  assert.equal(typeof fetchBinaries.runPostinstall, "function", "runPostinstall が公開されている");
-  assert.equal(typeof fetchBinaries.fetchVendorBinaries, "function", "fetchVendorBinaries が公開されている");
-
-  await withTempDir("akari-fetch-bin-integrity-", async (dir) => {
-    const vendorRoot = path.join(dir, "vendor");
-
-    // 1) 実 sha256 検証不一致
-    const badShaManifest = {
-      "linux-x64": {
-        entries: {
-          ffmpeg: {
-            url: "https://github.com/example/ffmpeg.tar.xz",
-            sha256: "0".repeat(64),
-            member: "pkg/bin/ffmpeg",
-          },
-          ffprobe: {
-            url: "https://github.com/example/ffmpeg.tar.xz",
-            sha256: "0".repeat(64),
-            member: "pkg/bin/ffprobe",
-          },
-        },
-      },
-    };
-    const shaWarnings = [];
-    const shaCode = await fetchBinaries.runPostinstall({
-      platform: "linux",
-      env: { PATH: "/usr/bin" },
-      ensure: ({ log }) =>
-        fetchBinaries.fetchVendorBinaries({
-          target: "linux-x64",
-          vendorRoot,
-          manifest: badShaManifest,
-          platform: "linux",
-          log,
-          downloadFile: async (_url, destPath) => {
-            await writeFile(destPath, "tampered-archive");
-          },
-        }),
-      spawn: () => ({ status: 0 }),
-      log: () => {},
-      warn: (msg) => shaWarnings.push(msg),
-      errorLog: () => {},
-    });
-    assert.equal(shaCode, 1, "sha256 不一致は必ず exit 1");
-    assert.equal(shaWarnings.length, 0);
-
-    // 2) manifest 不整合（同一 URL で sha256 食い違い）
-    const inconsistentManifest = {
-      "linux-x64": {
-        entries: {
-          ffmpeg: {
-            url: "https://github.com/example/ffmpeg.tar.xz",
-            sha256: "a".repeat(64),
-            member: "pkg/bin/ffmpeg",
-          },
-          ffprobe: {
-            url: "https://github.com/example/ffmpeg.tar.xz",
-            sha256: "b".repeat(64),
-            member: "pkg/bin/ffprobe",
-          },
-        },
-      },
-    };
-    const manifestWarnings = [];
-    const manifestCode = await fetchBinaries.runPostinstall({
-      platform: "linux",
-      env: { PATH: "/usr/bin" },
-      ensure: ({ log }) =>
-        fetchBinaries.fetchVendorBinaries({
-          target: "linux-x64",
-          vendorRoot,
-          manifest: inconsistentManifest,
-          platform: "linux",
-          log,
-          downloadFile: async () => {
-            throw new Error("should not download when manifest is inconsistent");
-          },
-        }),
-      spawn: () => ({ status: 0 }),
-      log: () => {},
-      warn: (msg) => manifestWarnings.push(msg),
-      errorLog: () => {},
-    });
-    assert.equal(manifestCode, 1, "manifest 不整合は必ず exit 1");
-    assert.equal(manifestWarnings.length, 0);
-  });
-});
-
-test("runPostinstall: AKARI_MEDIA_BIN_STRICT=1 のときは linux + PATH 完備でも緩和せず exit 1", async () => {
-  assert.equal(typeof fetchBinaries.runPostinstall, "function", "runPostinstall が公開されている");
-
-  const warnings = [];
-  const errors = [];
-  const code = await fetchBinaries.runPostinstall({
-    platform: "linux",
-    env: { PATH: "/usr/bin", AKARI_MEDIA_BIN_STRICT: "1" },
-    ensure: async () => {
-      throw new Error("network unreachable");
-    },
-    spawn: () => ({ status: 0 }),
-    warn: (msg) => warnings.push(msg),
-    errorLog: (msg) => errors.push(msg),
-  });
-
-  assert.equal(code, 1);
-  assert.equal(warnings.length, 0);
-  assert.equal(errors.length, 1);
-});
-
-test("import 経路: ensureVendorBinaries() は失敗時に常に throw し、シグネチャと未対応 target の戻り値も保たれる", async (t) => {
-  // 未対応 target の戻り値契約
-  const unsupported = await fetchBinaries.ensureVendorBinaries({ target: "freebsd-x64" });
-  assert.deepEqual(unsupported, { ffmpeg: null, ffprobe: null, supported: false });
-
-  // ネットワークに出ないよう https.get を差し替え、linux-x64 でも throw することを確認
-  const linuxVendorDir = path.join(VENDOR_ROOT, "linux-x64");
-  const vendorRootExisted = existsSync(VENDOR_ROOT);
-  const linuxVendorExisted = existsSync(linuxVendorDir);
-
-  const mockedGet = t.mock.method(https, "get", () => {
-    const req = new EventEmitter();
-    process.nextTick(() => req.emit("error", new Error("simulated offline import failure")));
-    return req;
-  });
-
-  try {
-    await assert.rejects(
-      () => fetchBinaries.ensureVendorBinaries({ target: "linux-x64", force: true }),
-      /simulated offline import failure/,
-    );
-  } finally {
-    mockedGet.mock.restore();
-    if (!linuxVendorExisted && existsSync(linuxVendorDir)) {
-      await rm(linuxVendorDir, { recursive: true, force: true });
-    }
-    if (!vendorRootExisted && existsSync(VENDOR_ROOT)) {
-      await rm(VENDOR_ROOT, { recursive: true, force: true });
-    }
-  }
-});
-
 test(
-  "postinstall 直接実行（isMainModule 実サブプロセス・オフライン）: linux + PATH 完備で exit 0、strict=1 や sha256 不一致で exit 1",
-  { skip: process.platform === "win32" ? "POSIX シェルスクリプト fixture を使うため" : false },
+  "改善1: Python で要求した member が欠けていれば失敗する",
+  { skip: !hasPythonLzma() ? "python3 (lzma + tarfile) が無いためスキップ" : false },
   async () => {
-    const linuxVendorDir = path.join(VENDOR_ROOT, "linux-x64");
-    const vendorRootExisted = existsSync(VENDOR_ROOT);
-    const linuxVendorExisted = existsSync(linuxVendorDir);
-    if (linuxVendorExisted) {
-      // 実機の vendor/linux-x64 を壊さないため、既に存在する環境では alreadyPresent 分岐を避ける必要がないか確認
-      const hasBoth =
-        existsSync(path.join(linuxVendorDir, "ffmpeg")) && existsSync(path.join(linuxVendorDir, "ffprobe"));
-      if (hasBoth) return;
-    }
-
-    await withTempDir("akari-fetch-bin-cli-", async (dir) => {
-      const binDir = path.join(dir, "bin");
-      await mkdir(binDir, { recursive: true });
-      for (const name of ["ffmpeg", "ffprobe"]) {
-        const p = path.join(binDir, name);
-        await writeFile(p, "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then exit 0; fi\nexit 1\n");
-        await chmod(p, 0o755);
-      }
-
-      const preloadPath = path.join(dir, "offline-preload.mjs");
-      await writeFile(
-        preloadPath,
-        [
-          'import { EventEmitter } from "node:events";',
-          'import https from "node:https";',
-          'import { PassThrough } from "node:stream";',
-          'Object.defineProperty(process, "platform", { value: process.env.TEST_FAKE_PLATFORM || "linux", configurable: true });',
-          'Object.defineProperty(process, "arch", { value: "x64", configurable: true });',
-          "https.get = (_url, _opts, cb) => {",
-          "  const req = new EventEmitter();",
-          "  process.nextTick(() => {",
-          '    if (process.env.TEST_HTTP_MODE === "bad-sha256") {',
-          "      const res = new PassThrough();",
-          "      res.statusCode = 200;",
-          "      res.headers = {};",
-          "      cb(res);",
-          '      res.end(Buffer.from("corrupted-bytes"));',
-          "      return;",
-          "    }",
-          '    req.emit("error", new Error("offline-postinstall-error"));',
-          "  });",
-          "  return req;",
-          "};",
-        ].join("\n"),
+    await withTempDir("akari-fetch-bin-missing-member-", async (dir) => {
+      const archive = path.join(dir, "empty.tar.xz");
+      const built = spawnSync("python3", ["-c", 'import sys, tarfile; tarfile.open(sys.argv[1], "w:xz").close()', archive], {
+        encoding: "utf8",
+      });
+      assert.equal(built.status, 0, built.stderr);
+      const dest = path.join(dir, "extract");
+      await mkdir(dest);
+      assert.throws(
+        () => fetchBinaries.extractArchive(archive, dest, {
+          platform: "linux",
+          members: ["pkg/bin/ffprobe"],
+          spawn: (cmd, args, opts) => cmd === "tar" ? { status: 2 } : spawnSync(cmd, args, opts),
+        }),
+        /pkg\/bin\/ffprobe/u,
       );
-      const preloadUrl = pathToFileURL(preloadPath).href;
-
-      const baseChildEnv = (extra = {}) => {
-        const env = { ...process.env, PATH: binDir, TEST_FAKE_PLATFORM: "linux", ...extra };
-        delete env.AKARI_FFMPEG_BIN;
-        delete env.AKARI_FFPROBE_BIN;
-        delete env.FFMPEG_PATH;
-        if (!("AKARI_MEDIA_BIN_STRICT" in extra)) delete env.AKARI_MEDIA_BIN_STRICT;
-        return env;
-      };
-
-      try {
-        // 1) linux + PATH に両方あり → exit 0 + 警告
-        const relaxed = spawnSync(process.execPath, ["--import", preloadUrl, FETCH_SCRIPT_PATH], {
-          env: baseChildEnv(),
-          encoding: "utf8",
-        });
-        assert.equal(relaxed.status, 0, `expected exit 0, stderr=${relaxed.stderr}`);
-        assert.match(relaxed.stderr, /同梱版/);
-        assert.match(relaxed.stderr, /PATH/);
-        assert.match(relaxed.stderr, /offline-postinstall-error/);
-
-        // 2) AKARI_MEDIA_BIN_STRICT=1 → exit 1
-        const strict = spawnSync(process.execPath, ["--import", preloadUrl, FETCH_SCRIPT_PATH], {
-          env: baseChildEnv({ AKARI_MEDIA_BIN_STRICT: "1" }),
-          encoding: "utf8",
-        });
-        assert.equal(strict.status, 1);
-
-        // 3) sha256 不一致 → exit 1
-        const badSha = spawnSync(process.execPath, ["--import", preloadUrl, FETCH_SCRIPT_PATH], {
-          env: baseChildEnv({ TEST_HTTP_MODE: "bad-sha256" }),
-          encoding: "utf8",
-        });
-        assert.equal(badSha.status, 1);
-        assert.match(badSha.stderr, /sha256 不一致/);
-
-        // 4) darwin → PATH に両方あっても exit 1
-        const darwinVendorDir = path.join(VENDOR_ROOT, "darwin-x64");
-        const darwinVendorExisted = existsSync(darwinVendorDir);
-        try {
-          const onDarwin = spawnSync(process.execPath, ["--import", preloadUrl, FETCH_SCRIPT_PATH], {
-            env: baseChildEnv({ TEST_FAKE_PLATFORM: "darwin" }),
-            encoding: "utf8",
-          });
-          assert.equal(onDarwin.status, 1);
-        } finally {
-          if (!darwinVendorExisted && existsSync(darwinVendorDir)) {
-            await rm(darwinVendorDir, { recursive: true, force: true });
-          }
-        }
-      } finally {
-        if (!linuxVendorExisted && existsSync(linuxVendorDir)) {
-          await rm(linuxVendorDir, { recursive: true, force: true });
-        }
-        if (!vendorRootExisted && existsSync(VENDOR_ROOT)) {
-          await rm(VENDOR_ROOT, { recursive: true, force: true });
-        }
-      }
     });
   },
 );
+
+test("B4: python3 代替は platform === 'linux' かつ .tar.xz のときだけ試し、darwin / win32 や .zip では呼ばない", async (t) => {
+  const cases = [
+    { platform: "darwin", archive: "/tmp/ffmpeg.zip" },
+    { platform: "win32", archive: "C:\\tmp\\ffmpeg.zip" },
+    { platform: "darwin", archive: "/tmp/ffmpeg.tar.xz" },
+    { platform: "win32", archive: "C:\\tmp\\ffmpeg.tar.xz" },
+    { platform: "linux", archive: "/tmp/ffmpeg.zip" },
+  ];
+
+  for (const { platform, archive } of cases) {
+    await t.test(`${platform} ${archive}`, () => {
+      const calls = [];
+      assert.throws(
+        () =>
+          fetchBinaries.extractArchive(archive, "/tmp/nonexistent-out", {
+            platform,
+            members: ["ffmpeg"],
+            spawn: (cmd) => {
+              calls.push(cmd);
+              return { status: 1 };
+            },
+          }),
+        /tar /,
+        `platform=${platform} archive=${archive}`,
+      );
+      assert.deepEqual(calls, ["tar"], `platform=${platform} archive=${archive} では python3 を呼ばないこと`);
+    });
+  }
+});
+
+test("改善3: tar が途中まで展開して失敗したあと、python3 代替の前に展開先を作り直す", async () => {
+  await withTempDir("akari-fetch-bin-recreate-dest-", async (dir) => {
+    const destDir = path.join(dir, "extract");
+    await mkdir(destDir, { recursive: true });
+
+    let leftoverVisibleInPython = null;
+    fetchBinaries.extractArchive(path.join(dir, "sample.tar.xz"), destDir, {
+      platform: "linux",
+      members: ["pkg/bin/ffmpeg"],
+      spawn: (cmd, args) => {
+        if (cmd === "tar") {
+          const partialFile = path.join(destDir, "partial-leftover.tmp");
+          writeFileSync(partialFile, "corrupted-partial-bytes");
+          return { status: 2 };
+        }
+        if (cmd === "python3") {
+          const targetDir = args[3];
+          leftoverVisibleInPython = existsSync(path.join(targetDir, "partial-leftover.tmp"));
+          const out = path.join(targetDir, "pkg/bin/ffmpeg");
+          mkdirSync(path.dirname(out), { recursive: true });
+          writeFileSync(out, "clean-binary");
+          return { status: 0 };
+        }
+        return { status: 1 };
+      },
+    });
+
+    assert.equal(leftoverVisibleInPython, false, "python3 実行前に tar の途中展開ファイルが消えていること");
+    assert.equal(existsSync(path.join(destDir, "partial-leftover.tmp")), false);
+    assert.equal(await readFile(path.join(destDir, "pkg/bin/ffmpeg"), "utf8"), "clean-binary");
+  });
+});
+
+test("B1: manifest の不整合はキャッシュや先行する URL に関係なく fatal", async (t) => {
+  await withTempDir("akari-fetch-bin-manifest-", async (dir) => {
+    await seedVendor(dir, TARGET);
+    const cases = [
+      ["同一 URL で異なる SHA-256、vendor 配置済み", { ffmpeg: {}, ffprobe: { sha256: "b".repeat(64) } }, true],
+      ["同一 URL で異なる SHA-256、vendor 未配置", { ffmpeg: {}, ffprobe: { sha256: "b".repeat(64) } }, false],
+      ["entries が空", {}, true],
+      ["ffprobe がない", { ffmpeg: {} }, true],
+      ["extraMembers が文字列", { ffmpeg: { extraMembers: "lib/companion.so" }, ffprobe: {} }, false],
+      ["extraMembers に非文字列", { ffmpeg: { extraMembers: [1] }, ffprobe: {} }, true],
+      ["extraMembers のパストラバーサル", { ffmpeg: { extraMembers: ["../companion.so"] }, ffprobe: {} }, true],
+      ["URL が不正、先行する URL も未取得", { ffmpeg: {}, ffprobe: { url: "invalid-url" } }, false],
+      ["URL が HTTP", { ffmpeg: { url: "http://github.com/a.tar.xz" }, ffprobe: {} }, true],
+      ["SHA-256 の桁数が不正", { ffmpeg: { sha256: "1234" }, ffprobe: {} }, true],
+      ["member が絶対パス", { ffmpeg: { member: "/outside/ffmpeg" }, ffprobe: {} }, true],
+      ["member が Windows の絶対パス", { ffmpeg: { member: "C:\\outside\\ffmpeg" }, ffprobe: {} }, true],
+      ["member のパストラバーサル", { ffmpeg: { member: "pkg/../ffmpeg" }, ffprobe: {} }, true],
+    ];
+
+    for (const [label, overrides, cached] of cases) {
+      await t.test(label, async () => {
+        const entries = fixtureEntries();
+        for (const name of Object.keys(entries)) {
+          if (Object.hasOwn(overrides, name)) Object.assign(entries[name], overrides[name]);
+          else delete entries[name];
+        }
+        let downloads = 0;
+        const ensure = ({ log }) => fetchBinaries.fetchVendorBinaries({
+          target: TARGET,
+          vendorRoot: path.join(dir, cached ? "vendor" : "empty-vendor"),
+          manifest: { [TARGET]: { entries } },
+          platform: "linux",
+          log,
+          downloadFile: async () => {
+            downloads += 1;
+            throw new Error("download should not run");
+          },
+        });
+        const warnings = [];
+        const errors = [];
+        const code = await fetchBinaries.runPostinstall({
+          platform: "linux",
+          env: { PATH: "/usr/bin" },
+          ensure,
+          spawn: () => ({ status: 0 }),
+          log: () => {},
+          warn: (msg) => warnings.push(msg),
+          errorLog: (msg) => errors.push(msg),
+        });
+        assert.equal(code, 1);
+        assert.equal(downloads, 0);
+        assert.deepEqual(warnings, []);
+        assert.match(errors[0], /manifest 不整合/u);
+        await assert.rejects(() => ensure({}), { code: "AKARI_MEDIA_BIN_MANIFEST_INCONSISTENT", fatal: true });
+      });
+    }
+  });
+});
+
+test("改善2: -version に有限のタイムアウトを設定する", () => {
+  const calls = [];
+  const system = fetchBinaries.probeSystemFfmpeg({
+    spawn: (command, args, { timeout, killSignal }) => {
+      calls.push(command);
+      assert.deepEqual(args, ["-version"]);
+      assert.ok(Number.isFinite(timeout) && timeout > 0, `timeout=${timeout}`);
+      assert.equal(killSignal, "SIGKILL");
+      return { status: 0, signal: null };
+    },
+  });
+  assert.deepEqual(calls, ["ffmpeg", "ffprobe"]);
+  assert.equal(system.ok, true);
+});
+
+test("改善4: -version の非ゼロ終了・シグナル・タイムアウト・不在は救済しない", async (t) => {
+  const systemError = (code) => Object.assign(new Error(code), { code });
+  const failures = [
+    ["ffmpeg 不在", "ffmpeg", { error: systemError("ENOENT"), status: null, signal: null }],
+    ["ffprobe 非ゼロ終了", "ffprobe", { status: 1, signal: null }],
+    ["ffmpeg シグナル終了", "ffmpeg", { status: null, signal: "SIGTERM" }],
+    ["ffprobe タイムアウト", "ffprobe", { error: systemError("ETIMEDOUT"), status: null, signal: "SIGKILL" }],
+  ];
+  for (const [label, failingCommand, result] of failures) {
+    await t.test(label, async () => {
+      const commands = [];
+      const warnings = [];
+      const errors = [];
+      const code = await fetchBinaries.runPostinstall({
+        platform: "linux",
+        env: { PATH: "/usr/bin" },
+        ensure: () => fetchBinaries.extractArchive("archive.tar.xz", "unused", {
+          platform: "darwin",
+          spawn: () => ({ status: 2 }),
+        }),
+        spawn: (command) => {
+          commands.push(command);
+          return command === failingCommand ? result : { status: 0, signal: null };
+        },
+        warn: (msg) => warnings.push(msg),
+        errorLog: (msg) => errors.push(msg),
+      });
+      assert.equal(code, 1);
+      assert.deepEqual(commands, ["ffmpeg", "ffprobe"]);
+      assert.deepEqual(warnings, []);
+      assert.match(errors[0], /tar .*失敗/u);
+    });
+  }
+});
+
+test("改善5: 未分類の例外で PATH 代替しない", async () => {
+  const warnings = [];
+  const errors = [];
+  const commands = [];
+  const code = await fetchBinaries.runPostinstall({
+    platform: "linux",
+    env: { PATH: "/usr/bin" },
+    ensure: async () => { throw new TypeError("unexpected implementation error"); },
+    spawn: (command) => {
+      commands.push(command);
+      return { status: 0 };
+    },
+    warn: (msg) => warnings.push(msg),
+    errorLog: (msg) => errors.push(msg),
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(commands, []);
+  assert.deepEqual(warnings, []);
+  assert.match(errors[0], /unexpected implementation error/u);
+});
+
+test("import: 取得失敗を throw し、未対応の戻り値を維持する", async (t) => {
+  await withTempDir("akari-fetch-bin-import-", async (dir) => {
+    const scriptPath = await createIsolatedMediaBinCopy(dir);
+    const { ensureVendorBinaries } = await import(pathToFileURL(scriptPath).href);
+    assert.deepEqual(await ensureVendorBinaries({ target: "freebsd-x64" }), {
+      ffmpeg: null, ffprobe: null, supported: false,
+    });
+    t.mock.method(https, "get", () => {
+      const request = new EventEmitter();
+      process.nextTick(() => request.emit("error", new Error("offline-import-error")));
+      return request;
+    });
+    await assert.rejects(() => ensureVendorBinaries({ target: TARGET }), /offline-import-error/u);
+    await seedVendor(dir, TARGET);
+    await assert.rejects(() => ensureVendorBinaries({ target: TARGET, force: true }), /offline-import-error/u);
+  });
+});
+
+test("B5: 実行入口を隔離して postinstall の終了コードを確認する", {
+  skip: process.platform === "win32" ? "POSIX の PATH fixture を使用" : false,
+}, async (t) => {
+  await withTempDir("akari-fetch-bin-cli-", async (dir) => {
+    const scriptPath = await createIsolatedMediaBinCopy(dir);
+    const bin = path.join(dir, "bin");
+    const missing = path.join(dir, "missing-bin");
+    await mkdir(bin);
+    await mkdir(missing);
+    for (const name of ["ffmpeg", "ffprobe"]) {
+      const executable = path.join(bin, name);
+      await writeFile(executable, '#!/bin/sh\n[ "$1" = "-version" ]\n');
+      await chmod(executable, 0o755);
+    }
+
+    const run = (extra = {}) => spawnSync(process.execPath, ["--import", POSTINSTALL_PRELOAD.href, scriptPath], {
+      env: { PATH: bin, TMPDIR: dir, TEST_PLATFORM: "linux", TEST_HTTP: "offline", ...extra },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+
+    await t.test("HTTP リクエスト失敗", () => {
+      const relaxed = run();
+      assert.ifError(relaxed.error);
+      assert.equal(relaxed.status, 0, relaxed.stderr);
+      assert.match(relaxed.stderr, /同梱版.*PATH.*offline-postinstall-error/u);
+      assert.equal(relaxed.stderr.trim().split("\n").length, 1);
+      const strict = run({ AKARI_MEDIA_BIN_STRICT: "1" });
+      assert.equal(strict.status, 1, strict.stderr);
+      assert.match(strict.stderr, /失敗.*offline-postinstall-error/u);
+      for (const platform of ["darwin", "win32"]) {
+        const other = run({ TEST_PLATFORM: platform });
+        assert.equal(other.status, 1, other.stderr);
+        assert.match(other.stderr, /失敗.*offline-postinstall-error/u);
+      }
+    });
+
+    await t.test("明示指定した ffmpeg と ffprobe", () => {
+      const explicit = {
+        PATH: missing,
+        AKARI_FFMPEG_BIN: path.join(bin, "ffmpeg"),
+        AKARI_FFPROBE_BIN: path.join(bin, "ffprobe"),
+      };
+      assert.equal(run(explicit).status, 0);
+      const invalid = run({ ...explicit, PATH: bin, AKARI_FFMPEG_BIN: path.join(missing, "ffmpeg") });
+      assert.equal(invalid.status, 1);
+    });
+
+    await t.test("B2: SHA-256 不一致と rm 失敗が重なっても終了コードは 1", () => {
+      const badSha = run({ TEST_HTTP: "bad-sha" });
+      assert.equal(badSha.status, 1, badSha.stderr);
+      assert.match(badSha.stderr, /sha256 不一致/u);
+      const cleanupFailed = run({ TEST_HTTP: "bad-sha", TEST_CLEANUP_FAILURE: "1" });
+      assert.equal(cleanupFailed.status, 1, cleanupFailed.stderr);
+      assert.match(cleanupFailed.stderr, /sha256 不一致/u);
+      assert.match(cleanupFailed.stdout + cleanupFailed.stderr, /EPERM: simulated cleanup failure/u);
+      assert.doesNotMatch(cleanupFailed.stderr, /PATH のものを使います/u);
+    });
+
+    for (const [mode, reason] of [
+      ["truncated", /aborted|premature close|ECONNRESET/u],
+      ["write-error", /ENOSPC: simulated write failure/u],
+    ]) {
+      for (const [policy, extra, status] of [
+        ["strict", { AKARI_MEDIA_BIN_STRICT: "1" }, 1],
+        ["PATH 完備", {}, 0],
+        ["PATH 不足", { PATH: missing }, 1],
+      ]) {
+        await t.test(`B3: ${mode} / ${policy}`, () => {
+          const result = run({ TEST_HTTP: mode, ...extra });
+          assert.ifError(result.error);
+          assert.equal(result.status, status, result.stderr);
+          assert.match(result.stderr, reason);
+          assert.match(result.stderr, status === 0 ? /PATH のものを使います/u : /バイナリ取得に失敗/u);
+          assert.doesNotMatch(result.stdout, /完了/u);
+        });
+      }
+    }
+
+    await t.test("配置済み vendor は隔離コピー内で再現する", async () => {
+      for (const platform of ["linux", "darwin"]) {
+        await seedVendor(dir, `${platform}-x64`);
+        const result = run({ TEST_PLATFORM: platform });
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /完了/u);
+        assert.equal(result.stderr, "");
+      }
+    });
+  });
+});
