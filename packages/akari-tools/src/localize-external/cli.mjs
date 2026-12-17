@@ -9,7 +9,8 @@ import { toolsText } from '../i18n.mjs';
 import { FETCH_LIMITS, fetchExternal, resolveFetchUrl, sha256Hex } from './fetch.mjs';
 import {
   EXTERNAL_ORIGIN, LEDGER_RELATIVE, LocalizeLedgerError, appendLedgerItem, assignExternalPath,
-  findLedgerItem, normalizeExternalAssetPath, readLedger, resolveExternalAssetFile, writeLedger,
+  externalPathKey, findLedgerItem, normalizeExternalAssetPath, readLedger, resolveExternalAssetFile,
+  writeLedger,
 } from './ledger.mjs';
 import { applyReferenceRewrites, relativeAssetReference } from './rewrite.mjs';
 import { ProjectPathError, resolveProjectFile } from './paths.mjs';
@@ -216,61 +217,89 @@ export async function runLocalizeExternalCli(argv, {
     });
     if (!fetched.ok) return fail(unit, reference, fetched.reason, fetched.status ? { status: fetched.status } : {});
     const sha256 = sha256Hex(fetched.bytes);
-    const assignment = assignExternalPath({
-      url: new URL(url), sha256, ledger: existingPath !== null && existingTarget === null
-        // 実体が外を指す既存項目は、その path を予約から外して安全な別名を作る。
-        ? { ...ledger, items: ledger.items.filter((item) => item !== existing) } : ledger,
+    const assignPath = () => assignExternalPath({
+      url: new URL(url), sha256,
+      // 既存項目の path は自身の予約から外して、新しい安全な別名を割り当て直す。
+      ledger: existing ? { ...ledger, items: ledger.items.filter((item) => item !== existing) } : ledger,
       contentType: fetched.contentType,
-      // 既存の安全でない path と同じ名前は避ける（symlink の先へ書きに行かない）。
-      exists: (candidate) => existingAssets.has(candidate)
-        || (existingPath !== null && existingTarget === null && candidate === existingPath),
+      // 未登録ファイル（台帳に無い既存ファイル）とも、大文字小文字を畳んだキーで衝突を避ける。
+      exists: (candidate) => {
+        const candidateKey = externalPathKey(candidate);
+        return existingAssets.has(candidateKey)
+          || (existingPath !== null && existingTarget === null
+            && externalPathKey(existingPath) === candidateKey);
+      },
     });
-    existingAssets.add(assignment.path);
-    const entry = {
-      url,
-      path: assignment.path,
-      sha256,
-      bytes: fetched.bytes.length,
-      content_type: fetched.contentType,
-      fetched_at: now().toISOString(),
-      license: 'unknown',
-      note: toolsText('tools.localizeExternal.cli.ledgerNote'),
-      origin: EXTERNAL_ORIGIN,
+    const existingPathUsable = existingPath !== null && existingTarget !== null
+      && !ledger.items.some((item) => item !== existing
+        && typeof item?.path === 'string' && externalPathKey(item.path) === externalPathKey(existingPath));
+    const fetchedAt = now().toISOString();
+    // 台帳の更新・記録・resolved への登録は、保存が成功してから（新規項目と同じ順）。
+    // 先に resolved へ載せると、writeAsset が失敗しても 2 件目以降が実体の無いパスへ
+    // 書き換わり、items にも「取り込んだ」扱いが残る。
+    const commitWritten = async (destination) => {
+      if (existing) {
+        Object.assign(existing, { path: destination, sha256, bytes: fetched.bytes.length,
+          content_type: fetched.contentType, fetched_at: fetchedAt, license: 'unknown', origin: EXTERNAL_ORIGIN });
+        summary.items.push({ ...existing });
+        resolved.set(url, existing);
+        fetchedBytes += fetched.bytes.length;
+        summary.total_bytes = fetchedBytes;
+        ledgerChanged = true;
+        return existing;
+      }
+      const entry = {
+        url,
+        path: destination,
+        sha256,
+        bytes: fetched.bytes.length,
+        content_type: fetched.contentType,
+        fetched_at: fetchedAt,
+        license: 'unknown',
+        note: toolsText('tools.localizeExternal.cli.ledgerNote'),
+        origin: EXTERNAL_ORIGIN,
+      };
+      appendLedgerItem(ledger, entry);
+      ledgerChanged = true;
+      fetchedBytes += fetched.bytes.length;
+      summary.total_bytes = fetchedBytes;
+      summary.items.push({ ...entry });
+      resolved.set(url, entry);
+      write(stdout, toolsText('tools.localizeExternal.cli.item', { path: entry.path, url }));
+      return entry;
     };
-    if (existing) {
-      const destination = existingPath !== null && existingTarget !== null ? existingPath : assignment.path;
-      // 台帳の更新・記録・resolved への登録は、保存が成功してから（新規項目と同じ順）。
-      // 先に resolved へ載せると、writeAsset が失敗しても 2 件目以降が実体の無いパスへ
-      // 書き換わり、items にも「取り込んだ」扱いが残る。
+    if (existing && existingPathUsable) {
+      // この URL の既存項目が安全な実体を持つときだけ、その path を更新する。
       try {
-        await writeAsset(projectRoot, destination, fetched.bytes);
+        await writeAsset(projectRoot, existingPath, fetched.bytes);
       } catch (error) {
         if (error instanceof LocalizeLedgerError) return fail(unit, reference, 'unsafe-path');
         throw error;
       }
-      Object.assign(existing, { path: destination, sha256: entry.sha256, bytes: entry.bytes,
-        content_type: entry.content_type, fetched_at: entry.fetched_at, license: 'unknown', origin: EXTERNAL_ORIGIN });
-      summary.items.push({ ...existing });
-      resolved.set(url, existing);
-      fetchedBytes += fetched.bytes.length;
-      summary.total_bytes = fetchedBytes;
-      ledgerChanged = true;
-      return existing;
+      return commitWritten(existingPath);
     }
-    try {
-      await writeAsset(projectRoot, entry.path, fetched.bytes);
-    } catch (error) {
-      if (error instanceof LocalizeLedgerError) return fail(unit, reference, 'unsafe-path');
-      throw error;
+    // 新規の保存先は排他的に作成する（`wx`）。既存の未登録ファイルや競合で `EEXIST` に
+    // なったら上書きせず、ハッシュ付きの別名を割り当て直す。
+    let assignment = assignPath();
+    let destination = null;
+    for (let attempt = 0; attempt < 1000; attempt += 1) {
+      try {
+        await writeAsset(projectRoot, assignment.path, fetched.bytes, { exclusive: true });
+        destination = assignment.path;
+        break;
+      } catch (error) {
+        if (error instanceof LocalizeLedgerError) return fail(unit, reference, 'unsafe-path');
+        if (error?.code === 'EEXIST') {
+          existingAssets.add(externalPathKey(assignment.path));
+          assignment = assignPath();
+          continue;
+        }
+        throw error;
+      }
     }
-    appendLedgerItem(ledger, entry);
-    ledgerChanged = true;
-    fetchedBytes += fetched.bytes.length;
-    summary.total_bytes = fetchedBytes;
-    summary.items.push({ ...entry });
-    resolved.set(url, entry);
-    write(stdout, toolsText('tools.localizeExternal.cli.item', { path: entry.path, url }));
-    return entry;
+    if (destination === null) return fail(unit, reference, 'unsafe-path');
+    existingAssets.add(externalPathKey(destination));
+    return commitWritten(destination);
   };
 
   const processedCss = new Set();
@@ -399,7 +428,7 @@ async function listExistingAssets(projectRoot) {
       const absolute = join(directory, entry.name);
       if (entry.isDirectory()) await walk(absolute);
       else if (entry.isFile()) {
-        found.add(relative(projectRoot, absolute).split(sep).join('/'));
+        found.add(externalPathKey(relative(projectRoot, absolute).split(sep).join('/')));
       }
     }
   };
@@ -423,8 +452,8 @@ async function fileMatchesEntry(projectRoot, entry) {
   }
 }
 
-async function writeAsset(projectRoot, relativePath, bytes) {
+async function writeAsset(projectRoot, relativePath, bytes, { exclusive = false } = {}) {
   const destination = await resolveExternalAssetFile(projectRoot, relativePath);
   await fs.mkdir(dirname(destination), { recursive: true });
-  await fs.writeFile(destination, bytes);
+  await fs.writeFile(destination, bytes, exclusive ? { flag: 'wx' } : undefined);
 }

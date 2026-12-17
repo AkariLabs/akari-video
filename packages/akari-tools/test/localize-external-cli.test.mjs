@@ -502,3 +502,55 @@ test('a failed write of an existing ledger entry is not recorded or reused', asy
   assert.deepEqual(ledger.items.map((item) => item.path), ['assets/external/evil.test/x.png']);
   assert.equal(ledger.items[0].sha256, '00'.repeat(32));
 });
+
+// --- 大文字小文字を区別しない FS でも別素材・未登録ファイルを上書きしない ---
+
+test('a new asset avoids an unregistered file whose name differs only by case', async (t) => {
+  const project = await craftedProject(t, []);
+  await writeFile(join(project, 'overlays', 'part.html'),
+    '<img src="https://evil.test/logo.png" alt="">');
+  const existingDirectory = join(project, 'assets', 'external', 'evil.test');
+  await mkdir(existingDirectory, { recursive: true });
+  await writeFile(join(existingDirectory, 'Logo.png'), 'keep-me');
+
+  const { code, summary } = await applyWithFakeFetch(project);
+  assert.equal(code, 0, JSON.stringify(summary));
+  const paths = await readLedgerPaths(project);
+  assert.equal(paths.length, 1);
+  assert.match(paths[0], /^assets\/external\/evil\.test\/logo-[0-9a-f]{8}\.png$/u);
+  assert.equal(await readFile(join(existingDirectory, 'Logo.png'), 'utf8'), 'keep-me');
+  assert.equal(await readFile(join(project, ...paths[0].split('/')), 'utf8'), 'fetched-bytes');
+});
+
+test('a concurrently created asset file is not overwritten; the new asset gets another name', async (t) => {
+  const project = await craftedProject(t, []);
+  await writeFile(join(project, 'overlays', 'part.html'),
+    '<img src="https://evil.test/race.png" alt="">');
+  const raced = join(project, 'assets', 'external', 'evil.test', 'race.png');
+  let created = false;
+  const out = sink();
+  const err = sink();
+  const code = await runLocalizeExternalCli([project, '--apply', '--json'], {
+    stdout: out,
+    stderr: err,
+    fetchImpl: async () => {
+      if (!created) {
+        created = true;
+        await mkdir(dirname(raced), { recursive: true });
+        await writeFile(raced, 'pre-existing');
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'image/png' },
+        arrayBuffer: async () => Buffer.from('fetched-bytes'),
+      };
+    },
+  });
+  assert.equal(code, 0, err.chunks.join(''));
+  assert.equal(await readFile(raced, 'utf8'), 'pre-existing');
+  const paths = await readLedgerPaths(project);
+  assert.equal(paths.length, 1);
+  assert.match(paths[0], /^assets\/external\/evil\.test\/race-[0-9a-f]{8}\.png$/u);
+  assert.equal(await readFile(join(project, ...paths[0].split('/')), 'utf8'), 'fetched-bytes');
+});

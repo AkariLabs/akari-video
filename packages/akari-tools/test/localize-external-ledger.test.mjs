@@ -186,3 +186,20 @@ test('resolveExternalAssetFile accepts an on-disk external whose casing differs 
   assert.equal(await readFile(join(realExternal, 'INDEX.json'), 'utf8').then(JSON.parse)
     .then((value) => value.version), 1);
 });
+
+test('assignExternalPath treats paths that differ only by letter case as a collision', async (t) => {
+  const root = await scratch(t);
+  const { ledger } = await readLedger(root);
+  appendLedgerItem(ledger, {
+    url: 'https://a.test/Logo.png',
+    path: 'assets/external/a.test/Logo.png',
+  });
+  const assigned = assignExternalPath({
+    url: new URL('https://a.test/logo.png'),
+    sha256: 'ab'.repeat(32),
+    ledger,
+    contentType: 'image/png',
+  });
+  assert.equal(assigned.path, 'assets/external/a.test/logo-abababab.png');
+  assert.equal(assigned.collision, true);
+});
