@@ -324,6 +324,9 @@ input[type=range] { width: 100%; }
      （未読込でも編集は動く。分割の畳み/再分割だけが働かない） -->
 <script src="/budoux-ja-bundle.js"></script>
 <script src="/text-split.js"></script>
+<!-- スナップ・ガイド・線の端点操作（packages/overlay-runtime/src/handle-geometry.js の写し・build が生成。
+     interaction.js は globalThis.akariHandleGeometry を任意依存として参照する） -->
+<script src="/handle-geometry.bundle.js"></script>
 <script src="/overlay-interaction.bundle.js"></script>
 <script src="/video-fx.js"></script>
 <!-- ビューポート単位（vw/vh 系）のステージ基準化。app.js が mount 時に断片へ適用する
