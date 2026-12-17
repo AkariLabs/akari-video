@@ -96,6 +96,7 @@ the old copy automatically.
 
 Set `AKARI_HOME` to a writable directory to put the CLI in its `app/` subdirectory and portable Node.js in `runtime/`.
 Set `AKARI_REF` to a tag, branch name, or commit SHA by prefixing `bash` after the pipe, for example `| AKARI_REF=feature/x bash`.
+For a branch or commit SHA, `akari --version` may report that `.akari-install-ref` is damaged even after a successful install because the version check expects a release tag.
 Pass `bash -s -- --no-agent` in the install command or set `AKARI_INSTALL_NO_AGENT=1` to skip AI agent setup.
 On success, the last stdout line starts with `AKARI_INSTALL_RESULT ` and contains JSON with the
 absolute paths, installed ref, and `export_ready`. Run `$AKARI_HOME/bin/akari` using the path reported as `akari`, even in shells that skip startup files.

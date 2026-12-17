@@ -164,9 +164,12 @@ resolve_node() {
     return 0
   fi
   if candidate="$(find_portable_node "${AKARI_HOME:-$HOME/.akari}/runtime" "$(uname -s)" "$(uname -m)")" &&
-    bin="$(CDPATH= cd -P -- "${candidate%/*}" && pwd -P)"; then
-    # A colon in the resolved directory would introduce unintended PATH entries.
-    if [[ "$bin" != *:* ]]; then export PATH="$bin${PATH:+:$PATH}"; fi
+    bin="$(CDPATH= cd -P -- "${candidate%/*}" && pwd -P && printf '.')"; then
+    # Keep trailing newlines in the directory name until it is checked.
+    bin="${bin%$'\n.'}"
+    if [[ "$bin" != *:* && "$bin" != *$'\n'* && "$bin" != *$'\r'* ]]; then
+      export PATH="$bin${PATH:+:$PATH}"
+    fi
     NODE_BIN="$candidate"
     return 0
   fi

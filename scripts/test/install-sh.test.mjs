@@ -56,6 +56,9 @@ const fakeTools = {
           write_out="${'$'}{write_out#'%{stderr}'}"
           printf '%b' "${'$'}{write_out//'%{http_code}'/$http}" >&2
         fi
+        if [[ "$http" != 200 && "$TEST_CURL_TRAILING_DIAGNOSTIC" == 1 ]]; then
+          printf 'curl: closing connection\n' >&2
+        fi
         [[ "$http" == 200 ]] || exit 22
         exit "$TEST_CURL_EXIT" ;;
       *) exit 99 ;;
@@ -128,7 +131,7 @@ const fakeTools = {
     if [[ "$TEST_ELECTRON" != partial ]]; then touch "$dist/version"; fi`,
 };
 
-async function fixture(t, { missing = '', oldLauncher = false, archiveLink = '' } = {}) {
+async function fixture(t, { missing = '', oldLauncher = false, archiveLink = '', launcherSource } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'akari-install-test-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
@@ -146,7 +149,7 @@ async function fixture(t, { missing = '', oldLauncher = false, archiveLink = '' 
   }
   const files = {
     'package.json': '{"workspaces":["packages/*","apps/*"]}',
-    [launcher]: 'if (process.argv[2] !== "skills") console.log(JSON.stringify({ home: process.env.AKARI_HOME, args: process.argv.slice(2), pathHead: process.env.PATH?.split(":")[0] }));',
+    [launcher]: launcherSource ?? 'if (process.argv[2] !== "skills") console.log(JSON.stringify({ home: process.env.AKARI_HOME, args: process.argv.slice(2), pathHead: process.env.PATH?.split(":")[0] }));',
     [renderCut]: '',
     'apps/shell/keep-when-enabled': '',
     'evidence/sample': '',
@@ -463,6 +466,25 @@ test('akari.sh skips portable Node for other platforms and unusable matching ver
   });
 });
 
+test('akari.sh preserves PATH when the portable Node directory ends in a newline', async t => {
+  const f = await fixture(t);
+  const nodeEnv = { TEST_NODE_VERSION: 'v20.18.3', TEST_REQUIRE_PORTABLE: '1' };
+  const installed = resultLine(f.run({ AKARI_HOME: f.akariHome, ...nodeEnv }));
+  const bin = dirname(installed.node);
+  const target = join(dirname(bin), 'physical-bin\n');
+  await rename(bin, target);
+  await mkdir(target.slice(0, -1));
+  await symlink(target, bin);
+
+  const launch = spawnSync('/bin/bash', [join(installed.app, 'akari.sh'), 'update'], {
+    env: { ...f.env, ...nodeEnv }, encoding: 'utf8', timeout: 20_000,
+  });
+  assert.equal(launch.status, 0, launch.stdout + launch.stderr);
+  assert.deepEqual(JSON.parse(launch.stdout), {
+    home: f.akariHome, args: ['update'], pathHead: f.bin,
+  });
+});
+
 for (const os of ['Linux', 'Darwin']) {
   test(`npm native build failure shows ${os} recovery instructions`, async t => {
     const f = await fixture(t);
@@ -535,6 +557,47 @@ for (const ref of ['feature/x', '0123456789abcdef0123456789abcdef01234567']) {
     assert.deepEqual(await requestedUrls(f), [`${archiveBase}/refs/tags/${ref}`, `${archiveBase}/${ref}`]);
   });
 }
+
+test('explicit ref falls back after a tag 404 with a trailing curl diagnostic', async t => {
+  const f = await fixture(t);
+  const ref = 'feature/x';
+  const result = f.run({ AKARI_REF: ref, TEST_TAG_HTTP: '404', TEST_CURL_TRAILING_DIAGNOSTIC: '1' });
+  assert.equal(resultLine(result).ref, ref);
+  assert.deepEqual(await requestedUrls(f), [`${archiveBase}/refs/tags/${ref}`, `${archiveBase}/${ref}`]);
+});
+
+test('agent setup keeps the explicit ref installed when an update is pending', async t => {
+  const updateCheck = new URL('../../packages/akari-launcher/src/update-check.mjs', import.meta.url);
+  const f = await fixture(t, { launcherSource: `
+    import { writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { fileURLToPath } from 'node:url';
+    import { maybeApplyPendingUpdateOnLaunch } from ${JSON.stringify(updateCheck.href)};
+    const launcherRoot = fileURLToPath(new URL('../../../', import.meta.url));
+    maybeApplyPendingUpdateOnLaunch({ launcherRoot });
+    writeFileSync(join(process.env.TEST_ROOT, 'launcher-args'), JSON.stringify(process.argv.slice(2)));
+  ` });
+  const app = join(f.akariHome, 'app');
+  const product = '1.7.9';
+  const staged = join(f.akariHome, 'staging', product);
+  await mkdir(app, { recursive: true });
+  await writeFile(join(app, '.akari-install-ref'), 'v1.6.0\n');
+  await mkdir(staged, { recursive: true });
+  await writeFile(join(staged, 'pending-update'), 'staged app\n');
+  await writeFile(join(f.akariHome, 'update-check.json'), JSON.stringify({
+    schema: 1, feed: { schema: 1, product }, staged: { version: product },
+  }));
+  await writeFile(join(f.bin, 'opencode'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+
+  const ref = 'feature/x';
+  const result = resultLine(f.run({ AKARI_HOME: f.akariHome, AKARI_REF: ref, TEST_TAG_HTTP: '404' }, []));
+  assert.deepEqual(JSON.parse(await readFile(join(f.root, 'launcher-args'), 'utf8')), ['skills', 'install', '--entry']);
+  assert.equal(result.app, app);
+  assert.equal(result.ref, ref);
+  assert.equal(await readFile(join(app, '.akari-install-ref'), 'utf8'), `${ref}\n`);
+  assert.equal(await readFile(join(app, 'packages/sample/evidence/keep'), 'utf8'), '');
+  assert.equal(await readFile(join(staged, 'pending-update'), 'utf8'), 'staged app\n');
+});
 
 test('explicit ref leaves the installed app intact when both archive URLs return 404', async t => {
   const f = await fixture(t);
