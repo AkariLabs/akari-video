@@ -105,6 +105,12 @@ OK になったら、場面の代表コマを並べたコンタクトシート�
 
 ## うまくいかないとき
 
+- **Linux で書き出しの準備を確認する** → `akari doctor --json` を実行し、
+  `export.available`・`export.blockers`・`next_steps` を確認します。
+  Electron の起動手段がない場合（tier 3）は `broken` と判定され、終了コードは 1 です。
+  共有ライブラリが不足している場合は、`linux.electron_libs` と対処案に不足名が出ます。
+  `linux` には画面環境と Xvfb の有無、root での実行有無、一時フォルダと AKARI の置き場の
+  空き容量、置き場への書き込み可否も出ます。`akari doctor` では同じ項目を表で確認できます。
 - **lint FAIL で始まらない** → [QA・レビューして直す](./review-and-fix.ja.md)。
   FAIL 理由はレポートに件数付きで出ます
 - **verify FAIL** → レポートの stderr 要約を確認。「render の失敗を調べて」で診断まで頼めます

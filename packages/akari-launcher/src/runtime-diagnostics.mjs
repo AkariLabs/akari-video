@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { accessSync, constants, existsSync, readFileSync, statSync, statfsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path, { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -14,6 +15,7 @@ const creatorCredentials = creatorRootModulePath ? await import(pathToFileURL(cr
 
 const THIS_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const ANCESTOR_SEARCH_MAX_DEPTH = 10;
+const LDD_TIMEOUT_MS = 2000;
 
 /**
  * `packages/<pkg>/bin/<entry>` の候補を列挙する純粋関数。
@@ -100,9 +102,11 @@ function defaultAppResources(platform, env) {
 
 export function resolveRuntimePaths(options = {}) {
   const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
   const launcherDirectory = options.launcherDirectory ?? THIS_DIRECTORY;
   const exists = options.exists ?? existsSync;
-  const installInfo = options.installInfo ?? readInstalledAppVersionInfo(env);
+  const installInfo = options.installInfo ?? readInstalledAppVersionInfo(env, { includeNonReleaseRef: platform === 'linux' });
+  const nonReleaseRef = platform === 'linux' ? installInfo.nonReleaseRef : undefined;
   const managedRoot = dirname(installInfo.path);
   const appBundle = options.appBundle ?? resolveAppBundle({ ...options, env, exists });
   const resolveCli = (packageName, entryName) => {
@@ -120,9 +124,10 @@ export function resolveRuntimePaths(options = {}) {
 
   return {
     app_managed: {
-      status: installInfo.status,
+      status: nonReleaseRef ? 'non-release' : installInfo.status,
       version: installInfo.version,
       path: managedRoot,
+      ...(nonReleaseRef ? { ref: nonReleaseRef } : {}),
     },
     app_bundle: appBundle,
     render_cut: resolveCli('render-cut', 'render-cut.mjs'),
@@ -168,7 +173,7 @@ export async function resolveDoctorReport(options = {}) {
   const pathExt = env.PATHEXT ?? process.env.PATHEXT;
   const runtime = resolveRuntimePaths(options);
   const mediaBin = await resolveMediaTools({ ...options, env, platform, pathEnv, pathExt });
-  const gpuExport = await resolveGpuExportAvailability({ ...options, env, platform });
+  const { gpuExport, launcher } = await resolveExportLauncher({ ...options, env, platform });
   const falKey = resolveFalKeySource({ env, homeDirectory: options.homeDirectory });
   const akariHome = resolveAkariHome(env);
   const cliShimDir = join(akariHome, 'cli', 'bin');
@@ -192,6 +197,11 @@ export async function resolveDoctorReport(options = {}) {
       on_path: pathContains(pathEnv, cliShimDir, platform),
     },
   };
+  if (platform === 'linux') {
+    const electronPath = launcher?.executable ?? null;
+    report.linux = resolveLinuxDiagnostics({ env, platform, pathEnv, electronPath, akariHome }, options.linuxProbes);
+    report.export = describeExport(report, electronPath, readElectronVersion(launcher, report.cli.node));
+  }
   report.verdict = determineDoctorVerdict(report);
   report.next_steps = doctorNextSteps(report);
   return report;
@@ -214,6 +224,10 @@ function resolveFalKeySource({ env, homeDirectory }) {
 }
 
 export async function resolveGpuExportAvailability(options = {}) {
+  return (await resolveExportLauncher(options)).gpuExport;
+}
+
+async function resolveExportLauncher(options) {
   const platform = options.platform ?? process.platform;
   try {
     const resolver = options.resolveGpuLauncher
@@ -225,13 +239,120 @@ export async function resolveGpuExportAvailability(options = {}) {
     });
     const available = launcher?.tier === 1 || launcher?.tier === 2;
     return {
-      available,
-      reason: available ? `${launcher.kind} launcher tier ${launcher.tier}` : launcher?.reason ?? 'Electron launcher unavailable',
-      launcher_tier: launcher?.tier ?? null,
+      launcher,
+      gpuExport: {
+        available,
+        reason: available ? `${launcher.kind} launcher tier ${launcher.tier}` : launcher?.reason ?? 'Electron launcher unavailable',
+        launcher_tier: launcher?.tier ?? null,
+      },
     };
   } catch (error) {
-    return { available: false, reason: String(error?.message ?? error), launcher_tier: null };
+    return { launcher: null, gpuExport: { available: false, reason: String(error?.message ?? error), launcher_tier: null } };
   }
+}
+
+function readElectronVersion(launcher, node) {
+  if (!launcher?.executable) return null;
+  if (node.electron_version && resolve(launcher.executable) === resolve(node.exec_path)) return node.electron_version;
+  if (launcher.tier !== 2) return null;
+  try {
+    return readFileSync(join(dirname(launcher.executable), 'version'), 'utf8').trim().replace(/^v/u, '') || null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveLinuxDiagnostics({ env, platform, pathEnv, electronPath, akariHome }, {
+  euid = process.geteuid?.(),
+  tmpDirectory = tmpdir(),
+  findExecutable: findOnPath = findExecutable,
+  spawnSync: run = spawnSync,
+  stat = statSync,
+  statfs = statfsSync,
+  access = accessSync,
+} = {}) {
+  const homeDirectory = existingDirectory(akariHome, stat);
+  return {
+    display: {
+      display: Boolean(env.DISPLAY),
+      wayland_display: Boolean(env.WAYLAND_DISPLAY),
+      xvfb_run: Boolean(findOnPath('xvfb-run', pathEnv, platform)),
+    },
+    root: euid === 0,
+    electron_libs: inspectElectronLibraries(electronPath, env, () => findOnPath('ldd', pathEnv, platform), run),
+    tmp: { path: tmpDirectory, available_bytes: availableBytes(tmpDirectory, statfs) },
+    akari_home: {
+      path: akariHome,
+      available_bytes: availableBytes(homeDirectory, statfs),
+      writable: isWritableDirectory(homeDirectory, access),
+    },
+  };
+}
+
+function inspectElectronLibraries(electronPath, env, findLdd, run) {
+  if (!electronPath) return { checked: false, reason: 'electron-unavailable' };
+  const ldd = findLdd();
+  if (!ldd) return { checked: false, reason: 'ldd-unavailable' };
+  const result = run(resolve(ldd), [resolve(electronPath)], {
+    env: { ...env, LC_ALL: 'C' },
+    encoding: 'utf8',
+    timeout: LDD_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+  });
+  if (result.error?.code === 'ETIMEDOUT') return { checked: false, reason: 'ldd-timeout' };
+  if (result.error || result.status !== 0) return { checked: false, reason: 'ldd-failed' };
+  const missing = [...result.stdout.matchAll(/^[ \t]*(\S+)[ \t]+=>[ \t]+not found[ \t]*$/gmu)].map((match) => match[1]);
+  return { checked: true, missing: [...new Set(missing)] };
+}
+
+function existingDirectory(directory, stat) {
+  // A fresh install may not have created AKARI_HOME yet. Inspect its containing filesystem.
+  let candidate = resolve(directory);
+  while (true) {
+    try {
+      return stat(candidate).isDirectory() ? candidate : null;
+    } catch (error) {
+      const parent = dirname(candidate);
+      if (error.code !== 'ENOENT' || parent === candidate) return null;
+      candidate = parent;
+    }
+  }
+}
+
+function availableBytes(directory, statfs) {
+  if (!directory) return null;
+  try {
+    const { bavail, bsize } = statfs(directory);
+    return bavail * bsize;
+  } catch {
+    return null;
+  }
+}
+
+function isWritableDirectory(directory, access) {
+  if (!directory) return false;
+  try {
+    access(directory, constants.W_OK | constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function describeExport(report, electronPath, electronVersion) {
+  const launcherTier = report.gpu_export.available ? report.gpu_export.launcher_tier : 3;
+  const blockers = [];
+  if (launcherTier === 3) blockers.push('electron-unavailable');
+  if (report.linux.electron_libs.missing?.length) blockers.push('electron-missing-libs');
+  if (report.render_cut.origin === 'none') blockers.push('render-cut-missing');
+  if (report.ffmpeg.origin === 'none') blockers.push('ffmpeg-missing');
+  if (report.ffprobe.origin === 'none') blockers.push('ffprobe-missing');
+  return {
+    available: blockers.length === 0,
+    launcher_tier: launcherTier,
+    electron: { path: electronPath, version: electronVersion },
+    blockers,
+  };
 }
 
 async function resolveMediaTools(options) {
@@ -281,13 +402,15 @@ function pathContains(pathEnv, directory, platform) {
 
 export function determineDoctorVerdict(report) {
   const bothEditingToolsMissing = report.render_cut.origin === 'none' && report.edit_lint.origin === 'none';
-  if (bothEditingToolsMissing || report.ffmpeg.origin === 'none' || report.ffprobe.origin === 'none') return 'broken';
+  if (bothEditingToolsMissing || report.ffmpeg.origin === 'none' || report.ffprobe.origin === 'none'
+    || report.export?.launcher_tier === 3) return 'broken';
   const oneEditingToolMissing = report.render_cut.origin === 'none' || report.edit_lint.origin === 'none';
   const unmanagedPathProblem = report.app_managed.status === 'missing'
     && !report.path.on_path
     && report.render_cut.origin !== 'monorepo'
     && report.edit_lint.origin !== 'monorepo';
-  if (oneEditingToolMissing || report.app_managed.status === 'invalid' || unmanagedPathProblem) return 'degraded';
+  if (oneEditingToolMissing || report.app_managed.status === 'invalid' || report.app_managed.status === 'non-release'
+    || unmanagedPathProblem || report.export?.available === false) return 'degraded';
   return 'ok';
 }
 
@@ -301,6 +424,11 @@ function doctorNextSteps(report) {
   }
   if (report.ffmpeg.origin === 'none') steps.push(cliText('cli.doctor.steps.ffmpegMissing'));
   if (report.ffprobe.origin === 'none') steps.push(cliText('cli.doctor.steps.ffprobeMissing'));
+  if (report.export?.launcher_tier === 3) steps.push(cliText('cli.doctor.steps.electronMissing'));
+  const missingLibraries = report.linux?.electron_libs.missing;
+  if (missingLibraries?.length) {
+    steps.push(cliText('cli.doctor.steps.electronMissingLibs', { names: missingLibraries.join(', ') }));
+  }
   if (!report.path.on_path && report.render_cut.origin !== 'monorepo') {
     steps.push(cliText('cli.doctor.steps.pathMissing'));
   }

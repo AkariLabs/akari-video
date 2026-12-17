@@ -79,12 +79,15 @@ export function readOwnVersion() {
   return JSON.parse(raw).version;
 }
 
-/** install-ref を「有効・未記録・破損」の 3 状態で読む内部表現。 */
-export function readInstalledAppVersionInfo(env = process.env) {
+/** Read the install marker. Diagnostics can also request the ref without affecting version comparisons. */
+export function readInstalledAppVersionInfo(env = process.env, { includeNonReleaseRef = false } = {}) {
   const path = resolveInstallRefPath(env);
   try {
     const raw = readFileSync(path, 'utf8').trim();
     const match = raw.match(/^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
+    if (!match && includeNonReleaseRef && raw && !/[\s\x00-\x1f\x7f]/u.test(raw) && (raw === 'main' || raw === env.AKARI_REF)) {
+      return { status: 'invalid', version: null, path, nonReleaseRef: raw };
+    }
     return match
       ? { status: 'valid', version: match[1], path }
       : { status: 'invalid', version: null, path };

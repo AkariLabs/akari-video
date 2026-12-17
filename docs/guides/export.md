@@ -113,6 +113,13 @@ same save data**, so what you saw is exactly what comes out.
 
 ## If something goes wrong
 
+- **Checking export readiness on Linux** → run `akari doctor --json` and read
+  `export.available`, `export.blockers`, and `next_steps`. With no Electron launcher
+  (tier 3), the verdict is `broken` and doctor exits with status 1. Missing shared
+  libraries are listed by name under `linux.electron_libs` and in the repair guidance.
+  The `linux` section also shows display and Xvfb availability, whether the process runs as
+  root, free space for the temporary directory and AKARI home, and whether AKARI home is writable.
+  Run `akari doctor` for the same checks in a table.
 - **Doesn't start because of a lint FAIL** → [QA, review, and fix](./review-and-fix.md).
   The report shows FAIL reasons with counts
 - **verify FAIL** → check the stderr summary in the report. You can ask "investigate the

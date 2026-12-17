@@ -234,6 +234,7 @@ test('media-bin が import 不能でも PATH 探索へ安全に縮退する', as
     await put(join(root, 'checkout', 'packages', 'edit-lint', 'bin', 'edit-lint.mjs'));
     await mkdir(launcherDirectory, { recursive: true });
     const report = await resolveDoctorReport({
+      platform: 'darwin',
       env: { AKARI_HOME: join(root, 'home'), PATH: binDirectory },
       launcherDirectory,
       defaultAppResources: [],
@@ -311,6 +312,7 @@ for (const fixture of [
         ...(fixture.envValue === null ? {} : { FAL_KEY: fixture.envValue }),
       };
       const report = await resolveDoctorReport({
+        platform: 'darwin',
         env,
         launcherDirectory,
         defaultAppResources: [],
