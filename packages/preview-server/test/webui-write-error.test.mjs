@@ -70,7 +70,11 @@ function createWriteErrorHarness(fetchImpl, messages = undefined) {
     extractFunction(appSource, 'showWriteError'),
     extractFunction(appSource, 'clearWriteError'),
     extractFunction(appSource, 'assertPreviewWritable'),
+    extractFunction(appSource, 'currentItemWritePlayhead'),
+    extractFunction(appSource, 'postItemWrite'),
+    extractFunction(appSource, 'translateItemWriteError'),
     extractFunction(appSource, 'overlayWriteViaPut'),
+    extractFunction(appSource, 'overlayWriteBatchViaApi'),
     extractFunction(appSource, 'layerWriteViaPut'),
     extractFunction(appSource, 'deleteOverlayViaPut'),
   ].join('\n');
@@ -88,21 +92,14 @@ function createWriteErrorHarness(fetchImpl, messages = undefined) {
 test('動く部品（overlayWriteViaPut）の保存失敗は例外を維持しつつ非遮蔽の通知帯に理由を出し、次の成功で閉じる', async () => {
   let putStatus = 422;
   const h = createWriteErrorHarness(async (url, opts) => {
-    if (url === '/api/summary') {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ version: 1, overlays: [{ id: 'ov-1', html: 'overlays/title.html', start: 0, duration: 3 }] }),
-      };
-    }
-    if (url === '/api/overlay-html') {
-      return {
-        ok: false,
-        status: 422,
-        json: async () => ({ error: '構造の変更は保存できません' }),
-      };
-    }
-    if (url === '/api/edit.json' && opts?.method === 'PUT') {
+    if (url === '/api/item-write' && opts?.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      if (body.itemId === 'missing') {
+        return { ok: false, status: 404, json: async () => ({ error: 'アイテムが見つかりません: missing' }) };
+      }
+      if (body.patch?.html) {
+        return { ok: false, status: 422, json: async () => ({ error: '構造の変更は保存できません' }) };
+      }
       if (putStatus !== 200) {
         return {
           ok: false,
@@ -136,7 +133,7 @@ test('動く部品（overlayWriteViaPut）の保存失敗は例外を維持し�
   await vm.runInContext("overlayWriteViaPut('edit.json', 'ov-1', { transform: { x: 12, y: 24 } })", h.context);
   assert.equal(h.writeErrorBanner.hidden, true, '正常保存で通知帯が閉じる');
 
-  // 3. 文字編集（/api/overlay-html）の 422 失敗も通知帯に表示される
+  // 3. 文字編集の 422 失敗も通知帯に表示される
   await assert.rejects(
     () => vm.runInContext("overlayWriteViaPut('edit.json', 'ov-1', { html: '<div>bad</div>' })", h.context),
     /構造の変更は保存できません/u,
@@ -154,18 +151,11 @@ test('動く部品（overlayWriteViaPut）の保存失敗は例外を維持し�
 
 test('追加映像（layerWriteViaPut）と削除（deleteOverlayViaPut）の失敗も全面カードではなく通知帯に表示する', async () => {
   const h = createWriteErrorHarness(async (url, opts) => {
-    if (url === '/api/summary') {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          version: 1,
-          overlays: [{ id: 'ov-1', html: 'overlays/a.html', start: 0, duration: 2 }],
-          layers: [{ id: 'layer-1', src: 'assets/broll.mp4', t: 0, duration: 3 }],
-        }),
-      };
-    }
-    if (url === '/api/edit.json' && opts?.method === 'PUT') {
+    if (url === '/api/item-write' && opts?.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      if (body.delete) {
+        return { ok: false, status: 404, json: async () => ({ error: 'アイテムが見つかりません: missing' }) };
+      }
       return {
         ok: false,
         status: 422,

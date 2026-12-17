@@ -379,12 +379,12 @@ async function init() {
     const os = summary?.output || {};
     window.akari.outputSize = () => ({ width: os.width || 1280, height: os.height || 720 });
     // overlay-interaction.bundle.js（packages/overlay-runtime 正本）はスクリプト読込時に
-    // 自己初期化する。書き込みブリッジ（engine.overlayWrite）と出力サイズ参照
+    // 自己初期化する。書き込みブリッジ（engine.overlayWrite / overlayWriteBatch）と出力サイズ参照
     // （state.summary.output）だけこちらが供給する。editPath はサーバ側 projectRoot 直下
-    // 固定のため名目値でよい（PUT /api/edit.json に届く）。
+    // 固定のため名目値でよい（項目書き込み API に届く）。
     window.akari.state = { editPath: 'edit.json', summary };
     window.akari.showWriteError = showWriteError;
-    window.akari.engine = { overlayWrite: overlayWriteViaPut };
+    window.akari.engine = { overlayWrite: overlayWriteViaPut, overlayWriteBatch: overlayWriteBatchViaApi };
     if (!frameEngineEnabled) setupVideoFx();
 
     if (frameEngineEnabled) {
@@ -1680,33 +1680,42 @@ function layerEffectiveScale() {
 function assertPreviewWritable() {
   if (isOutputMode) throw new Error('出力プレビューは閲覧専用のため保存できません');
 }
+function currentItemWritePlayhead() {
+  return typeof outputTime === 'number' && Number.isFinite(outputTime) ? outputTime : undefined;
+}
+async function postItemWrite(path, payload) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const error = new Error(await editSaveErrorMessage(res));
+    error.status = res.status;
+    throw error;
+  }
+  try { return await res.json(); } catch { return { ok: true }; }
+}
+function translateItemWriteError(err, { label, id, action = '保存' }) {
+  if (err?.status === 404) return new Error(`${label}が見つかりません: ${id}`);
+  const detail = err instanceof Error ? err.message : String(err ?? '');
+  return new Error(`${label}の${action}に失敗しました: ${detail}`);
+}
 async function layerWriteViaPut(layerId, patch) {
   try {
     assertPreviewWritable();
-    const res = await fetch('/api/summary');
-    if (!res.ok) throw new Error(`編集データを読めません: HTTP ${res.status}`);
-    const edit = await res.json();
-    const layer = (edit.layers || []).find(l => String(l.id) === String(layerId));
-    if (!layer) throw new Error(`追加映像が見つかりません: ${layerId}`);
-    if (patch.transform) layer.transform = { ...layer.transform, ...patch.transform };
-    if (patch.crop) layer.crop = { ...patch.crop };
-    if (patch.perspective !== undefined) {
-      // null = 明示的な解除（layer.perspective を削除。schema の「未指定=パース無し・
-      // バイト等価」既定と揃える）。
-      if (patch.perspective === null) delete layer.perspective;
-      else layer.perspective = { corners: patch.perspective.corners.map(([x, y]) => [x, y]) };
-    }
-    const put = await fetch('/api/edit.json', {
-      method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-      body: JSON.stringify(editForPut(edit)),
+    const playhead = currentItemWritePlayhead();
+    await postItemWrite('/api/item-write', {
+      kind: 'layer',
+      itemId: String(layerId),
+      patch: patch && typeof patch === 'object' ? { ...patch } : {},
+      ...(playhead !== undefined ? { playheadSeconds: playhead } : {}),
     });
-    if (!put.ok) {
-      throw new Error(`追加映像の保存に失敗しました: ${await editSaveErrorMessage(put)}`);
-    }
     clearWriteError();
   } catch (err) {
-    showWriteError(err);
-    throw err;
+    const translated = translateItemWriteError(err, { label: '追加映像', id: String(layerId), action: '保存' });
+    showWriteError(translated);
+    throw translated;
   }
 }
 
@@ -4047,10 +4056,9 @@ function createOverlayRuntime() {
 }
 function updateOverlays() { window.akari?.runtime?.tick(outputTime); }
 
-// interaction（overlay-runtime 正本）の書き込みブリッジ。shell では engine.overlayWrite が
-// RPC（lint ゲート付き）に相当し、Web UI では PUT /api/edit.json（サーバ側で同じ lint ゲート）に
-// 落ちる。patch は { transform } / { html } /（将来 { vars }）— 旧フォークの applyPatch と同じ
-// 「最新 summary を取得 → 対象 overlay へマージ → 全文 PUT」方式。
+// interaction（overlay-runtime 正本）の書き込みブリッジ。shell では engine.overlayWrite /
+// engine.overlayWriteBatch が RPC（lint ゲート付き）に相当し、Web UI では対象を指定する
+// POST /api/item-write / /api/item-write-batch に落ちる。summary 全体は往復しない。
 // プレビューを潰さない通知。showMessage は .message-card = プレビュー全面を覆う板なので、
 // 一過性の結果表示に使うと画面が消えたように見える（実機報告 2026-08-07「0 を押したらバグった」）。
 // 要素は都度引く（呼ばれるのは選択が変わったときだけなので安い）。
@@ -4168,73 +4176,58 @@ async function deleteSelectedOverlay() {
 async function deleteOverlayViaPut(overlayId) {
   try {
     assertPreviewWritable();
-    const res = await fetch('/api/summary');
-    if (!res.ok) throw new Error(`編集データを読めません: HTTP ${res.status}`);
-    const edit = await res.json();
-    const before = (edit.overlays || []).length;
-    edit.overlays = (edit.overlays || []).filter(o => String(o.id) !== String(overlayId));
-    if (edit.overlays.length === before) throw new Error(`動く部品が見つかりません: ${overlayId}`);
-    const put = await fetch('/api/edit.json', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-      body: JSON.stringify(editForPut(edit)),
-    });
-    if (!put.ok) {
-      throw new Error(`動く部品の削除に失敗しました: ${await editSaveErrorMessage(put)}`);
-    }
+    await postItemWrite('/api/item-write', { kind: 'overlay', itemId: String(overlayId), delete: true });
     clearWriteError();
   } catch (err) {
-    showWriteError(err);
-    throw err;
+    const translated = translateItemWriteError(err, { label: '動く部品', id: String(overlayId), action: '削除' });
+    showWriteError(translated);
+    throw translated;
   }
 }
 
 async function overlayWriteViaPut(editPath, overlayId, patch) {
-  // html は edit.json ではなく overlays[].html が指す断片ファイルへ書く（契約上ファイル参照。
-  // edit.json へマージすると lint「html does not resolve to a regular file」で 422 になる）
   try {
     assertPreviewWritable();
-    const { html, ...rest } = patch || {};
-    if (typeof html === 'string') {
-      const put = await fetch('/api/overlay-html', {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: String(overlayId), html }),
-      });
-      if (!put.ok) {
-        const detail = await apiReadError(put, '文字の保存');
-        throw new Error(`動く部品の保存に失敗しました: ${detail}`);
-      }
-    }
-    if (Object.keys(rest).length === 0) {
-      clearWriteError();
-      return;
-    }
-    const res = await fetch('/api/summary');
-    if (!res.ok) throw new Error(`編集データを読めません: HTTP ${res.status}`);
-    const edit = await res.json();
-    const ov = (edit.overlays || []).find(o => String(o.id) === String(overlayId));
-    if (!ov) throw new Error(`動く部品が見つかりません: ${overlayId}`);
-    for (const [key, value] of Object.entries(rest)) {
-      // null は「そのキーごと消す」。作者が書いた位置は「transform が無い状態」なので、
-      // 消すことが目分量ではない厳密な復元になる（「位置を戻す」の土台）
-      if (value === null) { delete ov[key]; continue; }
-      if (key === 'transform') ov.transform = { ...ov.transform, ...value };
-      else if (key === 'vars') ov.vars = { ...ov.vars, ...value };
-      else ov[key] = value;
-    }
-    const put = await fetch('/api/edit.json', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-      body: JSON.stringify(editForPut(edit)),
+    const playhead = currentItemWritePlayhead();
+    const normalizedPatch = patch && typeof patch === 'object' ? { ...patch } : {};
+    await postItemWrite('/api/item-write', {
+      kind: 'overlay',
+      itemId: String(overlayId),
+      patch: normalizedPatch,
+      ...(playhead !== undefined ? { playheadSeconds: playhead } : {}),
     });
-    if (!put.ok) {
-      throw new Error(`動く部品の保存に失敗しました: ${await editSaveErrorMessage(put)}`);
-    }
     clearWriteError();
   } catch (err) {
-    showWriteError(err);
-    throw err;
+    const translated = translateItemWriteError(err, { label: '動く部品', id: String(overlayId), action: '保存' });
+    showWriteError(translated);
+    throw translated;
+  }
+}
+
+async function overlayWriteBatchViaApi(writes) {
+  try {
+    assertPreviewWritable();
+    const list = Array.isArray(writes) ? writes : [];
+    if (!list.length) throw new Error('保存する変更がありません');
+    const playhead = currentItemWritePlayhead();
+    const commands = list.map((write) => {
+      const itemId = write?.overlayId ?? write?.itemId;
+      if (typeof itemId !== 'string' || !itemId) throw new Error('動く部品の対象がありません');
+      const patch = write?.patch && typeof write.patch === 'object' ? { ...write.patch } : {};
+      return {
+        kind: 'overlay',
+        itemId,
+        patch,
+        ...(playhead !== undefined ? { playheadSeconds: playhead } : {}),
+      };
+    });
+    await postItemWrite('/api/item-write-batch', { writes: commands });
+    clearWriteError();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err ?? '');
+    const translated = err?.status === 404 ? err : new Error(`動く部品の保存に失敗しました: ${message}`);
+    showWriteError(translated);
+    throw translated;
   }
 }
 

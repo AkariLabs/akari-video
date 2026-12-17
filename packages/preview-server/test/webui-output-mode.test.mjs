@@ -73,13 +73,18 @@ test('出力モードの初期化で編集・ペンボタンを閉じ、保存�
     extractFunction(appSource, 'showWriteError'),
     extractFunction(appSource, 'clearWriteError'),
     extractFunction(appSource, 'assertPreviewWritable'),
+    extractFunction(appSource, 'currentItemWritePlayhead'),
+    extractFunction(appSource, 'postItemWrite'),
+    extractFunction(appSource, 'translateItemWriteError'),
     extractFunction(appSource, 'overlayWriteViaPut'),
+    extractFunction(appSource, 'overlayWriteBatchViaApi'),
     extractFunction(appSource, 'layerWriteViaPut'),
     extractFunction(appSource, 'deleteOverlayViaPut'),
   ].join('\n'), context);
 
   for (const call of [
     "overlayWriteViaPut('edit.json', 'ov-1', { transform: { x: 1, y: 2 } })",
+    "overlayWriteBatchViaApi([{ overlayId: 'ov-1', patch: { transform: { x: 1, y: 2 } } }, { overlayId: 'ov-2', patch: { transform: { x: 1, y: 2 } } }])",
     "layerWriteViaPut('layer-1', { transform: { x: 1, y: 2 } })",
     "deleteOverlayViaPut('ov-1')",
   ]) {
