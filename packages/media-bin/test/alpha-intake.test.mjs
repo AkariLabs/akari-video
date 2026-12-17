@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -374,4 +374,109 @@ test("B14: リンク経由のプロジェクト root でも相対パスの .mov 
   assert.equal(byId.get("opaque-webm").src, "footage/opaque-webm.webm");
   assert.ok((await stat(join(projectRoot, "footage", "person-mov.color.mp4"))).isFile());
   assert.ok((await stat(join(projectRoot, "footage", "person-mov.mask.mp4"))).isFile());
+});
+
+test("alpha intake: 古い非空ロックは中身ごと消さず、取り込みを見送って警告する", {
+  timeout: 120_000,
+}, async (t) => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "akari-alpha-nonempty-lock-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  await mkdir(join(projectRoot, "footage"), { recursive: true });
+  const input = join(projectRoot, "footage", "person.webm");
+  generateAlphaWebm(input);
+  const lockPath = `${colorPathFor(input)}.intake.lock`;
+  await mkdir(lockPath, { recursive: true });
+  const kept = join(lockPath, "important.txt");
+  await writeFile(kept, "do-not-delete");
+  const past = new Date(Date.now() - 60 * 60 * 1000);
+  await utimes(lockPath, past, past);
+
+  const prepared = await prepareAlphaLayers({
+    layers: [{ id: "person", src: "footage/person.webm" }],
+  }, { projectRoot });
+
+  assert.equal(prepared.edit.layers.length, 0);
+  assert.equal(prepared.warnings.length, 1);
+  assert.match(prepared.warnings[0], /ロック|lock/u);
+  assert.match(prepared.warnings[0], /ディレクトリ/u);
+  assert.equal((await lstat(lockPath)).isDirectory(), true);
+  assert.equal(await readFile(kept, "utf8"), "do-not-delete");
+  await assert.rejects(stat(colorPathFor(input)), { code: "ENOENT" });
+});
+
+test("alpha intake: 古い空ロックは回収して取り込みを続ける", {
+  timeout: 120_000,
+}, async (t) => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "akari-alpha-empty-lock-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  await mkdir(join(projectRoot, "footage"), { recursive: true });
+  const input = join(projectRoot, "footage", "person.webm");
+  generateAlphaWebm(input);
+  const lockPath = `${colorPathFor(input)}.intake.lock`;
+  await mkdir(lockPath, { recursive: true });
+  const past = new Date(Date.now() - 60 * 60 * 1000);
+  await utimes(lockPath, past, past);
+
+  const prepared = await prepareAlphaLayers({
+    layers: [{ id: "person", src: "footage/person.webm" }],
+  }, { projectRoot });
+
+  assert.deepEqual(prepared.warnings, []);
+  assert.equal(prepared.edit.layers.length, 1);
+  assert.equal(prepared.edit.layers[0].src, "footage/person.color.mp4");
+  await assert.rejects(lstat(lockPath), { code: "ENOENT" });
+});
+
+test("alpha intake: 別プロセスが保持する正当なロックを待って完了する", {
+  timeout: 120_000,
+}, async (t) => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "akari-alpha-wait-lock-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  await mkdir(join(projectRoot, "footage"), { recursive: true });
+  const input = join(projectRoot, "footage", "person.webm");
+  generateAlphaWebm(input);
+  const lockPath = `${colorPathFor(input)}.intake.lock`;
+  await mkdir(lockPath, { recursive: true });
+
+  const child = spawn(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    setTimeout(() => { try { fs.rmdirSync(${JSON.stringify(lockPath)}); } catch {} }, 400);
+  `], { stdio: "ignore" });
+  const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
+
+  const prepared = await prepareAlphaLayers({
+    layers: [{ id: "person", src: "footage/person.webm" }],
+  }, { projectRoot });
+  const exit = await exited;
+
+  assert.equal(exit.code, 0, `child exit: ${JSON.stringify(exit)}`);
+  assert.deepEqual(prepared.warnings, []);
+  assert.equal(prepared.edit.layers.length, 1);
+  assert.equal(prepared.edit.layers[0].src, "footage/person.color.mp4");
+});
+
+test("alpha intake: ロック解放時も中身のあるロックディレクトリを削除しない", {
+  timeout: 120_000,
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "akari-alpha-release-lock-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const input = join(directory, "person.webm");
+  generateAlphaWebm(input);
+  const lockPath = `${colorPathFor(input)}.intake.lock`;
+  const inside = join(lockPath, "placed-during-run.txt");
+
+  const result = await ensureAlphaIntake(input, {
+    ffmpeg,
+    ffprobe,
+    ensureMask: (src, opts) => {
+      spawnSync(process.execPath, ["-e", `
+        const fs = require("node:fs");
+        fs.writeFileSync(${JSON.stringify(inside)}, "keep-me");
+      `]);
+      return { ok: false, path: opts.out, skipped: false, reason: "stop-after-placing-file" };
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal((await lstat(lockPath)).isDirectory(), true);
+  assert.equal(await readFile(inside, "utf8"), "keep-me");
 });

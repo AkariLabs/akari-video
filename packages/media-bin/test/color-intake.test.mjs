@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { lstat, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -712,4 +712,88 @@ test("B14: リンク経由のプロジェクト root でも色取り込みのキ
   assert.equal(real.results[0].action, "tagged");
   assert.match(real.edit.sources[0].path, /^\.akari\/cache\/media\/untagged\.[0-9a-f]{12}\.tagged\.mp4$/u);
   assert.ok((await stat(join(projectRoot, real.edit.sources[0].path))).isFile());
+});
+
+test("古い非空ロックは中身ごと消さず、取り込みを見送って元のパスで続ける", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-nonempty-lock-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = await makeFixture(root, "untagged.mp4", "untagged");
+  const cacheDir = join(root, ".akari", "cache", "media");
+  await mkdir(cacheDir, { recursive: true });
+  const output = taggedSidecarPathFor(input, cacheDir);
+  const lockPath = `${output}.intake.lock`;
+  await mkdir(lockPath, { recursive: true });
+  const kept = join(lockPath, "important.txt");
+  await writeFile(kept, "do-not-delete");
+  const past = new Date(Date.now() - 60 * 60 * 1000);
+  await utimes(lockPath, past, past);
+
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [{ id: "u", path: "untagged.mp4" }],
+    tracks: tracksFor("u"),
+  };
+  const intake = await applyColorIntakeToEdit(edit, { projectRoot: root, cacheDir });
+  assert.equal(intake.warnings.length, 1, JSON.stringify(intake.warnings));
+  assert.match(intake.warnings[0], /ロック|lock/u);
+  assert.match(intake.warnings[0], /元の素材/u);
+  assert.equal(intake.edit.sources[0].path, "untagged.mp4");
+  assert.equal(intake.results[0].ok, false);
+  assert.equal((await lstat(lockPath)).isDirectory(), true);
+  assert.equal(await readFile(kept, "utf8"), "do-not-delete");
+  await assert.rejects(stat(output), { code: "ENOENT" });
+});
+
+test("古い空ロックは回収して取り込みを続ける", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-empty-lock-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = await makeFixture(root, "untagged.mp4", "untagged");
+  const cacheDir = join(root, ".akari", "cache", "media");
+  await mkdir(cacheDir, { recursive: true });
+  const output = taggedSidecarPathFor(input, cacheDir);
+  const lockPath = `${output}.intake.lock`;
+  await mkdir(lockPath, { recursive: true });
+  const past = new Date(Date.now() - 60 * 60 * 1000);
+  await utimes(lockPath, past, past);
+
+  const result = await ensureTaggedSidecar(input, { cacheDir });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.applied, true);
+  assert.ok((await stat(output)).isFile());
+  await assert.rejects(lstat(lockPath), { code: "ENOENT" });
+});
+
+test("別プロセスが保持する正当なロックを待って完了する", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-wait-lock-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = await makeFixture(root, "untagged.mp4", "untagged");
+  const cacheDir = join(root, ".akari", "cache", "media");
+  await mkdir(cacheDir, { recursive: true });
+  const output = taggedSidecarPathFor(input, cacheDir);
+  const lockPath = `${output}.intake.lock`;
+  await mkdir(lockPath, { recursive: true });
+
+  const child = spawn(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    setTimeout(() => { try { fs.rmdirSync(${JSON.stringify(lockPath)}); } catch {} }, 400);
+  `], { stdio: "ignore" });
+  const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
+
+  const result = await ensureTaggedSidecar(input, { cacheDir });
+  const exit = await exited;
+
+  assert.equal(exit.code, 0, `child exit: ${JSON.stringify(exit)}`);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.applied, true);
+  assert.ok((await stat(output)).isFile());
 });

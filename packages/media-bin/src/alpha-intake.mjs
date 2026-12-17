@@ -130,6 +130,7 @@ function acquireFileLock(lockPath) {
   let waited = false;
   const timeout = () => new Error(`alpha 取り込み lock の待機がタイムアウトしました: ${lockPath}`);
   const timedOut = () => Date.now() - startedAt >= LOCK_WAIT_MS;
+  const nonEmpty = () => new Error(`alpha 取り込み lock が空のディレクトリではありません（拒否しました）: ${lockPath}`);
   while (true) {
     if (timedOut()) throw timeout();
     try {
@@ -157,14 +158,44 @@ function acquireFileLock(lockPath) {
     if (!info.isDirectory()) {
       throw new Error(`alpha 取り込み lock が通常のディレクトリではありません（拒否しました）: ${lockPath}`);
     }
+    let entries;
+    try {
+      entries = fs.readdirSync(lockPath);
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        if (timedOut()) throw timeout();
+        continue;
+      }
+      throw error;
+    }
+    if (entries.length > 0) throw nonEmpty();
     if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
-      fs.rmSync(lockPath, { recursive: true, force: true });
+      try {
+        fs.rmdirSync(lockPath);
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          if (timedOut()) throw timeout();
+          continue;
+        }
+        if (error?.code === "ENOTEMPTY" || error?.code === "EEXIST") throw nonEmpty();
+        throw error;
+      }
       waited = false;
       if (timedOut()) throw timeout();
       continue;
     }
     if (timedOut()) throw timeout();
     Atomics.wait(waitArray, 0, 0, 100);
+  }
+}
+
+function releaseFileLock(lockPath) {
+  try {
+    fs.rmdirSync(lockPath);
+  } catch (error) {
+    // 既に消えている・中身がある（誰かが置いた）場合は消さずに残す。
+    if (["ENOENT", "ENOTEMPTY", "EEXIST", "ENOTDIR"].includes(error?.code)) return;
+    throw error;
   }
 }
 
@@ -317,7 +348,7 @@ function ensureAlphaIntakeSync(inputPath, options) {
         probe,
       };
     } finally {
-      fs.rmSync(lockPath, { recursive: true, force: true });
+      releaseFileLock(lockPath);
     }
   } catch (error) {
     return {
