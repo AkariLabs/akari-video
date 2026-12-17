@@ -15,9 +15,10 @@ import { applyPreviewColorIntake, applyPreviewProjection, previewReadError, proj
 // 書き込み前の lint ゲートと atomic 書き込みは shell と同じ共有カーネル（packages/edit-store）。
 // lint 実行系が見つからない場合は fail-open（オーナー裁定 2026-08-02 — shell と同一挙動に統一）。
 import {
+  ConflictError,
   lintProjectCandidates,
+  projectFileHash,
   setDefaultSavedByAppVersion,
-  writeAtomic,
   writeProjectFilesGuarded,
 } from '../../edit-store/lib/write-gate.js';
 import { serializeCaptions, serializeEdit } from '../../edit-store/lib/canonical.js';
@@ -988,18 +989,164 @@ function makeLintWriteError(findings) {
   throw error;
 }
 
-async function lintAndWriteEditCandidate(text) {
-  if (!noLint) {
-    const lintResult = await lintProjectCandidates(projectRoot, { 'edit.json': text });
-    if (!lintResult.pass) makeLintWriteError(lintResult.findings);
-  }
-  markSelfWrite();
-  await writeProjectFilesGuarded(projectRoot, { 'edit.json': text });
+// --- 対象指定の書き込み（読み取り → 解決 → lint → 確定）の排他と競合検出 ---
+// 同じプロジェクトへの書き込みはこのプロセス内で 1 本ずつ通す（2 つのタブからの同時保存で、
+// 両方が変更前の edit.json を読んで後勝ちになり、先の変更が消えるのを防ぐ）。
+// さらに確定時は読み取った時点のハッシュ（expectedHash）を渡し、ほかのプロセス（アプリ・エージェント）が
+// 間に書いていれば何も書かずに最新を読み直して、解決と lint をやり直す。
+const MAX_TARGETED_WRITE_ATTEMPTS = 3;
+let projectWriteTail = Promise.resolve();
+function withProjectWriteLock(task) {
+  const run = projectWriteTail.then(() => task());
+  projectWriteTail = run.then(() => undefined, () => undefined);
+  return run;
 }
 
-function readCaptionsTextForWrite() {
-  return fs.readFileSync(path.join(projectRoot, 'captions.json'), 'utf-8');
+function isWriteConflict(error) {
+  return error instanceof ConflictError || error?.code === 'AKARI_WRITE_CONFLICT';
 }
+
+function readProjectTextForWrite(name, missingMessage) {
+  try {
+    return fs.readFileSync(path.join(projectRoot, name), 'utf-8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      const failure = new Error(missingMessage ?? error.message);
+      failure.status = 404;
+      throw failure;
+    }
+    throw error;
+  }
+}
+
+/** edit.json 候補の中で、断片 from を指す参照（source.path / overlays[].html）だけを to へ差し替える。 */
+function repointFragmentReferences(editText, from, to) {
+  const normalize = value => value.replaceAll('\\', '/').replace(/^(?:\.\/)+/u, '');
+  const target = normalize(from);
+  const doc = JSON.parse(editText);
+  const visit = (value) => {
+    if (Array.isArray(value)) { value.forEach(visit); return; }
+    if (!value || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value)) {
+      if ((key === 'path' || key === 'html') && typeof child === 'string' && normalize(child) === target) {
+        value[key] = to;
+      } else {
+        visit(child);
+      }
+    }
+  };
+  visit(doc);
+  return `${JSON.stringify(doc, null, 2)}\n`;
+}
+
+/**
+ * 書き込む候補一式を保存前に lint する。断片 HTML を含むときは、候補の断片を本番の断片と
+ * 同じディレクトリの一時ファイルへ置き、edit.json 候補の参照をそこへ向けて検査する
+ * （相対参照の素材はそのまま同じ場所で解決される。影プロジェクトはリンク越しの素材を
+ * プロジェクト外と判定してしまうため使わない）。一時ファイルは検査後に必ず消す。
+ */
+async function lintWriteCandidates({ files, editText, fragmentName }) {
+  if (noLint) return;
+  const jsonCandidates = Object.fromEntries(Object.entries(files)
+    .filter(([name]) => name === 'edit.json' || name === 'captions.json'));
+  if (!fragmentName) {
+    const result = await lintProjectCandidates(projectRoot, jsonCandidates);
+    if (!result.pass) makeLintWriteError(result.findings);
+    return;
+  }
+  const directory = path.posix.dirname(fragmentName);
+  const stagedName = `${directory === '.' ? '' : `${directory}/`}.${path.posix.basename(fragmentName)}`
+    + `.akari-lint-${crypto.randomBytes(6).toString('hex')}.html`;
+  const stagedPath = resolveProjectRealPath(projectRoot, stagedName, { expect: 'file' });
+  fs.writeFileSync(stagedPath, files[fragmentName], { encoding: 'utf8', flag: 'wx' });
+  let result;
+  try {
+    result = await lintProjectCandidates(projectRoot, {
+      ...jsonCandidates,
+      'edit.json': repointFragmentReferences(files['edit.json'] ?? editText, fragmentName, stagedName),
+    });
+  } finally {
+    fs.rmSync(stagedPath, { force: true });
+  }
+  if (!result.pass) {
+    makeLintWriteError(JSON.parse(JSON.stringify(result.findings ?? []).replaceAll(stagedName, fragmentName)));
+  }
+}
+
+/**
+ * 解決済みの書き込み 1 回分を確定する。edit.json・captions.json・断片 HTML を候補一式で lint し、
+ * 通ってから読み取り時のハッシュつきで 1 つのトランザクション（ジャーナルつき）として書く。
+ * 途中で失敗・中断しても、書いた分は元のバイト列へ戻る。
+ */
+async function commitPlannedWrite(plan) {
+  const snapshot = plan.snapshot === false ? null : await snapshotEditBeforeWrite(plan.label);
+  const files = {};
+  const expectedHashes = {};
+  for (const [name, entry] of Object.entries(plan.json ?? {})) {
+    if (entry.next === undefined || entry.next === entry.current) continue;
+    files[name] = entry.next;
+    expectedHashes[name] = projectFileHash(entry.current);
+  }
+  const fragment = plan.fragment?.changed ? plan.fragment : null;
+  let fragmentName;
+  let materializedCreated = false;
+  try {
+    if (fragment) {
+      if (fragment.materialized) {
+        copyMaterializedFragmentDirectory(fragment);
+        materializedCreated = true;
+      }
+      fragmentName = fragment.relativeTarget;
+      resolveProjectRealPath(projectRoot, fragmentName, { expect: 'file', allowMissing: false });
+      files[fragmentName] = fragmentWriteText(fragment);
+      if (!fragment.materialized) expectedHashes[fragmentName] = projectFileHash(fragment.source);
+    }
+    if (Object.keys(files).length === 0) return { snapshot, written: false };
+    await lintWriteCandidates({ files, editText: plan.json?.['edit.json']?.current, fragmentName });
+    if ('edit.json' in files) markSelfWrite();
+    if ('captions.json' in files) markSelfWrite('captions.json');
+    if (fragmentName) markSelfWrite(fragmentName);
+    await writeProjectFilesGuarded(projectRoot, files, { expectedHashes });
+  } catch (error) {
+    if (materializedCreated) {
+      try {
+        fs.rmSync(fragment.materialized.directory, { recursive: true, force: true });
+      } catch (cleanupError) {
+        const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+        console.error('[preview] 実体化した断片の片付けに失敗しました', detail);
+        if (error instanceof Error) {
+          error.message = `${error.message}（実体化した断片 ${fragment.materialized.targetDirectory} を片付けられませんでした: ${detail}）`;
+        }
+      }
+    }
+    throw error;
+  }
+  return { snapshot, written: true };
+}
+
+/**
+ * build() で最新の正本を読み、対象を解決して書き込み計画を返す。排他の中で確定し、
+ * ほかのプロセスとの競合なら最新に対して build() からやり直す。
+ */
+function runTargetedWrite(build) {
+  return withProjectWriteLock(async () => {
+    for (let attempt = 1; ; attempt += 1) {
+      const plan = await build();
+      if (!plan.changed) return { plan, changed: false, snapshot: null };
+      try {
+        const committed = await commitPlannedWrite(plan);
+        return { plan, changed: committed.written, snapshot: committed.snapshot };
+      } catch (error) {
+        if (!isWriteConflict(error)) throw error;
+        if (attempt >= MAX_TARGETED_WRITE_ATTEMPTS) {
+          error.status = 409;
+          throw error;
+        }
+      }
+    }
+  });
+}
+
 
 function respondEditWriteFailure(res, error) {
   if (Array.isArray(error?.findings)) {
@@ -1010,9 +1157,6 @@ function respondEditWriteFailure(res, error) {
   return respond(res, status, { error: message });
 }
 
-function readEditTextForWrite() {
-  return fs.readFileSync(path.join(projectRoot, 'edit.json'), 'utf-8');
-}
 
 const router = {
   'GET /api/raw-edit.json': (req, res) => {
@@ -1080,21 +1224,29 @@ const router = {
       // 「気づかないうちにずれていて、数日後に発見する」が現実に起きる（実機 2026-08-07:
       // 誤ドラッグ 4 件が edit.json に混入、うち 1 件は移動量 0.00004px）。
       // クライアント側の undo はリロードで消えるため、保証はここに置く。
-      const snapshot = await snapshotEditBeforeWrite('Web プレビューで編集');
-      markSelfWrite();
-      if (req.headers['x-akari-preview-projection'] === '1') {
-        const project = await openProject(projectRoot);
-        const baseline = projectPreviewEdit(
-          JSON.stringify(project.edit),
-          path.join(projectRoot, '.akari', 'preview-projection'),
-          projectRoot,
-        );
-        applyPreviewProjection(project, parsed, baseline);
-        await project.save({ lint: !noLint });
-      } else {
-        const text = serializeEdit(parsed);
-        await lintAndWriteEditCandidate(text);
-      }
+      const snapshot = await withProjectWriteLock(async () => {
+        const taken = await snapshotEditBeforeWrite('Web プレビューで編集');
+        markSelfWrite();
+        if (req.headers['x-akari-preview-projection'] === '1') {
+          const project = await openProject(projectRoot);
+          const baseline = projectPreviewEdit(
+            JSON.stringify(project.edit),
+            path.join(projectRoot, '.akari', 'preview-projection'),
+            projectRoot,
+          );
+          applyPreviewProjection(project, parsed, baseline);
+          await project.save({ lint: !noLint });
+        } else {
+          const text = serializeEdit(parsed);
+          if (!noLint) {
+            const lintResult = await lintProjectCandidates(projectRoot, { 'edit.json': text });
+            if (!lintResult.pass) makeLintWriteError(lintResult.findings);
+          }
+          markSelfWrite();
+          await writeProjectFilesGuarded(projectRoot, { 'edit.json': text });
+        }
+        return taken;
+      });
       wss.broadcast(JSON.stringify({ type: 'reload', ts: Date.now() }));
       respond(res, 200, { ok: true, snapshot });
     } catch (e) {
@@ -1120,9 +1272,11 @@ const router = {
       return respond(res, 400, { error: 'Invalid history id' });
     }
     try {
-      markSelfWrite();
-      const result = await restoreHistory(projectRoot, id, {
-        write: candidates => writeProjectFilesGuarded(projectRoot, candidates),
+      const result = await withProjectWriteLock(() => {
+        markSelfWrite();
+        return restoreHistory(projectRoot, id, {
+          write: candidates => writeProjectFilesGuarded(projectRoot, candidates),
+        });
       });
       wss.broadcast(JSON.stringify({ type: 'reload', ts: Date.now() }));
       respond(res, 200, { ok: true, restored: result.restored, snapshot: result.snapshot });
@@ -1164,15 +1318,18 @@ const router = {
     try {
       // shell の caption 系 RPC と同じく captions.json 候補も書き込み前に lint し、
       // edit.json の保存と同じく履歴へ 1 世代残す（契約 §2.7）。
-      const snapshot = await snapshotEditBeforeWrite(i18nT('preview.outputPreview.window.changeCaptionPlacementAction'));
-      if (!noLint) {
-        const lintResult = await lintProjectCandidates(projectRoot, { 'captions.json': text });
-        if (!lintResult.pass) {
-          makeLintWriteError(lintResult.findings);
+      const snapshot = await withProjectWriteLock(async () => {
+        const taken = await snapshotEditBeforeWrite(i18nT('preview.outputPreview.window.changeCaptionPlacementAction'));
+        if (!noLint) {
+          const lintResult = await lintProjectCandidates(projectRoot, { 'captions.json': text });
+          if (!lintResult.pass) {
+            makeLintWriteError(lintResult.findings);
+          }
         }
-      }
-      markSelfWrite('captions.json');
-      await writeProjectFilesGuarded(projectRoot, { 'captions.json': text });
+        markSelfWrite('captions.json');
+        await writeProjectFilesGuarded(projectRoot, { 'captions.json': text });
+        return taken;
+      });
       wss.broadcast(JSON.stringify({ type: 'captions-reload', ts: Date.now() }));
       respond(res, 200, { ok: true, snapshot });
     } catch (e) {
@@ -1189,31 +1346,25 @@ const router = {
     } catch (e) {
       return respond(res, 400, { error: 'Invalid JSON: ' + e.message });
     }
-    let source;
     try {
-      source = readCaptionsTextForWrite();
-    } catch (e) {
-      return respond(res, e?.code === 'ENOENT' ? 404 : 500, {
-        error: e?.code === 'ENOENT'
-          ? i18nT('preview.outputPreview.window.captionFileCaptionsJsonMissing')
-          : e.message,
+      const result = await runTargetedWrite(() => {
+        const source = readProjectTextForWrite('captions.json',
+          i18nT('preview.outputPreview.window.captionFileCaptionsJsonMissing'));
+        const applied = applyCaptionWrite(source, request);
+        return {
+          changed: applied.candidate !== source,
+          label: captionWriteLabel(request.patch),
+          json: { 'captions.json': { current: source, next: applied.candidate } },
+          applied,
+        };
       });
-    }
-    try {
-      const applied = applyCaptionWrite(source, request);
-      if (applied.candidate === source) {
+      if (!result.changed) {
         return respond(res, 200, { ok: true, changed: false, snapshot: null, notices: [] });
       }
-      const snapshot = await snapshotEditBeforeWrite(captionWriteLabel(request.patch));
-      if (!noLint) {
-        const lintResult = await lintProjectCandidates(projectRoot, { 'captions.json': applied.candidate });
-        if (!lintResult.pass) makeLintWriteError(lintResult.findings);
-      }
-      markSelfWrite('captions.json');
-      await writeProjectFilesGuarded(projectRoot, { 'captions.json': applied.candidate });
+      const { applied } = result.plan;
       wss.broadcast(JSON.stringify({ type: 'captions-reload', ts: Date.now() }));
       respond(res, 200, {
-        ok: true, changed: true, snapshot,
+        ok: true, changed: true, snapshot: result.snapshot,
         ...(applied.notices?.length ? { notices: applied.notices } : {}),
         ...(applied.removed ? { removed: true } : {}),
       });
@@ -1235,57 +1386,53 @@ const router = {
     const { id, html } = parsed ?? {};
     if (typeof id !== 'string' || !id) return respond(res, 400, { error: 'id が必要です' });
     if (typeof html !== 'string' || !html.trim()) return respond(res, 400, { error: 'html が必要です' });
-    const edit = readPreviewEdit(path.join(projectRoot, 'edit.json'));
-    if (edit.error) return respondPreviewReadError(res, edit.error);
-    const overlay = (edit.data.overlays || []).find(o => String(o?.id) === id);
-    if (!overlay) return respond(res, 404, { error: `オーバーレイが見つかりません: ${id}` });
-    // The preview projection replaces html with rewritten markup; htmlPath retains the authored file reference.
-    const htmlPath = overlay.htmlPath ?? (typeof overlay.html === 'string' && !overlay.html.trimStart().startsWith('<') ? overlay.html : null);
-    if (typeof htmlPath !== 'string' || !htmlPath) {
-      return respond(res, 422, { error: `overlays[].html がファイル参照ではありません: ${id}` });
-    }
-    let plan;
+    let result;
     try {
-      plan = prepareOverlayFragmentWrite({ projectRoot, overlayId: id, htmlPath, html });
-    } catch (e) {
-      return respond(res, 422, { error: e.message });
-    }
-    if (!plan.changed) return respond(res, 200, { ok: true, changed: false });
-    let originalEdit;
-    let editWriteAttempted = false;
-    try {
-      let editCandidate;
-      if (plan.materialized) {
-        originalEdit = fs.readFileSync(path.join(projectRoot, 'edit.json'), 'utf8');
-        editCandidate = replaceFragmentReference(
-          originalEdit,
-          id,
-          htmlPath,
-          plan.materialized.targetPath,
-          serializeEdit,
-        );
-        copyMaterializedFragmentDirectory(plan, htmlPath);
-      }
-      markSelfWrite(plan.materialized?.targetPath ?? htmlPath);
-      await writeAtomic(plan.target, fragmentWriteText(plan));
-      if (editCandidate) {
-        if (!noLint) {
-          const lintResult = await lintProjectCandidates(projectRoot, { 'edit.json': editCandidate });
-          if (!lintResult.pass) throw new Error(lintResult.findings?.[0]?.message ?? 'edit-lint が変更を拒否しました');
+      result = await runTargetedWrite(() => {
+        const edit = readPreviewEdit(path.join(projectRoot, 'edit.json'));
+        if (edit.error) {
+          const failure = previewReadError(edit.error);
+          const error = new Error(failure.body?.error ?? 'edit.json を読めません');
+          error.status = failure.status;
+          error.body = failure.body;
+          throw error;
         }
-        editWriteAttempted = true;
-        await writeProjectFilesGuarded(projectRoot, { 'edit.json': editCandidate });
-        markSelfWrite();
-      }
-      overlayWatchTargets = watchedOverlayPaths();
-      wss.broadcast(JSON.stringify({ type: 'reload', ts: Date.now(),
-        changedPaths: [(plan.materialized?.targetPath ?? htmlPath)].map(value => value.replaceAll('\\', '/')), overlayIds: [id] }));
-      respond(res, 200, { ok: true, changed: true });
+        const overlay = (edit.data.overlays || []).find(o => String(o?.id) === id);
+        if (!overlay) {
+          const error = new Error(`オーバーレイが見つかりません: ${id}`);
+          error.status = 404;
+          throw error;
+        }
+        // The preview projection replaces html with rewritten markup; htmlPath retains the authored file reference.
+        const htmlPath = overlay.htmlPath ?? (typeof overlay.html === 'string' && !overlay.html.trimStart().startsWith('<') ? overlay.html : null);
+        if (typeof htmlPath !== 'string' || !htmlPath) {
+          const error = new Error(`overlays[].html がファイル参照ではありません: ${id}`);
+          error.status = 422;
+          throw error;
+        }
+        const originalEdit = readProjectTextForWrite('edit.json');
+        const fragment = prepareOverlayFragmentWrite({ projectRoot, overlayId: id, htmlPath, html });
+        const editCandidate = fragment.changed && fragment.materialized
+          ? replaceFragmentReference(originalEdit, id, htmlPath, fragment.materialized.targetPath, serializeEdit)
+          : undefined;
+        return {
+          changed: fragment.changed,
+          snapshot: false,
+          json: { 'edit.json': { current: originalEdit, next: editCandidate } },
+          fragment,
+          htmlPath,
+        };
+      });
     } catch (e) {
-      if (editWriteAttempted) await writeAtomic(path.join(projectRoot, 'edit.json'), originalEdit).catch(() => {});
-      if (plan.materialized) fs.rmSync(plan.materialized.directory, { recursive: true, force: true });
-      respond(res, plan.materialized ? 422 : 500, { error: e.message });
+      if (e?.body && Number.isInteger(e.status)) return respond(res, e.status, e.body);
+      return respondEditWriteFailure(res, e);
     }
+    if (!result.changed) return respond(res, 200, { ok: true, changed: false });
+    const { fragment, htmlPath } = result.plan;
+    overlayWatchTargets = watchedOverlayPaths();
+    wss.broadcast(JSON.stringify({ type: 'reload', ts: Date.now(),
+      changedPaths: [(fragment.materialized?.targetPath ?? htmlPath)].map(value => value.replaceAll('\\', '/')), overlayIds: [id] }));
+    respond(res, 200, { ok: true, changed: true });
   },
   // 対象を指定する書き込み。summary 全体を往復せず、正本の対象 1 件だけを書き換える。
   'POST /api/item-write': async (req, res) => {
@@ -1301,50 +1448,32 @@ const router = {
     } catch (e) {
       return respondEditWriteFailure(res, e);
     }
-    let editText;
+    let result;
     try {
-      editText = readEditTextForWrite();
-    } catch (e) {
-      return respond(res, e?.code === 'ENOENT' ? 404 : 500, { error: e.message });
-    }
-    let plan;
-    try {
-      plan = planPreviewItemWrite({ projectRoot, editText, command });
+      result = await runTargetedWrite(() => {
+        const editText = readProjectTextForWrite('edit.json');
+        const plan = planPreviewItemWrite({ projectRoot, editText, command });
+        return {
+          changed: plan.changed,
+          label: 'Web プレビューで編集',
+          json: { 'edit.json': { current: editText, next: plan.candidateText } },
+          ...(plan.fragment ? { fragment: plan.fragment } : {}),
+          item: plan,
+        };
+      });
     } catch (e) {
       return respondEditWriteFailure(res, e);
     }
-    if (!plan.changed) return respond(res, 200, { ok: true, changed: false });
-    const snapshot = await snapshotEditBeforeWrite('Web プレビューで編集');
-    let fragmentWritten = false;
-    let editWriteAttempted = false;
-    try {
-      if (plan.fragment && plan.fragment.changed) {
-        if (plan.fragment.materialized) copyMaterializedFragmentDirectory(plan.fragment);
-        markSelfWrite(plan.fragment.materialized?.targetPath ?? plan.fragment.htmlPath);
-        await writeAtomic(plan.fragment.target, fragmentWriteText(plan.fragment));
-        fragmentWritten = true;
-      }
-      if (plan.candidateText !== undefined && plan.candidateText !== editText) {
-        await lintAndWriteEditCandidate(plan.candidateText);
-        editWriteAttempted = true;
-      }
-      overlayWatchTargets = watchedOverlayPaths();
-    } catch (e) {
-      if (plan.fragment?.materialized) {
-        fs.rmSync(plan.fragment.materialized.directory, { recursive: true, force: true });
-      } else if (fragmentWritten && plan.fragment) {
-        await writeAtomic(plan.fragment.target, plan.fragment.source).catch(() => {});
-      }
-      if (editWriteAttempted) await writeAtomic(path.join(projectRoot, 'edit.json'), editText).catch(() => {});
-      return respondEditWriteFailure(res, e);
-    }
+    if (!result.changed) return respond(res, 200, { ok: true, changed: false });
+    const plan = result.plan.item;
+    overlayWatchTargets = watchedOverlayPaths();
     wss.broadcast(JSON.stringify({
       type: 'reload',
       ts: Date.now(),
       ...(plan.changedPaths?.length ? { changedPaths: plan.changedPaths } : {}),
       ...(plan.overlayIds?.length ? { overlayIds: plan.overlayIds } : {}),
     }));
-    respond(res, 200, { ok: true, changed: true, snapshot });
+    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot });
   },
   'POST /api/item-write-batch': async (req, res) => {
     let raw;
@@ -1359,28 +1488,24 @@ const router = {
     } catch (e) {
       return respondEditWriteFailure(res, e);
     }
-    let editText;
+    let result;
     try {
-      editText = readEditTextForWrite();
-    } catch (e) {
-      return respond(res, e?.code === 'ENOENT' ? 404 : 500, { error: e.message });
-    }
-    let plan;
-    try {
-      plan = planPreviewItemWriteBatch({ editText, commands });
-    } catch (e) {
-      return respondEditWriteFailure(res, e);
-    }
-    if (!plan.changed) return respond(res, 200, { ok: true, changed: false });
-    const snapshot = await snapshotEditBeforeWrite('Web プレビューで編集');
-    try {
-      await lintAndWriteEditCandidate(plan.candidateText);
-      overlayWatchTargets = watchedOverlayPaths();
+      result = await runTargetedWrite(() => {
+        const editText = readProjectTextForWrite('edit.json');
+        const plan = planPreviewItemWriteBatch({ editText, commands });
+        return {
+          changed: plan.changed,
+          label: 'Web プレビューで編集',
+          json: { 'edit.json': { current: editText, next: plan.candidateText } },
+        };
+      });
     } catch (e) {
       return respondEditWriteFailure(res, e);
     }
+    if (!result.changed) return respond(res, 200, { ok: true, changed: false });
+    overlayWatchTargets = watchedOverlayPaths();
     wss.broadcast(JSON.stringify({ type: 'reload', ts: Date.now() }));
-    respond(res, 200, { ok: true, changed: true, snapshot });
+    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot });
   },
   'GET /api/codec-info': (req, res) => {
     respond(res, 200, {

@@ -916,18 +916,31 @@ class SimulatedCrash extends Error {}
 
 /** atomic 保存を即時完了し、lint は末尾 debounce で非同期に実行する。 */
 
+export interface GuardedWriteOptions extends DeferredLintOptions {
+    /**
+     * 読み取った時点の各ファイルのハッシュ（projectFileHash。無かったファイルは null）。
+     * 指定すると、ロック下で現在値と照合して違えば ConflictError で何も書かない。
+     * 複数ファイルを渡したときはジャーナルつきで一括に書き、途中で失敗・中断しても元へ戻せる。
+     * 未指定なら従来どおり（照合なし・順に atomic rename）。
+     */
+    expectedHashes?: Record<string, string | null>;
+}
+
 export async function writeProjectFilesGuarded(
     projectRoot: string,
     candidates: LintCandidates,
-    options: DeferredLintOptions = {}
+    options: GuardedWriteOptions = {}
 ): Promise<void> {
     const editCandidate = candidates['edit.json'];
     if (typeof editCandidate === 'string') {
         assertNoCamelCaseTransitionOut(editCandidate);
     }
     await captureProjectLintBaseline(projectRoot);
+    const expected = options.expectedHashes ?? {};
     const files = Object.fromEntries(Object.entries(candidates)
-        .map(([name, next]) => [name, { next }]));
+        .map(([name, next]) => [name, Object.prototype.hasOwnProperty.call(expected, name)
+            ? { next, expectedHash: expected[name] }
+            : { next }]));
     await writeProjectFilesTransactional(projectRoot, { files, label: 'guarded' }, {
         writeUnchanged: true,
         onRecovered: options.onRecovered ?? (notice => console.warn(notice)),

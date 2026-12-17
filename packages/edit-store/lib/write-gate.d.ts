@@ -136,7 +136,16 @@ export declare function writeProjectFilesTransactional(projectRoot: string, inpu
     recovered?: string;
 }>;
 /** atomic 保存を即時完了し、lint は末尾 debounce で非同期に実行する。 */
-export declare function writeProjectFilesGuarded(projectRoot: string, candidates: LintCandidates, options?: DeferredLintOptions): Promise<void>;
+export interface GuardedWriteOptions extends DeferredLintOptions {
+    /**
+     * 読み取った時点の各ファイルのハッシュ（projectFileHash。無かったファイルは null）。
+     * 指定すると、ロック下で現在値と照合して違えば ConflictError で何も書かない。
+     * 複数ファイルを渡したときはジャーナルつきで一括に書き、途中で失敗・中断しても元へ戻せる。
+     * 未指定なら従来どおり（照合なし・順に atomic rename）。
+     */
+    expectedHashes?: Record<string, string | null>;
+}
+export declare function writeProjectFilesGuarded(projectRoot: string, candidates: LintCandidates, options?: GuardedWriteOptions): Promise<void>;
 export declare function captureProjectLintBaseline(projectRoot: string): Promise<void>;
 /** Web UI 旧版が生成した camelCase は schema が閉じていない legacy edit でも保存させない。 */
 export declare function assertNoCamelCaseTransitionOut(content: string): void;

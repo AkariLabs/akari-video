@@ -440,3 +440,122 @@ test('別 origin・単純リクエスト形式・待ち受けていない Host �
   assert.equal(localhostName.status, 200, localhostName.text);
   assert.equal(findItem(await readEdit(env.project), 'overlay-edit').transform.x, 78);
 });
+
+// --- 4. 同時保存で先の変更が消えない ---
+
+test('別の部品への同時保存は両方の変更が残る', async (t) => {
+  const env = await makeServer(t, {
+    mutateEdit(edit) {
+      edit.tracks.push({ id: 'v7', lane: 'visual', items: [
+        { id: 'overlay-two', at: 0, duration: 60, source: { kind: 'html', path: 'overlays/plain.html' } },
+      ] });
+    },
+  });
+  if (!env) return;
+  for (let round = 1; round <= 3; round += 1) {
+    const [first, second] = await Promise.all([
+      post(env.base, '/api/item-write', {
+        kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 10 * round, y: 1 } },
+      }),
+      post(env.base, '/api/item-write', {
+        kind: 'overlay', itemId: 'overlay-two', patch: { transform: { x: 20 * round, y: 2 } },
+      }),
+    ]);
+    assert.equal(first.status, 200, await first.text());
+    assert.equal(second.status, 200, await second.text());
+    const saved = await readEdit(env.project);
+    assert.equal(findItem(saved, 'overlay-edit').transform?.x, 10 * round, `round ${round}: overlay-edit`);
+    assert.equal(findItem(saved, 'overlay-two').transform?.x, 20 * round, `round ${round}: overlay-two`);
+  }
+});
+
+test('別の字幕行への同時保存は両方の変更が残る', async (t) => {
+  const { cleanupRoot, project } = await makeProject();
+  await writeFile(path.join(project, 'captions.json'), `${JSON.stringify({
+    captions: [
+      { id: 'c-0001', start: 0, end: 1, text: '一行目', speaker: null, sourceRef: null, edited: false },
+      { id: 'c-0002', start: 1, end: 2, text: '二行目', speaker: null, sourceRef: null, edited: false },
+    ],
+  }, null, 2)}\n`);
+  const env = await startServer(t, project, { cleanupRoot });
+  if (!env) return;
+  for (let round = 1; round <= 3; round += 1) {
+    const responses = await Promise.all([
+      post(env.base, '/api/caption-write', { captionId: 'c-0001', patch: { text: `一行目 ${round}` } }),
+      post(env.base, '/api/caption-write', { captionId: 'c-0002', patch: { text: `二行目 ${round}` } }),
+    ]);
+    for (const response of responses) assert.equal(response.status, 200, await response.text());
+    const captions = JSON.parse(await readFile(path.join(project, 'captions.json'), 'utf8')).captions;
+    assert.equal(captions.find(cue => cue.id === 'c-0001').text, `一行目 ${round}`);
+    assert.equal(captions.find(cue => cue.id === 'c-0002').text, `二行目 ${round}`);
+  }
+});
+
+test('読み取り時のハッシュと違えば何も書かずに競合として返す（guarded 保存の expectedHashes）', async () => {
+  const project = await mkdtemp(path.join(os.tmpdir(), 'akari-write-safety-conflict-'));
+  try {
+    await writeFile(path.join(project, 'edit.json'), '{"version":2}\n');
+    await writeFile(path.join(project, 'frag.html'), '<div>a</div>\n');
+    await assert.rejects(() => writeProjectFilesGuarded(project, {
+      'edit.json': '{"version":2,"x":1}\n',
+      'frag.html': '<div>b</div>\n',
+    }, { expectedHashes: { 'edit.json': projectFileHash('{"version":1}\n'), 'frag.html': projectFileHash('<div>a</div>\n') } }),
+    error => error instanceof ConflictError);
+    assert.equal(await readFile(path.join(project, 'edit.json'), 'utf8'), '{"version":2}\n');
+    assert.equal(await readFile(path.join(project, 'frag.html'), 'utf8'), '<div>a</div>\n');
+    await writeProjectFilesGuarded(project, {
+      'edit.json': '{"version":2,"x":1}\n',
+      'frag.html': '<div>b</div>\n',
+    }, { expectedHashes: { 'edit.json': projectFileHash('{"version":2}\n'), 'frag.html': projectFileHash('<div>a</div>\n') } });
+    assert.equal(await readFile(path.join(project, 'frag.html'), 'utf8'), '<div>b</div>\n');
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});
+
+// --- 5. 断片 HTML と edit.json を候補一式で検証してから書く ---
+
+test('断片 HTML だけの変更も lint の関門を通り、edit.json と一緒の変更は lint 失敗で両方とも書かない', async (t) => {
+  const env = await makeServer(t);
+  if (!env) return;
+  const fragmentPath = path.join(env.project, 'overlays', 'plain.html');
+  const editPath = path.join(env.project, 'edit.json');
+  const fragmentBefore = await readFile(fragmentPath, 'utf8');
+  const editBefore = await readFile(editPath, 'utf8');
+
+  const combined = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'overlay-edit',
+    patch: { html: '<div class="plain">一緒に変える</div>', transform: { scale: -1 } },
+  });
+  const combinedText = await combined.text();
+  assert.equal(combined.status, 422, combinedText);
+  assert.equal(JSON.parse(combinedText).error, 'Lint failed');
+  assert.equal(await readFile(fragmentPath, 'utf8'), fragmentBefore);
+  assert.equal(await readFile(editPath, 'utf8'), editBefore);
+
+  // プロジェクトに既に lint の誤りがある（ここでは字幕の時刻が逆転）と、HTML だけの変更も関門で止まる。
+  const captionsPath = path.join(env.project, 'captions.json');
+  const captionsBefore = await readFile(captionsPath, 'utf8');
+  const brokenCaptions = JSON.parse(captionsBefore);
+  brokenCaptions.captions[0].start = 5;
+  brokenCaptions.captions[0].end = 1;
+  await writeFile(captionsPath, `${JSON.stringify(brokenCaptions, null, 2)}\n`);
+  const htmlOnly = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'overlay-edit', patch: { html: '<div class="plain">HTML だけ</div>' },
+  });
+  const htmlOnlyText = await htmlOnly.text();
+  assert.equal(htmlOnly.status, 422, htmlOnlyText);
+  assert.equal(JSON.parse(htmlOnlyText).error, 'Lint failed');
+  assert.doesNotMatch(htmlOnlyText, /akari-lint-/u, '検査用の一時ファイル名を利用者に見せない');
+  assert.equal(await readFile(fragmentPath, 'utf8'), fragmentBefore);
+  assert.deepEqual((await readdir(path.join(env.project, 'overlays'))).filter(name => name.includes('akari-lint')), []);
+
+  // 誤りを直せば HTML だけの変更は通る。
+  await writeFile(captionsPath, captionsBefore);
+  const fixed = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'overlay-edit', patch: { html: '<div class="plain">HTML だけ</div>' },
+  });
+  assert.equal(fixed.status, 200, await fixed.text());
+  assert.match(await readFile(fragmentPath, 'utf8'), /HTML だけ/u);
+  assert.equal(await readFile(editPath, 'utf8'), editBefore);
+});
