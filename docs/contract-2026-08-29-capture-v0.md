@@ -134,6 +134,9 @@ akari capture [-p <project>] (-t <time…> | --auto) [--separate] [--full] [--pe
 
 - **`--engine auto|osr|gpu|legacy`** を追加（既定 `auto`）。解決は render-cut の `resolveEngineChoice` / GPU 適格判定を**同じ関数で**行い、
   書き出しの `auto` と必ず同じエンジンに落ちる（capture が書き出しと違うエンジンを選ぶことは無い）
+- Linux で画面モードが `headless` のとき、`--engine auto` は書き出しと同じ判定（`linux-headless`）でソフトウェア描画の OSR を選ぶ。
+  既定では `DISPLAY` と `WAYLAND_DISPLAY` が両方空のときに適用し、`AKARI_EXPORT_LINUX_DISPLAY` で画面モードを指定できる。
+  `--engine gpu` / `--engine osr` を明示したときは、指定したエンジンで起動する。
 - **v2 経路 = 書き出しと同じページを組み、フレーム N だけを評価して 1 枚にする。0..N を回さない**
   - ページは render-cut が `exportWithOsr` / `exportWithGpu` に渡すものと同一（`page-builder` の入力 = edit / captions / overlays / width / height / fps）
   - osr: `osr-export/src/electron-main.mjs` のフレームループ（seek → capturePaint → verifyStamp → 書き込み）を**フレーム N の 1 回**だけ回し、

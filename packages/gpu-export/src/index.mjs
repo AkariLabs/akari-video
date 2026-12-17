@@ -97,7 +97,7 @@ export async function exportWithGpu({
   io = console,
   launcher: suppliedLauncher = null,
   launcherResolver = resolveGpuLauncher,
-  launcherRunner = launchGpuExportWithOutputSize,
+  launcherRunner = (launcher, options) => launchGpuExportWithOutputSize(launcher, options, { env }),
   audioMuxer = muxSourceAudio,
   videoTagger = tagVideoOnly,
   finalVerifier = verifyFinalVideoWithDecode,

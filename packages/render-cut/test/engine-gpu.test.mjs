@@ -4,10 +4,11 @@ import { setLanguage } from '../../i18n/index.mjs';
 setLanguage('ja');
 after(() => setLanguage(undefined));
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import childProcess, { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -152,6 +153,50 @@ test("headless Linux CLI plans OSR and never spawns GPU in auto mode", async (t)
   assert.match(explicit.stderr, /SIGSEGV/u);
   assert.match(explicit.stderr, /On headless Linux, retry with --engine osr or --engine auto/u);
   assert.deepEqual((await readCalls()).map(({ gpu }) => gpu), [false, true]);
+});
+
+test("OSR and GPU export APIs pass env to their default Electron runner", async (t) => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "export-launch-env-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "linux" });
+  t.after(() => Object.defineProperty(process, "platform", originalPlatform));
+  const originalSpawn = childProcess.spawn;
+  const launches = [];
+  t.mock.method(childProcess, "spawn", (command, args, options) => {
+    if (command !== "/electron") return originalSpawn(command, args, options);
+    launches.push({ args, env: options.env });
+    throw new Error("stop at Electron launch");
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const originalEnv = process.env;
+  t.after(() => { process.env = originalEnv; });
+
+  for (const { parentDisplay, mode, headless } of [
+    { parentDisplay: { DISPLAY: ":1" }, mode: "headless", headless: true },
+    { parentDisplay: {}, mode: "none", headless: false },
+  ]) {
+    process.env = { ...originalEnv, AKARI_HOME: projectRoot };
+    for (const key of ["DISPLAY", "WAYLAND_DISPLAY", "AKARI_EXPORT_LINUX_DISPLAY"]) delete process.env[key];
+    Object.assign(process.env, parentDisplay);
+    const env = { ...process.env, AKARI_EXPORT_LINUX_DISPLAY: mode };
+    for (const [exit, exportVideo] of [["osr", exportWithOsr], ["gpu", exportWithGpu]]) {
+      await t.test(`${exit}: API display mode ${mode}`, async () => {
+        launches.length = 0;
+        await assert.rejects(exportVideo({
+          projectRoot, out: join(projectRoot, "out.mp4"), width: 64, height: 64, fps: 1, duration: 1,
+          launcher: { tier: 2, executable: "/electron" }, eligibility: { eligible: true }, env, io: {},
+        }), /stop at Electron launch/u);
+        assert.equal(launches.length, 1);
+        assert.equal(launches[0].args.includes("--ozone-platform=headless"), headless);
+        assert.equal(launches[0].env.AKARI_EXPORT_LINUX_DISPLAY, mode);
+      });
+    }
+  }
 });
 
 const H264_CAUSE = "WebCodecs H.264 config is unsupported: prefer-hardware (avc1.640028) renderer=SwiftShader";

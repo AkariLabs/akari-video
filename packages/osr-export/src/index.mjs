@@ -35,7 +35,7 @@ export async function exportWithOsr({
   env = process.env,
   io = console,
   launcherResolver = resolveElectronLauncher,
-  launcherRunner = launchElectronExport,
+  launcherRunner = (launcher, options) => launchElectronExport(launcher, options, { env }),
   launcher: suppliedLauncher = null,
 } = {}) {
   const baked = bake !== null && bake !== undefined;
