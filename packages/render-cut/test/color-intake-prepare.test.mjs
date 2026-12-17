@@ -188,6 +188,47 @@ test("ensureOutputDoesNotReplaceInput: 原本と派生物のどちらも --out �
   assert.deepEqual(await readFile(original), before, "検査は原本を書き換えない");
 });
 
+// B8: レイヤーだけで使う素材は source:<id> を作らないため、差し替え前の原本が宣言済み入力から
+// 抜け、--out に原本を指定すると上書き・削除できてしまう。投影先が layer でも原本を残す。
+test("B8: layer だけで使う H.264 の原本も宣言済み入力に残り、--out に指定すると拒否される", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const { root, edit } = await makeProject({ untagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const original = join(root, "assets", "untagged.mp4");
+  const before = await readFile(original);
+  const layerEdit = {
+    ...edit,
+    tracks: [{
+      id: "v1",
+      lane: "visual",
+      items: [{
+        id: "layer-1", at: 0, duration: 30, blend: "screen",
+        source: { kind: "media", src: "u", in: 0, out: 1 },
+      }],
+    }],
+  };
+  const intake = await applyColorIntakeToEdit(layerEdit, { projectRoot: root, proxyPolicy: "never" });
+  assert.equal(intake.results[0].action, "tagged");
+  const compatibilityEdit = {
+    cuts: [],
+    sources: intake.edit.sources,
+    overlays: [],
+    layers: [{ id: "layer-1", src: intake.edit.sources[0].path }],
+    audio: {},
+  };
+  const declaredInputs = await enumerateDeclaredRenderInputs({ projectRoot: root, edit: compatibilityEdit });
+  applyColorIntakeDeclaredInputs(declaredInputs, intake, { projectRoot: root });
+  assert.ok(declaredInputs.some(input => input.role === "source:u" && input.path === "assets/untagged.mp4"),
+    JSON.stringify(declaredInputs.map(input => [input.role, input.path])));
+  assert.throws(
+    () => ensureOutputDoesNotReplaceInput(root, compatibilityEdit, original, declaredInputs),
+    /--out must not replace an input file/u,
+  );
+  assert.deepEqual(await readFile(original), before, "衝突検査は原本を残す");
+});
+
 // E3: 部品ベイクと色の取り込みが同時に起きても、GPU へ渡る edit と receipt が一致する。
 // bake の土台（派生 edit / baseRuntimeEdit）は差し替え前の normalizedEdit ではなく、
 // 取り込み後の renderEdit を使う。行の結線なのでソースで固定する。

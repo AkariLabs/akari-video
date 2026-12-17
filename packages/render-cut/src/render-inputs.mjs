@@ -408,11 +408,13 @@ export function applyColorIntakeDeclaredInputs(declaredInputs, colorIntake, { pr
   const colorInputs = [];
   for (const result of colorIntake?.results ?? []) {
     if (!result?.role || typeof result.outputPath !== "string" || result.outputPath === "") continue;
-    const index = declaredInputs.findIndex(input => input.role === `source:${result.id}`);
-    if (index === -1) continue;
-    declaredInputs[index] = { ...declaredInputs[index], role: result.role };
+    // 投影先が cut のときだけ `source:<id>` が宣言済み入力に居るわけではない。layer や audio
+    // だけで使う素材でも、差し替え前の原本を `source:<id>` として残す（出力衝突検査と receipt 用）。
+    const sourceRole = `source:${result.id}`;
+    const index = declaredInputs.findIndex(input => input.role === sourceRole);
+    if (index !== -1) declaredInputs[index] = { ...declaredInputs[index], role: result.role };
     colorInputs.push({
-      role: `source:${result.id}`,
+      role: sourceRole,
       path: result.originalPath ?? result.input,
     });
   }
