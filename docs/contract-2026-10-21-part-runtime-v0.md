@@ -68,8 +68,9 @@ interface RuntimeEntry {
   `flipCard: { cards }` を返す（2026-10-22・Station 2-c）。
 - **`isolated` / `isolatedSignals` は既定で使わない**（2026-11-21）。`dom` の `classifyIsolated` は
   環境変数 `AKARI_GPU_DOM_ISOLATED=1` のときだけ隔離を返し、それ以外は `null` を返して従来の
-  `classify`（分岐点 `567dbf132` と同じ degraded = 部品ベイクの候補）へ落とす。理由と既知の差は
-  [gpu-export 契約 §9.1](./contract-2026-08-28-gpu-export-v0.md) が正本。Eligibility と書き出し前の
+  `classify`（分岐点 `567dbf132` と同じ degraded = 部品ベイクの候補）へ落とす。部品ベイク自体も
+  既定では無効で（2026-12-17）、`AKARI_GPU_PART_BAKE=1` のときだけ候補が焼かれる。理由と既知の差は
+  [gpu-export 契約 §9.1 / §14](./contract-2026-08-28-gpu-export-v0.md) が正本。Eligibility と書き出し前の
   予告は同じ関数を呼ぶので、予告と書き出しのエンジンは一致する。
 - **`conditions` が条件表の正本**。ランタイム固有の正規表現と、DOM 層が使う条件集合はここにだけ書く。
   `conditions.eligibility` を省略したエントリは、`declaration.attr` から `<id>-runtime` を自動で作る。
@@ -142,12 +143,18 @@ interface RuntimeEntry {
   export-gate と選別（`part-bake-select.mjs`）だけを同梱し、焼き器と Electron 系は入れない）。
   有効な `output.look`（LUT）とベイク対象が共存するときは `bake-lut-conflict` で全体 OSR を
   予告する（2026-12-17 追記・B3。詳細は gpu-export 契約 §3 / §14.1）。
+  部品ベイクは既定で無効（2026-12-17 オーナー裁定）。環境変数 `AKARI_GPU_PART_BAKE=1` のときだけ
+  `selectBakeCandidates` が候補を返し、それ以外は理由コード `part-bake-disabled` で候補を空にして
+  全体 OSR を予告する（詳細と既知の差は gpu-export 契約 §14）。
 
 ## 7. 焼く（ベイク）
 
-直せない部品（Chromium の版で崩れる CSS 3D など）は、保存時に 1 回だけ専用の窓で色 + マスクの動画に
-焼き、`video` 部品として載せる。元の断片・レシピの hash が変われば焼き直す（キャッシュ）。
-AI 生成は非決定・有償なので自動では焼き直さない。手順と receipt は
+**既定では無効**（2026-12-17 オーナー裁定）。環境変数 `AKARI_GPU_PART_BAKE=1` を明示したときだけ、
+直せない部品（Chromium の版で崩れる CSS 3D など）を、保存時 / 書き出し時に専用の窓で色 + マスクの
+動画に焼き、`video` 部品として載せる。フラグ無しの `--engine auto` は全体 OSR に落ちる。
+元の断片・レシピの hash が変われば焼き直す（キャッシュ）。AI 生成は非決定・有償なので自動では
+焼き直さない。既定無効の理由（Astra 6.3 r2 の B4 一部・B5 一部・B10・B11・B12）と既知の差
+（B4 / B10 / B11 / B12、および B3 の LUT 退避）、手順と receipt は
 [gpu-export 契約](./contract-2026-08-28-gpu-export-v0.md) §14 を正本とする。
 
 ## 8. ランタイムの足し方（noop を例に）
