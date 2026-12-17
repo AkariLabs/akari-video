@@ -62,6 +62,8 @@ import {
   updateAnnotation,
 } from './annotations.mjs';
 import { renderPreviewIndex } from './preview-index.mjs';
+import { applyCaptionWrite, captionWriteLabel } from './caption-write.mjs';
+import { t as i18nT } from '../../i18n/index.mjs';
 import { readPreviewSelection } from './selection-data.mjs';
 
 // The companion CLI carries the product version in both source and packaged layouts.
@@ -856,18 +858,24 @@ async function snapshotEditBeforeWrite(label = 'Web プレビューで編集') {
   }
 }
 
+function makeLintWriteError(findings) {
+  const error = new Error('Lint failed');
+  error.findings = findings;
+  error.status = 422;
+  throw error;
+}
+
 async function lintAndWriteEditCandidate(text) {
   if (!noLint) {
     const lintResult = await lintProjectCandidates(projectRoot, { 'edit.json': text });
-    if (!lintResult.pass) {
-      const error = new Error('Lint failed');
-      error.findings = lintResult.findings;
-      error.status = 422;
-      throw error;
-    }
+    if (!lintResult.pass) makeLintWriteError(lintResult.findings);
   }
   markSelfWrite();
   await writeProjectFilesGuarded(projectRoot, { 'edit.json': text });
+}
+
+function readCaptionsTextForWrite() {
+  return fs.readFileSync(path.join(projectRoot, 'captions.json'), 'utf-8');
 }
 
 function respondEditWriteFailure(res, error) {
@@ -1031,19 +1039,63 @@ const router = {
       return respond(res, 400, { error: 'Invalid JSON: ' + e.message });
     }
     try {
-      // shell の caption 系 RPC と同じく captions.json 候補も書き込み前に lint する（契約 §2.7）。
+      // shell の caption 系 RPC と同じく captions.json 候補も書き込み前に lint し、
+      // edit.json の保存と同じく履歴へ 1 世代残す（契約 §2.7）。
+      const snapshot = await snapshotEditBeforeWrite(i18nT('preview.outputPreview.window.changeCaptionPlacementAction'));
       if (!noLint) {
         const lintResult = await lintProjectCandidates(projectRoot, { 'captions.json': text });
         if (!lintResult.pass) {
-          return respond(res, 422, { error: 'Lint failed', findings: lintResult.findings });
+          makeLintWriteError(lintResult.findings);
         }
       }
-      markSelfWrite();
+      markSelfWrite('captions.json');
       await writeProjectFilesGuarded(projectRoot, { 'captions.json': text });
       wss.broadcast(JSON.stringify({ type: 'captions-reload', ts: Date.now() }));
-      respond(res, 200, { ok: true });
+      respond(res, 200, { ok: true, snapshot });
     } catch (e) {
-      respond(res, 500, { error: e.message });
+      respondEditWriteFailure(res, e);
+    }
+  },
+  // 字幕の対象指定書き込み。アプリ版 akari-preview の captionWrite RPC と同じ操作を
+  // 受け取り、毎回 captions.json の現在の内容に対して適用する（古い画面からの全体 PUT で
+  // 外部編集を消さない）。lint・履歴・原子的書き込みは edit.json と同じ共有 helper を通す。
+  'POST /api/caption-write': async (req, res) => {
+    let request;
+    try {
+      request = JSON.parse(await collectBody(req));
+    } catch (e) {
+      return respond(res, 400, { error: 'Invalid JSON: ' + e.message });
+    }
+    let source;
+    try {
+      source = readCaptionsTextForWrite();
+    } catch (e) {
+      return respond(res, e?.code === 'ENOENT' ? 404 : 500, {
+        error: e?.code === 'ENOENT'
+          ? i18nT('preview.outputPreview.window.captionFileCaptionsJsonMissing')
+          : e.message,
+      });
+    }
+    try {
+      const applied = applyCaptionWrite(source, request);
+      if (applied.candidate === source) {
+        return respond(res, 200, { ok: true, changed: false, snapshot: null, notices: [] });
+      }
+      const snapshot = await snapshotEditBeforeWrite(captionWriteLabel(request.patch));
+      if (!noLint) {
+        const lintResult = await lintProjectCandidates(projectRoot, { 'captions.json': applied.candidate });
+        if (!lintResult.pass) makeLintWriteError(lintResult.findings);
+      }
+      markSelfWrite('captions.json');
+      await writeProjectFilesGuarded(projectRoot, { 'captions.json': applied.candidate });
+      wss.broadcast(JSON.stringify({ type: 'captions-reload', ts: Date.now() }));
+      respond(res, 200, {
+        ok: true, changed: true, snapshot,
+        ...(applied.notices?.length ? { notices: applied.notices } : {}),
+        ...(applied.removed ? { removed: true } : {}),
+      });
+    } catch (e) {
+      respondEditWriteFailure(res, e);
     }
   },
   // 断片テキスト編集（contenteditable）の書き戻し先。overlays[].html は契約上ファイル参照
