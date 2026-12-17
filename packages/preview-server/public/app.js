@@ -210,6 +210,11 @@ let reviewRecStart = 0;
 let reviewTimerRAF = 0;
 let reviewEvents = [];
 let reviewStartEditHash = null;
+let historyUndoStack = [];
+let historyRedoStack = [];
+let historyActionDepth = 0;
+let historyOwnRestoreAt = -Infinity;
+let historyInitialized = false;
 let trackWaveforms = { bgm: null, narration: null, sfx: null };
 let captionsData = null;
 let frameEnginePreview = null;
@@ -2953,6 +2958,7 @@ function requestSoftReload(changedPaths = [], overlayIds = []) {
 }
 
 async function applySoftReload(changedPaths = [], overlayIds = []) {
+  if (historyActionDepth === 0 && performance.now() - historyOwnRestoreAt > 1500) resetHistoryStacks();
   const keep = { t: outputTime, playing: isPlaying };
   const signatureBefore = overlaySignature(summary);
   if (isPlaying) pause();
@@ -3315,12 +3321,11 @@ seek.addEventListener('dblclick', () => { showCutInfoAt(Number(seek.value)); });
 // そこに残り、Space の再生トグルが飲まれる（実機報告: 効かない時がある）
 const NON_TEXT_INPUT_TYPES = ['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image'];
 document.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
-  if (e.target.tagName === 'INPUT' && !NON_TEXT_INPUT_TYPES.includes(e.target.type)) return;
+  if (e.target?.tagName === 'SELECT' || isTextEditingTarget(e.target)) return;
   // 断片のダブルクリック編集中（contenteditable）は文字入力とカーソル操作が優先。
   // ここを抜けないと ← → が「1 コマ戻す/送る」に取られてキャレットが動かず、
   // Space も再生トグルになって空白が打てない
-  if (e.target.isContentEditable || (e.target.closest && e.target.closest('[contenteditable="true"]'))) return;
+  if (e.target?.isContentEditable || (e.target?.closest && e.target.closest('[contenteditable="true"]'))) return;
   switch (e.code) {
     case 'Space': e.preventDefault(); isPlaying ? pause() : play(); break;
     case 'ArrowLeft': e.preventDefault(); pause(); seekTo(outputTime - 1 / fps); break;
@@ -3336,7 +3341,7 @@ document.addEventListener('keydown', (e) => {
     case 'Digit0': e.preventDefault(); resetSelectedOverlayTransform(); break;
     case 'Delete':
     case 'Backspace': e.preventDefault(); deleteSelectedOverlay(); break;
-    case 'KeyZ': if (e.ctrlKey || e.metaKey) { e.preventDefault(); } break;
+    case 'KeyZ': handlePreviewHistoryShortcut(e); break;
   }
 });
 // スピナーは「本当に待たされている時」だけ出す。waiting はカット跨ぎやシークで日常的に
@@ -4566,6 +4571,102 @@ function syncCaptionAnimations() {
   }
 }
 function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+
+// --- 編集履歴の元に戻す / やり直し（Ctrl/Cmd+Z・Shift+Ctrl/Cmd+Z） ---
+// サーバーの履歴 API（/api/edit-history と /api/edit-history/restore）を使う。
+// 戻す・進むはスナップショット ID のスタックで管理し、リスト先頭（直前の状態）から始める。
+function resolveHistoryShortcut(event) {
+  if (!event || event.code !== 'KeyZ' || !(event.ctrlKey || event.metaKey) || event.altKey) return null;
+  return event.shiftKey ? 'redo' : 'undo';
+}
+function isTextEditingTarget(target) {
+  if (!target || typeof target !== 'object') return false;
+  if (target.tagName === 'TEXTAREA') return true;
+  if (target.tagName === 'INPUT' && !NON_TEXT_INPUT_TYPES.includes(target.type)) return true;
+  if (target.isContentEditable) return true;
+  return Boolean(typeof target.closest === 'function' && target.closest('[contenteditable="true"]'));
+}
+function resetHistoryStacks() {
+  historyUndoStack = [];
+  historyRedoStack = [];
+  historyInitialized = false;
+}
+async function fetchEditHistory() {
+  const res = await fetch('/api/edit-history');
+  if (!res.ok) throw new Error(await apiReadError(res, '編集履歴の取得'));
+  const data = await res.json();
+  return Array.isArray(data?.entries) ? data.entries : [];
+}
+async function restoreHistoryEntry(id) {
+  const res = await fetch('/api/edit-history/restore', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id }),
+  });
+  if (!res.ok) throw new Error(await apiReadError(res, '編集履歴の復元'));
+  return res.json();
+}
+async function performHistoryUndo() {
+  if (isOutputMode) return false;
+  historyActionDepth += 1;
+  try {
+    let target = null;
+    if (!historyInitialized) {
+      const entries = await fetchEditHistory();
+      if (!entries.length) return false;
+      target = typeof entries[0]?.id === 'string' && entries[0].id ? entries[0].id : null;
+      if (!target) return false;
+      historyInitialized = true;
+      for (let i = entries.length - 1; i >= 1; i -= 1) {
+        if (typeof entries[i]?.id === 'string' && entries[i].id) historyUndoStack.push(entries[i].id);
+      }
+    } else {
+      target = historyUndoStack.pop() || null;
+      if (!target) return false;
+    }
+    historyOwnRestoreAt = performance.now();
+    const result = await restoreHistoryEntry(target);
+    const left = result?.snapshot?.id;
+    if (typeof left === 'string' && left) historyRedoStack.push(left);
+    historyOwnRestoreAt = performance.now();
+    return true;
+  } catch (e) {
+    showWriteError(e);
+    return false;
+  } finally {
+    historyActionDepth -= 1;
+  }
+}
+async function performHistoryRedo() {
+  if (isOutputMode) return false;
+  if (!historyRedoStack.length) return false;
+  historyActionDepth += 1;
+  try {
+    const target = historyRedoStack.pop();
+    historyOwnRestoreAt = performance.now();
+    const result = await restoreHistoryEntry(target);
+    const left = result?.snapshot?.id;
+    if (typeof left === 'string' && left) historyUndoStack.push(left);
+    historyOwnRestoreAt = performance.now();
+    return true;
+  } catch (e) {
+    showWriteError(e);
+    return false;
+  } finally {
+    historyActionDepth -= 1;
+  }
+}
+function handlePreviewHistoryShortcut(event) {
+  const direction = resolveHistoryShortcut(event);
+  if (!direction) return false;
+  if (isTextEditingTarget(event?.target)) return false;
+  if (isOutputMode) return false;
+  if (direction === 'redo' && historyRedoStack.length === 0) return false;
+  event.preventDefault?.();
+  if (direction === 'undo') void performHistoryUndo();
+  else void performHistoryRedo();
+  return true;
+}
 
 // メッセージカードはクリックか Escape で閉じられる（P2-4: 以前は次の正常保存かリロードまで居座った）
 function showMessage(text) {
