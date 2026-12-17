@@ -296,9 +296,10 @@ RTX 上でも同型。更新後のインストール済みアプリ v0.1.32 の 
 ### 11.9 Linux での書き出し
 
 - Linux で画面モードが `headless` に決まったときは、`render-cut --engine auto` が最初から OSR を使う。
-  書き出しランタイムがある環境では予測と `--plan-only` も同じ判定を使い、`ENGINE osr reasons=...` と `provenance.engine_reason` に
-  `linux-headless` を記録する。明示 `--engine gpu` は GPU を起動し、Electron の失敗時に
-  `--engine osr` か `--engine auto` を案内する。
+  `--plan-only` と npm 配布版を含む lint の予測も同じ判定を使う。進捗、`provenance.engine_reason`、
+  lint の表示と `exportGate.engineReason` に `linux-headless` を記録する。
+  明示 `--engine gpu` は GPU を起動する。headless の Electron が異常終了した場合は
+  `--engine osr` か `--engine auto` を案内する。vGPU と HEVC 非対応は専用のエラーを返す。
 - headless では GPU と OSR の Electron に `--ozone-platform=headless` とソフトウェア描画のスイッチを付ける。
   OSR は `--soft` と同じプロファイルで動き、receipt に `soft` を記録する。
 - Electron の起動時に画面を初期化できなかった場合（ANGLE の X 画面を開けないエラーを含む）は、

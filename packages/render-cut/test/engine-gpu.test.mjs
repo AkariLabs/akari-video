@@ -360,7 +360,7 @@ test("renderProject stamps only an explicit GPU eligibility bypass and leaves au
       }],
     }));
     const errors = [];
-    const env = { ...process.env, AKARI_FORCE_GPU: "1" };
+    const env = { ...process.env, AKARI_FORCE_GPU: "1", AKARI_EXPORT_LINUX_DISPLAY: "none" };
     const forced = await renderProject(root, {
       planOnly: true,
       engine: "gpu",

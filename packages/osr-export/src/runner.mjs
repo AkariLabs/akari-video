@@ -7,6 +7,9 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { withGpuPreference } from "./gpu-preference.mjs";
+import { LINUX_DISPLAY_ENV, resolveLinuxDisplayMode } from "./linux-display.mjs";
+
+export { resolveLinuxDisplayMode };
 
 // BTM は Chromium のバウンス追跡対策（機能名 DIPS）で、user-data-dir に DIPS という SQLite データベース（DB）を作る。
 // DB を開く・閉じる処理は優先度の低い裏のスレッドで走り、始まると Chromium の終了処理は完了まで待つ。
@@ -48,7 +51,6 @@ const GUI_SESSION_HINT = "書き出し用の Electron が起動直後に落ち�
 const GPU_SANDBOX_DLL_HINT = "Windows の保護機能（GPU サンドボックス）の中で、GPU プロセスがシステムの DLL を読み込めず起動できませんでした。セキュリティソフトや権限変更ツールが C:\\Windows\\System32 のアクセス権を変えている可能性があります。";
 const GPU_UNSANDBOXED_DLL_HINT = "GPU サンドボックスを外しても、GPU プロセスがシステムの DLL を読み込めませんでした。セキュリティソフトや権限変更ツールが C:\\Windows\\System32 のアクセス権を変えている可能性があります。";
 const LINUX_HEADLESS_SWITCH = "--ozone-platform=headless";
-const LINUX_DISPLAY_ENV = "AKARI_EXPORT_LINUX_DISPLAY";
 const LINUX_DISPLAY_HINT = "Linux の書き出し用の画面を初期化できませんでした。画面が無い環境では xvfb（xvfb-run）をインストールするか、接続できる画面を用意して DISPLAY を設定してください。";
 export const LINUX_FRAME_START = "PROGRESS frame-start";
 const NON_AQUA_MANAGERS = new Set(["Background", "System", "LoginWindow", "StandardIO"]);
@@ -155,13 +157,6 @@ export function shouldRetryGpuSandbox({ platform, stderrTail = "", gpuDllLoadFai
   return platform === "win32"
     && gpuDllLoadFailed
     && !gpuSandboxDisabled(args);
-}
-
-export function resolveLinuxDisplayMode({ platform, env = {} } = {}) {
-  if (platform !== "linux") return "none";
-  const mode = env[LINUX_DISPLAY_ENV];
-  if (mode === "headless" || mode === "xvfb" || mode === "none") return mode;
-  return env.DISPLAY || env.WAYLAND_DISPLAY ? "none" : "headless";
 }
 
 function hasLinuxDisplayStartupFailure(stderr) {

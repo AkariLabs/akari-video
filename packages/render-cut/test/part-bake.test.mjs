@@ -326,6 +326,7 @@ test("--engine auto bakes the degraded overlay, then hits the cache on the secon
   delete env.AKARI_OSR_ELECTRON;
   delete env.AKARI_EXPORT_ALLOW_DESKTOP;
   env.AKARI_GPU_PART_BAKE = "1";
+  env.AKARI_EXPORT_LINUX_DISPLAY = "none";
   const run = (name) => renderProject(projectRoot, {
     engine: "auto",
     out: `.akari/out/${name}.mp4`,
@@ -609,6 +610,7 @@ test("--engine auto keeps a group-nested degraded fragment on the whole-OSR path
   delete env.AKARI_OSR_ELECTRON;
   delete env.AKARI_EXPORT_ALLOW_DESKTOP;
   env.AKARI_GPU_PART_BAKE = "1";
+  env.AKARI_EXPORT_LINUX_DISPLAY = "none";
   const state = await renderProject(projectRoot, {
     engine: "auto",
     out: ".akari/out/nested.mp4",
