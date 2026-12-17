@@ -3,7 +3,7 @@ import { constants, existsSync } from "node:fs";
 import { access, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { withGpuPreference } from "./gpu-preference.mjs";
@@ -50,6 +50,7 @@ const GPU_UNSANDBOXED_DLL_HINT = "GPU サンドボックスを外しても、GPU
 const LINUX_HEADLESS_SWITCH = "--ozone-platform=headless";
 const LINUX_DISPLAY_ENV = "AKARI_EXPORT_LINUX_DISPLAY";
 const LINUX_DISPLAY_HINT = "Linux の書き出し用の画面を初期化できませんでした。画面が無い環境では xvfb（xvfb-run）をインストールするか、接続できる画面を用意して DISPLAY を設定してください。";
+export const LINUX_FRAME_START = "PROGRESS frame-start";
 const NON_AQUA_MANAGERS = new Set(["Background", "System", "LoginWindow", "StandardIO"]);
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_REPOSITORY_ROOT = resolve(PACKAGE_ROOT, "..", "..");
@@ -167,12 +168,13 @@ function hasLinuxDisplayStartupFailure(stderr) {
   return /Missing X server or \$DISPLAY|The platform failed to initialize\.|Invalid ozone platform:|ozone_platform_[^\s:]+\.cc:[^\r\n]*(?:failed to (?:initialize|connect)|unable to (?:initialize|connect))|xvfb-run: error:/iu.test(stderr);
 }
 
-async function findXvfbRun(path = "/usr/bin:/bin") {
+export async function findXvfbRun(path = "/usr/bin:/bin", { accessFile = access, statFile = stat } = {}) {
   for (const directory of path.split(":")) {
-    const candidate = resolve(directory, "xvfb-run");
+    if (!posix.isAbsolute(directory)) continue;
+    const candidate = posix.join(directory, "xvfb-run");
     try {
-      await access(candidate, constants.X_OK);
-      if ((await stat(candidate)).isFile()) return candidate;
+      await accessFile(candidate, constants.X_OK);
+      if ((await statFile(candidate)).isFile()) return candidate;
     } catch { /* Keep searching PATH. */ }
   }
   return null;
@@ -208,6 +210,8 @@ export async function launchElectronExport(launcher, options, {
   // Windows のアプリ別 GPU 設定の一時上書き（gpu-preference.mjs・osr 契約 §11.7）。テストは registry / sidecar を注入する。
   platform = process.platform,
   getEffectiveUid = process.geteuid,
+  findXvfbRun: findXvfbRunImpl = findXvfbRun,
+  killProcess = process.kill,
   guiSession = { probe: defaultGuiSessionProbe },
   registry = undefined,
   sidecar = undefined,
@@ -251,11 +255,13 @@ export async function launchElectronExport(launcher, options, {
     const effectiveExitGraceMs = resolveExitGraceMs(exitGraceMs === undefined ? env.AKARI_EXPORT_EXIT_GRACE_MS : exitGraceMs);
     let progressLines = 0;
     let pendingStdout = "";
+    let frameProcessingStarted = false;
     const onStdout = (text, reportExit) => {
       pendingStdout += text;
       const lines = pendingStdout.split(/\r?\n/);
       pendingStdout = lines.pop() ?? "";
       progressLines += lines.filter((line) => line.startsWith("PROGRESS frame=")).length;
+      frameProcessingStarted ||= lines.includes(LINUX_FRAME_START);
       for (const line of lines) {
         const match = /^PROGRESS exit code=(\d+)$/.exec(line);
         if (match) reportExit(Number(match[1]));
@@ -270,44 +276,50 @@ export async function launchElectronExport(launcher, options, {
       warn(`${result}、Electron が ${seconds} 秒たっても終了しないため停止しました`);
     };
     let gpuSandbox = null;
-    const run = (launchArgs, command = launcher.executable) => {
+    const run = (launchArgs, xvfbRun = null) => {
       progressLines = 0;
       pendingStdout = "";
-      return spawnAndWait(command, launchArgs, {
+      frameProcessingStarted = false;
+      return spawnAndWait(xvfbRun ?? launcher.executable, launchArgs, {
         spawnImpl, env, onStdout, onStderr: options.onStderr, exit: options.exit, platform,
+        processGroup: xvfbRun !== null,
+        killProcess,
         detectLinuxDisplayFailure: displayMode !== "none",
+        // 古いランタイムは処理開始を報告しないため、処理済みフレームの報告も検査する。
+        hasStartedFrames: () => frameProcessingStarted || progressLines > 0 || pendingStdout.startsWith("PROGRESS frame="),
         exitGraceMs: effectiveExitGraceMs,
         warnOnExitTimeout,
       });
     };
-    const runWithXvfb = (xvfbRun) => run(
-      ["-a", launcher.executable, ...args.filter((arg) => arg !== LINUX_HEADLESS_SWITCH)],
-      xvfbRun,
-    );
+    const runWithXvfb = async (xvfbRun) => {
+      try {
+        await run(["-a", launcher.executable, ...args.filter((arg) => arg !== LINUX_HEADLESS_SWITCH)], xvfbRun);
+      } catch (error) {
+        if (error.electronExit?.displayStartupFailed || ["ENOENT", "EACCES"].includes(error.cause?.code)) {
+          throw withLinuxDisplayHint(error);
+        }
+        throw error;
+      }
+    };
     // Keep both attempts inside one GPU preference override and one temporary userData lifetime.
     const { gpuPreference } = await withGpuPreference(
       launcher,
       options,
       async () => {
         if (displayMode === "xvfb") {
-          const xvfbRun = await findXvfbRun(env.PATH);
+          const xvfbRun = await findXvfbRunImpl(env.PATH);
           if (!xvfbRun) throw withLinuxDisplayHint(new Error("xvfb-run was not found in PATH"));
-          try { await runWithXvfb(xvfbRun); }
-          catch (error) {
-            if (error.cause || error.electronExit?.displayStartupFailed) throw withLinuxDisplayHint(error);
-            throw error;
-          }
+          await runWithXvfb(xvfbRun);
           return;
         }
         try {
           await run(args);
         } catch (error) {
           if (displayMode === "headless" && !error.cause && error.electronExit?.displayStartupFailed) {
-            const xvfbRun = env[LINUX_DISPLAY_ENV] === "headless" ? null : await findXvfbRun(env.PATH);
+            const xvfbRun = env[LINUX_DISPLAY_ENV] === "headless" ? null : await findXvfbRunImpl(env.PATH);
             if (!xvfbRun) throw withLinuxDisplayHint(error);
             warn("画面なしでの Electron の起動に失敗したため、xvfb-run -a で再試行します");
-            try { await runWithXvfb(xvfbRun); }
-            catch (retryError) { throw withLinuxDisplayHint(retryError); }
+            await runWithXvfb(xvfbRun);
             return;
           }
           if (error.cause || !shouldRetryGpuSandbox({ platform, gpuDllLoadFailed: error.electronExit?.gpuDllLoadFailed, args })) throw error;
@@ -456,7 +468,10 @@ export function resolveExitGraceMs(value) {
   return Number.isSafeInteger(milliseconds) ? milliseconds : 10_000;
 }
 
-function spawnAndWait(command, args, { spawnImpl, env, onStdout, onStderr, exit, platform, detectLinuxDisplayFailure, exitGraceMs, warnOnExitTimeout }) {
+function spawnAndWait(command, args, {
+  spawnImpl, env, onStdout, onStderr, exit, platform, processGroup, killProcess,
+  detectLinuxDisplayFailure, hasStartedFrames, exitGraceMs, warnOnExitTimeout,
+}) {
   return new Promise((resolvePromise, rejectPromise) => {
     let stderrTail = Buffer.alloc(0);
     let gpuDetectionTail = "";
@@ -481,13 +496,17 @@ function spawnAndWait(command, args, { spawnImpl, env, onStdout, onStderr, exit,
       const error = new Error(cause ? `${message}\nElectron の起動エラー: ${cause.message}` : message);
       error.electronExit = { exit, code, signal, hint: electronExitHint({ code, signal, stderrTail: tail, platform, args, gpuDllLoadFailed }) };
       if (platform === "win32") Object.assign(error.electronExit, { stderrTail: tail, gpuDllLoadFailed });
-      if (displayStartupFailed) error.electronExit.displayStartupFailed = true;
+      if (displayStartupFailed && !hasStartedFrames()) error.electronExit.displayStartupFailed = true;
       if (cause) error.cause = cause;
       return error;
     };
     let child;
-    try { child = spawnImpl(command, args, { env: electronChildEnvironment(env), stdio: ["ignore", "pipe", "pipe"] }); }
-    catch (error) { finish(null, null, error); return; }
+    try {
+      child = spawnImpl(command, args, {
+        env: electronChildEnvironment(env), stdio: ["ignore", "pipe", "pipe"],
+        ...(processGroup ? { detached: true } : {}),
+      });
+    } catch (error) { finish(null, null, error); return; }
     // 子は結果を報告したあとも Chromium の終了処理で待つことがあり、親も close を待つので、
     // ユーザーには「mp4 はできているのに書き出しが終わらない」状態に見える。
     // PROGRESS exit code=<n> の行が来てからだけ猶予を始める。報告がなければ上限を設けず、
@@ -499,9 +518,10 @@ function spawnAndWait(command, args, { spawnImpl, env, onStdout, onStderr, exit,
       exitTimer = setTimeout(() => {
         if (settled) return;
         timedOut = true;
-        // Windows の child.kill() はプロセスを直接停止する。ほかの OS は SIGKILL を使う。
+        // xvfb-run は別グループで起動する。負の PID で Electron と Xvfb にも SIGKILL を送る。
         try {
-          if (platform === "win32") child.kill();
+          if (processGroup && child.pid > 0) killProcess(-child.pid, "SIGKILL");
+          else if (platform === "win32") child.kill();
           else child.kill("SIGKILL");
         }
         catch { /* 停止要求の例外で、子が報告した書き出し結果を変えない。 */ }

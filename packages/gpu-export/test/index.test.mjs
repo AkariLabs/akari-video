@@ -429,7 +429,7 @@ test("GPU export forwards gpuPreference to the launcher and records its return v
   }
 });
 
-test("GPU export replaces the hardware-encoder failure message with the Japanese one-liner and preserves the fallback reason", async () => {
+test("GPU export replaces the hardware-encoder failure message with the Japanese one-liner and keeps the original", async () => {
   const projectRoot = await mkdtemp(join(tmpdir(), "gpu-index-unsupported-"));
   const renderDirectory = join(projectRoot, "render");
   const out = join(renderDirectory, "composite.mp4");
@@ -462,8 +462,8 @@ test("GPU export replaces the hardware-encoder failure message with the Japanese
     assert.equal(caught.originalMessage, "OSR Electron exited 1 (no signal)");
     assert.equal(caught.message, "ハードウェア H.264 エンコーダが使えません。書き出しプロセスは内蔵 GPU（Intel(R) UHD Graphics）で動作しています。高パフォーマンス GPU（NVIDIA GeForce RTX 5060 Laptop GPU）への自動切り替えが off です。AKARI_EXPORT_GPU_PREFERENCE=auto で再実行してください（原因: WebCodecs H.264 config is unsupported: prefer-hardware (avc1.640028 1280x720@30fps 6000000bps) renderer=ANGLE (Intel, Intel(R) UHD Graphics Direct3D11)）");
     assert.doesNotMatch(caught.message, /[\r\n]/u);
-    assert.equal(caught.reasonCode, "h264-encoder-unsupported");
-    assert.equal(gpuRuntimeFallbackReason(caught), caught.reasonCode);
+    assert.equal(caught.reasonCode, null);
+    assert.equal(gpuRuntimeFallbackReason(caught), null);
     assert.equal(caught.gpuFailureRunPath, ".akari/gpu-run-failed.json");
     const persisted = JSON.parse(await readFile(join(projectRoot, caught.gpuFailureRunPath), "utf8"));
     assert.equal(persisted.gpu.renderer.renderer, "ANGLE (Intel, Intel(R) UHD Graphics Direct3D11)");

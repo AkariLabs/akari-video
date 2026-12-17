@@ -8,13 +8,22 @@ import { DOM_FRAGMENT_RUNTIME_REASON } from "../src/eligibility.mjs";
 import { gpuFailureReasonCode } from "../src/electron-main.mjs";
 import { FALLBACK_REASONS, gpuRuntimeFallbackReason } from "../src/index.mjs";
 
-test("GPU runtime classifies unsupported hardware H.264 before the DOM fallback", () => {
-  const error = new Error("WebCodecs H.264 config is unsupported: prefer-hardware (avc1.640028) renderer=SwiftShader");
-  for (const entries of [[], [{ classification: "dom" }], [{ classification: "dom-isolated" }]]) {
-    assert.equal(gpuFailureReasonCode(error, { eligibility: { entries } }), "h264-encoder-unsupported");
-  }
-  const softwareError = new Error(error.message.replace("prefer-hardware", "prefer-software"));
-  assert.equal(gpuFailureReasonCode(softwareError), null);
+const H264_FAILURE = new Error("WebCodecs H.264 config is unsupported: prefer-hardware (avc1.640028) renderer=SwiftShader");
+
+for (const platform of ["linux", "darwin", "win32"]) {
+  test(`GPU runtime classifies unsupported hardware H.264 on ${platform}`, () => {
+    for (const classification of [null, "dom", "dom-isolated"]) {
+      const entries = classification ? [{ classification }] : [];
+      const legacyReason = classification ? DOM_FRAGMENT_RUNTIME_REASON : null;
+      assert.equal(gpuFailureReasonCode(H264_FAILURE, { platform, eligibility: { entries } }),
+        platform === "linux" ? "h264-encoder-unsupported" : legacyReason, classification ?? "no DOM");
+    }
+  });
+}
+
+test("GPU runtime does not classify unsupported software H.264 as a hardware failure", () => {
+  const error = new Error(H264_FAILURE.message.replace("prefer-hardware", "prefer-software"));
+  assert.equal(gpuFailureReasonCode(error, { platform: "linux" }), null);
 });
 
 test("RSS hard stop は reasonCode になり、auto なら OSR へフォールバックする", () => {

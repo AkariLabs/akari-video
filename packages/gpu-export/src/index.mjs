@@ -661,7 +661,7 @@ function runFfprobeWithStderr(command, args, timeoutMs, spawnImpl) {
   });
 }
 
-export async function attachGpuFailureContext(error, runPath, projectRoot) {
+export async function attachGpuFailureContext(error, runPath, projectRoot, { platform = process.platform } = {}) {
   const run = await readFile(runPath, "utf8").then(JSON.parse).catch(() => null);
   if (run?.status !== "failed") return;
   const persistentRunPath = join(projectRoot, ".akari", "gpu-run-failed.json");
@@ -670,10 +670,12 @@ export async function attachGpuFailureContext(error, runPath, projectRoot) {
   const runFallback = typeof run.error === "string"
     ? gpuRuntimeFallbackReason({ message: run.error }, FALLBACK_REASONS)
     : null;
-  // 古いデスクトップの子プロセスは H.264 非対応を固有の理由コードで記録しない。
-  error.reasonCode = isH264HardwareEncoderUnsupported(run.error)
+  // 古いデスクトップでは固有の理由コードがなく、platform が欠けていれば親の OS を使う。
+  const linux = platform === "linux" && (run.gpu?.platform ?? platform) === "linux";
+  error.reasonCode = linux && isH264HardwareEncoderUnsupported(run.error)
     ? H264_ENCODER_UNSUPPORTED_REASON
     : run.reasonCode ?? runFallback ?? gpuRuntimeFallbackReason(error);
+  if (!linux && error.reasonCode === H264_ENCODER_UNSUPPORTED_REASON) error.reasonCode = null;
   error.gpuFailureRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
   error.gpuFailureRun = run;
   // 3D 初期化エラーの本文は run.json の追加フィールド threeError に残る。CLI の最終エラーにも

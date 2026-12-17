@@ -83,7 +83,7 @@ seek → ready → invalidate → paint → verify → write
 
 1. インストール済みAKARI VideoのElectron実行体を`--render`付きで再利用する。
 2. npm optionalDependencyの`electron`を使う。`dist`のライセンス2ファイル、version、プラットフォーム実行体が揃うことを検査する。
-3. Electronが無ければ警告を出し、現行render-cut経路へフォールバックする。
+3. Electronが無ければ起動できない。書き出しをエラーで止め、Electronの入手方法を案内する。
 
 第1段・第2段とも、実プロセスのコマンドラインに`--force-device-scale-factor=1`、`--force-color-profile=srgb`、background throttling無効化スイッチを渡す。npm Electronではスクリプトパスを`argv[1]`に保ち、その後へChromiumスイッチを置く。ソフト描画時は加えてGPU無効化とSwiftShaderスイッチを渡す。
 
@@ -93,7 +93,7 @@ seek → ready → invalidate → paint → verify → write
 
 `--render`は`package.json`の`main`（`electron-entry.js`）がTheiaより前に捕捉する。backend fork・初期ウィンドウ・contribution・単一インスタンスロックを起動せず、`--akari-main`で指定したランタイム（既定はosr-export、gpu-exportも指定可能）へ直行するため、スプラッシュは表示されない。通常起動で`--render`が無い場合は従来どおりTheiaを起動する。
 
-Linux v0は第3段を使用する。将来の差し替え席として、Chrome headlessと`HeadlessExperimental.beginFrame`を使うlauncherを第1段と第2段の間へ追加できるものとする。この契約では実装しない。
+Linux も第1段・第2段を順に解決し、起動時に §11.9 の画面・実効 UID 判定を適用する。将来の差し替え席として、Chrome headlessと`HeadlessExperimental.beginFrame`を使うlauncherを第1段と第2段の間へ追加できるものとする。この契約では実装しない。
 
 ## 7. エンコード、音声、照合
 
@@ -296,12 +296,15 @@ RTX 上でも同型。更新後のインストール済みアプリ v0.1.32 の 
 ### 11.9 Linux での書き出し
 
 - `DISPLAY` と `WAYLAND_DISPLAY` が両方空なら、GPU と OSR が共有する Electron 起動経路は
-  `--ozone-platform=headless` を付ける。画面初期化に失敗し、PATH に `xvfb-run` があれば、
-  headless スイッチを外して `xvfb-run -a` で 1 回再試行する。再試行は警告に記録する。
-  起動できなければ、xvfb の導入か利用可能な `DISPLAY` の設定を案内する。
+  `--ozone-platform=headless` を付ける。Electron の起動時に画面を初期化できなかった場合は、
+  PATH の絶対ディレクトリに実行可能な `xvfb-run` があれば、headless スイッチを外して
+  `xvfb-run -a` で 1 回再試行し、警告を出す。フレーム処理が始まると再試行の対象外になる。
+  画面を初期化できないまま終了した場合は、xvfb の導入か利用可能な `DISPLAY` の設定を案内する。
+- `xvfb-run` は別のプロセスグループで起動する。完了報告後の終了猶予を超えた場合は、
+  同じグループの `xvfb-run`、Electron、Xvfb に停止シグナルを送る。
 - 実効 UID が 0 のときは、Electron を `--no-sandbox` 付きで起動する旨を警告する。
   同じスイッチが渡されていればその指定を使う。
-- GPU 経路でハードウェア H.264 エンコーダが使えない場合、`--engine auto` は
+- Linux の GPU 経路でハードウェア H.264 エンコーダが使えない場合、`--engine auto` は
   `h264-encoder-unsupported` を記録して OSR に切り替える。Linux の OSR は既定で ffmpeg の
   libx264 で符号化する。ソフトウェア描画は `AKARI_OSR_SOFT=1` か、OSR 単体 CLI の `--soft` で指定できる。
 

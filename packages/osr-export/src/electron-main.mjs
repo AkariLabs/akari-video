@@ -29,7 +29,7 @@ import {
 import { loadAndBuildOsrPage } from "./page-builder.mjs";
 import { encodeBgraPng } from "./png.mjs";
 import { installParentPipeGuard } from "./parent-pipe-guard.mjs";
-import { appendExportDisabledFeatures } from "./runner.mjs";
+import { appendExportDisabledFeatures, LINUX_FRAME_START } from "./runner.mjs";
 import { startStaticServer } from "./static-server.mjs";
 import { stripStampRow, verifyStamp } from "./stamp.mjs";
 import { deviceEmulationParameters, measurePageViewport, VIEWPORT_SETTLE_TIMEOUT_MS, viewportMatches } from "./viewport.mjs";
@@ -231,6 +231,7 @@ export async function runOsrExport(options) {
       ffmpegCommand, outputPath: out, width, height, outputWidth, outputHeight, fps, quality, encoder, codec: effectiveCodec, edit: built.edit, queueDepth,
     });
 
+    if (process.platform === "linux") process.stdout.write(`${LINUX_FRAME_START}\n`);
     const firstFrameStarted = performance.now();
     for (let frame = 0; frame < frames; frame += 1) {
       if (fatalMemoryError) throw fatalMemoryError;
@@ -495,6 +496,7 @@ export async function runOsrCapture(options) {
       warnings: [...rendererWarnings],
     }, null, 2)}\n`, "utf8").catch(() => {});
     await windowRef.webContents.executeJavaScript("window.__akariReady");
+    if (process.platform === "linux") process.stdout.write(`${LINUX_FRAME_START}\n`);
     for (const [index, frame] of requestedFrames.entries()) {
       if (rendererFailure) throw rendererFailure;
       const captured = await captureFrameBitmap({
