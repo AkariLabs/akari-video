@@ -827,12 +827,13 @@ cut 段は `cut-audio.mp4`、尺延長が必要な場合は続けて `cut-audio-
 - フォールバック対象外の失敗（デコード不可・フレーム処理開始後の Electron クラッシュ等）は従来どおり失敗を返す。
 - Linux に限り、WebCodecs の `prefer-hardware` で H.264 の設定が非対応だった場合は `h264-encoder-unsupported` を記録する。
   DOM 層の有無にかかわらず `--engine auto` は OSR へ切り替える。フレーム capture は PNG のため、このエンコーダを使わない。
-- Linux の画面モードが headless に決まる場合、`render-cut --engine auto` と同じランタイムを使う計画・予測は GPU の適格性判定や起動に進まず、
-  最初からソフトウェア描画の OSR を選ぶ。選択理由は `linux-headless`（OSR 契約 §11.9）。
-- Linux で GPU の Electron が最初のフレーム処理前にシグナルで終了したら、画面や stderr の内容にかかわらず
-  `render-cut --engine auto` は `linux-gpu-startup-signal` で OSR に切り替える。headless で画面または GPU の
-  初期化失敗を検出した場合は `linux-headless-gpu-startup-failed` を優先する。画面ありで GPU の初期化失敗を検出した
-  通常終了コードの場合は `linux-gpu-startup-failed` を使う。レンダラーが初期化とエンコーダ準備を終え、
+- Linux の画面モードが headless に決まる場合、`render-cut --engine auto` は GPU の起動と部品ベイクを省き、
+  最初からソフトウェア描画の OSR を選ぶ。lint は `linux-headless` を選択理由に示し、GPU の部品診断とベイク候補も返す（OSR 契約 §11.9）。
+- Linux で GPU の Electron の終了を最初のフレーム処理前にシグナルとして受け取ったら、stderr が空でも
+  `render-cut --engine auto` は `linux-gpu-startup-signal` で OSR に切り替える。vGPU のエラーは vGPU 契約 §6 に従って伝播する。
+  headless で画面または GPU の初期化失敗を検出した場合は `linux-headless-gpu-startup-failed` を優先する。
+  画面ありで GPU の初期化失敗を検出し、シグナル情報を受け取らなかった場合は `linux-gpu-startup-failed` を使う。
+  レンダラーが初期化とエンコーダ準備を終え、
   最初のフレームを処理する直前に開始を通知する。この起動時の切り替えは render-cut に適用する。capture は共有の理由コード集合に従う。
 
 ### 12.4 要求 C — gpu 書き出しの生フレーム dump（検証専用）

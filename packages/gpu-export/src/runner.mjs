@@ -8,8 +8,6 @@ import {
 } from "../../osr-export/src/runner.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
 
-export { resolveLinuxDisplayMode } from "../../osr-export/src/runner.mjs";
-
 const SOURCE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 export const GPU_ELECTRON_MAIN = resolve(SOURCE_DIRECTORY, "electron-main.mjs");
 

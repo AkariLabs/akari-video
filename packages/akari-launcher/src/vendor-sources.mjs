@@ -79,6 +79,7 @@ export const VENDOR_SOURCES = [
   // export-gate は「選別（part-bake-select）」だけを引き、焼き器（part-bake / osr-export）と
   // runner.mjs（Electron 系）は閉包に入れない。実行時閉包をファイル単位で列挙する。
   'packages/render-cut/src/export-gate.mjs',
+  'packages/osr-export/src/linux-display.mjs',
   'packages/render-cut/src/part-bake-select.mjs',
   'packages/render-cut/src/caption-resolve.mjs',
   'packages/render-cut/src/caption-animation-recipes.json',

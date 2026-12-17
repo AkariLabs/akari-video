@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import { evaluateGpuEligibility } from "../../gpu-export/src/eligibility.mjs";
 import { readCapabilityCache } from "../../gpu-export/src/capability-cache.mjs";
 import { inlineFragmentScripts } from "../../gpu-export/src/inline-fragment-scripts.mjs";
+import { resolveLinuxDisplayMode } from "../../osr-export/src/linux-display.mjs";
 
 import { resolveCaptionPlan } from "./caption-resolve.mjs";
 import { ExecutionError, messageOf, parseJson } from "./errors.mjs";
@@ -34,23 +35,13 @@ const BAKE_BLOCKING_SET = new Set(BAKE_BLOCKING_CONDITIONS);
 // launcher の解決は runner.mjs（osr-export / Electron 系）を丸ごと引くため、ここでは静的に
 // import しない。既定は動的 import で、配布版の vendor に runner が無い・読み込みに失敗した
 // ときは null（= 能力キャッシュ無しの従来判定）に落とす。閉包チェックは動的 import を辿らない。
-function loadGpuRunner() {
-  return import("../../gpu-export/src/runner.mjs");
-}
-
 async function defaultResolveLauncher({ env } = {}) {
   try {
-    const { resolveGpuLauncher } = await loadGpuRunner();
+    const { resolveGpuLauncher } = await import("../../gpu-export/src/runner.mjs");
     return await resolveGpuLauncher({ env });
   } catch {
     return null;
   }
-}
-
-async function exportLinuxDisplayMode({ platform, env }) {
-  // The lint-only npm vendor omits the Electron runners and keeps its eligibility preview.
-  const runner = await loadGpuRunner().catch(() => null);
-  return runner?.resolveLinuxDisplayMode({ platform, env }) ?? "none";
 }
 
 export function isInlineHtml(value) {
@@ -210,13 +201,14 @@ export async function evaluateExportGate({
   engine = "auto",
   force = false,
   planOnly = false,
+  diagnoseHeadlessGpu = false,
   env = process.env,
   platform = process.platform,
   resolveLauncher = defaultResolveLauncher,
 }) {
-  const headlessAuto = engine === "auto" && platform === "linux"
-    && await exportLinuxDisplayMode({ platform, env }) === "headless";
-  const shouldEvaluateGpu = engine === "gpu" || (engine === "auto" && !headlessAuto);
+  const headlessAuto = engine === "auto" && resolveLinuxDisplayMode({ platform, env }) === "headless";
+  // lint では OSR 直行時も GPU の部品診断を出す。書き出し本体は GPU の準備を省く。
+  const shouldEvaluateGpu = engine === "gpu" || (engine === "auto" && (!headlessAuto || diagnoseHeadlessGpu));
   // eligibility の前に launcher を解決し、前回の書き出しが残した能力キャッシュを読む
   // （2 回目から版に追従する）。キャッシュが無い・壊れている・launcher 不明なら null =
   // 従来どおり保守的に判定する。プローブのためだけに Electron は起動しない。
@@ -323,7 +315,7 @@ export async function evaluateExportGate({
     : null;
 
   let predicted;
-  if (engine === "osr") predicted = "osr";
+  if (engine === "osr" || headlessAuto) predicted = "osr";
   else if (engine === "gpu") predicted = "gpu";
   else predicted = effectiveEligibility?.eligible === true ? "gpu" : "osr";
 
@@ -378,6 +370,7 @@ export async function predictExportEngine({
     engine,
     force,
     planOnly,
+    diagnoseHeadlessGpu: true,
     env,
     platform,
     resolveLauncher,

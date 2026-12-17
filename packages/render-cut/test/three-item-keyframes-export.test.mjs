@@ -134,7 +134,9 @@ test('3D のキー・キャンバス親子・動画画面を GPU と OSR の実�
       await writeFile(join(root, 'edit.json'), JSON.stringify(edit));
       const logs = [];
       const result = await renderProject(root, { engine, noAudio: true,
-        env: engine === 'osr' ? process.env : { ...process.env, AKARI_EXPORT_GPU_PREFERENCE: 'auto' },
+        env: engine === 'osr' ? process.env : {
+          ...process.env, AKARI_EXPORT_GPU_PREFERENCE: 'auto', AKARI_EXPORT_LINUX_DISPLAY: 'none',
+        },
         out: `exports/${name}-${engine}.mp4`, settle: false, verifyBlank: false, progress: true },
       { log: line => logs.push(line), error: line => logs.push(line) });
       assert.equal(result.verify.verdict, 'pass', JSON.stringify(result.verify.findings));

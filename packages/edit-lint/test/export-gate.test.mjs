@@ -85,10 +85,16 @@ async function createProject({ overlay = null, html = PLAIN_HTML, captions = fal
   return root;
 }
 
-function run(project, args = [], env = {}) {
-  return spawnSync(process.execPath, [cliPath, project, ...args], {
+function run(project, args = [], env = {}, { headlessLinux = false } = {}) {
+  const childEnv = { ...process.env, AKARI_EXPORT_LINUX_DISPLAY: "none", ...env };
+  const preload = [];
+  if (headlessLinux) {
+    for (const name of ["DISPLAY", "WAYLAND_DISPLAY", "AKARI_EXPORT_LINUX_DISPLAY"]) delete childEnv[name];
+    preload.push("--import", 'data:text/javascript,Object.defineProperty(process,"platform",{value:"linux"})');
+  }
+  return spawnSync(process.execPath, [...preload, cliPath, project, ...args], {
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: childEnv,
   });
 }
 
@@ -107,6 +113,44 @@ function exportFindings(result) {
 // 部品ベイクは AKARI_GPU_PART_BAKE=1 のときだけ有効（契約 2026-08-28 §14）。
 const BAKE_ENV = { AKARI_GPU_PART_BAKE: "1" };
 const BAKE_OFF_ENV = { AKARI_GPU_PART_BAKE: "" };
+
+test("headless Linux lint selects OSR and retains GPU part diagnostics", async (t) => {
+  for (const [projectOptions, id, check, candidates] of [
+    [{ overlay: { id: "plain" } }, "plain", "v2.export-engine", []],
+    [{ overlay: { id: "clip" }, html: VIDEO_HTML }, "clip", "v2.export-part-degraded", ["clip"]],
+    [{ overlay: { id: "remote" }, html: EXTERNAL_HTML }, "remote", "v2.export-part-degraded", []],
+    [{ captions: true }, "c-0001", "v2.export-part-unsupported", []],
+  ]) {
+    await t.test(id, async (part) => {
+      const project = await createProject(projectOptions);
+      part.after(() => rm(project, { recursive: true, force: true }));
+      const args = ["--json", "--no-reports"];
+      const env = { AKARI_LANG: "ja", ...BAKE_ENV };
+      const display = parseJson(run(project, args, env));
+      const headless = parseJson(run(project, args, env, { headlessLinux: true }));
+      const { exportGate } = headless;
+      assert.equal(headless.verdict, display.verdict);
+      assert.equal(exportGate.engine, "osr");
+      assert.equal(exportGate.engineReason, "linux-headless");
+      assert.equal(exportGate.line, "engine: osr（理由: linux-headless）");
+      assert.deepEqual(exportGate.summary, display.exportGate.summary);
+      assert.deepEqual(exportGate.bake, display.exportGate.bake);
+      assert.deepEqual(exportGate.bake.candidates, candidates);
+      assert.deepEqual(exportGate.gpuRefusal, display.exportGate.gpuRefusal);
+      assert.deepEqual(exportGate.entries.map(({ outcome, ...entry }) => entry),
+        display.exportGate.entries.map(({ outcome, ...entry }) => entry));
+      assert.deepEqual(exportFindings(headless).map((finding) => finding.check),
+        exportFindings(display).map((finding) => finding.check));
+      assert.ok(exportFindings(headless).some((finding) => finding.check === check));
+      if (candidates.length > 0) {
+        assert.equal(exportGate.entries[0].outcome, "osr");
+        const finding = exportFindings(headless).find((finding) => finding.check === check);
+        assert.equal(finding.details.outcome, "osr");
+        assert.match(finding.message, /全体 OSR/u);
+      }
+    });
+  }
+});
 
 test("engine gpu: eligible project gets one info prediction and no verdict change", async () => {
   const project = await createProject({ overlay: { id: "plain" } });
