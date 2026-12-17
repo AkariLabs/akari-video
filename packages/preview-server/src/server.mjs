@@ -1286,7 +1286,16 @@ const router = {
     try {
       const body = await collectBody(req);
       const parsed = JSON.parse(body);
-      const started = startReviewSession({ rootDir: projectRoot, ...parsed });
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return respond(res, 400, { error: 'Invalid review session start request' });
+      }
+      // 保存先（rootDir）はサーバーが決める。本文からは開始時の状態だけを取り出す。
+      const started = startReviewSession({
+        rootDir: projectRoot,
+        startedAt: parsed.startedAt,
+        timelineT: parsed.timelineT,
+        playing: parsed.playing,
+      });
       respond(res, 200, started);
     } catch (e) {
       respond(res, e?.status || 500, { error: e.message });
@@ -1312,7 +1321,17 @@ const router = {
       return respond(res, 400, { error: 'Invalid annotation request' });
     }
     try {
-      const annotation = await createAnnotation({ projectRoot, ...parsed });
+      // 保存先（projectRoot）はサーバーが決める。本文からは注釈の項目だけを取り出す。
+      const annotation = await createAnnotation({
+        projectRoot,
+        src: parsed.src,
+        sourceT: parsed.sourceT,
+        sourceRange: parsed.sourceRange,
+        target: parsed.target,
+        point: parsed.point,
+        text: parsed.text,
+        strokes: parsed.strokes,
+      });
       markAnnotationSelfWrite();
       wss.broadcast(JSON.stringify({ type: 'annotations-reload', ts: Date.now() }));
       respond(res, 200, { ok: true, id: annotation.id, annotation });
@@ -1387,7 +1406,18 @@ const REVIEW_ROUTES = [
     let parsed;
     try { parsed = JSON.parse(await collectBody(req)); }
     catch (e) { return respond(res, 400, { error: e.message }); }
-    const result = endReviewSession({ rootDir: projectRoot, sessionId: m[1], ...parsed });
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return respond(res, 400, { error: 'Invalid review session end request' });
+    }
+    // 保存先とセッション ID は URL とサーバーが決める。本文からは終了時の状態だけを取り出す。
+    const result = endReviewSession({
+      rootDir: projectRoot,
+      sessionId: m[1],
+      endedAt: parsed.endedAt,
+      recT: parsed.recT,
+      timelineT: parsed.timelineT,
+      editHash: parsed.editHash,
+    });
     respond(res, result.status, result.body);
   }},
 ];
