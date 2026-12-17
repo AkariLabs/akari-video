@@ -191,6 +191,37 @@ function isSameOrInside(root, target) {
   return local === "" || (local !== ".." && !local.startsWith(`..${path.sep}`) && !path.isAbsolute(local));
 }
 
+// 字句 root と実体 root のどちらからでも target をプロジェクト相対にできる。
+// プロジェクト root がシンボリックリンクでも、実体側のパス（resolver が返す隣接パスなど）を
+// 「プロジェクト外」と誤判定しない。どちらにも入らなければ null。
+function projectRelativePath(projectRoot, target) {
+  const lexicalRoot = path.resolve(projectRoot);
+  const resolvedTarget = path.resolve(target);
+  const roots = [lexicalRoot];
+  const targets = [resolvedTarget];
+  try {
+    const realRoot = fs.realpathSync(lexicalRoot);
+    if (realRoot !== lexicalRoot) roots.push(realRoot);
+  } catch {
+    // 実体 root を解決できない場合は字句 root だけで判定する。
+  }
+  try {
+    const realTarget = fs.realpathSync(resolvedTarget);
+    if (realTarget !== resolvedTarget) targets.push(realTarget);
+  } catch {
+    // 対象がまだ存在しない場合は渡されたパスだけで判定する。
+  }
+  for (const root of roots) {
+    for (const candidate of targets) {
+      const relative = path.relative(root, candidate);
+      if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+        return relative.split(path.sep).join("/");
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * 色の取り込みの派生物を置くディレクトリ（既定は project の `.akari/cache/media` とその祖先）を
  * 実体で検査する。シンボリックリンクがプロジェクト外を指す・途中がディレクトリでない・
@@ -215,8 +246,15 @@ export function inspectColorIntakeCacheDirectory(projectRoot, cacheDirectory) {
     if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return { directory, safe: true, reason: null };
     return { directory, safe: false, reason: `project root cannot be resolved: ${error?.message ?? error}` };
   }
-  const relativeDirectory = path.relative(lexicalRoot, directory);
-  if (relativeDirectory === ".." || relativeDirectory.startsWith(`..${path.sep}`) || path.isAbsolute(relativeDirectory)) {
+  // 保存先は字句 root 配下でも実体 root 配下でも同じ判定にする。実体側へ正規化した相対
+  // パスを実体 root から lstat で辿るので、途中のシンボリックリンクがプロジェクト外を
+  // 指す場合の拒否（B13）は弱めない。
+  let relativeDirectory;
+  if (isSameOrInside(lexicalRoot, directory)) {
+    relativeDirectory = path.relative(lexicalRoot, directory);
+  } else if (isSameOrInside(root, directory)) {
+    relativeDirectory = path.relative(root, directory);
+  } else {
     return { directory, safe: false, reason: "cache directory escapes the project" };
   }
   const components = relativeDirectory === "" ? [] : relativeDirectory.split(path.sep).filter(Boolean);
@@ -1142,8 +1180,8 @@ export async function applyColorIntakeToEdit(edit, {
       continue;
     }
     if (record.action === "none") continue;
-    const relative = path.relative(root, record.outputPath).split(path.sep).join("/");
-    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    const relative = projectRelativePath(root, record.outputPath);
+    if (relative === null) {
       warnings.push(`source ${id}: 派生物がプロジェクト外にあります: ${record.outputPath}`);
       continue;
     }

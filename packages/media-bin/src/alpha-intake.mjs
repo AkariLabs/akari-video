@@ -331,17 +331,24 @@ function resolveLayerPath(projectRoot, value) {
 }
 
 function projectPath(projectRoot, value) {
-  let relative = path.relative(projectRoot, value);
-  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
-    try {
-      relative = path.relative(fs.realpathSync(projectRoot), value);
-    } catch {
-      // 実体を解決できないときは元の値のまま返す。
+  const resolvedValue = path.resolve(value);
+  const roots = [path.resolve(projectRoot)];
+  // 字句 root だけでなく実体 root（realpathSync(projectRoot)）基準でも相対化する。
+  // リンク経由のプロジェクト root では、resolver が返す実体パスの派生物が実体 root 配下に
+  // なるため、字句 root だけで判定すると「プロジェクト外」と誤判定する。
+  try {
+    const realRoot = fs.realpathSync(projectRoot);
+    if (realRoot !== roots[0]) roots.push(realRoot);
+  } catch {
+    // 実体を解決できないときは字句 root だけで判定する。
+  }
+  for (const root of roots) {
+    const relative = path.relative(root, resolvedValue);
+    if (relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+      return relative.split(path.sep).join("/");
     }
   }
-  return relative && !relative.startsWith("..") && !path.isAbsolute(relative)
-    ? relative.split(path.sep).join("/")
-    : value;
+  return value;
 }
 
 function alphaCacheOutputPaths(input, cacheDir) {

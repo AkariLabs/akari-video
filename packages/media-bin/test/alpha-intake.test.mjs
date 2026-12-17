@@ -39,6 +39,24 @@ function generateAlphaMov(output) {
   assert.equal(result.status, 0, result.stderr || result.error?.message);
 }
 
+function generateOpaqueMov(output) {
+  const result = spawnSync(ffmpeg, [
+    "-hide_banner", "-loglevel", "error", "-y",
+    "-f", "lavfi", "-i", "testsrc2=size=96x54:rate=12:duration=1",
+    "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", output,
+  ], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+}
+
+function generateOpaqueWebm(output) {
+  const result = spawnSync(ffmpeg, [
+    "-hide_banner", "-loglevel", "error", "-y",
+    "-f", "lavfi", "-i", "testsrc2=size=96x54:rate=12:duration=1",
+    "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0", "-crf", "30", output,
+  ], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+}
+
 function maskColorRange(file) {
   const result = spawnSync(ffprobe, [
     "-v", "error", "-select_streams", "v:0",
@@ -271,4 +289,40 @@ test("B13: アルファ取り込みの派生先キャッシュがプロジェク
   assert.equal(direct.ok, false);
   assert.match(direct.reason, /キャッシュ保存先/u);
   assert.deepEqual(await readdir(outside), []);
+});
+
+test("B14: リンク経由のプロジェクト root でも相対パスの .mov / .webm レイヤーを取り込む（透明・不透明）", { timeout: 240_000 }, async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "akari-alpha-link-root-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const projectRoot = join(base, "project");
+  const linkedRoot = join(base, "link");
+  await mkdir(join(projectRoot, "footage"), { recursive: true });
+  await symlink(projectRoot, linkedRoot, "dir");
+  generateAlphaMov(join(projectRoot, "footage", "person-mov.mov"));
+  generateAlphaWebm(join(projectRoot, "footage", "person-webm.webm"));
+  generateOpaqueMov(join(projectRoot, "footage", "opaque-mov.mov"));
+  generateOpaqueWebm(join(projectRoot, "footage", "opaque-webm.webm"));
+
+  const prepared = await prepareAlphaLayers({ layers: [
+    { id: "transparent-mov", src: "footage/person-mov.mov" },
+    { id: "transparent-webm", src: "footage/person-webm.webm" },
+    { id: "opaque-mov", src: "footage/opaque-mov.mov" },
+    { id: "opaque-webm", src: "footage/opaque-webm.webm" },
+  ] }, { projectRoot: linkedRoot });
+
+  assert.deepEqual(prepared.warnings, [], JSON.stringify(prepared.warnings));
+  assert.deepEqual(prepared.bakedFailures, []);
+  const byId = new Map(prepared.edit.layers.map(layer => [layer.id, layer]));
+  assert.deepEqual([...byId.keys()].sort(), [
+    "opaque-mov", "opaque-webm", "transparent-mov", "transparent-webm",
+  ]);
+  assert.equal(byId.get("transparent-mov").src, "footage/person-mov.color.mp4");
+  assert.equal(byId.get("transparent-mov").mask, "footage/person-mov.mask.mp4");
+  assert.equal(byId.get("transparent-webm").src, "footage/person-webm.color.mp4");
+  assert.equal(byId.get("transparent-webm").mask, "footage/person-webm.mask.mp4");
+  assert.equal(byId.get("opaque-mov").src, "footage/opaque-mov.mov");
+  assert.equal(byId.get("opaque-mov").mask, undefined);
+  assert.equal(byId.get("opaque-webm").src, "footage/opaque-webm.webm");
+  assert.ok((await stat(join(projectRoot, "footage", "person-mov.color.mp4"))).isFile());
+  assert.ok((await stat(join(projectRoot, "footage", "person-mov.mask.mp4"))).isFile());
 });
