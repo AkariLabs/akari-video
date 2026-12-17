@@ -10,7 +10,7 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,8 +22,10 @@ import { BINARY_MANIFEST, VENDOR_ROOT, currentTarget, vendorBinaryPath } from ".
 
 const MAX_REDIRECTS = 5;
 const VERSION_TIMEOUT_MS = 5_000;
+const PYTHON_MISSING_MEMBER_EXIT = 3;
 const ERR_SHA256_MISMATCH = "AKARI_MEDIA_BIN_SHA256_MISMATCH";
 const ERR_MANIFEST_INCONSISTENT = "AKARI_MEDIA_BIN_MANIFEST_INCONSISTENT";
+const VENDOR_PLACEMENT_IO_CODES = new Set(["EROFS", "EACCES", "ENOSPC"]);
 
 const PYTHON_EXTRACT_XZ_SCRIPT = `
 import lzma
@@ -74,7 +76,8 @@ with lzma.open(archive_path, "rb") as xz_stream:
 
 missing = wanted - found
 if missing:
-    raise RuntimeError("missing tar members: " + ", ".join(sorted(missing)))
+    print("missing tar members: " + ", ".join(sorted(missing)), file=sys.stderr)
+    sys.exit(${PYTHON_MISSING_MEMBER_EXIT})
 `.trim();
 
 class IntegrityError extends Error {
@@ -86,6 +89,13 @@ class IntegrityError extends Error {
 }
 
 class VendorAcquisitionError extends Error {}
+
+function rethrowVendorPlacementError(cause) {
+  if (VENDOR_PLACEMENT_IO_CODES.has(cause?.code)) {
+    throw new VendorAcquisitionError(cause.message, { cause });
+  }
+  throw cause;
+}
 
 function firstLine(text) {
   return (
@@ -213,6 +223,9 @@ export function extractArchive(
   }
 
   const pyReason = lastNonEmptyLine(pyResult.stderr);
+  if (!pyResult.error && pyResult.status === PYTHON_MISSING_MEMBER_EXIT) {
+    throw manifestError(path.basename(archivePath), pyReason || "python3 の展開後に必須 member がありません");
+  }
   const pyFailure = pyResult.error
     ? `python3 代替も起動不可: ${pyResult.error.message}`
     : `python3 代替も失敗: exit ${pyResult.status}${pyReason ? ` (${pyReason})` : ""}`;
@@ -260,6 +273,9 @@ function groupManifestEntries(target, entries) {
     const group = byUrl.get(url.href) ?? { archiveName, expectedSha, entries: [] };
     if (group.expectedSha !== expectedSha) {
       throw manifestError(target, `同一 URL (${url.href}) に対して ${name} の sha256 が食い違っています`);
+    }
+    if (group.entries.some(([, otherEntry]) => otherEntry.member === entry.member)) {
+      throw manifestError(target, `同一 URL (${url.href}) 内で member が重複しています: ${entry.member}`);
     }
     group.entries.push([name, entry]);
     byUrl.set(url.href, group);
@@ -341,30 +357,32 @@ export async function fetchVendorBinaries({
         log,
       });
 
+      // 必須ファイルが揃ってから vendor に配置する。
+      for (const member of requiredMembers) {
+        try {
+          await access(path.join(extractDir, member));
+        } catch (error) {
+          if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+          throw manifestError(target, `展開後に想定したファイルがありません: ${member}（アーカイブ: ${url}）`);
+        }
+      }
+
       const vendorDir = path.join(vendorRoot, target);
-      await mkdir(vendorDir, { recursive: true });
+      await mkdir(vendorDir, { recursive: true }).catch(rethrowVendorPlacementError);
 
       for (const [name, entry] of entries) {
         const src = path.join(extractDir, entry.member);
-        if (!existsSync(src)) {
-          throw new VendorAcquisitionError(`展開後に想定したファイルがありません: ${entry.member}（アーカイブ: ${url}）`);
-        }
         const dest = resolveVendorBinaryPath(name, target, vendorRoot);
-        await copyFile(src, dest);
+        await copyFile(src, dest).catch(rethrowVendorPlacementError);
         if (!target.startsWith("win32-")) {
-          await chmod(dest, 0o755);
+          await chmod(dest, 0o755).catch(rethrowVendorPlacementError);
         }
         log(`media-bin: ${name} -> ${path.relative(vendorRoot, dest)}`);
 
         for (const extraMember of entry.extraMembers ?? []) {
           const extraSrc = path.join(extractDir, extraMember);
-          if (!existsSync(extraSrc)) {
-            throw new VendorAcquisitionError(
-              `展開後に想定した同梱ファイルがありません: ${extraMember}（アーカイブ: ${url}）`,
-            );
-          }
           const extraDest = extraDestPath(name, extraMember, target);
-          await copyFile(extraSrc, extraDest);
+          await copyFile(extraSrc, extraDest).catch(rethrowVendorPlacementError);
           log(`media-bin: ${name} (companion) -> ${path.relative(vendorRoot, extraDest)}`);
         }
       }
