@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -182,4 +182,93 @@ test("prepareAlphaLayers reports baked-layer intake failures separately while or
   assert.equal(prepared.warnings.length, 2);
   assert.match(prepared.warnings[0], /bake-o1/u);
   assert.match(prepared.warnings[1], /ordinary/u);
+});
+
+test("B9: prepareAlphaLayers rejects outside paths and symlinks before probe/convert", async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "akari-alpha-rejected-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const projectRoot = join(base, "project");
+  const outside = join(base, "outside");
+  await mkdir(join(projectRoot, "assets"), { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await writeFile(join(outside, "clip.mov"), "outside-bytes");
+  await symlink(join(outside, "clip.mov"), join(projectRoot, "assets", "link.mov"));
+  const ensured = [];
+  const prepared = await prepareAlphaLayers({ layers: [
+    { id: "outside", src: "../outside/clip.mov" },
+    { id: "link", src: "assets/link.mov" },
+  ] }, {
+    projectRoot,
+    ensure: async (source) => {
+      ensured.push(source);
+      return { ok: false, alpha: null, skipped: false, reason: "should not be called", colorPath: "/x.color.mp4", maskPath: "/x.mask.mp4" };
+    },
+  });
+  assert.deepEqual(ensured, [], "rejected alpha inputs must not reach probe/convert");
+  assert.equal(prepared.edit.layers.length, 0);
+  assert.equal(prepared.warnings.length, 2, JSON.stringify(prepared.warnings));
+  for (const warning of prepared.warnings) assert.match(warning, /拒否/u);
+  assert.deepEqual((await readdir(outside)).sort(), ["clip.mov"]);
+});
+
+test("B9: library alpha source is read from library and derivatives stay inside project cache", { timeout: 180_000 }, async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "akari-alpha-library-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const projectRoot = join(base, "project");
+  const libraryRoot = join(base, "library");
+  await mkdir(join(projectRoot, "assets"), { recursive: true });
+  await mkdir(libraryRoot, { recursive: true });
+  const libraryFile = join(libraryRoot, "person.mov");
+  generateAlphaMov(libraryFile);
+  const before = (await readdir(libraryRoot)).sort();
+  const prepared = await prepareAlphaLayers({ layers: [
+    { id: "person", src: "assets/video/person.mov" },
+  ] }, {
+    projectRoot,
+    resolveInput: () => ({ absolute: libraryFile, scope: "library", libraryRoot }),
+  });
+  assert.deepEqual(prepared.warnings, [], JSON.stringify(prepared.warnings));
+  assert.equal(prepared.edit.layers.length, 1);
+  const layer = prepared.edit.layers[0];
+  assert.match(layer.src, /^\.akari\/cache\/media\//u);
+  assert.match(layer.mask, /^\.akari\/cache\/media\//u);
+  assert.ok((await stat(join(projectRoot, layer.src))).isFile());
+  assert.ok((await stat(join(projectRoot, layer.mask))).isFile());
+  assert.deepEqual((await readdir(libraryRoot)).sort(), before, "library root is read-only");
+});
+
+test("B13: アルファ取り込みの派生先キャッシュがプロジェクト外を指すと書き込まない", { timeout: 180_000 }, async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "akari-alpha-unsafe-cache-"));
+  const outside = await mkdtemp(join(tmpdir(), "akari-alpha-outside-cache-"));
+  t.after(async () => {
+    await rm(base, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  });
+  const projectRoot = join(base, "project");
+  const libraryRoot = join(base, "library");
+  await mkdir(join(projectRoot, "assets"), { recursive: true });
+  await mkdir(join(projectRoot, ".akari", "cache"), { recursive: true });
+  await symlink(outside, join(projectRoot, ".akari", "cache", "media"));
+  await mkdir(libraryRoot, { recursive: true });
+  const libraryFile = join(libraryRoot, "person.mov");
+  generateAlphaMov(libraryFile);
+  const prepared = await prepareAlphaLayers({ layers: [
+    { id: "person", src: "assets/video/person.mov" },
+  ] }, {
+    projectRoot,
+    resolveInput: () => ({ absolute: libraryFile, scope: "library", libraryRoot }),
+  });
+  assert.equal(prepared.edit.layers.length, 0);
+  assert.equal(prepared.warnings.length, 1, JSON.stringify(prepared.warnings));
+  assert.match(prepared.warnings[0], /キャッシュ保存先/u);
+  assert.deepEqual(await readdir(outside), []);
+
+  const direct = await ensureAlphaIntake(libraryFile, {
+    projectRoot,
+    colorOut: join(projectRoot, ".akari", "cache", "media", "person.color.mp4"),
+    maskOut: join(projectRoot, ".akari", "cache", "media", "person.mask.mp4"),
+  });
+  assert.equal(direct.ok, false);
+  assert.match(direct.reason, /キャッシュ保存先/u);
+  assert.deepEqual(await readdir(outside), []);
 });

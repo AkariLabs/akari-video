@@ -1,10 +1,14 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
+import { createDeclaredMediaResolver } from "../../render-cut/src/render-inputs.mjs";
+
 import { ensureMask, probeAlphaSource } from "../../../skills/analyze-footage/bin/person-matte/mask-from-alpha.mjs";
 import { MASK_CRF, MASK_FORMAT } from "../../../skills/analyze-footage/bin/person-matte/mask-format.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "./index.mjs";
+import { inspectColorIntakeCacheDirectory } from "./color-intake.mjs";
 
 // ベイク部品（telop.baked など、ベイク由来のレイヤー）のアルファ取り込み失敗の理由コード。
 // 通常の透明素材は従来どおり警告してその層だけ外すが、ベイク部品の欠落は書き出しの失敗にする（B5）。
@@ -185,11 +189,48 @@ function ensureColor(input, source, { output, ffmpeg, ffprobe, force }) {
   }
 }
 
+function inferProjectRootFromPath(target) {
+  let current = path.resolve(target);
+  for (;;) {
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    if (path.basename(parent) === ".akari") return path.dirname(parent);
+    current = parent;
+  }
+}
+
+function inspectAlphaCacheDestination(input, colorPath, maskPath, options) {
+  const projectRoot = typeof options.projectRoot === "string" && options.projectRoot !== ""
+    ? path.resolve(options.projectRoot)
+    : (inferProjectRootFromPath(colorPath) ?? inferProjectRootFromPath(maskPath));
+  if (projectRoot === null) return { safe: true, reason: null };
+  const colorInspection = inspectColorIntakeCacheDirectory(projectRoot, path.dirname(colorPath));
+  if (!colorInspection.safe) return colorInspection;
+  if (path.dirname(maskPath) !== path.dirname(colorPath)) {
+    const maskInspection = inspectColorIntakeCacheDirectory(projectRoot, path.dirname(maskPath));
+    if (!maskInspection.safe) return maskInspection;
+  }
+  return colorInspection;
+}
+
 function ensureAlphaIntakeSync(inputPath, options) {
   const startedAt = performance.now();
   const input = path.resolve(inputPath);
   const colorPath = path.resolve(options.colorOut ?? colorPathFor(input));
   const maskPath = path.resolve(options.maskOut ?? alphaMaskPathFor(input));
+  const cacheInspection = inspectAlphaCacheDestination(input, colorPath, maskPath, options);
+  if (!cacheInspection.safe) {
+    return {
+      ok: false,
+      alpha: null,
+      skipped: false,
+      input,
+      colorPath,
+      maskPath,
+      reason: `alpha 取り込みのキャッシュ保存先が安全ではありません: ${cacheInspection.reason ?? "unsafe-cache-directory"}`,
+      elapsedMs: performance.now() - startedAt,
+    };
+  }
   try {
     const stat = fs.statSync(input);
     if (!stat.isFile()) throw new Error(`入力が通常ファイルではありません: ${input}`);
@@ -290,20 +331,76 @@ function resolveLayerPath(projectRoot, value) {
 }
 
 function projectPath(projectRoot, value) {
-  const relative = path.relative(projectRoot, value);
+  let relative = path.relative(projectRoot, value);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+    try {
+      relative = path.relative(fs.realpathSync(projectRoot), value);
+    } catch {
+      // 実体を解決できないときは元の値のまま返す。
+    }
+  }
   return relative && !relative.startsWith("..") && !path.isAbsolute(relative)
     ? relative.split(path.sep).join("/")
     : value;
 }
 
-export async function prepareAlphaLayers(edit, { projectRoot, ensure = ensureAlphaIntake } = {}) {
+function alphaCacheOutputPaths(input, cacheDir) {
+  const base = path.basename(input, path.extname(input));
+  const hash = createHash("sha256").update(path.resolve(input)).digest("hex").slice(0, 12);
+  return {
+    colorOut: path.join(cacheDir, `${base}.${hash}.color.mp4`),
+    maskOut: path.join(cacheDir, `${base}.${hash}.mask.mp4`),
+  };
+}
+
+export async function prepareAlphaLayers(edit, {
+  projectRoot,
+  ensure = ensureAlphaIntake,
+  resolveInput = null,
+  env = process.env,
+} = {}) {
   const layers = Array.isArray(edit?.layers) ? edit.layers : [];
+  const resolver = typeof resolveInput === "function"
+    ? resolveInput
+    : createDeclaredMediaResolver(projectRoot, { env });
   const layerResults = await Promise.all(layers.map(async (layer, index) => {
     if (!layer || typeof layer.src !== "string" || !ALPHA_CONTAINER_PATTERN.test(layer.src)) {
       return { index, layer, candidate: false, ok: true };
     }
     const sourcePath = resolveLayerPath(projectRoot, layer.src);
-    const intake = await ensure(sourcePath);
+    let resolved = null;
+    try {
+      resolved = resolver(layer.id ?? index, { ...layer, path: layer.src });
+    } catch (error) {
+      resolved = { rejected: true, reason: error?.message ?? String(error) };
+    }
+    if (resolved?.rejected === true) {
+      const reason = `rejected-input: ${resolved.reason ?? "unsafe-input"}`;
+      const warning = `layer ${layer.id ?? index}: alpha 取り込みを拒否しました（プロジェクトの許可範囲外または安全でないパスです）: ${resolved.reason ?? "unsafe-input"}`;
+      return {
+        index, layer, candidate: true, ok: false, warning,
+        intake: { ok: false, alpha: null, skipped: false, input: sourcePath, colorPath: null, maskPath: null, reason },
+      };
+    }
+    const resolvedAbsolute = typeof resolved?.absolute === "string" && resolved.absolute !== ""
+      ? path.resolve(resolved.absolute)
+      : null;
+    const input = resolvedAbsolute ?? sourcePath;
+    const ensureOptions = { projectRoot };
+    if (resolved?.scope === "library" && resolvedAbsolute !== null) {
+      const cacheDir = path.join(path.resolve(projectRoot), ".akari", "cache", "media");
+      const cacheInspection = inspectColorIntakeCacheDirectory(projectRoot, cacheDir);
+      if (!cacheInspection.safe) {
+        const reason = `安全でないキャッシュ保存先: ${cacheInspection.reason ?? "unsafe-cache-directory"}`;
+        const warning = `layer ${layer.id ?? index}: alpha 取り込みのキャッシュ保存先が安全ではありません: ${cacheInspection.reason ?? "unsafe-cache-directory"}`;
+        return {
+          index, layer, candidate: true, ok: false, warning,
+          intake: { ok: false, alpha: null, skipped: false, input: resolvedAbsolute, colorPath: null, maskPath: null, reason },
+        };
+      }
+      Object.assign(ensureOptions, alphaCacheOutputPaths(resolvedAbsolute, cacheDir));
+    }
+    const intake = await ensure(input, ensureOptions);
     if (!intake.ok) {
       const warning = `layer ${layer.id ?? index}: alpha 取り込みに失敗したためスキップしました: ${intake.reason}`;
       return { index, layer, candidate: true, ok: false, warning, intake };

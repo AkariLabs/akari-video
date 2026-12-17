@@ -230,9 +230,6 @@ export async function runLocalizeExternalCli(argv, {
             && externalPathKey(existingPath) === candidateKey);
       },
     });
-    const existingPathUsable = existingPath !== null && existingTarget !== null
-      && !ledger.items.some((item) => item !== existing
-        && typeof item?.path === 'string' && externalPathKey(item.path) === externalPathKey(existingPath));
     const fetchedAt = now().toISOString();
     // 台帳の更新・記録・resolved への登録は、保存が成功してから（新規項目と同じ順）。
     // 先に resolved へ載せると、writeAsset が失敗しても 2 件目以降が実体の無いパスへ
@@ -268,18 +265,9 @@ export async function runLocalizeExternalCli(argv, {
       write(stdout, toolsText('tools.localizeExternal.cli.item', { path: entry.path, url }));
       return entry;
     };
-    if (existing && existingPathUsable) {
-      // この URL の既存項目が安全な実体を持つときだけ、その path を更新する。
-      try {
-        await writeAsset(projectRoot, existingPath, fetched.bytes);
-      } catch (error) {
-        if (error instanceof LocalizeLedgerError) return fail(unit, reference, 'unsafe-path');
-        throw error;
-      }
-      return commitWritten(existingPath);
-    }
-    // 新規の保存先は排他的に作成する（`wx`）。既存の未登録ファイルや競合で `EEXIST` に
-    // なったら上書きせず、ハッシュ付きの別名を割り当て直す。
+    // 既存台帳の項目でも、SHA-256 と実体が一致しないファイルは所有していると見なさない。
+    // 一致する実体は上の再利用で return 済みなので、ここからの保存は必ず排他的な別名割り当て
+    // （`wx`）にし、未登録ファイル・競合・ハードリンク共有元を上書きしない。
     let assignment = assignPath();
     let destination = null;
     for (let attempt = 0; attempt < 1000; attempt += 1) {

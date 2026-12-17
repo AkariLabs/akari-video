@@ -186,6 +186,127 @@ function metaPathFor(output) {
   return `${output}.json`;
 }
 
+function isSameOrInside(root, target) {
+  const local = path.relative(root, target);
+  return local === "" || (local !== ".." && !local.startsWith(`..${path.sep}`) && !path.isAbsolute(local));
+}
+
+/**
+ * 色の取り込みの派生物を置くディレクトリ（既定は project の `.akari/cache/media` とその祖先）を
+ * 実体で検査する。シンボリックリンクがプロジェクト外を指す・途中がディレクトリでない・
+ * 実体を読めないときは `safe: false`（読み取り・ロック・作成を一切行わない）。存在しない
+ * 下位ディレクトリはこれから作る予定として安全。部品ベイクの `inspectBakeCacheDirectory()` と
+ * 同じ考え方（media-bin から render-cut のベイク実装へ依存しないよう、この場で完結させる）。
+ * @returns {{directory: string | null, safe: boolean, reason: string | null}}
+ */
+export function inspectColorIntakeCacheDirectory(projectRoot, cacheDirectory) {
+  if (typeof projectRoot !== "string" || projectRoot === "") {
+    return { directory: null, safe: false, reason: "projectRoot is missing" };
+  }
+  const lexicalRoot = path.resolve(projectRoot);
+  const directory = typeof cacheDirectory === "string" && cacheDirectory !== ""
+    ? (path.isAbsolute(cacheDirectory) ? path.resolve(cacheDirectory) : path.resolve(lexicalRoot, cacheDirectory))
+    : path.resolve(lexicalRoot, ".akari", "cache", "media");
+  let root;
+  try {
+    root = fs.realpathSync(lexicalRoot);
+  } catch (error) {
+    // プロジェクト root 自体がまだ無い（テストの仮想パス等）なら、キャッシュの祖先も無いので安全。
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return { directory, safe: true, reason: null };
+    return { directory, safe: false, reason: `project root cannot be resolved: ${error?.message ?? error}` };
+  }
+  const relativeDirectory = path.relative(lexicalRoot, directory);
+  if (relativeDirectory === ".." || relativeDirectory.startsWith(`..${path.sep}`) || path.isAbsolute(relativeDirectory)) {
+    return { directory, safe: false, reason: "cache directory escapes the project" };
+  }
+  const components = relativeDirectory === "" ? [] : relativeDirectory.split(path.sep).filter(Boolean);
+  let current = root;
+  for (const component of components) {
+    const candidate = path.join(current, component);
+    let info;
+    try {
+      info = fs.lstatSync(candidate);
+    } catch (error) {
+      if (error?.code === "ENOENT") return { directory, safe: true, reason: null };
+      return { directory, safe: false, reason: `cannot inspect ${component}: ${error?.message ?? error}` };
+    }
+    if (info.isSymbolicLink()) {
+      let actual;
+      try {
+        actual = fs.realpathSync(candidate);
+      } catch (error) {
+        return { directory, safe: false, reason: `${component} symlink cannot be resolved: ${error?.message ?? error}` };
+      }
+      if (!isSameOrInside(root, actual)) {
+        return { directory, safe: false, reason: `${component} symlink points outside the project` };
+      }
+      let actualInfo;
+      try {
+        actualInfo = fs.statSync(actual);
+      } catch (error) {
+        return { directory, safe: false, reason: `${component} cannot be inspected: ${error?.message ?? error}` };
+      }
+      if (!actualInfo.isDirectory()) {
+        return { directory, safe: false, reason: `${component} does not point to a directory` };
+      }
+      current = actual;
+      continue;
+    }
+    if (!info.isDirectory()) {
+      return { directory, safe: false, reason: `${component} is not a directory` };
+    }
+    current = candidate;
+  }
+  return { directory, safe: true, reason: null };
+}
+
+function inferProjectRootFromPath(target) {
+  let current = path.resolve(target);
+  for (;;) {
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    if (path.basename(parent) === ".akari") return path.dirname(parent);
+    current = parent;
+  }
+}
+
+function inspectCacheForOutput(output, options, { cacheDirectory = null } = {}) {
+  let projectRoot = typeof options.projectRoot === "string" && options.projectRoot !== ""
+    ? path.resolve(options.projectRoot)
+    : null;
+  if (projectRoot === null) projectRoot = inferProjectRootFromPath(cacheDirectory ?? options.cacheDir ?? output);
+  if (projectRoot === null) return { directory: null, safe: true, reason: null };
+  const directory = cacheDirectory
+    ?? (typeof options.cacheDir === "string" && options.cacheDir !== "" ? options.cacheDir : path.dirname(output));
+  const inspection = inspectColorIntakeCacheDirectory(projectRoot, directory);
+  if (!inspection.safe) return inspection;
+  const outputDirectory = path.dirname(path.resolve(output));
+  if (path.resolve(directory) !== outputDirectory) {
+    const outputInspection = inspectColorIntakeCacheDirectory(projectRoot, outputDirectory);
+    if (!outputInspection.safe) return outputInspection;
+  }
+  return inspection;
+}
+
+function inspectCacheForInput(inputPath, options) {
+  let projectRoot = typeof options.projectRoot === "string" && options.projectRoot !== ""
+    ? path.resolve(options.projectRoot)
+    : null;
+  const defaultDirectory = path.join(path.dirname(path.resolve(inputPath)), ".akari", "cache", "media");
+  if (projectRoot === null) {
+    projectRoot = inferProjectRootFromPath(options.cacheDir ?? options.out ?? defaultDirectory);
+  }
+  if (projectRoot === null) return { directory: null, safe: true, reason: null };
+  const directory = typeof options.cacheDir === "string" && options.cacheDir !== ""
+    ? options.cacheDir
+    : (typeof options.out === "string" && options.out !== "" ? path.dirname(options.out) : defaultDirectory);
+  return inspectColorIntakeCacheDirectory(projectRoot, directory);
+}
+
+function cacheSafetyReason(inspection, label = "色の取り込み") {
+  return `${label}のキャッシュ保存先が安全ではありません: ${inspection.reason ?? "unsafe-cache-directory"}`;
+}
+
 function probeJson(args, ffprobe) {
   const result = spawnSync(ffprobe, args, {
     encoding: "utf8",
@@ -472,6 +593,17 @@ export async function ensureTaggedSidecar(inputPath, options = {}) {
 async function ensureTaggedSidecarSync(input, output, options) {
   const startedAt = performance.now();
   const base = { input, outputPath: output, inputSha256: null, sidecar: output };
+  const cacheInspection = inspectCacheForOutput(output, options);
+  if (!cacheInspection.safe) {
+    return {
+      ...base,
+      ok: false,
+      applied: false,
+      skipped: false,
+      reason: cacheSafetyReason(cacheInspection),
+      elapsedMs: performance.now() - startedAt,
+    };
+  }
   try {
     if (TAGGED_SUFFIX && input.endsWith(TAGGED_SUFFIX)) {
       return { ...base, ok: true, applied: false, skipped: true, reason: "already-a-sidecar", elapsedMs: 0 };
@@ -637,6 +769,17 @@ export async function ensureBrowserProxy(inputPath, options = {}) {
 function ensureBrowserProxySync(input, output, options) {
   const startedAt = performance.now();
   const base = { input, outputPath: output, inputSha256: null, sidecar: output };
+  const cacheInspection = inspectCacheForOutput(output, options);
+  if (!cacheInspection.safe) {
+    return {
+      ...base,
+      ok: false,
+      applied: false,
+      skipped: false,
+      reason: cacheSafetyReason(cacheInspection),
+      elapsedMs: performance.now() - startedAt,
+    };
+  }
   try {
     if (input.endsWith(BROWSER_PROXY_SUFFIX)) {
       return { ...base, ok: true, applied: false, skipped: true, reason: "already-a-sidecar", elapsedMs: 0 };
@@ -763,9 +906,26 @@ function ensureBrowserProxySync(input, output, options) {
  * - それ以外 → 何もしない
  */
 export async function ensureColorIntake(inputPath, options = {}) {
+  const startedAt = performance.now();
   const ffprobe = options.ffprobe ?? resolveFfprobe();
   const ffmpeg = options.ffmpeg ?? resolveFfmpeg();
   const input = path.resolve(inputPath);
+  const cacheInspection = inspectCacheForInput(input, options);
+  if (!cacheInspection.safe) {
+    return {
+      ok: false,
+      action: "none",
+      applied: false,
+      skipped: false,
+      input,
+      originalPath: null,
+      outputPath: input,
+      inputSha256: null,
+      reason: cacheSafetyReason(cacheInspection),
+      classification: null,
+      elapsedMs: performance.now() - startedAt,
+    };
+  }
   const noop = (reason, classification = null) => ({
     ok: true,
     action: "none",
@@ -888,6 +1048,13 @@ export async function applyColorIntakeToEdit(edit, {
   const resolvedCacheDir = path.resolve(cacheDir ?? path.join(root, ".akari", "cache", "media"));
   const results = [];
   const warnings = [];
+  const cacheInspection = inspectColorIntakeCacheDirectory(root, resolvedCacheDir);
+  if (!cacheInspection.safe) {
+    const warning = `${cacheSafetyReason(cacheInspection)}ため、色の取り込みを中止しました`;
+    warnings.push(warning);
+    if (logger) logger(warning);
+    return { edit: copy, results, warnings };
+  }
   const sources = Array.isArray(copy?.sources)
     ? copy.sources
     : (copy?.source && typeof copy.source === "object" ? [{ id: "default", ...copy.source }] : []);
@@ -954,6 +1121,7 @@ export async function applyColorIntakeToEdit(edit, {
     }
     const result = await ensure(input, {
       cacheDir: resolvedCacheDir,
+      projectRoot: root,
       ...(ffmpeg ? { ffmpeg } : {}),
       ...(ffprobe ? { ffprobe } : {}),
       force,
@@ -1006,7 +1174,18 @@ function collectUsedSourceIds(edit) {
     if (!Array.isArray(items)) return;
     for (const item of items) {
       if (!item || typeof item !== "object") continue;
-      if (item.source?.kind === "media" && typeof item.source.src === "string") ids.add(item.source.src);
+      if (item.source?.kind === "media") {
+        if (typeof item.source.src === "string") ids.add(item.source.src);
+        // mask と regions[].maskRef も sources[].id を指す（edit-v2 の media item）。
+        if (typeof item.mask === "string" && item.mask !== "") ids.add(item.mask);
+        if (Array.isArray(item.regions)) {
+          for (const region of item.regions) {
+            if (region && typeof region === "object" && typeof region.maskRef === "string" && region.maskRef !== "") {
+              ids.add(region.maskRef);
+            }
+          }
+        }
+      }
       if (Array.isArray(item.items)) visit(item.items);
     }
   };
