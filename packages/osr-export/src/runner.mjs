@@ -165,7 +165,11 @@ export function resolveLinuxDisplayMode({ platform, env = {} } = {}) {
 }
 
 function hasLinuxDisplayStartupFailure(stderr) {
-  return /Missing X server or \$DISPLAY|The platform failed to initialize\.|Invalid ozone platform:|ozone_platform_[^\s:]+\.cc:[^\r\n]*(?:failed to (?:initialize|connect)|unable to (?:initialize|connect))|xvfb-run: error:/iu.test(stderr);
+  return /Missing X server or \$DISPLAY|Could not open the default X display|ANGLE Display::initialize error|The platform failed to initialize\.|Invalid ozone platform:|ozone_platform_[^\s:]+\.cc:[^\r\n]*(?:failed to (?:initialize|connect)|unable to (?:initialize|connect))|xvfb-run: error:/iu.test(stderr);
+}
+
+function hasLinuxGpuStartupFailure(stderr) {
+  return /GPU process launch failed|Failed to launch GPU process|GPU process exited unexpectedly|GPU process isn't usable|Exiting GPU process due to errors during initialization/iu.test(stderr);
 }
 
 function absoluteLinuxPathEntries(path = "/usr/bin:/bin") {
@@ -249,7 +253,11 @@ export async function launchElectronExport(launcher, options, {
       } catch { /* 警告の出力失敗で書き出し結果を変えない。 */ }
     };
     const displayMode = resolveLinuxDisplayMode({ platform, env });
-    const linuxSwitches = displayMode === "headless" ? [LINUX_HEADLESS_SWITCH] : [];
+    const headless = displayMode === "headless";
+    const gpuExit = options.exit === "gpu";
+    const linuxSwitches = headless ? [LINUX_HEADLESS_SWITCH, ...SOFT_CHROMIUM_SWITCHES] : [];
+    // GPU keeps its encoder policy. OSR also uses the child runtime's soft profile.
+    if (headless && !gpuExit) launchOptions.soft = true;
     if (platform === "linux" && getEffectiveUid?.() === 0) {
       linuxSwitches.push("--no-sandbox");
       warn("Linux で root として実行しているため、Electron を --no-sandbox 付きで起動します");
@@ -289,8 +297,10 @@ export async function launchElectronExport(launcher, options, {
         onStdout, onStderr: options.onStderr, exit: options.exit, platform,
         stopXvfb: xvfbRun ? (child) => stopXvfbTree(child, listDescendantPids, killProcess) : null,
         detectLinuxDisplayFailure: displayMode !== "none",
+        detectLinuxHeadlessGpuFailure: headless && gpuExit,
         // 古いランタイムは処理開始を報告しないため、処理済みフレームの報告も検査する。
-        hasStartedFrames: () => frameProcessingStarted || progressLines > 0 || pendingStdout.startsWith("PROGRESS frame="),
+        hasStartedFrames: () => frameProcessingStarted || progressLines > 0
+          || pendingStdout === LINUX_FRAME_START || pendingStdout.startsWith("PROGRESS frame="),
         exitGraceMs: effectiveExitGraceMs,
         warnOnExitTimeout,
       });
@@ -319,7 +329,7 @@ export async function launchElectronExport(launcher, options, {
         try {
           await run(args);
         } catch (error) {
-          if (displayMode === "headless" && !error.cause && error.electronExit?.displayStartupFailed) {
+          if (headless && !error.cause && error.electronExit?.displayStartupFailed) {
             const xvfbRun = env[LINUX_DISPLAY_ENV] === "headless" ? null : await findXvfbRunImpl(env.PATH);
             if (!xvfbRun) throw withLinuxDisplayHint(error);
             warn("画面なしでの Electron の起動に失敗したため、xvfb-run -a で再試行します");
@@ -351,7 +361,7 @@ export async function launchElectronExport(launcher, options, {
       error.gpuPreference = gpuPreference;
       throw error;
     }
-    return { launcher, gpuPreference, ...(gpuSandbox ? { gpuSandbox } : {}) };
+    return { launcher, gpuPreference, ...(headless && !gpuExit ? { soft: true } : {}), ...(gpuSandbox ? { gpuSandbox } : {}) };
   } finally {
     if (temporaryUserData) {
       await rm(temporaryUserData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
@@ -524,7 +534,7 @@ function stopXvfbTree(child, listDescendantPids, killProcess) {
 
 function spawnAndWait(command, args, {
   spawnImpl, env, onStdout, onStderr, exit, platform, stopXvfb,
-  detectLinuxDisplayFailure, hasStartedFrames, exitGraceMs, warnOnExitTimeout,
+  detectLinuxDisplayFailure, detectLinuxHeadlessGpuFailure, hasStartedFrames, exitGraceMs, warnOnExitTimeout,
 }) {
   return new Promise((resolvePromise, rejectPromise) => {
     let stderrTail = Buffer.alloc(0);
@@ -532,6 +542,7 @@ function spawnAndWait(command, args, {
     let gpuDllLoadFailed = false;
     let displayDetectionTail = "";
     let displayStartupFailed = false;
+    let linuxGpuStartupFailed = false;
     let exitTimer = null;
     let reportedCode = null;
     let settled = false;
@@ -550,7 +561,12 @@ function spawnAndWait(command, args, {
       const error = new Error(cause ? `${message}\nElectron の起動エラー: ${cause.message}` : message);
       error.electronExit = { exit, code, signal, hint: electronExitHint({ code, signal, stderrTail: tail, platform, args, gpuDllLoadFailed }) };
       if (platform === "win32") Object.assign(error.electronExit, { stderrTail: tail, gpuDllLoadFailed });
-      if (displayStartupFailed && !hasStartedFrames()) error.electronExit.displayStartupFailed = true;
+      if (!cause && !hasStartedFrames()) {
+        if (displayStartupFailed) error.electronExit.displayStartupFailed = true;
+        if (detectLinuxHeadlessGpuFailure && (displayStartupFailed || linuxGpuStartupFailed)) {
+          error.electronExit.linuxHeadlessGpuStartupFailed = true;
+        }
+      }
       if (cause) error.cause = cause;
       return error;
     };
@@ -596,6 +612,7 @@ function spawnAndWait(command, args, {
       if (detectLinuxDisplayFailure && !displayStartupFailed) {
         const text = displayDetectionTail + bytes.toString("utf8");
         displayStartupFailed = hasLinuxDisplayStartupFailure(text);
+        if (detectLinuxHeadlessGpuFailure) linuxGpuStartupFailed ||= hasLinuxGpuStartupFailure(text);
         // stderrTail から消えた起動エラーも再試行の判定に使う。
         displayDetectionTail = text.slice(-256);
       }

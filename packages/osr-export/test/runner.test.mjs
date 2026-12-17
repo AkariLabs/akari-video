@@ -1064,6 +1064,7 @@ function gpuDllStderr(code = -1073741515, marker = "") {
 const LINUX_HEADLESS_SWITCH = "--ozone-platform=headless";
 const MISSING_DISPLAY = "Missing X server or $DISPLAY\n";
 const OZONE_FAILURE = "The platform failed to initialize. Exiting.\n";
+const ANGLE_FAILURE = "[124:1218/065148.301731:ERROR:ui/gl/angle_platform_impl.cc:42] Display.cpp:1093 (initialize): ANGLE Display::initialize error 12289: Could not open the default X display.\n";
 
 test("Linux display mode honors X11, Wayland and explicit overrides", () => {
   const scenarios = [
@@ -1098,7 +1099,7 @@ for (const tier of [1, 2]) {
 
     assert.equal(calls.length, 1);
     const [{ args }] = calls;
-    for (const flag of [LINUX_HEADLESS_SWITCH, "--no-sandbox"]) {
+    for (const flag of [LINUX_HEADLESS_SWITCH, "--no-sandbox", ...runner.SOFT_CHROMIUM_SWITCHES]) {
       assert.equal(args.filter((arg) => arg === flag).length, 1);
       assert.ok(args.indexOf(flag) < args.indexOf(tier === 1 ? "--akari-main" : "--render"));
       if (tier === 2) assert.ok(args.indexOf(flag) > args.indexOf(mainScript));
@@ -1167,6 +1168,9 @@ for (const { name, mode, xvfbInstalled, firstFailure, firstStdout = [], retryFai
   { name: "auto does not retry after the first frame starts", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, firstStdout: ["PROGRESS frame-", "start\n"], attempts: 1 },
   { name: "auto does not retry after an older runtime has processed a frame", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, firstStdout: ["PROGRESS frame=1 total=2\n"], attempts: 1 },
   { name: "auto reports a missing display without xvfb-run", firstFailure: MISSING_DISPLAY, attempts: 1, hasHint: true },
+  { name: "auto retries an ANGLE startup SIGSEGV", xvfbInstalled: true, firstFailure: ANGLE_FAILURE, attempts: 2 },
+  { name: "auto reports an ANGLE startup SIGSEGV without xvfb-run", firstFailure: ANGLE_FAILURE, attempts: 1, hasHint: true },
+  { name: "auto does not retry an ANGLE SIGSEGV after a frame starts", xvfbInstalled: true, firstFailure: ANGLE_FAILURE, firstStdout: ["PROGRESS frame-start\n"], attempts: 1 },
   { name: "auto ignores unrelated child failures", xvfbInstalled: true, firstFailure: "render failed\n", attempts: 1 },
   { name: "forced headless does not retry", mode: "headless", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, attempts: 1, hasHint: true },
   { name: "forced xvfb wraps the initial launch", mode: "xvfb", xvfbInstalled: true, attempts: 1 },
@@ -1194,7 +1198,8 @@ for (const { name, mode, xvfbInstalled, firstFailure, firstStdout = [], retryFai
           ? [failure.slice(0, 12), failure.slice(12), "x".repeat(4096)]
           : failure ? [failure] : [];
         return spawnMock({
-          calls, code: failure ? 1 : 0, stderr, stdout: calls.length === 0 ? firstStdout : [],
+          calls, code: failure === ANGLE_FAILURE ? null : failure ? 1 : 0, signal: failure === ANGLE_FAILURE ? "SIGSEGV" : null,
+          stderr, stdout: calls.length === 0 ? firstStdout : [],
           beforeClose: failure ? undefined : () => writeFile(out, "video"),
         })(command, args, options);
       },

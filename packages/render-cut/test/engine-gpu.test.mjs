@@ -4,11 +4,18 @@ import { setLanguage } from '../../i18n/index.mjs';
 setLanguage('ja');
 after(() => setLanguage(undefined));
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
-import { attachGpuFailureContext, FALLBACK_REASONS } from "../../gpu-export/src/index.mjs";
+import { attachGpuFailureContext, exportWithGpu, FALLBACK_REASONS } from "../../gpu-export/src/index.mjs";
+import { launchGpuExport } from "../../gpu-export/src/runner.mjs";
+import { resolveFfmpeg } from "../../media-bin/src/index.mjs";
+import { exportWithOsr } from "../../osr-export/src/index.mjs";
+import { launchElectronExport, SOFT_CHROMIUM_SWITCHES } from "../../osr-export/src/runner.mjs";
 
 import {
   assertGpuEligibility,
@@ -85,6 +92,82 @@ test("explicit gpu remains fail-closed", async () => {
 const H264_CAUSE = "WebCodecs H.264 config is unsupported: prefer-hardware (avc1.640028) renderer=SwiftShader";
 const H264_REASON = "h264-encoder-unsupported";
 const DOM_REASON = "dom-fragment-runtime";
+
+const ANGLE_STARTUP_FAILURE = "[124:1218/065148.301731:ERROR:ui/gl/angle_platform_impl.cc:42] Display.cpp:1093 (initialize): ANGLE Display::initialize error 12289: Could not open the default X display.";
+const GPU_PROCESS_STARTUP_FAILURE = "[124:ERROR:content/browser/gpu/gpu_process_host.cc:999] GPU process launch failed: error_code=1002";
+
+for (const {
+  name, platform = "linux", env = {}, engineRequested = "auto", stderr = ANGLE_STARTUP_FAILURE,
+  stdout = [], headless = true, fallback = false, hint = false,
+} of [
+  { name: "auto falls back after the ANGLE SIGSEGV", fallback: true },
+  { name: "forced headless falls back after GPU process launch failure", env: { DISPLAY: ":1", AKARI_EXPORT_LINUX_DISPLAY: "headless" }, stderr: GPU_PROCESS_STARTUP_FAILURE, fallback: true },
+  { name: "explicit gpu stays failed with guidance", engineRequested: "gpu", hint: true },
+  { name: "no fallback once a frame starts", stdout: ["PROGRESS frame-", "start\n"] },
+  { name: "no fallback for an unrelated SIGSEGV", stderr: "renderer crashed" },
+  { name: "X11 keeps its behavior", env: { DISPLAY: ":1" }, headless: false },
+  { name: "Wayland keeps its behavior", env: { WAYLAND_DISPLAY: "wayland-0" }, headless: false },
+  { name: "macOS keeps its behavior", platform: "darwin", headless: false },
+  { name: "Windows keeps its behavior", platform: "win32", headless: false },
+]) {
+  test(`Linux GPU startup: ${name}`, async (t) => {
+    const projectRoot = await mkdtemp(join(tmpdir(), "render-gpu-startup-"));
+    t.after(() => rm(projectRoot, { recursive: true, force: true }));
+    const launcher = { tier: 2, executable: "/electron" };
+    const out = join(projectRoot, "out.mp4");
+    const options = { launcher, projectRoot, out, width: 64, height: 64, fps: 1, duration: 1, io: {} };
+    const calls = [];
+    const spawnImpl = (_command, args) => {
+      const gpu = /gpu-export/u.test(args[0]);
+      calls.push({ gpu, args });
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+      setImmediate(async () => {
+        try {
+          if (gpu) {
+            for (const chunk of stdout) child.stdout.write(chunk);
+            child.stderr.end(`${stderr}\n`);
+            child.emit("close", null, "SIGSEGV");
+          } else {
+            const videoPath = args[args.indexOf("--out") + 1];
+            execFileSync(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=1", "-frames:v", "1", "-c:v", "libx264", videoPath]);
+            await writeFile(join(dirname(videoPath), "run.json"), JSON.stringify({ status: "completed" }));
+            child.stdout.end("PROGRESS frame=1 total=1\n");
+            child.emit("close", 0, null);
+          }
+        } catch (error) { child.emit("error", error); }
+      });
+      return child;
+    };
+    const dependencies = { spawnImpl, platform, env, getEffectiveUid: () => 1000, findXvfbRun: async () => null, guiSession: { probe: () => "Aqua" } };
+    const execution = runGpuWithRuntimeFallback({
+      engineRequested,
+      runGpu: () => exportWithGpu({ ...options, eligibility: { eligible: true }, launcherRunner: (candidate, args) => launchGpuExport(candidate, args, dependencies) }),
+      runOsr: () => exportWithOsr({ ...options, launcherRunner: (candidate, args) => launchElectronExport(candidate, args, dependencies) }),
+    });
+    if (fallback) {
+      const result = await execution;
+      assert.equal(result.engine, "osr");
+      assert.equal(result.fallback.reason, "linux-headless-gpu-startup-failed");
+      assert.equal(result.result.receipt.memory.profile, "soft");
+      assert.equal(result.result.receipt.finalVerify.matched, true);
+      assert.ok(calls[1].args.includes("--soft"));
+    } else {
+      await assert.rejects(execution, (error) => {
+        assert.equal(error.electronExit.signal, "SIGSEGV");
+        assert.equal(/--engine osr.*--engine auto/u.test(error.message), hint);
+        return true;
+      });
+    }
+    assert.deepEqual(calls.map(({ gpu }) => gpu), fallback ? [true, false] : [true]);
+    for (const { args } of calls) {
+      for (const flag of ["--ozone-platform=headless", ...SOFT_CHROMIUM_SWITCHES]) {
+        assert.equal(args.filter((arg) => arg === flag).length, Number(headless), flag);
+        if (headless) assert.ok(args.indexOf(flag) < args.indexOf("--render"), flag);
+      }
+      assert.ok(!args.includes("--no-sandbox"));
+    }
+  });
+}
 
 for (const { platform, recordedPlatform, reasonCode, hasDom = false, expectedReason } of [
   { platform: "linux", recordedPlatform: "linux", reasonCode: H264_REASON, expectedReason: H264_REASON },
