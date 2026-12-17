@@ -1672,8 +1672,12 @@ function layerEffectiveScale() {
   return rect.width > 0 ? rect.width / os.width : 1;
 }
 
+function assertPreviewWritable() {
+  if (isOutputMode) throw new Error('出力プレビューは閲覧専用のため保存できません');
+}
 async function layerWriteViaPut(layerId, patch) {
   try {
+    assertPreviewWritable();
     const res = await fetch('/api/summary');
     if (!res.ok) throw new Error(`編集データを読めません: HTTP ${res.status}`);
     const edit = await res.json();
@@ -3119,6 +3123,7 @@ function renderCutInfoContent(seg) {
   document.getElementById('cut-delete-btn').addEventListener('click', () => deleteCut(selectedCutIndex));
   document.getElementById('cut-apply-btn').addEventListener('click', async () => {
     if (selectedCutIndex < 0) return;
+    if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
     const inVal = Number(document.getElementById('cut-inp-in').value);
     const outVal = Number(document.getElementById('cut-inp-out').value);
     const speedVal = Number(document.getElementById('cut-inp-speed').value);
@@ -3202,6 +3207,7 @@ function findFreeSourceRange(cuts, fromSec, direction) {
 }
 
 async function addCutAt(index, where) {
+  if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
   if (!Array.isArray(summary?.cuts) || index < 0) return;
   let cutIndex;
   try { cutIndex = await refreshedCutIndex(index); }
@@ -3235,6 +3241,7 @@ async function addCutAt(index, where) {
 }
 
 async function moveCut(index, dir) {
+  if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
   if (!Array.isArray(summary?.cuts) || index < 0) return;
   let cutIndex;
   try { cutIndex = await refreshedCutIndex(index); }
@@ -3261,6 +3268,7 @@ async function moveCut(index, dir) {
 }
 
 async function deleteCut(index) {
+  if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
   if (!Array.isArray(summary?.cuts) || index < 0) return;
   let cutIndex;
   try { cutIndex = await refreshedCutIndex(index); }
@@ -3370,7 +3378,7 @@ zoomLayer.addEventListener('pointerleave', onPenPointerUp);
 // --- Edit mode（オーバーレイのドラッグ編集のみ。レイヤー/字幕スタイルの編集は shell 側の担当） ---
 function computePreviewToolModeState(mode, options = {}) {
   const requested = mode === 'edit' || mode === 'pen' ? mode : 'none';
-  const activeMode = options.readOnly && requested === 'edit' ? 'none' : requested;
+  const activeMode = options.readOnly ? 'none' : requested;
   const nextEdit = activeMode === 'edit';
   const nextPen = activeMode === 'pen';
   return {
@@ -4154,6 +4162,7 @@ async function deleteSelectedOverlay() {
 
 async function deleteOverlayViaPut(overlayId) {
   try {
+    assertPreviewWritable();
     const res = await fetch('/api/summary');
     if (!res.ok) throw new Error(`編集データを読めません: HTTP ${res.status}`);
     const edit = await res.json();
@@ -4179,6 +4188,7 @@ async function overlayWriteViaPut(editPath, overlayId, patch) {
   // html は edit.json ではなく overlays[].html が指す断片ファイルへ書く（契約上ファイル参照。
   // edit.json へマージすると lint「html does not resolve to a regular file」で 422 になる）
   try {
+    assertPreviewWritable();
     const { html, ...rest } = patch || {};
     if (typeof html === 'string') {
       const put = await fetch('/api/overlay-html', {
@@ -4778,6 +4788,10 @@ if (isOutputMode) {
   document.title = 'AKARI Video Preview (出力)';
   outputBtn.hidden = true;
   reviewRecordBtn.hidden = true;
+  editToggle.hidden = true;
+  editToggle.disabled = true;
+  penToggle.hidden = true;
+  penToggle.disabled = true;
 } else {
   outputBtn.hidden = false;
   outputBtn.addEventListener('click', () => {

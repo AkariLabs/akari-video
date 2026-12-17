@@ -69,6 +69,7 @@ function createWriteErrorHarness(fetchImpl, messages = undefined) {
     extractFunction(appSource, 'formatPreviewSavePrefix'),
     extractFunction(appSource, 'showWriteError'),
     extractFunction(appSource, 'clearWriteError'),
+    extractFunction(appSource, 'assertPreviewWritable'),
     extractFunction(appSource, 'overlayWriteViaPut'),
     extractFunction(appSource, 'layerWriteViaPut'),
     extractFunction(appSource, 'deleteOverlayViaPut'),
