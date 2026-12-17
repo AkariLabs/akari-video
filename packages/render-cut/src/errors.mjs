@@ -1,5 +1,9 @@
-import { RefusalError } from "../../osr-export/src/output-safety.mjs";
-export { RefusalError };
+export class RefusalError extends Error {
+  constructor(message, exitCode = 1) {
+    super(message);
+    this.exitCode = exitCode;
+  }
+}
 
 export class ExecutionError extends Error {}
 

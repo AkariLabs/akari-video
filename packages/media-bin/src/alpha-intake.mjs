@@ -14,6 +14,7 @@ import {
 
 import { ensureMask, probeAlphaSource } from "../../../skills/analyze-footage/bin/person-matte/mask-from-alpha.mjs";
 import { MASK_CRF, MASK_FORMAT } from "../../../skills/analyze-footage/bin/person-matte/mask-format.mjs";
+import { hasProjectAkariDirectory } from "../../asset-resolver/src/project-root.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "./index.mjs";
 import { inspectColorIntakeCacheDirectory } from "./color-intake.mjs";
 
@@ -377,13 +378,8 @@ function resolveAlphaProjectRoot(options, input, outputs) {
     if (inspectTerminalFile(path.join(current, "edit.json")).state === "file") {
       return current;
     }
-    if (homeDir === null || current !== homeDir) {
-      const candidate = path.join(current, ".akari");
-      try {
-        if (fs.lstatSync(candidate).isDirectory()) return current;
-      } catch {
-        // 祖先を順に探す。
-      }
+    if ((homeDir === null || current !== homeDir) && hasProjectAkariDirectory(current, options.env ?? process.env)) {
+      return current;
     }
     if (homeDir !== null && current === homeDir) {
       return path.dirname(path.resolve(input));

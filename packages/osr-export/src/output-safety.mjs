@@ -2,12 +2,8 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSyn
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-export class RefusalError extends Error {
-  constructor(message, exitCode = 1) {
-    super(message);
-    this.exitCode = exitCode;
-  }
-}
+import { RefusalError } from "../../render-cut/src/errors.mjs";
+export { RefusalError };
 
 export const PNG_OUTPUT_RECEIPT_FILE = ".akari-render-receipt.json";
 export const PNG_OUTPUT_RECEIPT_SCHEMA = "akari-render-cut-png-output/v1";
