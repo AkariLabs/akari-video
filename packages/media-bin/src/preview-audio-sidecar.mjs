@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
 import { resolveFfmpeg, resolveFfprobe } from './index.mjs';
+import { inspectColorIntakeCacheDirectory } from './color-intake.mjs';
 
 export const PREVIEW_AUDIO_RECIPE = 'preview-audio-flac-v2';
 export const PREVIEW_AUDIO_PCM_RECIPE = 'preview-audio-pcm-v1';
@@ -959,7 +960,32 @@ export function ensurePreviewAudioSidecar(options) {
   return pending;
 }
 
+const PREVIEW_AUDIO_SIDECAR_FILE = /^([0-9a-f]{40})(?:\.flac|\.pcm|\.no-audio\.json|\.failed\.json|\.json)$/u;
+const PREVIEW_AUDIO_PROBE_FILE = /^probe-([0-9a-f]{40})\.json$/u;
+const LEGACY_SPEECH_ATEMPO_FILE = /^[0-9a-f]{40}\.wav$/u;
+
+// 整理の前にキャッシュの祖先と最終ディレクトリを実体検査する（B18）。プロジェクト外を指す
+// リンクやディレクトリでない途中要素があれば、preview-audio / speech-atempo のどちらも触らない。
+function inspectPreviewAudioSweepCache(cacheDir) {
+  const resolvedCacheDir = path.resolve(cacheDir);
+  const projectRoot = path.basename(resolvedCacheDir) === 'cache'
+    && path.basename(path.dirname(resolvedCacheDir)) === '.akari'
+    ? path.dirname(path.dirname(resolvedCacheDir))
+    : resolvedCacheDir;
+  for (const directory of [
+    resolvedCacheDir,
+    path.resolve(resolvedCacheDir, 'preview-audio'),
+    path.resolve(resolvedCacheDir, 'speech-atempo'),
+  ]) {
+    const inspection = inspectColorIntakeCacheDirectory(projectRoot, directory);
+    if (!inspection.safe) return inspection;
+  }
+  return { safe: true, reason: null };
+}
+
 export function sweepPreviewAudioSidecars({ cacheDir, keepKeys, minAgeMs = 0, keepProbes }) {
+  const cacheInspection = inspectPreviewAudioSweepCache(cacheDir);
+  if (!cacheInspection.safe) return { removed: 0, bytes: 0 };
   const kept = new Set(Array.from(keepKeys ?? [], value => String(value).replace(/\.(?:flac|pcm)$/u, '')));
   const keptProbes = new Set(Array.from(keepProbes ?? [], value =>
     String(value).replace(/^probe-/u, '').replace(/\.json$/u, '')));
@@ -973,9 +999,10 @@ export function sweepPreviewAudioSidecars({ cacheDir, keepKeys, minAgeMs = 0, ke
       // ffmpeg が開いている最中に rm すると Windows は EPERM を投げ、以前はそれが
       // /api/summary まで抜けてサーバごと落ちた（実機 2026-09-05 14:25）。掃除の対象外にする。
       if (entry.name.startsWith('.') || /\.tmp\./u.test(entry.name)) continue;
-      const match = /^(.*?)(?:\.flac|\.pcm|\.no-audio\.json|\.failed\.json|\.json)$/u.exec(entry.name);
-      if (!match) continue;
-      const key = match[1];
+      const sidecarMatch = PREVIEW_AUDIO_SIDECAR_FILE.exec(entry.name);
+      const probeMatch = sidecarMatch ? null : PREVIEW_AUDIO_PROBE_FILE.exec(entry.name);
+      if (!sidecarMatch && !probeMatch) continue;
+      const key = sidecarMatch ? sidecarMatch[1] : `probe-${probeMatch[1]}`;
       const probingFile = key.startsWith('probe-');
       const outputPath = path.join(outputDirectory, `${key}.flac`);
       const pcmPath = path.join(outputDirectory, `${key}.pcm`);
@@ -1003,7 +1030,7 @@ export function sweepPreviewAudioSidecars({ cacheDir, keepKeys, minAgeMs = 0, ke
   const legacyDirectory = path.resolve(cacheDir, 'speech-atempo');
   try {
     for (const entry of fs.readdirSync(legacyDirectory, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.wav')) continue;
+      if (!entry.isFile() || !LEGACY_SPEECH_ATEMPO_FILE.test(entry.name)) continue;
       const target = path.join(legacyDirectory, entry.name);
       try {
         const stat = fs.statSync(target);
@@ -1015,7 +1042,10 @@ export function sweepPreviewAudioSidecars({ cacheDir, keepKeys, minAgeMs = 0, ke
         if (!['ENOENT', 'EPERM', 'EBUSY', 'EACCES'].includes(error?.code)) throw error;
       }
     }
-    if (fs.readdirSync(legacyDirectory).length === 0) fs.rmdirSync(legacyDirectory);
+    if (fs.readdirSync(legacyDirectory).length === 0
+      && !fs.lstatSync(legacyDirectory).isSymbolicLink()) {
+      fs.rmdirSync(legacyDirectory);
+    }
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
   }

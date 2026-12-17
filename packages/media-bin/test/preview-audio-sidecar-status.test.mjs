@@ -91,19 +91,22 @@ test('ffmpeg / ffprobe の音声なし実文言と一時エラーを分類する
 
 test('掃除は JSON 同伴・孤児・probe を削除し、keepKeys・新しいファイル・tmp は残す', t => {
   const f = fixture(t);
+  const orphanName = `${'a'.repeat(40)}.failed.json`;
+  const probeName = `probe-${'b'.repeat(40)}.json`;
+  const youngName = `${'c'.repeat(40)}.json`;
   for (const suffix of ['.flac', '.json', '.no-audio.json', '.failed.json']) f.json(suffix, {});
-  for (const name of ['orphan.failed.json', 'probe-old.json', 'young.json', '.hidden.json', 'work.tmp.flac', 'work.tmp.json']) {
+  for (const name of [orphanName, probeName, youngName, '.hidden.json', 'work.tmp.flac', 'work.tmp.json']) {
     fs.writeFileSync(path.join(f.directory, name), '{}');
   }
   const old = new Date(Date.now() - 7200000);
   for (const name of fs.readdirSync(f.directory)) {
-    if (name !== 'young.json') fs.utimesSync(path.join(f.directory, name), old, old);
+    if (name !== youngName) fs.utimesSync(path.join(f.directory, name), old, old);
   }
   sweepPreviewAudioSidecars({ cacheDir: f.root, keepKeys: [f.key], minAgeMs: 3600000 });
   assert.ok(fs.existsSync(f.file('.json')));
-  assert.ok(!fs.existsSync(path.join(f.directory, 'orphan.failed.json')));
-  assert.ok(!fs.existsSync(path.join(f.directory, 'probe-old.json')));
-  assert.ok(fs.existsSync(path.join(f.directory, 'young.json')));
+  assert.ok(!fs.existsSync(path.join(f.directory, orphanName)));
+  assert.ok(!fs.existsSync(path.join(f.directory, probeName)));
+  assert.ok(fs.existsSync(path.join(f.directory, youngName)));
   const result = sweepPreviewAudioSidecars({ cacheDir: f.root, keepKeys: [] });
   assert.equal(result.removed, 5);
   assert.deepEqual(fs.readdirSync(f.directory).sort(), ['.hidden.json', 'work.tmp.flac', 'work.tmp.json']);
@@ -243,4 +246,98 @@ test('背景生成は JSON を書きイベントを一度配る', { skip: proces
   assert.equal((await event).state, 'ready');
   assert.equal(previewAudioSidecarStatus(options).state, 'ready');
   assert.ok(fs.existsSync(f.file('.json')));
+});
+
+test('B18: キャッシュが外部へのリンクなら何も消さない', t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'akari-audio-sweep-safety-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const key = 'a'.repeat(40);
+  const probe = 'b'.repeat(40);
+  const old = new Date(Date.now() - 7200000);
+  const externalPreview = path.join(base, 'external-preview');
+  fs.mkdirSync(externalPreview);
+  for (const name of [`${key}.flac`, `${key}.pcm`, `${key}.json`, `${key}.no-audio.json`,
+    `${key}.failed.json`, `probe-${probe}.json`, 'edit.json']) {
+    fs.writeFileSync(path.join(externalPreview, name), 'external');
+  }
+  const externalLegacy = path.join(base, 'external-legacy');
+  fs.mkdirSync(externalLegacy);
+  for (const name of [`${key}.wav`, 'edit.wav']) {
+    fs.writeFileSync(path.join(externalLegacy, name), 'external');
+  }
+  for (const directory of [externalPreview, externalLegacy]) {
+    for (const name of fs.readdirSync(directory)) fs.utimesSync(path.join(directory, name), old, old);
+  }
+  const projectRoot = path.join(base, 'project');
+  fs.mkdirSync(path.join(projectRoot, '.akari', 'cache'), { recursive: true });
+  fs.symlinkSync(externalPreview, path.join(projectRoot, '.akari', 'cache', 'preview-audio'), 'dir');
+  fs.symlinkSync(externalLegacy, path.join(projectRoot, '.akari', 'cache', 'speech-atempo'), 'dir');
+  const result = sweepPreviewAudioSidecars({
+    cacheDir: path.join(projectRoot, '.akari', 'cache'), keepKeys: [], minAgeMs: 3600000,
+  });
+  assert.deepEqual(result, { removed: 0, bytes: 0 });
+  assert.deepEqual(fs.readdirSync(externalPreview).sort(), [
+    `${key}.failed.json`, `${key}.flac`, `${key}.json`, `${key}.no-audio.json`, `${key}.pcm`,
+    'edit.json', `probe-${probe}.json`,
+  ].sort());
+  assert.deepEqual(fs.readdirSync(externalLegacy).sort(), [`${key}.wav`, 'edit.wav'].sort());
+
+  const projectRoot2 = path.join(base, 'project2');
+  fs.mkdirSync(path.join(projectRoot2, '.akari'), { recursive: true });
+  const externalCache = path.join(base, 'external-cache');
+  fs.mkdirSync(path.join(externalCache, 'preview-audio'), { recursive: true });
+  fs.mkdirSync(path.join(externalCache, 'speech-atempo'), { recursive: true });
+  fs.writeFileSync(path.join(externalCache, 'preview-audio', `${key}.json`), 'external');
+  fs.writeFileSync(path.join(externalCache, 'preview-audio', 'edit.json'), 'external');
+  fs.writeFileSync(path.join(externalCache, 'speech-atempo', `${key}.wav`), 'external');
+  for (const directory of [
+    path.join(externalCache, 'preview-audio'), path.join(externalCache, 'speech-atempo'),
+  ]) {
+    for (const name of fs.readdirSync(directory)) fs.utimesSync(path.join(directory, name), old, old);
+  }
+  fs.symlinkSync(externalCache, path.join(projectRoot2, '.akari', 'cache'), 'dir');
+  const ancestorResult = sweepPreviewAudioSidecars({
+    cacheDir: path.join(projectRoot2, '.akari', 'cache'), keepKeys: [], minAgeMs: 3600000,
+  });
+  assert.deepEqual(ancestorResult, { removed: 0, bytes: 0 });
+  assert.deepEqual(fs.readdirSync(path.join(externalCache, 'preview-audio')).sort(),
+    [`${key}.json`, 'edit.json'].sort());
+  assert.deepEqual(fs.readdirSync(path.join(externalCache, 'speech-atempo')), [`${key}.wav`]);
+});
+
+test('B18: 整理は正規キーのファイルだけを消し、edit.json などは残す（リンク経由 root でも動く）', t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'akari-audio-sweep-names-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const projectRoot = path.join(base, 'project');
+  const linkedRoot = path.join(base, 'link');
+  const cacheDir = path.join(projectRoot, '.akari', 'cache');
+  const directory = path.join(cacheDir, 'preview-audio');
+  const legacy = path.join(cacheDir, 'speech-atempo');
+  fs.mkdirSync(directory, { recursive: true });
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.symlinkSync(projectRoot, linkedRoot, 'dir');
+  const key = 'c'.repeat(40);
+  const probe = 'd'.repeat(40);
+  for (const suffix of ['.flac', '.pcm', '.json', '.no-audio.json', '.failed.json']) {
+    fs.writeFileSync(path.join(directory, `${key}${suffix}`), 'valid');
+  }
+  fs.writeFileSync(path.join(directory, `probe-${probe}.json`), 'valid');
+  fs.writeFileSync(path.join(legacy, `${key}.wav`), 'valid');
+  for (const name of ['edit.json', 'old.json', 'probe-old.json', 'edit.flac', 'notes.txt']) {
+    fs.writeFileSync(path.join(directory, name), 'keep');
+  }
+  fs.writeFileSync(path.join(legacy, 'edit.wav'), 'keep');
+  const old = new Date(Date.now() - 7200000);
+  for (const [baseDirectory, names] of [
+    [directory, fs.readdirSync(directory)], [legacy, fs.readdirSync(legacy)],
+  ]) {
+    for (const name of names) fs.utimesSync(path.join(baseDirectory, name), old, old);
+  }
+  const result = sweepPreviewAudioSidecars({
+    cacheDir: path.join(linkedRoot, '.akari', 'cache'), keepKeys: [], minAgeMs: 3600000,
+  });
+  assert.equal(result.removed, 7);
+  assert.deepEqual(fs.readdirSync(directory).sort(),
+    ['edit.flac', 'edit.json', 'notes.txt', 'old.json', 'probe-old.json'].sort());
+  assert.deepEqual(fs.readdirSync(legacy), ['edit.wav']);
 });
