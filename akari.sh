@@ -35,7 +35,7 @@ find_monorepo() {
     echo "$AKARI_MONOREPO"; return 0
   fi
   # Detect installations made by install.sh, including projects moved to a new computer.
-  local install_dir="${AKARI_INSTALL_DIR:-$HOME/.akari/app}"
+  local install_dir="${AKARI_INSTALL_DIR:-${AKARI_HOME:-$HOME/.akari}/app}"
   if [[ -f "$install_dir/packages/akari-launcher/bin/akari.mjs" ]]; then
     echo "$install_dir"; return 0
   fi
@@ -113,18 +113,35 @@ self_heal_and_reexec() {
 
 MONOREPO="$(find_monorepo "$SCRIPT_PATH")" || self_heal_and_reexec
 
+# A managed app can recover its home even in a shell that never loaded the rc file.
+if [[ -z "${AKARI_HOME:-}" && -f "$MONOREPO/.akari-install-ref" ]]; then
+  if [[ -f "$MONOREPO/.akari-install-home" ]]; then
+    AKARI_HOME="$(cat "$MONOREPO/.akari-install-home")"
+  elif [[ "${MONOREPO##*/}" == "app" ]]; then
+    AKARI_HOME="${MONOREPO%/*}"
+  fi
+  export AKARI_HOME
+fi
+
 # ─── Resolve Node.js: system PATH first, then portable Node (install.sh's
-#     ~/.akari/runtime/ fallback for machines without a system Node).
+#     $AKARI_HOME/runtime/ fallback for machines without a usable Node).
 #     Assign `NODE_BIN` directly in the global scope; $(...) uses a subshell,
 #     so exporting PATH inside it does not affect the parent shell. ───
 resolve_node() {
-  if command -v node >/dev/null 2>&1; then
-    NODE_BIN="node"
-    return 0
+  local runtime_dir="${AKARI_HOME:-$HOME/.akari}/runtime" candidate="" version
+  if [[ -d "$runtime_dir" ]]; then
+    candidate="$(find "$runtime_dir" -mindepth 1 -maxdepth 1 -type d -name 'node-v*' 2>/dev/null | sort -V | tail -1)"
   fi
-  local runtime_dir="$HOME/.akari/runtime"
-  local candidate
-  candidate="$(find "$runtime_dir" -mindepth 1 -maxdepth 1 -type d -name 'node-v*' 2>/dev/null | sort -V | tail -1)"
+  if command -v node >/dev/null 2>&1; then
+    if [[ -z "$candidate" || ! -x "$candidate/bin/node" ]] ||
+      { version="$(node --version 2>/dev/null)" &&
+        [[ "$version" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]] &&
+        [[ "${BASH_REMATCH[1]}" -gt 20 || ( "${BASH_REMATCH[1]}" -eq 20 && "${BASH_REMATCH[2]}" -ge 19 ) ]] &&
+        npm --version >/dev/null 2>&1; }; then
+      NODE_BIN="node"
+      return 0
+    fi
+  fi
   if [[ -n "$candidate" ]] && [[ -x "$candidate/bin/node" ]]; then
     # Add to PATH for later spawned children (npm and ffmpeg-static lookups).
     # Keep the portable runtime first.
@@ -251,7 +268,7 @@ case "$1" in
     echo "  $SCRIPT_NAME --opencode -y             # opencode + auto-confirm"
     exit 0 ;;
   --preview|-pv) shift; cmd_preview "$@" ;;
-  update) exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "update" ;;
+  update) exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "$@" ;;
   sounds) shift; exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "sounds" "$@" ;;
   --opencode) shift; exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "--opencode" "$@" ;;
   --claude|--claudecode) shift; exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "--claude" "$@" ;;

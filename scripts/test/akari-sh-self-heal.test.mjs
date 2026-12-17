@@ -96,12 +96,23 @@ test('L0: bash -n templates/project-default/akari.sh — 構文チェック gree
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('同期テスト: ルートと雛形の akari.sh が同一内容', async () => {
-  const [rootContent, templateContent] = await Promise.all([
-    readFile(rootAkariSh, 'utf8'),
-    readFile(templateAkariSh, 'utf8')
-  ]);
-  assert.equal(templateContent, rootContent);
+test('ルートと雛形の akari.sh は標準の導入先で CLI に引数を渡す', async () => {
+  await withScratchRoot(async (scratchRoot) => {
+    const home = join(scratchRoot, 'home');
+    const marker = join(scratchRoot, 'launched.json');
+    await createDummyApp(join(home, '.akari', 'app'), marker);
+    for (const source of [rootAkariSh, templateAkariSh]) {
+      const scriptPath = await setupProjectCopy(scratchRoot, source);
+      const result = spawnSync('bash', [scriptPath, '--version'], {
+        env: { PATH: process.env.PATH, HOME: home },
+        encoding: 'utf8',
+        timeout: 20_000
+      });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')).args, ['--version']);
+      await rm(marker);
+    }
+  });
 });
 
 test('app 有り環境: ~/.akari/app フォールバックで見つけて exec する（プロジェクトフォルダ単体）', async () => {

@@ -80,7 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/AkariLabs/akari-video/main/install.
 ```
 
 `install.sh` (Linux / macOS) automatically checks and installs:
-- Node.js v20+ (if missing, a portable copy is placed under `~/.akari/` — no Homebrew,
+- Node.js v20.19+ and npm (if needed, a portable copy is placed under `~/.akari/` — no Homebrew,
   no admin password)
 - opencode or Claude Code (if neither is found it offers to install opencode; install Codex, Cursor Agent, or any other agent yourself)
 - ffmpeg (nothing to do — `npm install` pulls in a bundled GPL build automatically,
@@ -93,6 +93,11 @@ other entries directly under `~/.akari/`—including `assets/`, `avatars/`, `run
 `*.json` files—are user data and are preserved. If an older installer-managed copy is
 found at `~/akari-video/`, the installer shows migration instructions but never deletes
 the old copy automatically.
+
+Set `AKARI_HOME` to a writable directory to put the CLI in its `app/` subdirectory and portable Node.js in `runtime/`.
+Pass `bash -s -- --no-agent` in the install command or set `AKARI_INSTALL_NO_AGENT=1` to skip AI agent setup.
+On success, the last stdout line starts with `AKARI_INSTALL_RESULT ` and contains JSON with the
+absolute paths, installed ref, and `export_ready`. Use the reported `akari` path in non-interactive shells.
 
 **The Windows installers** (`install.ps1` / `install.cmd`) behave a little differently:
 

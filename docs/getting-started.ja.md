@@ -80,7 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/AkariLabs/akari-video/main/install.
 ```
 
 `install.sh`（Linux / macOS）は次を確認・インストールします:
-- Node.js v20+（無ければポータブル版を `~/.akari/` 配下へ配置 — Homebrew 不要・
+- Node.js v20.19 以上と npm（必要に応じてポータブル版を `~/.akari/` 配下へ配置 — Homebrew 不要・
   管理者パスワード不要）
 - opencode または Claude Code（どちらも無ければ opencode の導入を確認します。Codex・Cursor Agent など、ほかのエージェントは自分で入れてください）
 - ffmpeg（何もしなくて OK — `npm install` が同梱の GPL ビルドを自動で取得します。
@@ -93,6 +93,11 @@ CLI は既定で `~/.akari/app/` にインストールされます。インス�
 `runtime/`、`*.json` ファイルなど）はユーザーデータとして保持されます。旧インストーラーで
 `~/akari-video/` に導入したコピーが見つかると、インストーラーは移行案内を表示しますが、
 旧コピーを自動では削除しません。
+
+`AKARI_HOME` に書き込める場所を指定すると、CLI はその下の `app/`、ポータブル Node.js は `runtime/` に入ります。
+AI エージェントの設定を省くには、導入コマンドで `bash -s -- --no-agent` を使うか、`AKARI_INSTALL_NO_AGENT=1` を設定します。
+成功時の標準出力の最終行は `AKARI_INSTALL_RESULT ` で始まり、絶対パス、導入した版、`export_ready` が JSON で続きます。
+非対話シェルでは、結果の `akari` にあるパスをそのまま実行できます。
 
 **Windows のインストーラー**（`install.ps1` / `install.cmd`）は動きが少し違います。
 
