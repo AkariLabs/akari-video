@@ -234,6 +234,7 @@ export async function runGpuExport(options) {
     onHardStop: (bytes) => { fatalMemoryError = memoryHardStopError(bytes); },
   });
   const runtimeConfig = {
+    reportFrameStart: process.platform === "linux",
     decoder: resolveDecoderOptions(process.env),
     frames,
     queueDepth,
@@ -272,7 +273,7 @@ export async function runGpuExport(options) {
   let viewport = null;
   let previewFramesWritten = 0;
   const channels = [
-    "gpu:config", "gpu:log", "gpu:checkpoint", "gpu:chunks-start", "gpu:chunk", "gpu:chunks-finish",
+    "gpu:config", "gpu:frame-start", "gpu:log", "gpu:checkpoint", "gpu:chunks-start", "gpu:chunk", "gpu:chunks-finish",
     "gpu:capture-frame",
     "gpu:dump-frame",
     "gpu:preview-frame",
@@ -282,6 +283,11 @@ export async function runGpuExport(options) {
 
   const register = (channel, handler) => ipcMain.handle(channel, handler);
   register("gpu:config", () => runtimeConfig);
+  register("gpu:frame-start", async (event) => {
+    if (runtimeConfig.reportFrameStart && event.senderFrame === windowRef?.webContents.mainFrame) {
+      await new Promise((resolve) => process.stdout.write(`${LINUX_FRAME_START}\n`, resolve));
+    }
+  });
   register("gpu:log", (_event, message) => { (String(message).startsWith("WARN ") ? process.stderr : process.stdout).write(`[gpu-renderer] ${message}\n`); return true; });
   register("gpu:checkpoint", async (_event, value) => {
     if (fatalMemoryError) throw fatalMemoryError;
@@ -480,7 +486,6 @@ export async function runGpuExport(options) {
       });
       recordTiming("sink_start", sinkStarted);
     }
-    if (process.platform === "linux") process.stdout.write(`${LINUX_FRAME_START}\n`);
     const result = await executeWithTimeout(
       windowRef.webContents.executeJavaScript("window.__akariGpuRun()"),
       processTimeoutMs,

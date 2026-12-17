@@ -4,7 +4,8 @@ import { setLanguage } from '../../i18n/index.mjs';
 setLanguage('ja');
 after(() => setLanguage(undefined));
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +16,8 @@ import { attachGpuFailureContext, exportWithGpu, FALLBACK_REASONS } from "../../
 import { launchGpuExport } from "../../gpu-export/src/runner.mjs";
 import { resolveFfmpeg } from "../../media-bin/src/index.mjs";
 import { exportWithOsr } from "../../osr-export/src/index.mjs";
+import { parseElectronArguments } from "../../osr-export/src/electron-main.mjs";
+import { resolveMemoryBudget } from "../../osr-export/src/memory.mjs";
 import { launchElectronExport, SOFT_CHROMIUM_SWITCHES } from "../../osr-export/src/runner.mjs";
 
 import {
@@ -89,6 +92,68 @@ test("explicit gpu remains fail-closed", async () => {
   );
 });
 
+test("headless Linux CLI plans OSR and never spawns GPU in auto mode", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "render-linux-headless-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, ".akari"));
+  await mkdir(join(root, "overlays"));
+  await writeFile(join(root, "overlays", "only.html"), '<div style="position:absolute;inset:0;background:#123456"></div>');
+  const edit = JSON.stringify({
+    version: 2, output: { width: 320, height: 180, fps: 30 },
+    tracks: [{ id: "visual", lane: "visual", items: [
+      { id: "only", at: 0, duration: 90, source: { kind: "html", path: "overlays/only.html" } },
+    ] }],
+  });
+  await writeFile(join(root, "edit.json"), edit);
+  await writeFile(join(root, ".akari", "lint.json"), JSON.stringify({
+    verdict: "pass", inputs: { edit_json_sha256: createHash("sha256").update(edit).digest("hex") },
+  }));
+  const electron = join(root, "fake-electron");
+  const callsPath = join(root, "electron.jsonl");
+  await writeFile(electron, "");
+  await writeFile(callsPath, "");
+  const env = {
+    ...process.env, AKARI_HOME: root, AKARI_OSR_ELECTRON: electron, AKARI_EXPORT_ALLOW_DESKTOP: "1",
+    AKARI_TEST_ELECTRON_CALLS: callsPath, FFMPEG: resolveFfmpeg(),
+  };
+  for (const key of ["DISPLAY", "WAYLAND_DISPLAY", "AKARI_EXPORT_LINUX_DISPLAY", "AKARI_OSR_SOFT"]) delete env[key];
+  const run = (...args) => spawnSync(process.execPath, [
+    "--import", new URL("./fixtures/linux-export-electron.mjs", import.meta.url).href,
+    join(import.meta.dirname, "..", "bin", "render-cut.mjs"), root, "--progress", ...args,
+  ], { encoding: "utf8", env, timeout: 30_000 });
+  const readState = async () => JSON.parse(await readFile(join(root, ".akari", "render.json"), "utf8"));
+  const readCalls = async () => (await readFile(callsPath, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
+
+  const plan = run("--plan-only");
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.match(plan.stdout, /^ENGINE osr reasons=.*"linux-headless"/mu);
+  const planned = (await readState()).provenance;
+  assert.equal(planned.engine, "osr");
+  assert.equal(planned.engine_reason, "linux-headless");
+  assert.deepEqual(await readCalls(), []);
+
+  const automatic = run();
+  assert.equal(automatic.status, 0, automatic.stderr);
+  assert.match(automatic.stdout, /^ENGINE osr reasons=.*"linux-headless"/mu);
+  const { provenance } = await readState();
+  assert.equal(provenance.engine_requested, "auto");
+  assert.equal(provenance.engine, "osr");
+  assert.equal(provenance.engine_reason, "linux-headless");
+  assert.equal(provenance.engine_fallback, undefined);
+  assert.equal(provenance.osr.memory.profile, "soft");
+  const calls = await readCalls();
+  assert.deepEqual(calls.map(({ gpu }) => gpu), [false]);
+  for (const flag of ["--ozone-platform=headless", ...SOFT_CHROMIUM_SWITCHES, "--soft"]) {
+    assert.equal(calls[0].args.filter((arg) => arg === flag).length, 1, flag);
+  }
+
+  const explicit = run("--engine", "gpu");
+  assert.equal(explicit.status, 2, explicit.stderr);
+  assert.match(explicit.stderr, /SIGSEGV/u);
+  assert.match(explicit.stderr, /On headless Linux, retry with --engine osr or --engine auto/u);
+  assert.deepEqual((await readCalls()).map(({ gpu }) => gpu), [false, true]);
+});
+
 const H264_CAUSE = "WebCodecs H.264 config is unsupported: prefer-hardware (avc1.640028) renderer=SwiftShader";
 const H264_REASON = "h264-encoder-unsupported";
 const DOM_REASON = "dom-fragment-runtime";
@@ -98,15 +163,18 @@ const GPU_PROCESS_STARTUP_FAILURE = "[124:ERROR:content/browser/gpu/gpu_process_
 
 for (const {
   name, platform = "linux", env = {}, engineRequested = "auto", stderr = ANGLE_STARTUP_FAILURE,
-  stdout = [], headless = true, fallback = false, hint = false,
+  stdout = [], signal = "SIGSEGV", headless = true, fallback = null, hint = false,
 } of [
-  { name: "auto falls back after the ANGLE SIGSEGV", fallback: true },
-  { name: "forced headless falls back after GPU process launch failure", env: { DISPLAY: ":1", AKARI_EXPORT_LINUX_DISPLAY: "headless" }, stderr: GPU_PROCESS_STARTUP_FAILURE, fallback: true },
-  { name: "explicit gpu stays failed with guidance", engineRequested: "gpu", hint: true },
+  { name: "auto falls back after the ANGLE SIGSEGV", fallback: "linux-headless-gpu-startup-failed" },
+  { name: "forced headless falls back after GPU process launch failure", env: { DISPLAY: ":1", AKARI_EXPORT_LINUX_DISPLAY: "headless" }, stderr: GPU_PROCESS_STARTUP_FAILURE, fallback: "linux-headless-gpu-startup-failed" },
+  { name: "explicit gpu stays failed with guidance after a silent SIGSEGV", engineRequested: "gpu", stderr: "", hint: true },
   { name: "no fallback once a frame starts", stdout: ["PROGRESS frame-", "start\n"] },
-  { name: "no fallback for an unrelated SIGSEGV", stderr: "renderer crashed" },
-  { name: "X11 keeps its behavior", env: { DISPLAY: ":1" }, headless: false },
-  { name: "Wayland keeps its behavior", env: { WAYLAND_DISPLAY: "wayland-0" }, headless: false },
+  { name: "X11 falls back after a silent SIGSEGV", env: { DISPLAY: ":1" }, headless: false, stderr: "", fallback: "linux-gpu-startup-signal" },
+  { name: "Wayland falls back after SIGABRT before rendering", env: { WAYLAND_DISPLAY: "wayland-0" }, headless: false, stderr: "renderer crashed", signal: "SIGABRT", fallback: "linux-gpu-startup-signal" },
+  { name: "X11 falls back after WebGL initialization fails before rendering", env: { DISPLAY: ":1" }, headless: false, stderr: "Error: WebGL2 is unavailable", signal: null, fallback: "linux-gpu-startup-failed" },
+  { name: "X11 does not fall back after the first frame starts", env: { DISPLAY: ":1" }, headless: false, stderr: "", stdout: ["PROGRESS frame-start\n"] },
+  { name: "X11 does not fall back after an older runtime has processed a frame", env: { DISPLAY: ":1" }, headless: false, stderr: "", stdout: ["PROGRESS frame=1 total=2\n"] },
+  { name: "X11 does not fall back after an ordinary exit code", env: { DISPLAY: ":1" }, headless: false, stderr: "render failed", signal: null },
   { name: "macOS keeps its behavior", platform: "darwin", headless: false },
   { name: "Windows keeps its behavior", platform: "win32", headless: false },
 ]) {
@@ -126,11 +194,13 @@ for (const {
           if (gpu) {
             for (const chunk of stdout) child.stdout.write(chunk);
             child.stderr.end(`${stderr}\n`);
-            child.emit("close", null, "SIGSEGV");
+            child.emit("close", signal ? null : 1, signal);
           } else {
             const videoPath = args[args.indexOf("--out") + 1];
             execFileSync(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=1", "-frames:v", "1", "-c:v", "libx264", videoPath]);
-            await writeFile(join(dirname(videoPath), "run.json"), JSON.stringify({ status: "completed" }));
+            const { soft, width, height } = parseElectronArguments(args);
+            const memory = resolveMemoryBudget({ soft, width, height, env: {} });
+            await writeFile(join(dirname(videoPath), "run.json"), JSON.stringify({ status: "completed", memory }));
             child.stdout.end("PROGRESS frame=1 total=1\n");
             child.emit("close", 0, null);
           }
@@ -138,7 +208,14 @@ for (const {
       });
       return child;
     };
-    const dependencies = { spawnImpl, platform, env, getEffectiveUid: () => 1000, findXvfbRun: async () => null, guiSession: { probe: () => "Aqua" } };
+    const noRegistryAccess = () => assert.fail("unexpected GPU registry access");
+    const noSidecarWrite = () => assert.fail("unexpected GPU sidecar write");
+    const dependencies = {
+      spawnImpl, platform, env: { ...env, AKARI_HOME: projectRoot },
+      registry: { read: noRegistryAccess, write: noRegistryAccess, remove: noRegistryAccess },
+      sidecar: { read: async () => null, write: noSidecarWrite, remove: noSidecarWrite },
+      getEffectiveUid: () => 1000, findXvfbRun: async () => null, guiSession: { probe: () => "Aqua" },
+    };
     const execution = runGpuWithRuntimeFallback({
       engineRequested,
       runGpu: () => exportWithGpu({ ...options, eligibility: { eligible: true }, launcherRunner: (candidate, args) => launchGpuExport(candidate, args, dependencies) }),
@@ -147,13 +224,13 @@ for (const {
     if (fallback) {
       const result = await execution;
       assert.equal(result.engine, "osr");
-      assert.equal(result.fallback.reason, "linux-headless-gpu-startup-failed");
-      assert.equal(result.result.receipt.memory.profile, "soft");
+      assert.equal(result.fallback.reason, fallback);
+      assert.equal(result.result.receipt.memory.profile, headless ? "soft" : "gpu");
       assert.equal(result.result.receipt.finalVerify.matched, true);
-      assert.ok(calls[1].args.includes("--soft"));
+      assert.equal(calls[1].args.includes("--soft"), headless);
     } else {
       await assert.rejects(execution, (error) => {
-        assert.equal(error.electronExit.signal, "SIGSEGV");
+        assert.equal(error.electronExit.signal, signal);
         assert.equal(/--engine osr.*--engine auto/u.test(error.message), hint);
         return true;
       });

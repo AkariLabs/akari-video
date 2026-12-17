@@ -415,8 +415,9 @@ function tagVideoOnly({ ffmpegCommand, videoPath, outputPath, videoTagArgs }) {
   });
 }
 
-function launchGpuExportWithOutputSize(launcher, options) {
+export function launchGpuExportWithOutputSize(launcher, options, dependencies = {}) {
   return launchGpuExport(launcher, options, {
+    ...dependencies,
     argumentBuilder: (resolvedLauncher, resolvedOptions) => [
       ...buildGpuElectronArguments(resolvedLauncher, resolvedOptions),
       ...buildGpuOutputArguments(resolvedOptions),

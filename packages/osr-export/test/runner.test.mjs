@@ -743,8 +743,10 @@ test("tier 1 の Electron 子プロセスは親の ELECTRON_RUN_AS_NODE を継�
     const out = join(root, "video.mp4");
     const calls = [];
     await launchElectronExport({ tier: 1, executable: "/desktop" }, exportOptions(out), {
+      ...gpuPreferenceMocks(),
       spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }),
-      env: { ELECTRON_RUN_AS_NODE: "1", PATH: "/usr/bin", DISPLAY: ":1" }, getEffectiveUid: () => 1000,
+      env: { AKARI_HOME: root, ELECTRON_RUN_AS_NODE: "1", PATH: "/usr/bin", DISPLAY: ":1" },
+      getEffectiveUid: () => 1000,
     });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].command, "/desktop");
@@ -1125,7 +1127,8 @@ for (const { name, platform = "linux", env = {}, uid = 1000, extraArgs = [], hea
     const calls = [];
     const warnings = [];
     await launchElectronExport({ tier: 2, executable: "/electron" }, { ...exportOptions(out), extraArgs }, {
-      platform, env, getEffectiveUid: () => uid, guiSession: { probe: () => "Aqua" },
+      ...gpuPreferenceMocks(), platform, env: { ...env, AKARI_HOME: root }, getEffectiveUid: () => uid,
+      guiSession: { probe: () => "Aqua" },
       stderr: { write: (line) => warnings.push(line) },
       spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }),
     });
@@ -1239,6 +1242,32 @@ for (const { name, mode, xvfbInstalled, firstFailure, firstStdout = [], retryFai
   });
 }
 
+test("Linux GPU keeps its headless startup diagnosis when Xvfb cannot spawn", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "osr-xvfb-spawn-error-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const calls = [];
+  await assert.rejects(launchElectronExport({ tier: 2, executable: "/electron" }, {
+    ...exportOptions(join(root, "out.mp4")), exit: "gpu",
+  }, {
+    platform: "linux", env: {}, getEffectiveUid: () => 1000, temporaryDirectory: () => root,
+    findXvfbRun: async () => "/usr/bin/xvfb-run", stderr: { write() {} },
+    spawnImpl: (command, args, options) => {
+      if (command === "/electron") {
+        return spawnMock({ calls, code: null, signal: "SIGSEGV", stderr: [ANGLE_FAILURE] })(command, args, options);
+      }
+      calls.push({ command, args });
+      throw Object.assign(new Error("spawn xvfb-run ENOENT"), { code: "ENOENT" });
+    },
+  }), (error) => {
+    assert.equal(error.electronExit.linuxGpuStartupReason, "linux-headless-gpu-startup-failed");
+    assert.match(error.message, /SIGSEGV/u);
+    assert.match(error.message, /spawn xvfb-run ENOENT/u);
+    assert.match(error.message, /画面.*xvfb.*DISPLAY/u);
+    return true;
+  });
+  assert.deepEqual(calls.map(({ command }) => command), ["/electron", "/usr/bin/xvfb-run"]);
+});
+
 test("GPU sandbox retry predicate accepts only Windows GPU DLL load failures without the switch", () => {
   for (const code of [-1073741515, -1073741790]) {
     const input = { platform: "win32", stderrTail: gpuDllStderr(code), args: ["main.mjs", "--render"] };
@@ -1331,11 +1360,12 @@ for (const { name, listFails, wrapperStops, warning } of [
 }
 
 const xvfbTreeFixture = fileURLToPath(new URL("fixtures/xvfb-process-tree.mjs", import.meta.url));
+const psPath = ["/bin/ps", "/usr/bin/ps"].find(existsSync);
 
 // Ignore zombies, which cannot continue the export and may still await reaping on CI hosts.
 function liveProcessIds(pids) {
   if (pids.length === 0) return [];
-  const { stdout, stderr, error } = spawnSync("/bin/ps", ["-p", pids.join(","), "-o", "pid=", "-o", "stat="], {
+  const { stdout, stderr, error } = spawnSync(psPath, ["-p", pids.join(","), "-o", "pid=", "-o", "stat="], {
     encoding: "utf8", timeout: 1_000, killSignal: "SIGKILL",
   });
   if (error) throw error;
@@ -1345,7 +1375,7 @@ function liveProcessIds(pids) {
 
 for (const signal of ["SIGINT", "SIGTERM", "SIGKILL", null]) {
   test(`Xvfb process tree exits ${signal ? `on group ${signal} after completion` : "when the exit grace period expires"}`, {
-    skip: process.platform === "win32", timeout: 10_000,
+    skip: process.platform === "win32" || !psPath, timeout: 10_000,
   }, async (t) => {
     const root = await mkdtemp(join(tmpdir(), "osr-xvfb-process-tree-"));
     const out = join(root, "out.mp4");

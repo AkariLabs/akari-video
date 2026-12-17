@@ -824,9 +824,16 @@ cut 段は `cut-audio.mp4`、尺延長が必要な場合は続けて `cut-audio-
   参照を receipt に残す。中間物は捨てて osr を最初から回す（部分再利用しない）
 - 明示 `--engine gpu` は従来どおり fail-closed（理由を表示して exit ≠ 0）。フォールバックは `auto` だけ
 - `akari capture --engine auto` も同じ関数・同じ理由コード集合でフォールバックし、`capture.json.engine.fallback` に記録する
-- フォールバック対象外の失敗（デコード不可・Electron クラッシュ等）は従来どおり失敗のまま。集合を広げるときは本契約に追記する
+- フォールバック対象外の失敗（デコード不可・フレーム処理開始後の Electron クラッシュ等）は従来どおり失敗を返す。
 - Linux に限り、WebCodecs の `prefer-hardware` で H.264 の設定が非対応だった場合は `h264-encoder-unsupported` を記録する。
   DOM 層の有無にかかわらず `--engine auto` は OSR へ切り替える。フレーム capture は PNG のため、このエンコーダを使わない。
+- Linux の画面モードが headless に決まる場合、`render-cut --engine auto` と同じランタイムを使う計画・予測は GPU の適格性判定や起動に進まず、
+  最初からソフトウェア描画の OSR を選ぶ。選択理由は `linux-headless`（OSR 契約 §11.9）。
+- Linux で GPU の Electron が最初のフレーム処理前にシグナルで終了したら、画面や stderr の内容にかかわらず
+  `render-cut --engine auto` は `linux-gpu-startup-signal` で OSR に切り替える。headless で画面または GPU の
+  初期化失敗を検出した場合は `linux-headless-gpu-startup-failed` を優先する。画面ありで GPU の初期化失敗を検出した
+  通常終了コードの場合は `linux-gpu-startup-failed` を使う。レンダラーが初期化とエンコーダ準備を終え、
+  最初のフレームを処理する直前に開始を通知する。この起動時の切り替えは render-cut に適用する。capture は共有の理由コード集合に従う。
 
 ### 12.4 要求 C — gpu 書き出しの生フレーム dump（検証専用）
 

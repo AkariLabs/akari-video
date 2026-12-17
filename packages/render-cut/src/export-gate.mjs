@@ -1,7 +1,8 @@
 // 書き出し前の門（契約 2026-10-21-part-runtime §6 / gpu-export 契約 §14）。
 //
 // `render-cut --engine auto` が実際に下す「どのエンジンで出るか」の判定を、書き出し本体と
-// edit-lint で同じ関数・同じ入力から出すための切り出し。ここは判断を持たず、
+// edit-lint で同じ関数・同じ入力から出すための切り出し。画面なしの Linux では OSR を選ぶ。
+// GPU を検討するときは、
 //  1. 描く側（page-builder）と同じ `embedFragmentAssets` / `inlineFragmentScripts` を通した HTML
 //  2. 字幕の計画（caption-resolve）
 //  3. Station 6 の能力キャッシュ（Electron は起こさない）
@@ -33,13 +34,23 @@ const BAKE_BLOCKING_SET = new Set(BAKE_BLOCKING_CONDITIONS);
 // launcher の解決は runner.mjs（osr-export / Electron 系）を丸ごと引くため、ここでは静的に
 // import しない。既定は動的 import で、配布版の vendor に runner が無い・読み込みに失敗した
 // ときは null（= 能力キャッシュ無しの従来判定）に落とす。閉包チェックは動的 import を辿らない。
+function loadGpuRunner() {
+  return import("../../gpu-export/src/runner.mjs");
+}
+
 async function defaultResolveLauncher({ env } = {}) {
   try {
-    const { resolveGpuLauncher } = await import("../../gpu-export/src/runner.mjs");
+    const { resolveGpuLauncher } = await loadGpuRunner();
     return await resolveGpuLauncher({ env });
   } catch {
     return null;
   }
+}
+
+async function exportLinuxDisplayMode({ platform, env }) {
+  // The lint-only npm vendor omits the Electron runners and keeps its eligibility preview.
+  const runner = await loadGpuRunner().catch(() => null);
+  return runner?.resolveLinuxDisplayMode({ platform, env }) ?? "none";
 }
 
 export function isInlineHtml(value) {
@@ -200,9 +211,12 @@ export async function evaluateExportGate({
   force = false,
   planOnly = false,
   env = process.env,
+  platform = process.platform,
   resolveLauncher = defaultResolveLauncher,
 }) {
-  const shouldEvaluateGpu = engine === "gpu" || engine === "auto";
+  const headlessAuto = engine === "auto" && platform === "linux"
+    && await exportLinuxDisplayMode({ platform, env }) === "headless";
+  const shouldEvaluateGpu = engine === "gpu" || (engine === "auto" && !headlessAuto);
   // eligibility の前に launcher を解決し、前回の書き出しが残した能力キャッシュを読む
   // （2 回目から版に追従する）。キャッシュが無い・壊れている・launcher 不明なら null =
   // 従来どおり保守的に判定する。プローブのためだけに Electron は起動しない。
@@ -316,6 +330,7 @@ export async function evaluateExportGate({
   return {
     requested: engine,
     engine: predicted,
+    engineReason: headlessAuto ? "linux-headless" : null,
     eligibility,
     effectiveEligibility,
     bakeSelection,
@@ -344,6 +359,7 @@ export async function predictExportEngine({
   edit,
   editText,
   env = process.env,
+  platform = process.platform,
   engine = "auto",
   force = false,
   planOnly = false,
@@ -363,6 +379,7 @@ export async function predictExportEngine({
     force,
     planOnly,
     env,
+    platform,
     resolveLauncher,
   });
 }

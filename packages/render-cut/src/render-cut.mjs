@@ -59,7 +59,7 @@ import { resolveCanonicalCaptionFontAsset } from "./caption-font.mjs";
 import { exportWithOsr, resolveOsrLauncher } from "../../osr-export/src/index.mjs";
 import { launchElectronExport } from "../../osr-export/src/runner.mjs";
 import { renderMediaReferencesPath } from "../../osr-export/src/static-server.mjs";
-import { FALLBACK_REASONS, exportWithGpu, gpuRuntimeFallbackReason } from "../../gpu-export/src/index.mjs";
+import { FALLBACK_REASONS, exportWithGpu, gpuRuntimeFallbackReason, launchGpuExportWithOutputSize } from "../../gpu-export/src/index.mjs";
 import { preparePartBake } from "./part-bake.mjs";
 import { resolveGpuLauncher, isVgpuFailure } from "../../gpu-export/src/runner.mjs";
 import { buildGpuElectronArguments, buildGpuOutputArguments, launchGpuExport } from "../../gpu-export/src/runner.mjs";
@@ -106,7 +106,7 @@ before this flag set existed. --quality/--encoder default to today's plain libx2
 when explicitly passed as (or defaulted to) "standard"/"x264"; --fps defaults to edit.json's
 output.fps; --progress emits stage lines, engine-originated "PROGRESS frame=<n> total=<n>" lines,
 audio-cut "PROGRESS out_time_ms=<n> total_ms=<n>" lines, then "PROGRESS done total_ms=<n>".
---engine defaults to auto; eligible projects use gpu and ineligible projects use osr on every platform.
+--engine defaults to auto; eligible projects use gpu, and headless Linux and ineligible projects use osr.
 --storyboard exports the placeholder cards of unfilled slots (source.kind "slot") as they are and
 records provenance.storyboard in the receipt; without it an unfilled slot refuses the export.
 --codec prores422|png also works with --engine gpu|auto: the GPU path uses the readback sink
@@ -129,7 +129,6 @@ Exit codes: 0 verified pass (or plan complete), 1 refusal/verify fail, 2 executi
 // N4: 退避の理由コード（engine_fallback.reason）だけでは実際の原因が分からない。
 // 元の GPU 失敗メッセージを 1 行に潰して短く切り、receipt に併記する。退避の条件は変えない。
 const GPU_FALLBACK_MESSAGE_MAX = 200;
-const LINUX_HEADLESS_GPU_STARTUP_REASON = "linux-headless-gpu-startup-failed";
 
 export function shortGpuFallbackMessage(error) {
   const text = messageOf(error).replace(/\s+/gu, " ").trim();
@@ -144,12 +143,11 @@ export async function runGpuWithRuntimeFallback({ engineRequested, runGpu, runOs
     return { engine: "gpu", result: await runGpu() };
   } catch (error) {
     if (isVgpuFailure(error)) throw error;
-    const headlessStartupFailed = error?.electronExit?.linuxHeadlessGpuStartupFailed === true;
-    const reason = headlessStartupFailed ? LINUX_HEADLESS_GPU_STARTUP_REASON : gpuRuntimeFallbackReason(error, FALLBACK_REASONS);
+    const reason = error?.electronExit?.linuxGpuStartupReason ?? gpuRuntimeFallbackReason(error, FALLBACK_REASONS);
     if (engineRequested === "gpu" && reason === "hevc-unsupported") {
       throw new RefusalError(renderText('render.gpu.error.hevcUnsupported'));
     }
-    if (engineRequested === "gpu" && headlessStartupFailed) {
+    if (engineRequested === "gpu" && error?.electronExit?.linuxHeadless === true) {
       error.message += "\nOn headless Linux, retry with --engine osr or --engine auto.";
     }
     if (engineRequested !== "auto" || reason === null) throw error;
@@ -485,9 +483,7 @@ export async function renderProject(input, options = {}, io = console) {
   }
 
   let { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, storyboardSlots, colorIntake });
-  // 出口（mp4 / mov / directory）に依らず、gpu / auto なら eligibility を評価する。
-  // prores422（mov）と png（directory）は GPU では sink: readback で出す（契約 §13）。
-  // 判定は export-gate.mjs に切り出した 1 本を通す（edit-lint の予告と同じ関数・同じ入力）。
+  // 出力形式に依らず、エンジンの判定は edit-lint の予告と同じ関数を通す。
   const gate = await evaluateExportGate({
     projectRoot,
     edit,
@@ -594,7 +590,9 @@ export async function renderProject(input, options = {}, io = console) {
   if (gpuForceBypassed) {
     io.error(renderText('render.gpu.warning.forced', { failures: formatGpuEligibilityFailures(effectiveGpuEligibility) }));
   }
-  resolvedEngine = resolveEngineChoice(engineRequested, process.platform, effectiveGpuEligibility);
+  resolvedEngine = bakeResult.attempted
+    ? resolveEngineChoice(engineRequested, process.platform, effectiveGpuEligibility)
+    : gate.engine;
   const explicitOutput = options.out ? resolveOutput(projectRoot, options.out) : null;
   const outputPath = explicitOutput ?? selectDefaultOutput(projectRoot, edit, existsSync, codec);
   // 原本（宣言済み入力）と派生物の両方を、出力の削除より前に衝突検査へ入れる（E4）。
@@ -642,6 +640,12 @@ export async function renderProject(input, options = {}, io = console) {
   applyOutputScaleToPlan(plan, edit.output, options.scaleTo);
   assertHevcPresetSupported(plan.preset);
   const state = buildInitialRenderState({ lint, inputs, plan, capabilities, projectRoot, temporaryDirectory, engineRequested, gpuEligibility: effectiveGpuEligibility, codec, gpuForceBypassed, captionLayout });
+  if (gate.engineReason) state.provenance.engine_reason = gate.engineReason;
+  const selectionReasons = gate.engineReason
+    ? [{ kind: "engine", id: "osr", reason: gate.engineReason }]
+    : resolvedEngine === "osr" && effectiveGpuEligibility?.eligible === false
+      ? effectiveGpuEligibility.entries.filter(entry => entry.forced === true || ["degraded", "unsupported"].includes(entry.classification))
+      : [];
   // --storyboard は仮枠カードを描いたまま通し、どの仮枠をそのまま出したかを receipt に残す。
   if (options.storyboard === true) {
     state.provenance.storyboard = { slots: storyboardSlots.map(slot => ({ ...slot })) };
@@ -712,7 +716,10 @@ export async function renderProject(input, options = {}, io = console) {
   const statePath = join(projectRoot, ".akari", "render.json");
   const reportPath = join(projectRoot, ".akari", "reports", "render-report.html");
   if (options.writeState !== false) await writeState(state, statePath, reportPath, projectRoot);
-  if (options.planOnly) return state;
+  if (options.planOnly) {
+    if (options.progress && gate.engineReason) io.log(formatEngineLine(resolvedEngine, selectionReasons));
+    return state;
+  }
 
   // 色の取り込みでパスを差し替えたときは、その写しを子プロセスの edit として渡す
   // （プロジェクト直下の edit.json は変えない）。overlay-only の派生 edit とは同時に起きない
@@ -726,18 +733,28 @@ export async function renderProject(input, options = {}, io = console) {
   });
   const bakeRuntimeEditPath = bakeResult.runtimeEditPath ?? null;
   const gpuRuntimeEditPath = bakeRuntimeEditPath ?? runtimeEditPath;
-  const runtimeLauncher = runtimeEditPath || gpuRuntimeEditPath ? {
-    ...(runtimeEditPath ? {
-      osr: (launcher, args) => launchElectronExport(launcher, {
-        ...args, extraArgs: [...(args.extraArgs ?? []), "--edit", runtimeEditPath],
-      }),
-    } : {}),
-    ...(gpuRuntimeEditPath ? {
-      gpu: (launcher, args) => launchGpuExport(launcher, { ...args, editPath: gpuRuntimeEditPath }, {
-        argumentBuilder: buildOverlayOnlyGpuArguments,
-      }),
-    } : {}),
+  // The display decision and the Electron arguments must read the same overrides.
+  // Read process.env at launch so the media-reference token and decoder settings reach the child.
+  const displayOverride = process.platform === "linux" && env !== process.env ? {
+    DISPLAY: env.DISPLAY, WAYLAND_DISPLAY: env.WAYLAND_DISPLAY,
+    AKARI_EXPORT_LINUX_DISPLAY: env.AKARI_EXPORT_LINUX_DISPLAY,
   } : null;
+  const displayDependencies = () => displayOverride ? { env: { ...process.env, ...displayOverride } } : {};
+  const runtimeLauncher = {
+    ...(runtimeEditPath || displayOverride ? {
+      osr: (launcher, args) => launchElectronExport(launcher, {
+        ...args, ...(runtimeEditPath ? { extraArgs: [...(args.extraArgs ?? []), "--edit", runtimeEditPath] } : {}),
+      }, displayDependencies()),
+    } : {}),
+    ...(gpuRuntimeEditPath || displayOverride ? {
+      gpu: (launcher, args) => gpuRuntimeEditPath
+        ? launchGpuExport(launcher, { ...args, editPath: gpuRuntimeEditPath }, {
+          argumentBuilder: buildOverlayOnlyGpuArguments,
+          ...displayDependencies(),
+        })
+        : launchGpuExportWithOutputSize(launcher, args, displayDependencies()),
+    } : {}),
+  };
 
   const progressEnabled = options.progress === true;
   const reporter = createProgressReporter({
@@ -780,9 +797,7 @@ export async function renderProject(input, options = {}, io = console) {
     if (progressEnabled) {
       const reasons = engineFallbackReason
         ? [{ kind: "engine", id: "gpu", reason: engineFallbackReason }]
-        : resolvedEngine === "osr" && effectiveGpuEligibility?.eligible === false
-          ? effectiveGpuEligibility.entries.filter(entry => entry.forced === true || ["degraded", "unsupported"].includes(entry.classification))
-          : [];
+        : selectionReasons;
       io.log(formatEngineLine(resolvedEngine, reasons));
     }
 

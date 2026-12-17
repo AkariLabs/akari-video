@@ -295,25 +295,25 @@ RTX 上でも同型。更新後のインストール済みアプリ v0.1.32 の 
 
 ### 11.9 Linux での書き出し
 
-- `DISPLAY` と `WAYLAND_DISPLAY` が両方空なら、GPU と OSR が共有する Electron 起動経路は
-  `--ozone-platform=headless` とソフトウェア描画の Chromium スイッチを付ける。OSR は
-  `--soft` と同じ描画プロファイルで動き、receipt に `soft` を記録する。
+- Linux で画面モードが `headless` に決まったときは、`render-cut --engine auto` が最初から OSR を使う。
+  書き出しランタイムがある環境では予測と `--plan-only` も同じ判定を使い、`ENGINE osr reasons=...` と `provenance.engine_reason` に
+  `linux-headless` を記録する。明示 `--engine gpu` は GPU を起動し、Electron の失敗時に
+  `--engine osr` か `--engine auto` を案内する。
+- headless では GPU と OSR の Electron に `--ozone-platform=headless` とソフトウェア描画のスイッチを付ける。
+  OSR は `--soft` と同じプロファイルで動き、receipt に `soft` を記録する。
 - Electron の起動時に画面を初期化できなかった場合（ANGLE の X 画面を開けないエラーを含む）は、
   PATH の絶対ディレクトリに実行可能な `xvfb-run` があれば、headless スイッチを外して
   `xvfb-run -a` で 1 回再試行し、警告を出す。フレーム処理が始まると再試行の対象外になる。
   画面を初期化できないまま終了した場合は、xvfb の導入か利用可能な `DISPLAY` の設定を案内する。
 - `xvfb-run` に渡す PATH は絶対ディレクトリに限る。`xvfb-run` と配下は書き出しの親と同じ
   プロセスグループに残り、グループへの中止シグナルを受け取る。完了報告後の終了猶予を超えた
-  場合は、`xvfb-run` の子孫と本体へ個別に停止シグナルを送る。
+  場合は、`ps` で列挙した子孫と本体へ個別に停止シグナルを送る。列挙できない環境では本体に停止を要求する。
 - 実効 UID が 0 のときは警告を出し、Electron に `--no-sandbox` を付ける（指定済みなら再利用する）。
-- Linux の GPU 経路でハードウェア H.264 エンコーダが使えない場合、`--engine auto` は
-  `h264-encoder-unsupported` を記録して OSR に切り替える。headless モードでフレーム処理前に
-  GPU の画面や GPU プロセスの初期化に失敗した場合も、`linux-headless-gpu-startup-failed` を記録して
-  OSR に切り替える。`--engine gpu` は失敗を返し、`--engine osr` か `--engine auto` を案内する。
+- Linux の GPU 経路から OSR へ切り替える条件と理由コードは [GPU 書き出し契約 §12.3](./contract-2026-08-28-gpu-export-v0.md#123-要求-b--実行時フォールバック必須) に従う。
 - Linux の OSR は既定で ffmpeg の libx264 で符号化する。ソフトウェア描画は画面がある場合も
   `AKARI_OSR_SOFT=1` か、OSR 単体 CLI の `--soft` で指定できる。
 
-`AKARI_EXPORT_LINUX_DISPLAY` は画面の選び方を指定する。既定の `auto` は上記の自動判定を行う。
+`AKARI_EXPORT_LINUX_DISPLAY` の既定値 `auto` は、`DISPLAY` と `WAYLAND_DISPLAY` が両方空なら headless を選ぶ。
 `headless` は headless 固定、`xvfb` は最初から `xvfb-run -a` で起動する。
 `none` は画面関連のスイッチ追加と再試行を無効にする。実効 UID の判定はこの設定から独立している。
 
