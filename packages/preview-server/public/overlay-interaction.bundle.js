@@ -3339,7 +3339,7 @@
           const hit = event2.target instanceof Element && root?.contains(event2.target) ? event2.target : null;
           const element = nearestSelectableElement(root, hit, stage?.getBoundingClientRect(), selectionOptions(root));
           const rect2 = element ? focusedSelectionRect(element) : fragmentBounds(container);
-          if (!rect2 || selectedOverlay === container && selectedElementFocus()?.ref === elementAddress(root, element)) {
+          if (!rect2 || selectedOverlay === container && (!element || selectedElementFocus()?.ref === elementAddress(root, element))) {
             hideHover();
             return;
           }

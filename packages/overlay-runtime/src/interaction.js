@@ -3339,7 +3339,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
         const element = nearestSelectableElement(root, hit, stage?.getBoundingClientRect(), selectionOptions(root));
         const rect = element ? focusedSelectionRect(element) : fragmentBounds(container);
         if (!rect || selectedOverlay === container
-          && selectedElementFocus()?.ref === elementAddress(root, element)) { hideHover(); return; }
+          && (!element || selectedElementFocus()?.ref === elementAddress(root, element))) { hideHover(); return; }
         showHoverFrame(rect, null, container.dataset.overlayId, false, false);
         return;
       }
