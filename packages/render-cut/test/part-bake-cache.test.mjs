@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -442,7 +442,7 @@ test("pruneBakeCache never removes a key in keep, even when it is the oldest", a
   assert.equal((await cacheFileNames(root)).length, before - 2);
 });
 
-test("pruneBakeCache removes orphan movs and broken sidecars first", async (t) => {
+test("pruneBakeCache leaves orphan movs and broken sidecars untouched (only ledger-listed canonical keys are removable)", async (t) => {
   const root = await scratchProject(t);
   await seedEntry(root, KEY_A, { createdAt: "2026-01-03T00:00:00.000Z" }); // 正常・最新
   await seedEntry(root, KEY_B, { createdAt: "2026-01-02T00:00:00.000Z", sidecarText: "{not json" }); // 壊れた json
@@ -450,11 +450,111 @@ test("pruneBakeCache removes orphan movs and broken sidecars first", async (t) =
   const validBytes = (await stat(bakeCachePaths(root, KEY_A).movPath)).size
     + (await stat(bakeCachePaths(root, KEY_A).sidecarPath)).size;
   const result = await pruneBakeCache({ projectRoot: root, maxBytes: validBytes, keep: new Set([KEY_A]) });
-  assert.deepEqual(result.removed.map((entry) => entry.key).sort(), [KEY_B, KEY_C].sort());
-  assert.equal(result.removed.find((entry) => entry.key === KEY_C).lastUsedAt, null);
+  assert.deepEqual(result.removed, []);
+  // 台帳に載らない孤児 mov・壊れた sidecar は削除対象にしない。
   assert.ok(await stat(bakeCachePaths(root, KEY_A).movPath));
-  assert.equal(await stat(bakeCachePaths(root, KEY_B).sidecarPath).catch(() => null), null);
-  assert.equal(await stat(bakeCachePaths(root, KEY_C).movPath).catch(() => null), null);
+  assert.ok(await stat(bakeCachePaths(root, KEY_B).sidecarPath));
+  assert.ok(await stat(bakeCachePaths(root, KEY_B).movPath));
+  assert.ok(await stat(bakeCachePaths(root, KEY_C).movPath));
+});
+
+test("pruneBakeCache removes only canonical SHA-256 key files recorded in the ledger", async (t) => {
+  const root = await scratchProject(t);
+  await seedEntry(root, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z", movBytes: 100 });
+  const directory = bakeCacheDirectory(root);
+  await writeFile(join(directory, "notes.mov"), "n".repeat(200));
+  await writeFile(join(directory, "1234.mov"), "x".repeat(200));
+  await writeFile(join(directory, "config.json"), "{not a cache key");
+  // 正規キー形式でも台帳に載らない孤児・壊れた台帳は残す。
+  await seedEntry(root, KEY_B, { createdAt: "2026-01-02T00:00:00.000Z", sidecar: false });
+  await seedEntry(root, KEY_C, { createdAt: "2026-01-02T00:00:00.000Z", sidecarText: "{not json" });
+
+  const result = await pruneBakeCache({ projectRoot: root, maxBytes: 1, keep: new Set() });
+  assert.deepEqual(result.removed.map((entry) => entry.key), [KEY_A]);
+  assert.equal(await stat(bakeCachePaths(root, KEY_A).movPath).catch(() => null), null);
+  assert.equal(await stat(bakeCachePaths(root, KEY_A).sidecarPath).catch(() => null), null);
+  for (const name of ["notes.mov", "1234.mov", "config.json"]) {
+    assert.ok(await stat(join(directory, name)), `${name} must stay`);
+  }
+  assert.ok(await stat(bakeCachePaths(root, KEY_B).movPath));
+  assert.ok(await stat(bakeCachePaths(root, KEY_C).sidecarPath));
+  assert.ok(await stat(bakeCachePaths(root, KEY_C).movPath));
+});
+
+test("a cache directory symlink pointing outside the project disables read, write, and prune", async (t) => {
+  const root = await scratchProject(t);
+  const outside = await mkdtemp(join(SCRATCH_ROOT, "outside-"));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const outsidePaths = await seedEntry(outside, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z" });
+  await mkdir(join(root, ".akari", "cache"), { recursive: true });
+  await symlink(outsidePaths.directory, bakeCacheDirectory(root), "dir");
+
+  const pruned = await pruneBakeCache({ projectRoot: root, maxBytes: 1, keep: new Set() });
+  assert.deepEqual(pruned.removed, []);
+  assert.match(pruned.warning ?? "", /disabled|outside|symlink/u);
+  assert.ok(await stat(outsidePaths.movPath), "existing MOV in the link target must survive");
+  assert.ok(await stat(outsidePaths.sidecarPath), "existing JSON in the link target must survive");
+  assert.equal(await readBakeCache({ projectRoot: root, key: KEY_A, totalFrames: 30 }), null);
+
+  const source = join(root, "bake", "source.mov");
+  await mkdir(join(root, "bake"), { recursive: true });
+  await writeFile(source, "new-mov");
+  assert.equal(await writeBakeCache({
+    projectRoot: root, key: KEY_B, overlayId: "o1", sourcePath: source,
+    frames: 30, electron: "39.8.7",
+  }), null);
+  const outsideB = bakeCachePaths(outside, KEY_B);
+  assert.equal(await stat(outsideB.movPath).catch(() => null), null);
+  assert.equal(await stat(outsideB.sidecarPath).catch(() => null), null);
+});
+
+test("a symlinked ancestor of the cache directory (.akari) pointing outside also disables the cache", async (t) => {
+  const root = await scratchProject(t);
+  const outside = await mkdtemp(join(SCRATCH_ROOT, "outside-akari-"));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const outsidePaths = await seedEntry(outside, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z" });
+  await symlink(join(outside, ".akari"), join(root, ".akari"), "dir");
+
+  const pruned = await pruneBakeCache({ projectRoot: root, maxBytes: 1, keep: new Set() });
+  assert.deepEqual(pruned.removed, []);
+  assert.match(pruned.warning ?? "", /disabled|outside|symlink/u);
+  assert.ok(await stat(outsidePaths.movPath));
+  assert.ok(await stat(outsidePaths.sidecarPath));
+  assert.equal(await readBakeCache({ projectRoot: root, key: KEY_A, totalFrames: 30 }), null);
+});
+
+test("preparePartBake warns and continues without touching a symlinked cache directory outside the project", async (t) => {
+  const { root, edit, overlay, temporaryDirectory } = await prepareContext(t);
+  const outside = await mkdtemp(join(SCRATCH_ROOT, "outside-prepare-"));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const outsidePaths = await seedEntry(outside, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z" });
+  await mkdir(join(root, ".akari", "cache"), { recursive: true });
+  await symlink(outsidePaths.directory, bakeCacheDirectory(root), "dir");
+
+  const result = await preparePartBake({
+    engineRequested: "auto",
+    eligibility: degradedEligibility(),
+    eligibilityEdit: edit,
+    overlays: [overlay],
+    parsedEdit: edit,
+    normalizedEdit: edit,
+    projectRoot: root,
+    temporaryDirectory,
+    fps: 30,
+    bakeCacheMaxBytes: 1,
+    env: {},
+    resolveLauncher: async () => ({ tier: 2, executable: join(root, "electron", "Electron") }),
+    bakeRunner: async ({ out }) => {
+      await writeFile(out, "fake-mov-for-symlink-cache");
+      return { receipt: { provenance: { launcher_tier: 2 } } };
+    },
+  });
+  assert.equal(result.reason, null);
+  assert.equal(result.bakes.length, 1);
+  assert.equal(result.bakes[0].cache, "off");
+  assert.ok(result.cacheWarnings.some((warning) => /bake cache disabled/u.test(warning)), JSON.stringify(result.cacheWarnings));
+  assert.ok(await stat(outsidePaths.movPath), "existing MOV in the link target must survive");
+  assert.ok(await stat(outsidePaths.sidecarPath), "existing JSON in the link target must survive");
 });
 
 test("pruneBakeCache removes color and mask mp4 of the same key together", async (t) => {

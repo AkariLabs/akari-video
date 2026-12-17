@@ -11,7 +11,7 @@
 // の古い順に、合計が上限以下になるまで消す。ヒットは sidecar の `lastUsedAt` を更新する。
 // sidecar は version 1 のまま（`lastUsedAt` が無ければ `createdAt` を使う）。
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { readElectronVersion } from "../../gpu-export/src/capability-cache.mjs";
@@ -89,14 +89,79 @@ export function resolveBakeCacheMaxBytes({ option = undefined, env = process.env
   }
 }
 
+const CANONICAL_CACHE_KEY = /^[0-9a-f]{64}$/u;
+
 function cacheKeyForName(name) {
   for (const suffix of CACHE_FILE_SUFFIXES) {
     if (name.endsWith(suffix)) {
       const key = name.slice(0, -suffix.length);
-      if (key !== "") return key;
+      if (CANONICAL_CACHE_KEY.test(key)) return key;
+      return null;
     }
   }
   return null;
+}
+
+function isSameOrInside(root, target) {
+  const local = relative(root, target);
+  return local === "" || (local !== ".." && !local.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) && !isAbsolute(local));
+}
+
+/**
+ * キャッシュのディレクトリ（祖先 `.akari` / `cache` を含む）の実体を検査する。
+ * シンボリックリンクが project の外を指す・途中がディレクトリでない・実体を読めないときは
+ * `safe: false`（読み書きも整理も行わない）。存在しない下位ディレクトリは作成予定として安全。
+ * @returns {Promise<{ directory: string | null, safe: boolean, reason: string | null }>}
+ */
+export async function inspectBakeCacheDirectory(projectRoot) {
+  if (typeof projectRoot !== "string" || projectRoot === "") {
+    return { directory: null, safe: false, reason: "projectRoot is missing" };
+  }
+  const directory = bakeCacheDirectory(projectRoot);
+  let root;
+  try {
+    root = await realpath(resolve(projectRoot));
+  } catch (error) {
+    return { directory, safe: false, reason: `project root cannot be resolved: ${error?.message ?? error}` };
+  }
+  let current = root;
+  for (const component of [".akari", "cache", "part-bake"]) {
+    const candidate = join(current, component);
+    let info;
+    try {
+      info = await lstat(candidate);
+    } catch (error) {
+      if (error?.code === "ENOENT") return { directory, safe: true, reason: null };
+      return { directory, safe: false, reason: `cannot inspect ${component}: ${error?.message ?? error}` };
+    }
+    if (info.isSymbolicLink()) {
+      let actual;
+      try {
+        actual = await realpath(candidate);
+      } catch (error) {
+        return { directory, safe: false, reason: `${component} symlink cannot be resolved: ${error?.message ?? error}` };
+      }
+      if (!isSameOrInside(root, actual)) {
+        return { directory, safe: false, reason: `${component} symlink points outside the project` };
+      }
+      let actualInfo;
+      try {
+        actualInfo = await stat(actual);
+      } catch (error) {
+        return { directory, safe: false, reason: `${component} cannot be inspected: ${error?.message ?? error}` };
+      }
+      if (!actualInfo.isDirectory()) {
+        return { directory, safe: false, reason: `${component} does not point to a directory` };
+      }
+      current = actual;
+      continue;
+    }
+    if (!info.isDirectory()) {
+      return { directory, safe: false, reason: `${component} is not a directory` };
+    }
+    current = candidate;
+  }
+  return { directory, safe: true, reason: null };
 }
 
 async function scanCacheFiles(directory) {
@@ -114,7 +179,7 @@ async function scanCacheFiles(directory) {
     const path = join(directory, name);
     let info;
     try {
-      info = await stat(path);
+      info = await lstat(path);
     } catch {
       continue;
     }
@@ -122,6 +187,26 @@ async function scanCacheFiles(directory) {
     entries.push({ key, name, path, bytes: info.size });
   }
   return entries;
+}
+
+// sidecar がその key の台帳として読めるか。壊れた JSON・別 key・欠落は「台帳に載らない」
+// （= 削除対象にしない）。
+async function hasValidLedger(directory, key) {
+  const path = join(directory, `${key}.json`);
+  let info;
+  try {
+    info = await lstat(path);
+  } catch {
+    return false;
+  }
+  if (!info.isFile()) return false;
+  let sidecar;
+  try {
+    sidecar = JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    return false;
+  }
+  return Boolean(sidecar && typeof sidecar === "object" && !Array.isArray(sidecar) && sidecar.key === key);
 }
 
 // sidecar から「最後に使った時刻」を読む。壊れた json・key 不一致・時刻なしは最古扱い
@@ -154,13 +239,17 @@ async function readCacheTimestamp(directory, key) {
  */
 export async function pruneBakeCache({ projectRoot, maxBytes = BAKE_CACHE_DEFAULT_MAX_BYTES, keep = new Set(), onWarning = null } = {}) {
   if (typeof projectRoot !== "string" || projectRoot === "") {
-    return { before: 0, after: 0, removed: [] };
+    return { before: 0, after: 0, removed: [], warning: null };
   }
-  const directory = bakeCacheDirectory(projectRoot);
+  const inspection = await inspectBakeCacheDirectory(projectRoot);
+  if (inspection.safe !== true) {
+    return { before: 0, after: 0, removed: [], warning: `bake cache disabled: ${inspection.reason}` };
+  }
+  const directory = inspection.directory;
   const files = await scanCacheFiles(directory);
   const before = files.reduce((sum, file) => sum + file.bytes, 0);
   if (!(Number(maxBytes) > 0) || before <= Number(maxBytes)) {
-    return { before, after: before, removed: [] };
+    return { before, after: before, removed: [], warning: null };
   }
   const keepKeys = keep instanceof Set ? keep : new Set(keep ?? []);
   const grouped = new Map();
@@ -171,6 +260,9 @@ export async function pruneBakeCache({ projectRoot, maxBytes = BAKE_CACHE_DEFAUL
   const entries = [];
   for (const [key, keyFiles] of grouped) {
     if (keepKeys.has(key)) continue;
+    // 削除対象は正規キーかつ有効な台帳（sidecar）に載るものだけ。孤児 mov・壊れた json・
+    // キー形式でない名前には触らない（B1）。
+    if (!(await hasValidLedger(directory, key))) continue;
     const timestamp = await readCacheTimestamp(directory, key);
     entries.push({ key, files: keyFiles, order: timestamp.value, lastUsedAt: timestamp.text });
   }
@@ -199,7 +291,7 @@ export async function pruneBakeCache({ projectRoot, maxBytes = BAKE_CACHE_DEFAUL
   // 失敗した削除も含めた「実際に残った量」を返す。
   const remaining = await scanCacheFiles(directory);
   const after = remaining.reduce((sum, file) => sum + file.bytes, 0);
-  return { before, after, removed };
+  return { before, after, removed, warning: null };
 }
 
 export function bakeCacheDirectory(projectRoot) {
@@ -404,6 +496,7 @@ export async function bakeCacheKey({
  */
 export async function readBakeCache({ projectRoot, key, totalFrames } = {}) {
   if (typeof projectRoot !== "string" || projectRoot === "" || typeof key !== "string" || key === "") return null;
+  if ((await inspectBakeCacheDirectory(projectRoot)).safe !== true) return null;
   const paths = bakeCachePaths(projectRoot, key);
   let sidecar;
   try {
@@ -467,6 +560,7 @@ export async function writeBakeCache({
   if (typeof projectRoot !== "string" || projectRoot === "") return null;
   if (typeof key !== "string" || !/^[0-9a-f]{64}$/u.test(key)) return null;
   if (typeof sourcePath !== "string" || sourcePath === "") return null;
+  if ((await inspectBakeCacheDirectory(projectRoot)).safe !== true) return null;
   const paths = bakeCachePaths(projectRoot, key);
   await mkdir(paths.directory, { recursive: true });
   const sha256 = await sha256File(sourcePath);

@@ -12,6 +12,7 @@ import { exportWithOsr } from "../../osr-export/src/index.mjs";
 import { messageOf } from "./errors.mjs";
 import {
   bakeCacheKey,
+  inspectBakeCacheDirectory,
   pruneBakeCache,
   readBakeCache,
   resolveBakeCacheMaxBytes,
@@ -271,6 +272,16 @@ export async function preparePartBake({
   const width = Number(parsedEdit.output?.width ?? eligibilityEdit?.output?.width);
   const height = Number(parsedEdit.output?.height ?? eligibilityEdit?.output?.height);
   const cacheMode = bakeCache === "off" ? "off" : "on";
+  const cacheWarnings = [];
+  let cacheUsable = cacheMode === "on";
+  if (cacheUsable) {
+    // 祖先を含めて実体を検査し、project の外を指すシンボリックリンクなら読み書き・整理をしない（B1）。
+    const inspection = await inspectBakeCacheDirectory(projectRoot);
+    if (inspection.safe !== true) {
+      cacheUsable = false;
+      cacheWarnings.push(`bake cache disabled: ${inspection.reason}`);
+    }
+  }
   const bakes = [];
   const failures = [];
   // 今回書いた / 今回ヒットした key。上限の間引きで消さない（契約 §14.6）。
@@ -307,7 +318,7 @@ export async function preparePartBake({
       if (cacheKeyResult !== null) {
         cacheKey = cacheKeyResult.key;
         electronVersion = cacheKeyResult.electronVersion;
-        if (cacheMode === "on") {
+        if (cacheUsable) {
           cacheHit = await readBakeCache({ projectRoot, key: cacheKey, totalFrames });
         }
       }
@@ -316,7 +327,7 @@ export async function preparePartBake({
       cacheHit = null;
     }
     if (cacheHit !== null) {
-      if (cacheMode === "on" && cacheKey !== null) usedCacheKeys.add(cacheKey);
+      if (cacheUsable && cacheKey !== null) usedCacheKeys.add(cacheKey);
       // ヒットの ms は「引いて検証した時間」。焼き時間ではない。
       const ms = Math.max(0, Math.round(performance.now() - cacheStarted));
       bakes.push({
@@ -366,7 +377,7 @@ export async function preparePartBake({
       const ms = Math.max(0, Math.round(performance.now() - started));
       const sha256 = await sha256File(movPath);
       const bytes = (await stat(movPath)).size;
-      if (cacheMode === "on" && cacheKey !== null) {
+      if (cacheUsable && cacheKey !== null) {
         usedCacheKeys.add(cacheKey);
         // 保存の失敗は焼き自体を失敗にしない（次回ミスになるだけ）。
         try {
@@ -396,7 +407,7 @@ export async function preparePartBake({
         startFrames,
         durationFrames,
         totalFrames,
-        cache: cacheMode === "off" ? "off" : "miss",
+        cache: cacheUsable ? "miss" : "off",
         cacheKey: shortBakeCacheKey(cacheKey),
       });
       onProgress?.({ phase: "end", overlayId: overlay.id, ms });
@@ -418,19 +429,19 @@ export async function preparePartBake({
   // bake 段の最後（全部品の write / hit が済んだ後）に 1 回だけ間引く。off では読まない・
   // 消さない。失敗しても焼きは成立させる（警告だけ残す）。
   let bakeCacheResult = null;
-  const bakeCacheWarnings = [];
-  if (cacheMode === "on") {
+  if (cacheUsable) {
     const maxBytes = resolveBakeCacheMaxBytes({ option: bakeCacheMaxBytes, env });
     try {
       const pruned = await pruneBakeCache({
         projectRoot,
         maxBytes,
         keep: usedCacheKeys,
-        onWarning: (warning) => bakeCacheWarnings.push(warning),
+        onWarning: (warning) => cacheWarnings.push(warning),
       });
+      if (pruned.warning) cacheWarnings.push(pruned.warning);
       bakeCacheResult = { maxBytes, before: pruned.before, after: pruned.after, removed: pruned.removed.length };
     } catch (error) {
-      bakeCacheWarnings.push(`bake cache prune failed: ${messageOf(error)}`);
+      cacheWarnings.push(`bake cache prune failed: ${messageOf(error)}`);
     }
   }
   const runtime = buildBakedRuntimeEdit({
@@ -458,7 +469,7 @@ export async function preparePartBake({
       eligibility: after,
       before: eligibility,
       bakeCache: bakeCacheResult,
-      cacheWarnings: bakeCacheWarnings,
+      cacheWarnings,
     };
   }
   return {
@@ -472,6 +483,6 @@ export async function preparePartBake({
     eligibility: after,
     before: eligibility,
     bakeCache: bakeCacheResult,
-    cacheWarnings: bakeCacheWarnings,
+    cacheWarnings,
   };
 }
