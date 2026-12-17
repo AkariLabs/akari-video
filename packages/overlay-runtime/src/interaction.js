@@ -746,6 +746,9 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   function enqueueWrite(context, overlayId, patch, kind) {
     const generation = ++writeGeneration;
     const promise = writeTail.then(() => {
+      if (interactionReadOnly) {
+        throw new Error("閲覧専用状態のため変更できません");
+      }
       if (!context.editPath) {
         throw new Error("編集中の edit.json がありません");
       }
@@ -766,6 +769,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   function enqueueWriteBatch(context, writes) {
     const generation = ++writeGeneration;
     const promise = writeTail.then(() => {
+      if (interactionReadOnly) throw new Error('閲覧専用状態のため変更できません');
       if (!context.editPath) throw new Error("編集中の edit.json がありません");
       if (typeof context.engine?.overlayWriteBatch !== 'function') throw new Error('overlayWriteBatch を利用できません');
       return context.engine.overlayWriteBatch(writes);
@@ -1577,12 +1581,27 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   // 素材の選択・ドラッグをまとめて止めるスイッチ。既定は有効なので shell / store は挙動不変。
-  // Web UI は編集モードでない間これを false にする。後から選択を畳む方式だと、捕捉フェーズで
-  // 既に始まったドラッグが生き残り「枠は出ないのに動かせる」状態になる（実機 2026-08-07）。
+  // readOnly オプション（既定 false）が true のときは、クリックによる選択と枠表示だけを許し、
+  // ドラッグ・拡縮・回転・文字編集・矢印移動・書き込みを止める。
   let interactionEnabled = true;
-  function setEnabled(next) {
+  let interactionReadOnly = false;
+  function setEnabled(next, options) {
     interactionEnabled = next !== false;
-    if (!interactionEnabled) { clearMarquee(); clearSelection(); }
+    const nextReadOnly = interactionEnabled && options?.readOnly === true;
+    const becameReadOnly = nextReadOnly && !interactionReadOnly;
+    interactionReadOnly = nextReadOnly;
+    if (!interactionEnabled) { clearMarquee(); clearSelection(); return; }
+    if (becameReadOnly) {
+      if (activeDrag) cancelDrag();
+      if (activeResize) cancelResize();
+      if (activeRotate) cancelRotate();
+      if (activeRotation3d) cancelRotation3d();
+      if (activeLine) finishLineEndpoint(true);
+      if (activeEdit) cancelEdit();
+      clearTimeout(nudgeTimer); nudgeTimer = null; nudge = null;
+      clearTimeout(elementNudgeTimer); elementNudgeTimer = null; elementNudge = null;
+    }
+    if (selectedOverlay || collectiveSelection()) refreshSelectionFrame();
   }
 
   function isSelectable(container) {
@@ -1614,7 +1633,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function isMovable(container) {
-    return isSelectable(container) && !isLockedItem(container);
+    return !interactionReadOnly && isSelectable(container) && !isLockedItem(container);
   }
 
   function cssVariableText(container, name) {
@@ -2014,7 +2033,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       selectionFrame = replacement;
       elementHandlePlacementFrame = null;
     }
-    selectionFrame.classList.toggle("is-locked", isLockedItem(selectedOverlay));
+    selectionFrame.classList.toggle("is-locked", interactionReadOnly || isLockedItem(selectedOverlay));
     selectionFrame.classList.toggle('is-busy', Boolean(activeDrag || activeResize || activeRotate || activeRotation3d || activeLine));
     selectionFrame.classList.toggle('is-moving', Boolean(activeDrag || activeRotate));
     selectionFrame.classList.toggle('is-text', selectedOverlay.dataset.role === 'text');
@@ -2677,6 +2696,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     publishScopedSelection(false);
   }
   function beginGroupDrag(event, container) {
+    if (interactionReadOnly) return;
     const members = selectionMembers().map(element => ({ element, transform: readTransform(element) }));
     if (!members.length || (selectedIds.length > 1 && members.some(member => !isMovable(member.element)))) return;
     const world = treeNode(selectedId)?.transform ?? {};
@@ -3200,7 +3220,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
 
   function handleNudge(event) {
     const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
-    if (!delta || !interactionEnabled || !selectedId || activeEdit || activeDrag || activeResize
+    if (!delta || !interactionEnabled || interactionReadOnly || !selectedId || activeEdit || activeDrag || activeResize
       || event.metaKey || event.ctrlKey || event.altKey || !document.hasFocus()) return false;
     if (isControl(event.target) || isControl(document.activeElement)) return false;
     if (elementFocus && focusedElement()) {
@@ -3306,7 +3326,8 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       if (breadcrumbHoverActive) { hoverEvent = null; return; }
       const event = hoverEvent;
       if (!event || activeDrag || activeResize || activeEdit) { hideHover(); return; }
-      const container = overlayForEvent(event);
+      if (interactionReadOnly) return;
+    const container = overlayForEvent(event);
       const elementHit = window.akari.capabilities?.elementSelection === true && canFocusElement(container);
       const scoped = elementHit && selectionTree().length
         ? resolveScopedSelection(selectionTree(), scopeId, scopedHitId(container, event),
@@ -3971,7 +3992,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function beginLineEndpoint(event, handleEl) {
-    if (!selectedOverlay || !globalThis.akariHandleGeometry) return;
+    if (interactionReadOnly || !selectedOverlay || !globalThis.akariHandleGeometry) return;
     const pose = readTransform(selectedOverlay);
     const geometry = lineFrameGeometry(selectedOverlay);
     const start = rotatedLeafCorners(selectedOverlay, null, pose, 'w');
@@ -4057,6 +4078,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function beginResize(event, container, handleEl) {
+    if (interactionReadOnly) return;
     if (selectedElementFocus() && focusedElement()) {
       beginElementResize(event, handleEl);
       return;
@@ -4132,6 +4154,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function beginGroupResize(event, handleEl) {
+    if (interactionReadOnly) return;
     if (activeEdit) void commitEdit();
     const members = selectionMembers().map(element => ({ element, transform: readTransform(element) }));
     if (!members.length || members.some(member => !isMovable(member.element))) return;
@@ -4169,6 +4192,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function beginRotate(event, handleEl) {
+    if (interactionReadOnly) return;
     if (selectedElementFocus() && focusedElement()) {
       beginElementRotate(event, handleEl);
       return;
@@ -4859,6 +4883,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       return;
     }
 
+    if (interactionReadOnly) return;
     const container = overlayForEvent(event);
     if (!isSelectable(container)) {
       if (selectedOverlay && stage && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
@@ -4903,7 +4928,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function beginLeafDrag(event, container) {
-    if (!container || !isMovable(container)) return;
+    if (interactionReadOnly || !container || !isMovable(container)) return;
     if (elementFocus && selectedOverlay === container && focusedElement()) {
       const element = focusedElement();
       const rect = element.getBoundingClientRect();
@@ -5557,6 +5582,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function beginEdit(container, element, point) {
+    if (interactionReadOnly) return;
     flushNudge();
     hideHover();
     if (activeEdit?.element === element) {
@@ -5686,6 +5712,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       event.preventDefault(); event.stopPropagation();
       return;
     }
+    if (interactionReadOnly) return;
     const container = overlayForEvent(event);
     if (!isSelectable(container)) return;
 
@@ -5794,7 +5821,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
         if (groupSelection) {
           applyScopedSelection(enterScope(selectionTree(), selectedId)); handled(); return;
         }
-        if (selectedOverlay && (!isTelopOverlay(selectedOverlay)
+        if (!interactionReadOnly && selectedOverlay && (!isTelopOverlay(selectedOverlay)
           || telopInnerId === selectedId && Boolean(selectedElementFocus()))) {
           const root = fragmentRoot(selectedOverlay);
           const text = root && [root, ...root.querySelectorAll('*')].find(canEditText);

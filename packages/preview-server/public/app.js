@@ -1195,12 +1195,19 @@ function updateLayerSelectBox() {
   layerSelectRect.style.top = `${r.y}px`;
   layerSelectRect.style.width = `${r.w}px`;
   layerSelectRect.style.height = `${r.h}px`;
-  positionLayerCropToggle(el);
-  positionLayerPerspectiveToggle(el);
-  layerPerspectiveToggle.style.borderColor = layerPerspectiveNow(el) ? '#ffb84d' : '#4da3ff';
+  layerSelectRect.style.borderStyle = canModifyPreviewItems() ? 'solid' : 'dashed';
+  if (canModifyPreviewItems()) {
+    positionLayerCropToggle(el);
+    positionLayerPerspectiveToggle(el);
+    layerPerspectiveToggle.style.borderColor = layerPerspectiveNow(el) ? '#ffb84d' : '#4da3ff';
+  } else {
+    positionLayerCropToggle(null);
+    positionLayerPerspectiveToggle(null);
+  }
 }
 
 function setLayerSelected(id) {
+  if (id !== null) window.akari?.interaction?.clearSelection?.();
   if (cropModeActive) setCropMode(false);
   if (perspectivePanelOpen) setPerspectivePanelOpen(false);
   activePerspectivePreset = null;
@@ -1215,6 +1222,7 @@ function setLayerSelected(id) {
     if (on) lv.opaqueBox = undefined; // 選択時点のフレームで測り直す（updateLayerSelectBox が遅延計測）
   }
   updateLayerSelectBox();
+  updateSelectionHint();
 }
 
 // --- ㉔ クロップモード（2026-08-06 オーナー裁定: shell/Web 両面）---
@@ -1353,7 +1361,7 @@ function applyLayerCropAndTransformDataset(el, crop, transform) {
 }
 
 function setCropMode(active) {
-  cropModeActive = !!(active && selectedLayerId !== null);
+  cropModeActive = !!(active && selectedLayerId !== null && canModifyPreviewItems());
   // ㉖ クロップモードとパースパネルは排他（ハンドル/操作の衝突を避ける — shell と同じ設計判断）。
   if (cropModeActive && perspectivePanelOpen) setPerspectivePanelOpen(false);
   layerCropToggle.classList.toggle('is-crop-mode', cropModeActive);
@@ -1577,7 +1585,7 @@ async function commitLayerPerspective(el, corners) {
 }
 
 function setPerspectivePanelOpen(open) {
-  perspectivePanelOpen = !!(open && selectedLayerId !== null);
+  perspectivePanelOpen = !!(open && selectedLayerId !== null && canModifyPreviewItems());
   layerPerspectiveToggle.style.background = perspectivePanelOpen ? '#4da3ff' : 'rgba(20,20,20,0.85)';
   layerPerspectiveToggle.style.color = perspectivePanelOpen ? '#0b1a2a' : '#cfe6ff';
   layerPerspectivePanel.style.display = perspectivePanelOpen ? 'flex' : 'none';
@@ -1731,6 +1739,7 @@ wrapper.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   setLayerSelected(el.dataset.layerId);
+  if (!canModifyPreviewItems()) return;
   const scale = layerEffectiveScale();
   const startX = e.clientX;
   const startY = e.clientY;
@@ -3363,6 +3372,10 @@ function computePreviewToolModeState(mode, options = {}) {
   };
 }
 
+function canModifyPreviewItems() {
+  return Boolean(editMode && !isOutputMode);
+}
+
 function applyToolMode(mode) {
   const next = computePreviewToolModeState(mode, { readOnly: isOutputMode });
   editMode = next.editMode;
@@ -3373,25 +3386,25 @@ function applyToolMode(mode) {
   penEnable(next.penActive);
   zoomLayer.style.cursor = next.cursor;
   document.body.style.cursor = next.cursor;
-  stage.style.pointerEvents = editMode ? 'auto' : 'none';
-  // 素材の選択・ドラッグは編集モードでだけ生かす。
-  // interaction のリスナは document の捕捉フェーズに付いていて、当たり判定も断片の
-  // 実測境界（ステージのクリップ外へはみ出す）で決まる。つまり pointer-events:none だけでは
-  // 止まらず、プレビュー枠の外を押しただけで背景断片を掴めてしまい、
-  //   (a) 選択枠の追従 rAF が回り続けて毎フレーム強制レイアウトが走る
-  //   (b) body 直下・z-index 最大の枠がトランスポートのクリックを奪う（✕ が押せない件）
-  //   (c) 気づかないうちにドラッグされて edit.json に書き込まれる
-  // が起きていた（実機 2026-08-07。誤ドラッグ 4 件が混入）。入口ごと閉じる。
-  window.akari?.interaction?.setEnabled?.(editMode);
-  // 当たり判定は編集中だけ毎フレーム測る（tick 参照）。ON にした瞬間は、今見えている
-  // 断片ぶんをここで 1 回そろえておく
-  if (editMode) {
+  // ペン中以外はクリック選択で対象の情報を見られるようにする。編集 OFF のあいだは
+  // interaction 側を readOnly: true にし、誤ドラッグや意図しない書き込みは従来どおり防ぐ。
+  stage.style.pointerEvents = 'auto';
+  if (next.penActive) {
+    window.akari?.interaction?.setEnabled?.(false);
+    if (selectedLayerId !== null) setLayerSelected(null);
+  } else {
+    const editable = canModifyPreviewItems();
+    window.akari?.interaction?.setEnabled?.(true, { readOnly: !editable });
     for (const el of stage.querySelectorAll('[data-overlay-id][data-akari-active]')) {
       window.akari.interaction?.applyOverlayHitPolicy?.(el);
       window.akari.interaction?.syncOverlayHitRegion?.(el);
     }
+    if (!editable) {
+      if (cropModeActive) setCropMode(false);
+      if (perspectivePanelOpen) setPerspectivePanelOpen(false);
+    }
+    updateLayerSelectBox();
   }
-  if (!editMode) window.akari.interaction?.clearSelection?.();
   updateSelectionHint();
 }
 
@@ -3403,7 +3416,13 @@ editToggle.addEventListener('click', () => {
 });
 // 選択は interaction 側で変わるので、ポインタ操作のたびに見に行く（差分があるときだけ描く）
 for (const type of ['pointerup', 'click']) {
-  document.addEventListener(type, () => { updateSelectionHint(); });
+  document.addEventListener(type, () => {
+    if (selectedLayerId !== null && document.querySelector('[data-akari-interaction-selected]')) {
+      setLayerSelected(null);
+      return;
+    }
+    updateSelectionHint();
+  });
 }
 // --- Indicator popup ---
 indicatorBtn.addEventListener('click', () => {
@@ -4027,26 +4046,53 @@ function showHint(text, holdMs = 2600) {
 // 部品を掴んだつもりで「動画全体に敷いてある背景」を掴んでいることがある
 // （bg-live は 0〜123.6 秒 = 全編。実機報告 2026-08-07「次の背景も同じ量だけ動く」の正体）。
 // 選択は可視である限り持ち越されるので、スクラブしても掴んだままになる点も見えるようにする。
-function computeSelectionHintText({ editMode: isEdit, overlayId, overlay, totalDuration: total }) {
-  if (!isEdit) return null;
-  if (!overlayId) return '編集モード: 素材をクリックで選択';
-  const range = overlay ? `${fmtRange(overlay.start)}〜${fmtRange(overlay.start + overlay.duration)}` : '範囲不明';
-  const whole = overlay && total > 0 && overlay.duration >= total * 0.9 ? '（動画ほぼ全編に敷かれています）' : '';
-  // 背景（role==="background"）は動かせないので「0 キーで位置を戻す」は意味を持たない。
-  // 代わりに「動かせない」ことと Delete での差し替え動線を伝える。
-  const trailer = overlay?.role === 'background'
-    ? '（背景・移動不可）・ Delete キーで削除'
-    : '・ 0 キーで位置を戻す ・ Delete キーで削除';
-  return `選択中: ${overlayId} ・ ${range}${whole}${trailer}`;
+function computeSelectionHintText({
+  editMode: isEdit,
+  isOutputMode: outputOnly = false,
+  overlayId,
+  overlay,
+  layerId = null,
+  layer = null,
+  totalDuration: total,
+}) {
+  if (overlayId) {
+    const range = overlay ? `${fmtRange(overlay.start)}〜${fmtRange(overlay.start + overlay.duration)}` : '範囲不明';
+    const whole = overlay && total > 0 && overlay.duration >= total * 0.9 ? '（動画ほぼ全編に敷かれています）' : '';
+    // 背景（role==="background"）は動かせないので「0 キーで位置を戻す」は意味を持たない。
+    // 代わりに「動かせない」ことと Delete での差し替え動線を伝える。
+    const trailer = outputOnly
+      ? '（出力プレビュー・閲覧専用）'
+      : !isEdit
+        ? (overlay?.role === 'background' ? '（背景・移動不可 ・ 編集ボタンで削除可）' : '（編集ボタンを ON にすると移動・削除できます）')
+        : (overlay?.role === 'background' ? '（背景・移動不可）・ Delete キーで削除' : '・ 0 キーで位置を戻す ・ Delete キーで削除');
+    return `選択中: ${overlayId} ・ ${range}${whole}${trailer}`;
+  }
+  if (layerId) {
+    const start = Number(layer?.t ?? layer?.start ?? 0);
+    const dur = Number(layer?.duration ?? 0);
+    const range = Number.isFinite(start) && dur > 0 ? `${fmtRange(start)}〜${fmtRange(start + dur)}` : '範囲不明';
+    const trailer = outputOnly
+      ? '（追加映像・閲覧専用）'
+      : !isEdit
+        ? '（追加映像 ・ 編集ボタンを ON にすると移動できます）'
+        : '（追加映像・ドラッグで移動）';
+    return `選択中: ${layerId} ・ ${range}${trailer}`;
+  }
+  return isEdit && !outputOnly ? '編集モード: 素材をクリックで選択' : null;
 }
 function updateSelectionHint() {
   const el = document.querySelector('[data-akari-interaction-selected]');
   const id = el?.dataset?.overlayId ?? null;
   const ov = id ? (summary?.overlays || []).find(o => String(o.id) === String(id)) : null;
+  const layer = !id && selectedLayerId !== null
+    ? (summary?.layers || []).find(l => String(l.id) === String(selectedLayerId)) : null;
   const nextText = computeSelectionHintText({
     editMode,
+    isOutputMode,
     overlayId: id,
     overlay: ov,
+    layerId: !id ? selectedLayerId : null,
+    layer,
     totalDuration,
   });
   if (nextText === lastSelectionShown) return;
@@ -4058,6 +4104,10 @@ function updateSelectionHint() {
 // 作者の位置 = transform を持たない状態なので、目分量で合わせ直す必要はなくキーを消すだけ。
 // 動いている断片は目視で元位置を復元できない、という実機の詰みへの答え（2026-08-07）。
 async function resetSelectedOverlayTransform() {
+  if (!canModifyPreviewItems()) {
+    if (!isOutputMode) showHint('位置を戻すには編集ボタンを ON にしてください');
+    return;
+  }
   const el = document.querySelector('[data-akari-interaction-selected]');
   const id = el?.dataset?.overlayId;
   if (!id) { showHint('位置を戻す素材が選択されていません（編集モードで選んでください）'); return; }
@@ -4075,6 +4125,10 @@ async function resetSelectedOverlayTransform() {
 // 消した後は下にあるものがそのまま見える（beat-pv ならベース動画）。lint 警告も出さない
 // （2026-08-07 オーナー裁定「消したら黒でよい」）。
 async function deleteSelectedOverlay() {
+  if (!canModifyPreviewItems()) {
+    if (!isOutputMode) showHint('削除するには編集ボタンを ON にしてください');
+    return;
+  }
   const el = document.querySelector('[data-akari-interaction-selected]');
   const id = el?.dataset?.overlayId;
   if (!id) { showHint('削除する素材が選択されていません（編集モードで選んでください）'); return; }

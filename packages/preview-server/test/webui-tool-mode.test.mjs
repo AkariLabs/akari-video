@@ -101,6 +101,7 @@ function createToolModeHarness({ overlays = [], layers = [], totalDuration = 30,
 
   const code = [
     'let editMode = false; let penActive = false; let editHintTimer = 0; let lastSelectionShown = null;',
+    extractFunction(appSource, 'canModifyPreviewItems'),
     extractFunction(appSource, 'computePreviewToolModeState'),
     extractFunction(appSource, 'computeSelectionHintText'),
     extractFunction(appSource, 'penEnable'),
