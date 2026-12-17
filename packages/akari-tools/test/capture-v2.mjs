@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { launchGpuExport } from "../../gpu-export/src/runner.mjs";
 import { encodeRgbaPng } from "../../osr-export/src/png.mjs";
+import { launchElectronExport } from "../../osr-export/src/runner.mjs";
 import { generateCaptureFixture } from "../../render-cut/test/fixtures/capture-parity/generate.mjs";
 import { assertCaptureEngineParity, runCapture, runCaptureV2WithRuntimeFallback } from "../src/capture/run.mjs";
 
@@ -49,6 +51,59 @@ test("capture engine parity accepts a render-cut run that fell back from the res
     () => assertCaptureEngineParity("gpu", { engine: "osr", engine_fallback: { from: "legacy" } }),
     /drifted from render-cut/u,
   );
+});
+
+test("capture follows the render-cut plan for GPU-eligible HTML on Linux", async (t) => {
+  const project = await mkdtemp(join(tmpdir(), "capture-linux-display-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await cp(new URL("../../gpu-export/test/fixtures/dom-capability/static-dom/", import.meta.url), project, {
+    recursive: true,
+  });
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "linux" });
+  t.after(() => Object.defineProperty(process, "platform", originalPlatform));
+  const originalEnv = process.env;
+  t.after(() => { process.env = originalEnv; });
+  const env = { ...originalEnv, AKARI_HOME: project };
+  for (const key of ["DISPLAY", "WAYLAND_DISPLAY", "AKARI_EXPORT_LINUX_DISPLAY", "AKARI_OSR_SOFT"]) delete env[key];
+
+  for (const { name, display = {}, engine, expected, headless = false } of [
+    { name: "no display, default auto", expected: "osr", headless: true },
+    { name: "forced headless, default auto", display: { DISPLAY: ":1", AKARI_EXPORT_LINUX_DISPLAY: "headless" }, expected: "osr", headless: true },
+    { name: "X11, default auto", display: { DISPLAY: ":1" }, expected: "gpu" },
+    { name: "Wayland, default auto", display: { WAYLAND_DISPLAY: "wayland-0" }, expected: "gpu" },
+    { name: "no display, explicit gpu", engine: "gpu", expected: "gpu", headless: true },
+    { name: "no display, explicit osr", engine: "osr", expected: "osr", headless: true },
+  ]) {
+    await t.test(name, async () => {
+      process.env = { ...env, ...display };
+      const resolutions = [];
+      const launches = [];
+      const resolveLauncher = (exit) => async () => {
+        resolutions.push(exit);
+        return { tier: 2, executable: "/electron" };
+      };
+      const runner = (launch) => (launcher, options) => launch(launcher, options, {
+        getEffectiveUid: () => 1000,
+        spawnImpl: (_command, args) => {
+          launches.push({ exit: options.exit ?? "gpu", args });
+          throw new Error("stop at Electron launch");
+        },
+      });
+      await assert.rejects(runCapture([
+        "-p", project, "-t", "0", "--full", ...(engine ? ["--engine", engine] : []),
+      ], {
+        resolveGpuLauncher: resolveLauncher("gpu"),
+        resolveOsrLauncher: resolveLauncher("osr"),
+        gpuLauncherRunner: runner(launchGpuExport),
+        osrLauncherRunner: runner(launchElectronExport),
+      }), /stop at Electron launch/u);
+      assert.deepEqual(resolutions, [expected]);
+      assert.deepEqual(launches.map(({ exit }) => exit), [expected]);
+      assert.equal(launches[0].args.includes("--ozone-platform=headless"), headless);
+      assert.equal(launches[0].args.includes("--soft"), headless && expected === "osr");
+    });
+  }
 });
 
 test("capture v2 manifest records the resolved OSR renderer and one multi-frame receipt", async () => {

@@ -12,7 +12,8 @@ Object.defineProperty(process, "geteuid", { value: () => 1000 });
 const realSpawn = childProcess.spawn;
 childProcess.spawn = (command, args, options) => {
   if (command !== process.env.AKARI_OSR_ELECTRON) return realSpawn(command, args, options);
-  const gpu = args[args.indexOf("--akari-main") + 1].includes("gpu-export");
+  const mainIndex = args.indexOf("--akari-main");
+  const gpu = mainIndex !== -1 && args[mainIndex + 1] === "packages/gpu-export/src/electron-main.mjs";
   appendFileSync(process.env.AKARI_TEST_ELECTRON_CALLS, JSON.stringify({ gpu, args }) + "\n");
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
   setImmediate(() => {

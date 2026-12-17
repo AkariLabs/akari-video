@@ -94,7 +94,10 @@ export async function runCapture(argv, options = {}) {
     );
     if (times.length === 0) throw new Error("capture did not resolve any timeline frames");
     const frameNumbers = times.map((time) => Math.round(time * fps));
-    const shouldEvaluateGpu = parsed.engine === "gpu" || parsed.engine === "auto";
+    // render-cut's export gate has already applied the shared Linux display policy.
+    // Use the same lack of GPU eligibility for both the parity check and launcher selection.
+    const shouldEvaluateGpu = parsed.engine === "gpu"
+      || (parsed.engine === "auto" && state.provenance.engine_reason !== "linux-headless");
     const gpuEligibility = shouldEvaluateGpu
       ? evaluateGpuEligibility({
           edit: { ...edit, overlays },
