@@ -154,8 +154,19 @@ export async function enumerateDeclaredRenderInputs({
     if (path) addOptionalInput(`audio:speech:${speech?.id ?? index}`, path);
   }
   for (const [index, layer] of (edit.layers ?? []).entries()) {
-    if (typeof layer?.src !== "string" || layer.src === "") continue;
-    addInput(`layer:${layer?.id ?? index}`, layer?.src);
+    const role = `layer:${layer?.id ?? index}`;
+    if (typeof layer?.src === "string" && layer.src !== "") {
+      addInput(role, layer.src);
+    }
+    // item.mask / regions[].maskRef は描画側が実体を読む宣言済み入力。
+    // 色取り込みで差し替わらない素材でも、ここで落とさず resolver を通す。
+    if (typeof layer?.mask === "string" && layer.mask !== "") {
+      addInput(`${role}:mask`, layer.mask);
+    }
+    for (const [regionIndex, region] of (Array.isArray(layer?.regions) ? layer.regions : []).entries()) {
+      if (typeof region?.maskRef !== "string" || region.maskRef === "") continue;
+      addInput(`${role}:region-mask:${region?.id ?? regionIndex}`, region.maskRef);
+    }
   }
   if (edit.thumbnail?.path) addInput("thumbnail", edit.thumbnail.path);
 

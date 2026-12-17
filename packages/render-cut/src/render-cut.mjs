@@ -1,7 +1,7 @@
 import { settleDecisionLog } from "../../akari-tools/src/decision-log/settle.mjs";
 import { renderText } from './i18n.mjs';
 import { randomBytes } from "node:crypto";
-import { constants as fsConstants, existsSync, realpathSync } from "node:fs";
+import { constants as fsConstants, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import {
   access,
   copyFile,
@@ -347,6 +347,14 @@ async function runAudioMixStage({ options, codec, container, projectRoot, edit, 
     await rename(mixedAudioPath, join(finalPath, "audio.wav"));
   }
   await mkdir(dirname(outputPath), { recursive: true });
+  if (explicitOutput && codec === "png") {
+    // 削除の直前に、宣言済み入力（実行時 edit を含む）と既存ディレクトリの所有をもう一度確かめる。
+    ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, declaredInputs, { directory: true });
+  }
+  if (codec === "png") {
+    // 次回の書き出し直しで「前回の render-cut の連番」と確認できる印を出力ディレクトリへ入れる。
+    await writeFile(join(finalPath, PNG_OUTPUT_RECEIPT_FILE), PNG_OUTPUT_RECEIPT_BYTES, "utf8");
+  }
   if (explicitOutput) {
     await rm(outputPath, { recursive: codec === "png", force: true });
     await rename(finalPath, outputPath);
@@ -593,7 +601,7 @@ export async function renderProject(input, options = {}, io = console) {
   const explicitOutput = options.out ? resolveOutput(projectRoot, options.out) : null;
   const outputPath = explicitOutput ?? selectDefaultOutput(projectRoot, edit, existsSync, codec);
   // 原本（宣言済み入力）と派生物の両方を、出力の削除より前に衝突検査へ入れる（E4）。
-  ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, declaredInputs);
+  ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, declaredInputs, { directory: codec === "png" });
 
   // Concurrency isolation (render-tmp-isolation の設計に基づく): a plan-only
   // preview never touches disk, so it keeps using the flat, deterministic render-tmp path (stable
@@ -615,7 +623,7 @@ export async function renderProject(input, options = {}, io = console) {
       ...item, path: bgmBindings.get(resolve(projectRoot, item.path)) ?? item.path,
     }));
   }
-  ensureOutputDoesNotReplaceInput(projectRoot, planningEdit, outputPath, declaredInputs);
+  ensureOutputDoesNotReplaceInput(projectRoot, planningEdit, outputPath, declaredInputs, { directory: codec === "png" });
 
   const plan = buildPlan({
     edit: planningEdit,
@@ -1471,7 +1479,17 @@ function resolveOutput(projectRoot, value) {
   return isAbsolute(value) ? value : resolve(projectRoot, value);
 }
 
-export function ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, declaredInputs = []) {
+const PNG_OUTPUT_RECEIPT_FILE = ".akari-render-receipt.json";
+const PNG_OUTPUT_RECEIPT_SCHEMA = "akari-render-cut-png-output/v1";
+const PNG_OUTPUT_RECEIPT_BYTES = `${JSON.stringify({ schema: PNG_OUTPUT_RECEIPT_SCHEMA, format: "png-sequence" })}\n`;
+
+export function ensureOutputDoesNotReplaceInput(
+  projectRoot,
+  edit,
+  outputPath,
+  declaredInputs = [],
+  { directory = false } = {},
+) {
   const inputs = [
     resolve(projectRoot, "edit.json"),
     ...usedSources(edit).map((source) => resolve(projectRoot, source.path)),
@@ -1493,6 +1511,10 @@ export function ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, d
   }
   for (const layer of edit.layers ?? []) {
     if (typeof layer?.src === "string" && layer.src !== "") inputs.push(resolve(projectRoot, layer.src));
+    if (typeof layer?.mask === "string" && layer.mask !== "") inputs.push(resolve(projectRoot, layer.mask));
+    for (const region of Array.isArray(layer?.regions) ? layer.regions : []) {
+      if (typeof region?.maskRef === "string" && region.maskRef !== "") inputs.push(resolve(projectRoot, region.maskRef));
+    }
   }
   // 色の取り込み後の edit だけを見ると、差し替え前の原本（宣言済み入力）を見落とす。
   // receipt と同じ列挙（原本 + 派生物 + bake mov）を衝突検査にも使う。
@@ -1503,6 +1525,9 @@ export function ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, d
     if (typeof input?.absolute_path === "string" && input.absolute_path !== "") {
       inputs.push(resolve(input.absolute_path));
     }
+  }
+  if (directory) {
+    assertDirectoryOutputDoesNotReplaceInput(projectRoot, outputPath, inputs);
   }
   const resolvedInputs = new Set(inputs.map((value) => resolve(value)));
   for (const value of inputs) {
@@ -1519,6 +1544,120 @@ export function ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, d
       throw new RefusalError("--out must not replace an input file");
     }
   }
+}
+
+// PNG 連番のディレクトリ出力は再帰削除を伴う。ファイル出力の完全一致検査に加えて、
+// (1) 宣言済み入力の祖先・同一（実体基準・大文字小文字を区別しない FS も考慮）、
+// (2) プロジェクト root とその祖先、edit.json があるディレクトリ、
+// (3) 前回の render-cut が書いたと確認できる空でない既存ディレクトリだけ、を許可する。
+function assertDirectoryOutputDoesNotReplaceInput(projectRoot, outputPath, inputPaths) {
+  const lexicalOutput = resolve(outputPath);
+  const existing = existsSync(lexicalOutput) ? lstatSync(lexicalOutput) : null;
+  if (existing?.isSymbolicLink()) {
+    throw new RefusalError("--out must not replace a symbolic link for PNG sequence output");
+  }
+  const root = canonicalComparisonPath(projectRoot);
+  const output = canonicalComparisonPath(lexicalOutput);
+  const caseInsensitive = isCaseInsensitiveFileSystem(root);
+  if (isSameOrAncestorPath(output, root, caseInsensitive)) {
+    throw new RefusalError("--out must not replace the project root or its ancestor");
+  }
+  if (existsSync(join(output, "edit.json"))) {
+    throw new RefusalError("--out must not replace a directory containing edit.json");
+  }
+  for (const inputPath of inputPaths) {
+    if (isSameOrAncestorPath(output, canonicalComparisonPath(inputPath), caseInsensitive)) {
+      throw new RefusalError("--out must not replace an input file or a directory containing one");
+    }
+  }
+  if (existing !== null && !existing.isDirectory()) {
+    throw new RefusalError("--out must not replace a non-directory path for PNG sequence output");
+  }
+  if (existing?.isDirectory() && !isReplaceablePngOutputDirectory(lexicalOutput)) {
+    throw new RefusalError("--out must not replace a non-empty directory that is not a previous render-cut PNG sequence");
+  }
+}
+
+function canonicalComparisonPath(value) {
+  const absolute = resolve(value);
+  try {
+    return realpathSync(absolute);
+  } catch (error) {
+    if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") return absolute;
+  }
+  const tail = [];
+  let current = absolute;
+  while (true) {
+    const parent = dirname(current);
+    if (parent === current) return absolute;
+    tail.push(basename(current));
+    current = parent;
+    try {
+      return resolve(realpathSync(current), ...tail.reverse());
+    } catch (error) {
+      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") return absolute;
+    }
+  }
+}
+
+function isCaseInsensitiveFileSystem(probePath) {
+  if (process.platform === "win32") return true;
+  try {
+    const actual = realpathSync(probePath);
+    const base = basename(actual);
+    if (!/[a-z]/iu.test(base)) return false;
+    const toggled = [...base].map((char) => (/[a-z]/iu.test(char)
+      ? (char === char.toLowerCase() ? char.toUpperCase() : char.toLowerCase())
+      : char)).join("");
+    if (toggled === base) return false;
+    const alternative = join(dirname(actual), toggled);
+    if (!existsSync(alternative)) return false;
+    const originalInfo = statSync(actual);
+    const alternativeInfo = statSync(alternative);
+    return originalInfo.dev === alternativeInfo.dev && originalInfo.ino === alternativeInfo.ino;
+  } catch {
+    return false;
+  }
+}
+
+function isSameOrAncestorPath(directory, target, caseInsensitive) {
+  const key = (value) => caseInsensitive ? value.toLowerCase() : value;
+  const value = relative(key(directory), key(target));
+  return value === "" || (!value.startsWith("..") && !isAbsolute(value));
+}
+
+function isReplaceablePngOutputDirectory(directory) {
+  let entries;
+  try {
+    entries = readdirSync(directory, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  if (entries.length === 0) return true;
+  let hasReceipt = false;
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    let info;
+    try {
+      info = lstatSync(path);
+    } catch {
+      return false;
+    }
+    if (!info.isFile() || info.isSymbolicLink()) return false;
+    if (entry.name === PNG_OUTPUT_RECEIPT_FILE) {
+      try {
+        const parsed = JSON.parse(readFileSync(path, "utf8"));
+        if (parsed?.schema !== PNG_OUTPUT_RECEIPT_SCHEMA || parsed?.format !== "png-sequence") return false;
+      } catch {
+        return false;
+      }
+      hasReceipt = true;
+      continue;
+    }
+    if (entry.name === "audio.wav" || /^frame-\d{5}\.png$/u.test(entry.name)) continue;
+    return false;
+  }
+  return hasReceipt;
 }
 
 function usedSources(edit) {
