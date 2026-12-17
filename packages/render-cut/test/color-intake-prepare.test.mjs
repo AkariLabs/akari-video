@@ -247,3 +247,9 @@ test("render-cut の色の取り込みは proxy を作らない（proxyPolicy=ne
   const call = source.slice(source.indexOf("applyColorIntakeToEdit(normalizedEdit"));
   assert.match(call.slice(0, 600), /proxyPolicy: "never"/u);
 });
+
+test("render-cut は prepareAlphaLayers へ宣言済み入力集合を渡して原本の上書きを防ぐ", async () => {
+  const source = await readFile(new URL("../src/render-cut.mjs", import.meta.url), "utf8");
+  const call = source.slice(source.indexOf("prepareAlphaLayers(edit"));
+  assert.match(call.slice(0, 300), /declaredInputs/u);
+});
