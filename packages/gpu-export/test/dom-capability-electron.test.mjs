@@ -163,6 +163,9 @@ test("a cached backface capability lets the child build the DOM layer and is re-
       verifyFrames: true,
       preview: "off",
       collectLuma: false,
+      // CI の SwiftShader 検収（AKARI_GPU_SOFT=1）では子へ soft 起動を渡す。
+      // 渡さないと Linux では prefer-hardware の H.264 が無く unsupported で出力が作られない。
+      soft: SOFT,
     });
     assert.equal(run.receipt.provenance.engine, "gpu");
     // 子の page build もキャッシュを読んだので DOM ランが組まれ、receipt に capability が載る。
