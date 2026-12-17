@@ -587,3 +587,47 @@ test('削除・複製は指定した種類の対象でなければ拒否する',
   assert.equal(findItem(await readEdit(env.project), 'layer-edit'), undefined);
   assert.ok(findItem(await readEdit(env.project), 'cut-edit'));
 });
+
+// --- 7. review.json の拡張フィールドを保つ ---
+
+test('注釈の追加・最後の 1 件の削除は review.json の拡張フィールドを保つ', async (t) => {
+  const extended = '{\n  "version": 0,\n  "annotations": [\n  ],\n  "x-extra": [\n    "keep"\n  ]\n}\n';
+  const annotation = {
+    id: 'a-0001', createdAt: '2026-12-18T00:00:00.000Z', src: null, sourceT: 1, sourceRange: null,
+    timelineT: null, target: null, targetKind: 'instant', region: null, strokes: null, refs: null,
+    insertPosition: null, intent: null, text: 'メモ', input: 'typed', audio: null, transcript: null,
+    session: null, poses: null, status: 'open', response: null,
+  };
+  const appended = JSON.parse(appendAnnotationLine(extended, annotation));
+  assert.deepEqual(appended['x-extra'], ['keep']);
+  assert.equal(appended.annotations.length, 1);
+  const withMeta = appendAnnotationLine('{\n  "version": 0,\n  "meta": { "owner": "x" },\n  "annotations": []\n}\n', annotation);
+  assert.deepEqual(JSON.parse(withMeta).meta, { owner: 'x' });
+  const removed = JSON.parse(removeAnnotationLine(withMeta, 'a-0001').source);
+  assert.deepEqual(removed, { version: 0, meta: { owner: 'x' }, annotations: [] });
+
+  const env = await makeServer(t, { lint: false });
+  if (!env) return;
+  const reviewPath = path.join(env.project, 'review.json');
+  await writeFile(reviewPath, extended);
+  const created = await post(env.base, '/api/annotations', { sourceT: 1, text: '拡張つき' });
+  assert.equal(created.status, 200, await created.text());
+  let saved = JSON.parse(await readFile(reviewPath, 'utf8'));
+  assert.deepEqual(saved['x-extra'], ['keep']);
+  assert.equal(saved.annotations.length, 1);
+  const validated = spawnSync(process.execPath, [validateReviewPath, reviewPath], { encoding: 'utf8' });
+  assert.equal(validated.status, 0, validated.stderr || validated.stdout);
+
+  const deleted = await fetch(`${env.base}/api/annotations/${saved.annotations[0].id}`, { method: 'DELETE' });
+  assert.equal(deleted.status, 200, await deleted.text());
+  saved = JSON.parse(await readFile(reviewPath, 'utf8'));
+  assert.deepEqual(saved, { version: 0, annotations: [], 'x-extra': ['keep'] });
+
+  // 拡張フィールドの無い文書は従来どおりアプリ版と同じ固定の空文書へ戻す。
+  await writeFile(reviewPath, '{\n  "version": 0,\n  "annotations": [\n  ]\n}\n');
+  const plain = await post(env.base, '/api/annotations', { sourceT: 1, text: '素の文書' });
+  const plainId = JSON.parse(await plain.text()).id;
+  const plainDeleted = await fetch(`${env.base}/api/annotations/${plainId}`, { method: 'DELETE' });
+  assert.equal(plainDeleted.status, 200);
+  assert.equal(await readFile(reviewPath, 'utf8'), '{\n  "version": 0,\n  "annotations": [\n  ]\n}\n');
+});

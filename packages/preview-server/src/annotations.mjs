@@ -221,24 +221,34 @@ export function serializeAnnotationLine(annotation) {
     `"poses":null,"status":${JSON.stringify(annotation.status)},"response":${response}}`;
 }
 
+/**
+ * 注釈 1 件を annotations 配列の末尾へ足す。配列の位置は構文上で特定し、
+ * ほかのトップレベルのフィールド（拡張フィールドの配列・オブジェクト）はバイト列ごと保つ。
+ * 書式（1 注釈 1 行・先頭カンマ）はアプリ版と同じ。
+ */
 export function appendAnnotationLine(source, annotation) {
-  const closing = /\n([ \t]*)\](\s*\}\s*\n?)$/.exec(source);
+  const located = findTopLevelPropertyValueSpan(source, 'annotations');
+  if (!located || source[located.start] !== '[') {
+    throw annotationError('review.json の annotations 配列の閉じ括弧を確認できません');
+  }
+  const arrayStart = located.start;
+  const closingIndex = located.end - 1;
+  const beforeBracket = source.slice(0, closingIndex);
+  const closing = /\n([ \t]*)$/.exec(beforeBracket);
   if (closing) {
     const indent = closing[1];
     const itemIndent = `${indent}  `;
     const beforeClosing = source.slice(0, closing.index);
-    const isEmpty = /\[\s*$/.test(beforeClosing);
+    const isEmpty = beforeClosing.length === arrayStart + 1 || /^\[\s*$/.test(source.slice(arrayStart, closing.index));
     const line = isEmpty
       ? `${itemIndent}${serializeAnnotationLine(annotation)}`
       : `${itemIndent}, ${serializeAnnotationLine(annotation)}`;
-    return `${beforeClosing}\n${line}\n${indent}]${closing[2]}`;
+    return `${beforeClosing}\n${line}\n${indent}${source.slice(closingIndex)}`;
   }
-  const inlineEmpty = /([ \t]*"annotations"\s*:\s*\[)[ \t]*\](\s*\}\s*\n?)$/.exec(source);
-  if (inlineEmpty) {
-    const leadingWs = /^[ \t]*/.exec(inlineEmpty[1])?.[0] || '  ';
+  if (/^[ \t]*$/.test(source.slice(arrayStart + 1, closingIndex))) {
+    const leadingWs = /[ \t]*$/.exec(source.slice(0, located.keyStart))?.[0] || '  ';
     const itemIndent = `${leadingWs}  `;
-    const before = source.slice(0, inlineEmpty.index) + inlineEmpty[1];
-    return `${before}\n${itemIndent}${serializeAnnotationLine(annotation)}\n${leadingWs}]${inlineEmpty[2]}`;
+    return `${source.slice(0, arrayStart + 1)}\n${itemIndent}${serializeAnnotationLine(annotation)}\n${leadingWs}${source.slice(closingIndex)}`;
   }
   throw annotationError('review.json の annotations 配列の閉じ括弧を確認できません');
 }
@@ -285,13 +295,14 @@ function findTopLevelPropertyValueSpan(objectText, propName) {
     while (i < objectText.length && /[\s,]/.test(objectText[i])) i += 1;
     if (i >= objectText.length || objectText[i] === '}') return null;
     if (objectText[i] !== '"') throw annotationError('review.json のプロパティ名を確認できません');
+    const keyStartIndex = i;
     const keyEnd = skipJsonString(objectText, i);
     const key = JSON.parse(objectText.slice(i, keyEnd + 1));
     i = keyEnd + 1;
     while (i < objectText.length && /\s/.test(objectText[i])) i += 1;
     if (objectText[i] !== ':') throw annotationError('review.json のコロンを確認できません');
     const span = skipJsonValue(objectText, i + 1);
-    if (key === propName) return span;
+    if (key === propName) return { ...span, keyStart: keyStartIndex };
     i = span.end;
   }
   return null;
@@ -334,7 +345,17 @@ export function removeAnnotationLine(source, annotationId) {
   const { start, end, value: removed } = locateAnnotationObjectSpan(source, annotationId);
   const review = JSON.parse(source);
   if (Array.isArray(review.annotations) && review.annotations.length === 1) {
-    return { source: EMPTY_REVIEW_SOURCE, removed };
+    // version と annotations だけの文書はアプリ版と同じ固定の空文書にする。
+    // 拡張フィールドがあれば文書全体を置き換えず、annotations 配列の中身だけを空にする。
+    const extraKeys = Object.keys(review).filter(key => key !== 'version' && key !== 'annotations');
+    if (extraKeys.length === 0) return { source: EMPTY_REVIEW_SOURCE, removed };
+    const located = findTopLevelPropertyValueSpan(source, 'annotations');
+    const closingIndex = located.end - 1;
+    const closingIndent = /\n([ \t]*)$/.exec(source.slice(0, closingIndex))?.[1];
+    const emptied = closingIndent === undefined
+      ? `${source.slice(0, located.start + 1)}${source.slice(closingIndex)}`
+      : `${source.slice(0, located.start + 1)}\n${closingIndent}${source.slice(closingIndex)}`;
+    return { source: emptied, removed };
   }
   const before = source.slice(0, start);
   const precedingDelimiter = /(?:\r?\n[ \t]*)?,\s*$/.exec(before);
@@ -364,6 +385,42 @@ export function updateAnnotationFields(source, annotationId, { text, status }) {
     throw annotationError(`注釈の更新結果が JSON として読めません: ${annotationId}`);
   }
   return source.slice(0, start) + objectText + source.slice(end + 1);
+}
+
+function sameJson(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * 保存前に結果の文書を読み直し、変えたのが annotations 配列（の期待どおりの要素）だけであることと、
+ * 注釈の形（id・状態・本文）を確かめる。崩れた候補は書かない。
+ */
+export function assertReviewRewrite(beforeSource, afterSource, expectedAnnotations, touchedIds = []) {
+  const before = JSON.parse(beforeSource);
+  let after;
+  try {
+    after = parseReviewDocument(afterSource);
+  } catch (error) {
+    throw annotationError(`review.json の更新結果を検証できません: ${error.message}`);
+  }
+  const rest = value => Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'annotations'));
+  if (!sameJson(rest(before), rest(after))) {
+    throw annotationError('review.json の更新で annotations 以外のフィールドが変わるため保存しませんでした');
+  }
+  if (!sameJson(after.annotations, expectedAnnotations)) {
+    throw annotationError('review.json の更新結果が期待した注釈の並びと一致しないため保存しませんでした');
+  }
+  for (const id of touchedIds) {
+    const matches = after.annotations.filter(annotation => annotation?.id === id);
+    if (matches.length !== 1) {
+      throw annotationError(`review.json の更新結果で注釈 ${id} を 1 件に特定できません`);
+    }
+    const [annotation] = matches;
+    if (typeof annotation.text !== 'string' || !STATUSES.has(annotation.status)) {
+      throw annotationError(`review.json の更新結果の注釈 ${id} の形式が崩れているため保存しませんでした`);
+    }
+  }
+  return after;
 }
 
 export function nextAnnotationNumber(annotations) {
@@ -495,6 +552,7 @@ export async function createAnnotation({ projectRoot, ...request }) {
       ...fields
     };
     const updated = appendAnnotationLine(source, annotation);
+    assertReviewRewrite(source, updated, [...parsed.annotations, JSON.parse(serializeAnnotationLine(annotation))], [id]);
     await writeAtomic(location.targetPath, updated);
     return annotation;
   });
@@ -530,7 +588,14 @@ export async function updateAnnotation({ projectRoot, id, text, status }) {
       ...(text !== undefined ? { text } : {}),
       ...(nextStatus ? { status: nextStatus } : {})
     });
-    const updatedParsed = parseReviewDocument(updatedSource);
+    const expectedAnnotations = parsed.annotations.map(annotation => (annotation?.id === id
+      ? {
+        ...annotation,
+        ...(text !== undefined ? { text } : {}),
+        ...(nextStatus ? { status: nextStatus } : {}),
+      }
+      : annotation));
+    const updatedParsed = assertReviewRewrite(source, updatedSource, expectedAnnotations, [id]);
     const updatedAnnotation = updatedParsed.annotations.find(annotation => annotation?.id === id);
     if (!updatedAnnotation) throw annotationError(`更新した注釈を読み取れません: ${id}`);
     if (updatedSource !== source) await writeAtomic(location.targetPath, updatedSource);
@@ -549,6 +614,9 @@ export async function deleteAnnotation({ projectRoot, id }) {
       && annotation.id === id);
     if (!current) throw annotationError(`注釈が見つかりません: ${id}`, 404);
     const { source: updated, removed } = removeAnnotationLine(source, id);
+    if (updated !== EMPTY_REVIEW_SOURCE) {
+      assertReviewRewrite(source, updated, parsed.annotations.filter(annotation => annotation?.id !== id));
+    }
     await writeAtomic(location.targetPath, updated);
     return { deleted: true, annotation: removed };
   });
