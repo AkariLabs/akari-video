@@ -75,8 +75,10 @@ export function formatDoctorReport(report) {
     cliText('cli.doctor.table.verdict', { verdict: report.verdict }),
   ];
   const steps = [...report.next_steps];
-  if (report.cli.node?.runtime === 'electron' && report.cli.node.exec_path && report.render_cut.path) {
-    const quote = (value) => `"${value.replaceAll('"', '\\"')}"`;
+  const rejectedRenderCut = report.export?.blockers.includes('export-runner-unavailable');
+  if (!rejectedRenderCut && report.cli.node?.runtime === 'electron' && report.cli.node.exec_path && report.render_cut.path) {
+    const escape = report.linux ? /["\\$`]/gu : /"/gu;
+    const quote = (value) => `"${value.replace(escape, (character) => `\\${character}`)}"`;
     steps.push(cliText('cli.doctor.detail.nodeExport', { node: quote(report.cli.node.exec_path), render: quote(report.render_cut.path) }));
   }
   if (steps.length > 0) {

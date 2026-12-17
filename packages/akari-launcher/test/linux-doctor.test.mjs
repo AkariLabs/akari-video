@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
@@ -60,6 +61,7 @@ async function fixture(t, { managed = false } = {}) {
     root, installRefPath, electron, renderCut, packages,
     options: {
       platform: 'linux',
+      cliVersion: '1.0.0',
       env,
       homeDirectory: root,
       launcherDirectory,
@@ -80,6 +82,11 @@ async function fixture(t, { managed = false } = {}) {
       },
     },
   };
+}
+
+async function loadFixtureDoctor(launcherDirectory) {
+  await cp(new URL('../src/', import.meta.url), launcherDirectory, { recursive: true });
+  return import(pathToFileURL(join(launcherDirectory, 'runtime-diagnostics.mjs')).href);
 }
 
 test('Linux without an Electron launcher reports a broken export and repair guidance', async (t) => {
@@ -134,20 +141,24 @@ test('B1: Linux distinguishes unloadable render-cut runners from missing Electro
   assert.match(report.next_steps.join('\n'), /export runner.*install\.sh/u);
 });
 
-for (const location of ['shared ancestor', 'linked render-cut entry', 'linked OSR runner']) {
+for (const location of ['shared ancestor', 'linked render-cut entry', 'linked OSR runner', 'linked CLI GPU runner']) {
   test(`Linux never loads an export runner outside the selected trusted distribution: ${location}`, {
     skip: process.platform === 'win32',
   }, async (t) => {
-    const { options, root, packages, renderCut } = await fixture(t, { managed: true });
+    const cliGpu = location === 'linked CLI GPU runner';
+    const { options, root, packages, renderCut } = await fixture(t, { managed: !cliGpu });
     const outsidePackages = join(root, location === 'linked render-cut entry' ? 'external' : 'shared', 'packages');
-    options.launcherDirectory = join(root, 'shared', 'private', 'checkout', 'packages', 'akari-launcher', 'src');
-    await mkdir(options.launcherDirectory, { recursive: true });
-    options.resolveGpuLauncher = async () => ({ tier: 3 });
-    const osrRelative = join('osr-export', 'src', 'runner.mjs');
-    const outsideRunner = join(outsidePackages, osrRelative);
-    if (location === 'linked OSR runner') {
-      await rm(join(packages, osrRelative));
-      await symlink(outsideRunner, join(packages, osrRelative));
+    if (location === 'shared ancestor') {
+      options.launcherDirectory = join(root, 'shared', 'private', 'checkout', 'packages', 'akari-launcher', 'src');
+    }
+    delete options.resolveGpuLauncher;
+    const { resolveDoctorReport } = await loadFixtureDoctor(options.launcherDirectory);
+    const runnerRelative = join(cliGpu ? 'gpu-export' : 'osr-export', 'src', 'runner.mjs');
+    const outsideRunner = join(outsidePackages, runnerRelative);
+    const linkedRunner = cliGpu || location === 'linked OSR runner';
+    if (linkedRunner) {
+      await rm(join(packages, runnerRelative));
+      await symlink(outsideRunner, join(packages, runnerRelative));
     } else if (location === 'shared ancestor') {
       await cp(packages, outsidePackages, { recursive: true });
     } else {
@@ -157,18 +168,66 @@ for (const location of ['shared ancestor', 'linked render-cut entry', 'linked OS
       await symlink(join(outsidePackages, 'render-cut', 'bin', 'render-cut.mjs'), renderCut);
     }
     const marker = join(root, 'runner-loaded');
-    const original = location === 'linked OSR runner' ? '' : await readFile(outsideRunner, 'utf8');
+    const original = linkedRunner ? '' : await readFile(outsideRunner, 'utf8');
     await put(outsideRunner, `import { writeFileSync } from 'node:fs';
 writeFileSync(${JSON.stringify(marker)}, '');
 ${original}`);
     const report = await resolveDoctorReport(options);
     await assert.rejects(readFile(marker), { code: 'ENOENT' });
-    assert.equal(report.render_cut.origin, location === 'shared ancestor' ? 'monorepo' : 'managed-app');
+    assert.equal(report.render_cut.origin, cliGpu || location === 'shared ancestor' ? 'monorepo' : 'managed-app');
+    assert.deepEqual(report.gpu_export, {
+      available: false, launcher_tier: null, reason: 'Export runner could not be loaded from the selected distribution',
+    });
     assert.equal(report.verdict, 'broken');
     assert.equal(report.export.available, false);
     assert.ok(report.export.blockers.includes('export-runner-unavailable'));
   });
 }
+
+for (const managed of [false, true]) {
+  test(`Linux never loads Electron from an ancestor of the ${managed ? 'managed app' : 'CLI checkout'}`, async (t) => {
+    const { options, root, packages } = await fixture(t, { managed });
+    await rm(join(dirname(packages), 'node_modules', 'electron'), { recursive: true });
+    const marker = join(root, 'electron-loaded');
+    await put(join(root, 'node_modules', 'electron', 'index.js'), `
+require('node:fs').writeFileSync(${JSON.stringify(marker)}, '');
+module.exports = null;
+`);
+    delete options.resolveGpuLauncher;
+    const { resolveDoctorReport } = await loadFixtureDoctor(options.launcherDirectory);
+    const report = await resolveDoctorReport(options);
+    await assert.rejects(readFile(marker), { code: 'ENOENT' });
+    assert.equal(report.gpu_export.launcher_tier, managed ? null : 3);
+    assert.equal(report.verdict, 'broken');
+    assert.deepEqual(report.export.blockers, ['electron-unavailable']);
+  });
+}
+
+test('Linux omits the Electron run-as-Node command when it rejects the render-cut distribution', async (t) => {
+  const { options, root, renderCut } = await fixture(t);
+  await rm(renderCut);
+  const rejectedEntry = join(root, 'packages', 'render-cut', 'bin', 'render-cut.mjs');
+  await put(rejectedEntry);
+  const lines = [];
+  const { report } = await runDoctorCommand([], {
+    ...options, versions: { node: '22.0.0', electron: '39.8.7' },
+    log: (line) => lines.push(line),
+  });
+  assert.equal(report.render_cut.path, rejectedEntry);
+  assert.deepEqual(report.export.blockers, ['export-runner-unavailable']);
+  assert.doesNotMatch(lines[0], /Export when Node is not on PATH/u);
+});
+
+test('Linux quotes POSIX shell metacharacters in the Electron run-as-Node command', async (t) => {
+  const { options } = await fixture(t);
+  const report = await resolveDoctorReport({
+    ...options, versions: { node: '22.0.0', electron: '39.8.7' }, execPath: '/opt/$app/akari',
+  });
+  report.render_cut.path = '/opt/`assets`/render-cut.mjs';
+  const lines = [];
+  await runDoctorCommand([], { report, log: (line) => lines.push(line) });
+  assert.ok(lines[0].includes('ELECTRON_RUN_AS_NODE=1 "/opt/\\$app/akari" "/opt/\\`assets\\`/render-cut.mjs"'));
+});
 
 test('Linux accepts the real distribution at an explicitly set app resources path', {
   skip: process.platform === 'win32',
@@ -344,6 +403,35 @@ test('Linux PATH lookup skips directories named like media tools or xvfb-run', {
   assert.equal(report.linux.display.xvfb_run, false);
   await put(join(root, 'xvfb-run'), '', 0o755);
   assert.equal((await resolveDoctorReport(options)).linux.display.xvfb_run, true);
+});
+
+test('Linux PATH lookup follows symlinks before walking up to the parent directory', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { options, root } = await fixture(t);
+  const tools = join(root, 'tools', 'links');
+  const target = join(root, 'versions', 'releases', 'active');
+  const link = join(tools, 'current');
+  await mkdir(target, { recursive: true });
+  await mkdir(tools, { recursive: true });
+  await symlink(target, link, 'dir');
+  const executable = join(dirname(target), 'bin', 'ffprobe');
+  await put(executable, '#!/bin/sh\nexit 0\n', 0o755);
+  await put(join(root, 'bin', 'ffprobe'), '#!/bin/sh\nexit 0\n', 0o755);
+  options.env.FFPROBE = 'ffprobe';
+  options.env.AKARI_FFPROBE_BIN = join(root, 'ffprobe');
+
+  for (const [parents, available] of [['..', true], ['../..', false]]) {
+    options.env.PATH = `${link}/${parents}/bin`;
+    const child = spawnSync(options.env.FFPROBE, ['-version'], { env: options.env });
+    if (available) assert.equal(child.status, 0);
+    else assert.equal(child.error?.code, 'ENOENT');
+    const report = await resolveDoctorReport(options);
+    assert.equal(report.export.available, child.status === 0);
+    assert.deepEqual(report.ffprobe, available
+      ? { path: executable, origin: 'path' }
+      : { path: null, origin: 'none', override: 'FFPROBE' });
+  }
 });
 
 test('Linux display, effective UID and filesystem diagnostics are informational', async (t) => {

@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync, statfsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path, { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -249,9 +250,10 @@ export async function resolveGpuExportAvailability(options = {}) {
 async function resolveCliGpuLauncher(resolver, options) {
   if (resolver) return resolver(options);
   if (options.platform === 'linux') {
-    const { gpu } = trustedRunnerPaths(launcherCheckout(THIS_DIRECTORY));
+    const distribution = launcherCheckout(THIS_DIRECTORY);
+    const { gpu, osr } = trustedRunnerPaths(distribution);
     const { resolveGpuLauncher } = await import(pathToFileURL(gpu).href);
-    return resolveGpuLauncher(options);
+    return resolveGpuLauncher({ ...options, resolveElectron: () => resolveDistributionElectron(osr, distribution) });
   }
   const { resolveGpuLauncher } = await import('../../gpu-export/src/runner.mjs');
   return resolveGpuLauncher(options);
@@ -285,6 +287,13 @@ function trustedRunnerPaths(distribution) {
   return paths;
 }
 
+function resolveDistributionElectron(osrRunner, distribution) {
+  // Node's package search can extend beyond the runner's distribution.
+  const require = createRequire(osrRunner);
+  const entry = realPathOrNull(require.resolve('electron'));
+  return entry && isWithin(entry, distribution) ? require(entry) : null;
+}
+
 async function resolveLinuxExportLauncher(renderPath, {
   env, platform, homeDirectory, launcherDirectory = THIS_DIRECTORY, linuxProbes = {},
 }) {
@@ -305,7 +314,10 @@ async function resolveLinuxExportLauncher(renderPath, {
     const [gpuRunner, osrRunner] = await Promise.all([
       import(pathToFileURL(gpu).href), import(pathToFileURL(osr).href),
     ]);
-    const resolverOptions = { env, platform, homeDirectory };
+    const resolverOptions = {
+      env, platform, homeDirectory,
+      resolveElectron: () => resolveDistributionElectron(osr, distribution),
+    };
     const [gpuLauncher, osrLauncher] = await Promise.all([
       gpuRunner.resolveGpuLauncher(resolverOptions),
       osrRunner.resolveElectronLauncher(resolverOptions),
@@ -356,8 +368,15 @@ function isExecutableFile(executable, { stat = statSync, access = accessSync } =
 function findLinuxExecutable(command, pathEnv, probes) {
   if (!command) return null;
   for (const directory of pathEnv.split(':')) {
-    const executable = resolve(directory, command);
-    if (isExecutableFile(executable, probes)) return executable;
+    // Let the filesystem follow symlinks before resolving any '..' in PATH.
+    const executable = `${directory || '.'}/${command}`;
+    if (!isExecutableFile(executable, probes)) continue;
+    if (!directory.split('/').includes('..')) return resolve(executable);
+    try {
+      return realpathSync.native(executable);
+    } catch {
+      // The entry may have disappeared since the executable check.
+    }
   }
   return null;
 }
