@@ -378,6 +378,7 @@ async function init() {
     // （state.summary.output）だけこちらが供給する。editPath はサーバ側 projectRoot 直下
     // 固定のため名目値でよい（PUT /api/edit.json に届く）。
     window.akari.state = { editPath: 'edit.json', summary };
+    window.akari.showWriteError = showWriteError;
     window.akari.engine = { overlayWrite: overlayWriteViaPut };
     if (!frameEngineEnabled) setupVideoFx();
 
@@ -1484,7 +1485,7 @@ for (const handle of layerCropHandleElements) {
       } catch (err) {
         applyLayerCropAndTransformDataset(el, original, startTransform);
         updateLayerCropBox();
-        showMessage(String(err?.message || err));
+        showWriteError(err);
       }
     };
     const onUp = (upEvent) => {
@@ -1586,7 +1587,7 @@ async function commitLayerPerspective(el, corners) {
     await layerWriteViaPut(el.dataset.layerId, { perspective: corners ? { corners } : null });
   } catch (err) {
     applyLayerPerspectiveNow(el, original);
-    showMessage(String(err?.message || err));
+    showWriteError(err);
   }
 }
 
@@ -1672,30 +1673,31 @@ function layerEffectiveScale() {
 }
 
 async function layerWriteViaPut(layerId, patch) {
-  const res = await fetch('/api/summary');
-  if (!res.ok) throw new Error(`edit.json を読めません: HTTP ${res.status}`);
-  const edit = await res.json();
-  const layer = (edit.layers || []).find(l => String(l.id) === String(layerId));
-  if (!layer) throw new Error(`素材が見つかりません: ${layerId}`);
-  if (patch.transform) layer.transform = { ...layer.transform, ...patch.transform };
-  if (patch.crop) layer.crop = { ...patch.crop };
-  if (patch.perspective !== undefined) {
-    // null = 明示的な解除（layer.perspective を削除。schema の「未指定=パース無し・
-    // バイト等価」既定と揃える）。
-    if (patch.perspective === null) delete layer.perspective;
-    else layer.perspective = { corners: patch.perspective.corners.map(([x, y]) => [x, y]) };
-  }
-  const put = await fetch('/api/edit.json', {
-    method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-    body: JSON.stringify(editForPut(edit)),
-  });
-  if (!put.ok) {
-    let detail = `HTTP ${put.status}`;
-    try {
-      const body = await put.json();
-      if (body?.findings?.length) detail = body.findings[0].message || detail;
-    } catch {}
-    throw new Error(`書き戻しに失敗しました: ${detail}`);
+  try {
+    const res = await fetch('/api/summary');
+    if (!res.ok) throw new Error(`編集データを読めません: HTTP ${res.status}`);
+    const edit = await res.json();
+    const layer = (edit.layers || []).find(l => String(l.id) === String(layerId));
+    if (!layer) throw new Error(`追加映像が見つかりません: ${layerId}`);
+    if (patch.transform) layer.transform = { ...layer.transform, ...patch.transform };
+    if (patch.crop) layer.crop = { ...patch.crop };
+    if (patch.perspective !== undefined) {
+      // null = 明示的な解除（layer.perspective を削除。schema の「未指定=パース無し・
+      // バイト等価」既定と揃える）。
+      if (patch.perspective === null) delete layer.perspective;
+      else layer.perspective = { corners: patch.perspective.corners.map(([x, y]) => [x, y]) };
+    }
+    const put = await fetch('/api/edit.json', {
+      method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
+      body: JSON.stringify(editForPut(edit)),
+    });
+    if (!put.ok) {
+      throw new Error(`追加映像の保存に失敗しました: ${await editSaveErrorMessage(put)}`);
+    }
+    clearWriteError();
+  } catch (err) {
+    showWriteError(err);
+    throw err;
   }
 }
 
@@ -1783,7 +1785,7 @@ wrapper.addEventListener('pointerdown', (e) => {
       el.dataset.layerY = String(baseY);
       apply(baseX, baseY);
       updateLayerSelectBox();
-      showMessage(String(err?.message || err));
+      showWriteError(err);
     }
   };
   const onCancel = () => {
@@ -3126,7 +3128,7 @@ function renderCutInfoContent(seg) {
     if (!Number.isFinite(inVal) || !Number.isFinite(outVal) || !Number.isFinite(speedVal) || speedVal <= 0) return;
     let cutIndex;
     try { cutIndex = await refreshedCutIndex(selectedCutIndex); }
-    catch (e) { showMessage(e?.message || String(e)); return; }
+    catch (e) { showWriteError(e); return; }
     if (cutIndex < 0) return;
     const newCuts = [...(summary?.cuts || [])];
     const cut = newCuts[cutIndex];
@@ -3141,13 +3143,14 @@ function renderCutInfoContent(seg) {
         body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
       });
       if (res.ok) {
+        clearWriteError();
         buildSegments();
         seekTo(outputTime);
       } else {
         Object.assign(cut, old);
-        showMessage(await editSaveErrorMessage(res));
+        showWriteError(await editSaveErrorMessage(res));
       }
-    } catch (e) { Object.assign(cut, old); showMessage(e?.message || String(e)); }
+    } catch (e) { Object.assign(cut, old); showWriteError(e); }
   });
 }
 
@@ -3166,7 +3169,7 @@ async function refreshedCutIndex(index) {
   await reloadSummary();
   const relocated = relocateCutIndex(previousCuts, index, summary?.cuts);
   if (relocated >= 0) return relocated;
-  showMessage('他の場所で編集されたため中断しました。表示を更新したので、やり直してください。');
+  showWriteError('他の場所で編集されたため中断しました。表示を更新したので、やり直してください。');
   requestSoftReload();
   return -1;
 }
@@ -3202,7 +3205,7 @@ async function addCutAt(index, where) {
   if (!Array.isArray(summary?.cuts) || index < 0) return;
   let cutIndex;
   try { cutIndex = await refreshedCutIndex(index); }
-  catch (e) { showMessage(e?.message || String(e)); return; }
+  catch (e) { showWriteError(e); return; }
   if (cutIndex < 0) return;
   index = cutIndex;
   const cuts = summary?.cuts;
@@ -3213,7 +3216,7 @@ async function addCutAt(index, where) {
     ? findFreeSourceRange(cuts, ref.in, -1)
     : findFreeSourceRange(cuts, ref.out, 1);
   if (!newCut) {
-    showMessage('追加できる空き区間が素材内にありません。');
+    showWriteError('追加できる空き区間が素材内にありません。');
     return;
   }
   const idx = where === 'before' ? index : index + 1;
@@ -3223,10 +3226,11 @@ async function addCutAt(index, where) {
     body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
   });
   if (res.ok) {
+    clearWriteError();
     buildSegments();
     seekTo(outputTime);
   } else {
-    showMessage(await editSaveErrorMessage(res));
+    showWriteError(await editSaveErrorMessage(res));
   }
 }
 
@@ -3234,7 +3238,7 @@ async function moveCut(index, dir) {
   if (!Array.isArray(summary?.cuts) || index < 0) return;
   let cutIndex;
   try { cutIndex = await refreshedCutIndex(index); }
-  catch (e) { showMessage(e?.message || String(e)); return; }
+  catch (e) { showWriteError(e); return; }
   if (cutIndex < 0) return;
   index = cutIndex;
   const cuts = summary?.cuts;
@@ -3248,10 +3252,11 @@ async function moveCut(index, dir) {
     body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
   });
   if (res.ok) {
+    clearWriteError();
     buildSegments();
     seekTo(outputTime);
   } else {
-    showMessage(await editSaveErrorMessage(res));
+    showWriteError(await editSaveErrorMessage(res));
   }
 }
 
@@ -3259,7 +3264,7 @@ async function deleteCut(index) {
   if (!Array.isArray(summary?.cuts) || index < 0) return;
   let cutIndex;
   try { cutIndex = await refreshedCutIndex(index); }
-  catch (e) { showMessage(e?.message || String(e)); return; }
+  catch (e) { showWriteError(e); return; }
   if (cutIndex < 0) return;
   index = cutIndex;
   const cuts = summary?.cuts;
@@ -3270,10 +3275,11 @@ async function deleteCut(index) {
     body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
   });
   if (res.ok) {
+    clearWriteError();
     buildSegments();
     seekTo(outputTime);
   } else {
-    showMessage(await editSaveErrorMessage(res));
+    showWriteError(await editSaveErrorMessage(res));
   }
 }
 
@@ -4121,7 +4127,7 @@ async function resetSelectedOverlayTransform() {
     await overlayWriteViaPut('edit.json', id, { transform: null });
     showHint(`${id} の位置を作者の位置へ戻しました`);
   } catch (e) {
-    showHint(`位置を戻せませんでした: ${e.message}`, 6000);
+    showWriteError(e);
   }
 }
 
@@ -4142,77 +4148,78 @@ async function deleteSelectedOverlay() {
     await deleteOverlayViaPut(id);
     showHint(`${id} を削除しました`);
   } catch (e) {
-    showHint(`削除できませんでした: ${e.message}`, 6000);
+    showWriteError(e);
   }
 }
 
 async function deleteOverlayViaPut(overlayId) {
-  const res = await fetch('/api/summary');
-  if (!res.ok) throw new Error(`edit.json を読めません: HTTP ${res.status}`);
-  const edit = await res.json();
-  const before = (edit.overlays || []).length;
-  edit.overlays = (edit.overlays || []).filter(o => String(o.id) !== String(overlayId));
-  if (edit.overlays.length === before) throw new Error(`オーバーレイが見つかりません: ${overlayId}`);
-  const put = await fetch('/api/edit.json', {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-    body: JSON.stringify(editForPut(edit)),
-  });
-  if (!put.ok) {
-    let detail = `HTTP ${put.status}`;
-    try {
-      const body = await put.json();
-      if (body?.findings?.length) detail = body.findings[0].message || detail;
-    } catch {}
-    throw new Error(`削除の書き戻しに失敗しました: ${detail}`);
+  try {
+    const res = await fetch('/api/summary');
+    if (!res.ok) throw new Error(`編集データを読めません: HTTP ${res.status}`);
+    const edit = await res.json();
+    const before = (edit.overlays || []).length;
+    edit.overlays = (edit.overlays || []).filter(o => String(o.id) !== String(overlayId));
+    if (edit.overlays.length === before) throw new Error(`動く部品が見つかりません: ${overlayId}`);
+    const put = await fetch('/api/edit.json', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
+      body: JSON.stringify(editForPut(edit)),
+    });
+    if (!put.ok) {
+      throw new Error(`動く部品の削除に失敗しました: ${await editSaveErrorMessage(put)}`);
+    }
+    clearWriteError();
+  } catch (err) {
+    showWriteError(err);
+    throw err;
   }
 }
 
 async function overlayWriteViaPut(editPath, overlayId, patch) {
   // html は edit.json ではなく overlays[].html が指す断片ファイルへ書く（契約上ファイル参照。
   // edit.json へマージすると lint「html does not resolve to a regular file」で 422 になる）
-  const { html, ...rest } = patch || {};
-  if (typeof html === 'string') {
-    const put = await fetch('/api/overlay-html', {
+  try {
+    const { html, ...rest } = patch || {};
+    if (typeof html === 'string') {
+      const put = await fetch('/api/overlay-html', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: String(overlayId), html }),
+      });
+      if (!put.ok) {
+        const detail = await apiReadError(put, '文字の保存');
+        throw new Error(`動く部品の保存に失敗しました: ${detail}`);
+      }
+    }
+    if (Object.keys(rest).length === 0) {
+      clearWriteError();
+      return;
+    }
+    const res = await fetch('/api/summary');
+    if (!res.ok) throw new Error(`編集データを読めません: HTTP ${res.status}`);
+    const edit = await res.json();
+    const ov = (edit.overlays || []).find(o => String(o.id) === String(overlayId));
+    if (!ov) throw new Error(`動く部品が見つかりません: ${overlayId}`);
+    for (const [key, value] of Object.entries(rest)) {
+      // null は「そのキーごと消す」。作者が書いた位置は「transform が無い状態」なので、
+      // 消すことが目分量ではない厳密な復元になる（「位置を戻す」の土台）
+      if (value === null) { delete ov[key]; continue; }
+      if (key === 'transform') ov.transform = { ...ov.transform, ...value };
+      else if (key === 'vars') ov.vars = { ...ov.vars, ...value };
+      else ov[key] = value;
+    }
+    const put = await fetch('/api/edit.json', {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: String(overlayId), html }),
+      headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
+      body: JSON.stringify(editForPut(edit)),
     });
     if (!put.ok) {
-      let detail = `HTTP ${put.status}`;
-      try {
-        const body = await put.json();
-        if (body?.error) detail = body.error;
-      } catch {}
-      throw new Error(`断片の書き戻しに失敗しました: ${detail}`);
+      throw new Error(`動く部品の保存に失敗しました: ${await editSaveErrorMessage(put)}`);
     }
-  }
-  if (Object.keys(rest).length === 0) return;
-  const res = await fetch('/api/summary');
-  if (!res.ok) throw new Error(`edit.json を読めません: HTTP ${res.status}`);
-  const edit = await res.json();
-  const ov = (edit.overlays || []).find(o => String(o.id) === String(overlayId));
-  if (!ov) throw new Error(`オーバーレイが見つかりません: ${overlayId}`);
-  for (const [key, value] of Object.entries(rest)) {
-    // null は「そのキーごと消す」。作者が書いた位置は「transform が無い状態」なので、
-    // 消すことが目分量ではない厳密な復元になる（「位置を戻す」の土台）
-    if (value === null) { delete ov[key]; continue; }
-    if (key === 'transform') ov.transform = { ...ov.transform, ...value };
-    else if (key === 'vars') ov.vars = { ...ov.vars, ...value };
-    else ov[key] = value;
-  }
-  const put = await fetch('/api/edit.json', {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-    body: JSON.stringify(editForPut(edit)),
-  });
-  if (!put.ok) {
-    let detail = `HTTP ${put.status}`;
-    try {
-      const body = await put.json();
-      if (body?.findings?.length) detail = body.findings[0].message || detail;
-    } catch {}
-    throw new Error(`書き戻しに失敗しました: ${detail}`);
+    clearWriteError();
+  } catch (err) {
+    showWriteError(err);
+    throw err;
   }
 }
 
@@ -4576,8 +4583,8 @@ function formatPreviewSavePrefix() {
   return '書き込みに失敗しました';
 }
 function showWriteError(err, prefix = '') {
-  const detail = typeof err === 'string' ? err : String(err?.message || err || '');
-  if (!detail) return;
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const detail = raw.trim() || formatPreviewSavePrefix();
   const text = prefix && !detail.startsWith(prefix) ? `${prefix}: ${detail}` : detail;
   if (writeErrorBanner && writeErrorMessage) {
     writeErrorMessage.textContent = text;
@@ -4592,6 +4599,8 @@ function clearWriteError() {
   if (writeErrorMessage) writeErrorMessage.textContent = '';
 }
 writeErrorDismiss?.addEventListener('click', () => clearWriteError());
+window.akari = window.akari || {};
+window.akari.showWriteError = showWriteError;
 
 let wsTickLast = 0;
 function connectWs() {
