@@ -33,6 +33,19 @@ ENTRYPOINT_MARKER='# Managed by the AKARI Video CLI installer'
 # ここを上げるだけで旧版導入済み環境でも自動的に新版が再ダウンロードされる。
 PORTABLE_NODE_VERSION="20.20.2"
 
+info()  { echo -e "${GREEN}$1${NC}"; }
+warn()  { echo -e "${YELLOW}$1${NC}"; }
+err()   { echo -e "${RED}$1${NC}"; }
+has()   { command -v "$1" >/dev/null 2>&1; }
+
+require_single_line_path() {
+    case "$1" in
+        *$'\n'*|*$'\r'*)
+            err "Invalid $2. Choose a path without newline or carriage return characters." >&2
+            return 1 ;;
+    esac
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help)
@@ -50,17 +63,18 @@ while [[ $# -gt 0 ]]; do
             echo "  curl -fsSL https://raw.githubusercontent.com/AkariLabs/akari-video/main/install.sh | bash"
             echo "  curl -fsSL ... | bash -s -- -d ~/my-project"
             exit 0 ;;
-        -d|--dir)    INSTALL_DIR="$2"; shift 2 ;;
+        -d|--dir)
+            require_single_line_path "$2" "install directory (-d)" || exit 1
+            INSTALL_DIR="$2"; shift 2 ;;
         --no-agent)  NO_AGENT=1; shift ;;
         --skip-deps) SKIP_DEPS=true; shift ;;
         *) echo -e "${YELLOW}Unknown option: $1${NC}" >&2; shift ;;
     esac
 done
 
-info()  { echo -e "${GREEN}$1${NC}"; }
-warn()  { echo -e "${YELLOW}$1${NC}"; }
-err()   { echo -e "${RED}$1${NC}"; }
-has()   { command -v "$1" >/dev/null 2>&1; }
+require_single_line_path "$AKARI_HOME" "AKARI_HOME" || exit 1
+require_single_line_path "${AKARI_INSTALL_DIR:-}" "AKARI_INSTALL_DIR" || exit 1
+require_single_line_path "${TMPDIR:-}" "TMPDIR" || exit 1
 
 installation_path_error() {
     err "Cannot write to $1. Set AKARI_HOME=/path/to/writable/directory and run the installer again." >&2
@@ -74,6 +88,7 @@ writable_directory() {
 # Resolve symlinks even when the destination has yet to be created.
 physical_directory_path() (
     local path="$1" parent leaf
+    require_single_line_path "$path" "directory path" || return 1
     if [[ ! -d "$path" && ! -e "$path" && ! -L "$path" ]]; then
         parent="$(physical_directory_path "$(dirname -- "$path")")" || return 1
         leaf="$(basename -- "$path")"
@@ -84,7 +99,11 @@ physical_directory_path() (
         esac
     fi
     if [[ -d "$path" ]]; then
-        CDPATH= cd -P -- "$path" && path="$(pwd -P)" || return 1
+        CDPATH= cd -P -- "$path" || return 1
+        # Keep any trailing newlines in the directory name until it is checked.
+        path="$(pwd -P && printf '.')" || return 1
+        path="${path%$'\n.'}"
+        require_single_line_path "$path" "resolved directory path" || return 1
     elif [[ -e "$path" || -L "$path" ]]; then
         return 1
     fi
@@ -299,6 +318,13 @@ install_portable_node() (
 
     node_name="node-v${PORTABLE_NODE_VERSION}-${node_platform}-${node_arch}"
     dest_dir="$RUNTIME_DIR/$node_name"
+    check_runtime_destination() {
+        if [[ ( -e "$dest_dir" || -L "$dest_dir" ) && ! -f "$dest_dir/bin/node" ]]; then
+            err "Cannot identify $dest_dir as a portable Node.js runtime. Choose a different AKARI_HOME and run the installer again." >&2
+            return 1
+        fi
+    }
+    check_runtime_destination || return 1
     if check_portable_node "$dest_dir/bin" >/dev/null; then
         info "  [OK] Portable Node.js already installed: $dest_dir" >&2
         printf '%s\n' "$dest_dir/bin"
@@ -346,6 +372,7 @@ install_portable_node() (
     mkdir -- "$tmp_dir/unpack" || return 1
     tar --no-same-owner -xzf "$tmp_tar" -C "$tmp_dir/unpack" || return 1
     check_portable_node "$next/bin" >&2 || return 1
+    check_runtime_destination || return 1
     if [[ -e "$dest_dir" || -L "$dest_dir" ]]; then
         rename_runtime_path "$dest_dir" "$previous" || return 1
     fi
@@ -459,12 +486,14 @@ cli_tar_exclusions() {
 }
 
 fetch_release_tarball() {
-    local ref="$1" dest="$2" url tar_version exclusion
+    local ref="$1" dest="$2" path tar_version exclusion
+    local base="https://codeload.github.com/$REPO/tar.gz"
+    local curl_log="${dest%/*}/curl.log" tar_log="${dest%/*}/tar.log"
     local tar_args=(-xzf - -C "$dest" --strip-components=1 --no-same-owner)
     local pipeline_status
     case "$ref" in
-        main|master) url="https://codeload.github.com/$REPO/tar.gz/refs/heads/$ref" ;;
-        *)           url="https://codeload.github.com/$REPO/tar.gz/refs/tags/$ref" ;;
+        main|master) path="refs/heads/$ref" ;;
+        *)           path="refs/tags/$ref" ;;
     esac
     if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
         tar_version="$(tar --version 2>/dev/null)" || return 1
@@ -472,13 +501,28 @@ fetch_release_tarball() {
             tar_args+=("$exclusion")
         done < <(cli_tar_exclusions "$tar_version")
     fi
-    if curl -fsSL --globoff -- "$url" | tar "${tar_args[@]}"; then
-        return 0
-    else
-        pipeline_status=("${PIPESTATUS[@]}")
+    while :; do
+        # Keep the HTTP status off the archive stream. Diagnostics from a tag
+        # miss are discarded when we retry with the generic ref URL.
+        if curl -fsSL --write-out '%{stderr}HTTP %{http_code}\n' --globoff -- "$base/$path" 2>"$curl_log" |
+            tar "${tar_args[@]}" 2>"$tar_log"; then
+            pipeline_status=(0 0)
+        else
+            pipeline_status=("${PIPESTATUS[@]}")
+        fi
+        if [[ "${AKARI_REF+x}" && "$path" == "refs/tags/$ref" && "${pipeline_status[0]}" == 22 &&
+            "$(tail -n 1 "$curl_log")" == 'HTTP 404' ]]; then
+            path="$ref"
+            continue
+        fi
+        sed '/^HTTP [0-9][0-9][0-9]$/d' "$curl_log" >&2
+        cat "$tar_log" >&2
+        if [[ "${pipeline_status[0]}" == 0 && "${pipeline_status[1]}" == 0 ]]; then
+            return 0
+        fi
         err "  Archive transfer failed (curl exit ${pipeline_status[0]}, tar exit ${pipeline_status[1]})." >&2
         return 1
-    fi
+    done
 }
 
 check_app_files() {
@@ -616,7 +660,15 @@ if ! check_node; then
 fi
 
 NODE_BIN="$(command -v node)"
-NODE_BIN="$(CDPATH= cd -P -- "$(dirname -- "$NODE_BIN")" && pwd -P)/$(basename -- "$NODE_BIN")"
+case "$NODE_BIN" in
+    */*) NODE_DIR="${NODE_BIN%/*}/" ;;
+    *)   NODE_DIR=. ;;
+esac
+if ! NODE_DIR="$(physical_directory_path "$NODE_DIR")"; then
+    err "Cannot use the Node.js directory. Choose a different Node.js on PATH and run the installer again." >&2
+    exit 1
+fi
+NODE_BIN="${NODE_DIR%/}/${NODE_BIN##*/}"
 
 TARGET_REF=""
 if [[ -f "$INSTALL_DIR/.akari-install-ref" || ! -d "$INSTALL_DIR" || -z "$(ls -A "$INSTALL_DIR")" ]]; then

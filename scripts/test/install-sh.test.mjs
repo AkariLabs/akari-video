@@ -8,6 +8,7 @@ import test from 'node:test';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const installer = join(repo, 'install.sh');
+const archiveBase = 'https://codeload.github.com/AkariLabs/akari-video/tar.gz';
 const launcher = 'packages/akari-launcher/bin/akari.mjs';
 const renderCut = 'packages/render-cut/bin/render-cut.mjs';
 const portable = 'node-v20.20.2-linux-x64';
@@ -22,10 +23,12 @@ const fakeTools = {
     printf '%s\n' "$*" >> "$TEST_ROOT/curl"
     url=
     output=
+    write_out=
     while [[ $# -gt 0 ]]; do
       case "$1" in
         https://*) url="$1"; shift ;;
         -o) output="$2"; shift 2 ;;
+        -w|--write-out) write_out="$2"; shift 2 ;;
         *) shift ;;
       esac
     done
@@ -39,7 +42,21 @@ const fakeTools = {
       https://nodejs.org/*) cp "$TEST_ROOT/portable.tgz" "$output" ;;
       https://codeload.github.com/*)
         [[ -z "$output" ]] || exec cp "$TEST_ROOT/release.tgz" "$output"
-        cat "$TEST_ROOT/release.tgz"
+        case "$url" in
+          */tar.gz/refs/tags/*) http="${'$'}{TEST_TAG_HTTP:-200}" ;;
+          */tar.gz/refs/heads/*) http=200 ;;
+          *) http="${'$'}{TEST_REF_HTTP:-200}" ;;
+        esac
+        if [[ "$http" == 200 ]]; then
+          cat "$TEST_ROOT/release.tgz"
+        else
+          printf 'curl: (22) The requested URL returned error: %s\n' "$http" >&2
+        fi
+        if [[ "$write_out" == '%{stderr}'* ]]; then
+          write_out="${'$'}{write_out#'%{stderr}'}"
+          printf '%b' "${'$'}{write_out//'%{http_code}'/$http}" >&2
+        fi
+        [[ "$http" == 200 ]] || exit 22
         exit "$TEST_CURL_EXIT" ;;
       *) exit 99 ;;
     esac`,
@@ -199,6 +216,11 @@ function resultLine(result) {
   return JSON.parse(line.slice('AKARI_INSTALL_RESULT '.length));
 }
 
+async function requestedUrls(f) {
+  const calls = await readFile(join(f.root, 'curl'), 'utf8');
+  return calls.trimEnd().split('\n').map(call => call.split(' ').at(-1));
+}
+
 async function brokenPortableRuntime(f) {
   const destination = join(f.akariHome, 'runtime', portable);
   const bin = join(destination, 'bin');
@@ -218,6 +240,50 @@ test('stops before any download for an unwritable AKARI_HOME', async t => {
   assert.match(result.stdout + result.stderr, /AKARI_HOME=.*writable/i);
   await assert.rejects(readFile(join(f.root, 'curl')), { code: 'ENOENT' });
 });
+
+for (const location of ['AKARI_HOME', 'AKARI_INSTALL_DIR', '-d', 'TMPDIR', 'app symlink', 'Node directory symlink']) {
+  test(`rejects a line break in the ${location} path before download`, async t => {
+    const f = await fixture(t);
+    const env = { AKARI_HOME: f.akariHome };
+    const args = ['--no-agent'];
+    const app = join(f.akariHome, 'app');
+    await mkdir(join(app, 'nested'), { recursive: true });
+    await writeFile(join(app, '.akari-install-ref'), 'v1.6.0\n');
+    await writeFile(join(app, 'previous'), 'keep\n');
+    let linkedApp;
+
+    switch (location) {
+      case 'AKARI_HOME': env.AKARI_HOME += '\n'; break;
+      case 'AKARI_INSTALL_DIR': env.AKARI_INSTALL_DIR = app + '\n'; break;
+      case '-d': args.push('-d', join(app, 'nested', '..\n')); break;
+      case 'TMPDIR': env.TMPDIR = f.tmp + '\r'; break;
+      case 'app symlink':
+        linkedApp = app + '\n';
+        await mkdir(linkedApp);
+        await writeFile(join(linkedApp, 'previous'), 'linked app\n');
+        env.AKARI_INSTALL_DIR = join(f.root, 'linked-app');
+        await symlink(linkedApp, env.AKARI_INSTALL_DIR);
+        break;
+      case 'Node directory symlink': {
+        const physicalBin = join(f.root, 'node-tools\n');
+        await rename(f.bin, physicalBin);
+        await symlink(physicalBin, f.bin);
+        break;
+      }
+    }
+
+    const result = f.run(env, args);
+    await assert.rejects(readFile(join(f.root, 'curl')), { code: 'ENOENT' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /without newline or carriage return/i);
+    assert.equal(await readFile(join(app, '.akari-install-ref'), 'utf8'), 'v1.6.0\n');
+    assert.equal(await readFile(join(app, 'previous'), 'utf8'), 'keep\n');
+    if (linkedApp) {
+      assert.equal(await readlink(env.AKARI_INSTALL_DIR), linkedApp);
+      assert.equal(await readFile(join(linkedApp, 'previous'), 'utf8'), 'linked app\n');
+    }
+  });
+}
 
 test('uses AKARI_HOME for the app and portable Node and reports absolute paths', async t => {
   const f = await fixture(t);
@@ -304,6 +370,24 @@ test('rejects a TMPDIR alias within a broken portable runtime before download', 
   assert.equal(await readFile(join(nestedTmp, 'user-data'), 'utf8'), 'keep temp\n');
   assert.equal(await readFile(join(destination, 'user-data'), 'utf8'), 'keep\n');
 });
+
+for (const existing of ['file', 'directory without bin/node']) {
+  test(`protects a ${existing} at the portable Node destination before download`, async t => {
+    const f = await fixture(t);
+    const runtime = join(f.akariHome, 'runtime');
+    const destination = join(runtime, portable);
+    const data = existing === 'file' ? destination : join(destination, 'user-data');
+    await mkdir(dirname(data), { recursive: true });
+    await writeFile(data, 'keep\n');
+
+    const result = f.run({ AKARI_HOME: f.akariHome, TEST_NPM_FAIL: '1' });
+    await assert.rejects(readFile(join(f.root, 'curl')), { code: 'ENOENT' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /Cannot identify .* as a portable Node\.js runtime.*Choose a different AKARI_HOME/);
+    assert.equal(await readFile(data, 'utf8'), 'keep\n');
+    assert.deepEqual(await readdir(runtime), [portable]);
+  });
+}
 
 for (const scenario of ['success', 'validation failure', 'cleanup failure']) {
   test(`backs up a broken portable runtime before checking its replacement (${scenario})`, async t => {
@@ -440,6 +524,51 @@ test('passes feed URLs and refs literally after the curl option terminator', asy
   const calls = await readFile(join(f.root, 'curl'), 'utf8');
   assert.match(calls, /--globoff -- --unexpected-option\n/);
   assert.match(calls, /--globoff -- https:\/\/codeload\.github\.com\/.*\/refs\/tags\/channel\/v1\.7\.9_rc-1\n/);
+});
+
+for (const ref of ['feature/x', '0123456789abcdef0123456789abcdef01234567']) {
+  test(`explicit ref ${ref} falls back to the generic archive URL after a tag 404`, async t => {
+    const f = await fixture(t);
+    const result = resultLine(f.run({ AKARI_REF: ref, TEST_TAG_HTTP: '404' }));
+    assert.equal(result.ref, ref);
+    assert.equal(await readFile(join(result.app, '.akari-install-ref'), 'utf8'), `${ref}\n`);
+    assert.deepEqual(await requestedUrls(f), [`${archiveBase}/refs/tags/${ref}`, `${archiveBase}/${ref}`]);
+  });
+}
+
+test('explicit ref leaves the installed app intact when both archive URLs return 404', async t => {
+  const f = await fixture(t);
+  const app = join(f.akariHome, 'app');
+  await mkdir(app, { recursive: true });
+  await writeFile(join(app, '.akari-install-ref'), 'v1.6.0\n');
+  await writeFile(join(app, 'previous'), 'keep\n');
+  const ref = 'feature/missing';
+  const result = f.run({ AKARI_HOME: f.akariHome, AKARI_REF: ref, TEST_TAG_HTTP: '404', TEST_REF_HTTP: '404' });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /404/);
+  assert.doesNotMatch(result.stdout, /AKARI_INSTALL_RESULT/);
+  assert.equal(await readFile(join(app, '.akari-install-ref'), 'utf8'), 'v1.6.0\n');
+  assert.equal(await readFile(join(app, 'previous'), 'utf8'), 'keep\n');
+  await assert.rejects(readFile(join(f.root, 'npm')), { code: 'ENOENT' });
+  assert.deepEqual(await requestedUrls(f), [`${archiveBase}/refs/tags/${ref}`, `${archiveBase}/${ref}`]);
+});
+
+test('explicit ref stops at the tag URL when the tag archive succeeds', async t => {
+  const f = await fixture(t);
+  const ref = 'feature/x';
+  const result = resultLine(f.run({ AKARI_REF: ref }));
+  assert.equal(result.ref, ref);
+  assert.equal(await readFile(join(result.app, '.akari-install-ref'), 'utf8'), `${ref}\n`);
+  assert.deepEqual(await requestedUrls(f), [`${archiveBase}/refs/tags/${ref}`]);
+});
+
+test('explicit ref stops at the tag URL when it returns HTTP 403', async t => {
+  const f = await fixture(t);
+  const ref = 'feature/x';
+  const result = f.run({ AKARI_REF: ref, TEST_TAG_HTTP: '403' });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /403/);
+  assert.deepEqual(await requestedUrls(f), [`${archiveBase}/refs/tags/${ref}`]);
 });
 
 test('streams the archive and only excludes root apps and evidence in CLI mode', async t => {
