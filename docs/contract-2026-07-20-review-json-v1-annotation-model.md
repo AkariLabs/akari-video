@@ -216,6 +216,7 @@ question / praise / other`。UI・AI のヒント用であり、validator は「
 | 単一ファイル検査 | `packages/schemas/bin/validate-review.mjs` | 構造・値域・id 一意性。targetKind 整合は warning（stderr）で exit code に影響しない |
 | 横断検査 | `packages/edit-lint`（`validateReview`） | `src` / `refs[].src` の edit.json v1 参照整合、insert アンカー解決、`refs[].path` 実在、fixtures = 実行可能仕様 |
 | アプリ読み書き | `annotation-store.ts` | 寛容パース（劣化規約 §4）と行単位手術書き込み。version ガード |
+| Web UI プレビュー読み書き | `packages/preview-server/src/annotations.mjs` | Web UI プレビュー上からも一覧・作成（ピン・線・範囲）・更新（本文・状態）・削除を行える。アプリ版と同じレコード形・`a-NNNN` 連番採番（`review/sessions`・`review/canvas` の記録番号も参照）・`.lock` ディレクトリロックと一時ファイル rename の原子的書き込みで同じ `review.json` を相互運用する |
 
 validate-review と edit-lint の検査重複は意図的（validate-edit / edit-lint の既存関係と
 同じ。単体はスキーマ隣接の速い門番、edit-lint はプロジェクト横断の門番）。

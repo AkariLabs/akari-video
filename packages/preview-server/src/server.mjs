@@ -55,6 +55,12 @@ import {
   planPreviewItemWrite,
   planPreviewItemWriteBatch,
 } from './item-write.mjs';
+import {
+  createAnnotation,
+  deleteAnnotation,
+  listAnnotations,
+  updateAnnotation,
+} from './annotations.mjs';
 import { renderPreviewIndex } from './preview-index.mjs';
 
 // The companion CLI carries the product version in both source and packaged layouts.
@@ -1218,7 +1224,73 @@ const router = {
       respond(res, e?.status || 500, { error: e.message });
     }
   },
+  // 保存されるプレビュー注釈（review.json）。形式・採番はアプリ版と同じ。
+  'GET /api/annotations': async (req, res) => {
+    try {
+      const result = await listAnnotations({ projectRoot });
+      respond(res, 200, result);
+    } catch (e) {
+      respond(res, Number.isInteger(e?.status) ? e.status : 500, { error: e.message });
+    }
+  },
+  'POST /api/annotations': async (req, res) => {
+    let parsed;
+    try {
+      parsed = JSON.parse(await collectBody(req));
+    } catch (e) {
+      return respond(res, 400, { error: 'Invalid JSON: ' + e.message });
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return respond(res, 400, { error: 'Invalid annotation request' });
+    }
+    try {
+      const annotation = await createAnnotation({ projectRoot, ...parsed });
+      markAnnotationSelfWrite();
+      wss.broadcast(JSON.stringify({ type: 'annotations-reload', ts: Date.now() }));
+      respond(res, 200, { ok: true, id: annotation.id, annotation });
+    } catch (e) {
+      respond(res, Number.isInteger(e?.status) ? e.status : 500, { error: e.message });
+    }
+  },
 };
+const ANNOTATION_ROUTES = [
+  { method: 'PATCH', pattern: /^\/api\/annotations\/([^/]+)$/, fn: async (req, res, m) => {
+    let parsed;
+    try {
+      parsed = JSON.parse(await collectBody(req));
+    } catch (e) {
+      return respond(res, 400, { error: 'Invalid JSON: ' + e.message });
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return respond(res, 400, { error: 'Invalid annotation update request' });
+    }
+    try {
+      const result = await updateAnnotation({
+        projectRoot,
+        id: m[1],
+        ...(Object.prototype.hasOwnProperty.call(parsed, 'text') ? { text: parsed.text } : {}),
+        ...(Object.prototype.hasOwnProperty.call(parsed, 'status') ? { status: parsed.status } : {}),
+      });
+      if (result.changed) {
+        markAnnotationSelfWrite();
+        wss.broadcast(JSON.stringify({ type: 'annotations-reload', ts: Date.now() }));
+      }
+      respond(res, 200, { ok: true, ...result });
+    } catch (e) {
+      respond(res, Number.isInteger(e?.status) ? e.status : 500, { error: e.message });
+    }
+  }},
+  { method: 'DELETE', pattern: /^\/api\/annotations\/([^/]+)$/, fn: async (req, res, m) => {
+    try {
+      const result = await deleteAnnotation({ projectRoot, id: m[1] });
+      markAnnotationSelfWrite();
+      wss.broadcast(JSON.stringify({ type: 'annotations-reload', ts: Date.now() }));
+      respond(res, 200, { ok: true, ...result });
+    } catch (e) {
+      respond(res, Number.isInteger(e?.status) ? e.status : 500, { error: e.message });
+    }
+  }},
+];
 const REVIEW_ROUTES = [
   { method: 'POST', pattern: /^\/api\/review\/(s-\d{4})\/audio$/, fn: async (req, res, m) => {
     const chunks = [];
@@ -1301,6 +1373,12 @@ const server = http.createServer(async (req, res) => {
   if (handler) return handler(req, res);
 
   for (const r of REVIEW_ROUTES) {
+    if (req.method !== r.method) continue;
+    const m = pathname.match(r.pattern);
+    if (m) return r.fn(req, res, m);
+  }
+
+  for (const r of ANNOTATION_ROUTES) {
     if (req.method !== r.method) continue;
     const m = pathname.match(r.pattern);
     if (m) return r.fn(req, res, m);
@@ -1441,6 +1519,17 @@ function markSelfWrite(changedPath) {
   selfWriteAt = Date.now();
   if (changedPath) selfWrittenPaths.set(changedPath.replaceAll('\\', '/'), selfWriteAt);
 }
+function markAnnotationSelfWrite() {
+  selfWrittenPaths.set('review.json', Date.now());
+}
+let annotationsReloadTimer = null;
+function scheduleAnnotationsReload() {
+  if (annotationsReloadTimer) return;
+  annotationsReloadTimer = setTimeout(() => {
+    annotationsReloadTimer = null;
+    wss.broadcast(JSON.stringify({ type: 'annotations-reload', ts: Date.now() }));
+  }, 120);
+}
 let reloadTimer = null;
 let overlayWatchTargets = new Map();
 const changedReloadPaths = new Set();
@@ -1511,6 +1600,10 @@ export const __testing = {
   appendReviewSessionEvents,
   saveReviewSessionAudio,
   endReviewSession,
+  listAnnotations,
+  createAnnotation,
+  updateAnnotation,
+  deleteAnnotation,
 };
 
 if (isEntrypoint()) {
@@ -1526,6 +1619,10 @@ if (isEntrypoint()) {
     const selfWrittenAt = selfWrittenPaths.get(changedPath);
     if (selfWrittenAt && Date.now() - selfWrittenAt < 1000) return;
     if (selfWrittenAt) selfWrittenPaths.delete(changedPath);
+    if (changedPath === 'review.json') {
+      scheduleAnnotationsReload();
+      return;
+    }
     if (changedPath === 'edit.json' || changedPath === 'captions.json') {
       overlayWatchTargets = watchedOverlayPaths();
       scheduleReload(changedPath);
