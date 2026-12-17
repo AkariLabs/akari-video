@@ -3338,11 +3338,7 @@ video.addEventListener('error', hideLoading);
 // --- Pen mode ---
 const penToggle = document.getElementById('pen-toggle');
 penToggle.addEventListener('click', () => {
-  const next = !penActive;
-  if (next) { setEditMode(false); }
-  penToggle.setAttribute('aria-pressed', String(next));
-  penEnable(next);
-  if (next) zoomLayer.style.cursor = 'crosshair';
+  applyToolMode(penActive ? 'none' : 'pen');
 });
 // Pointer events for pen drawing on zoomLayer
 zoomLayer.addEventListener('pointerdown', onPenPointerDown);
@@ -3351,11 +3347,32 @@ zoomLayer.addEventListener('pointerup', onPenPointerUp);
 zoomLayer.addEventListener('pointerleave', onPenPointerUp);
 
 // --- Edit mode（オーバーレイのドラッグ編集のみ。レイヤー/字幕スタイルの編集は shell 側の担当） ---
-function setEditMode(next) {
-  editMode = next;
+function computePreviewToolModeState(mode, options = {}) {
+  const requested = mode === 'edit' || mode === 'pen' ? mode : 'none';
+  const activeMode = options.readOnly && requested === 'edit' ? 'none' : requested;
+  const nextEdit = activeMode === 'edit';
+  const nextPen = activeMode === 'pen';
+  return {
+    mode: activeMode,
+    editMode: nextEdit,
+    penActive: nextPen,
+    editPressed: String(nextEdit),
+    penPressed: String(nextPen),
+    cursor: nextPen ? 'crosshair' : '',
+    penPointerEvents: nextPen ? 'auto' : 'none',
+  };
+}
+
+function applyToolMode(mode) {
+  const next = computePreviewToolModeState(mode, { readOnly: isOutputMode });
+  editMode = next.editMode;
   window.akari = window.akari || {};
   window.akari.editMode = editMode;
-  editToggle.setAttribute('aria-pressed', String(editMode));
+  editToggle.setAttribute('aria-pressed', next.editPressed);
+  penToggle.setAttribute('aria-pressed', next.penPressed);
+  penEnable(next.penActive);
+  zoomLayer.style.cursor = next.cursor;
+  document.body.style.cursor = next.cursor;
   stage.style.pointerEvents = editMode ? 'auto' : 'none';
   // 素材の選択・ドラッグは編集モードでだけ生かす。
   // interaction のリスナは document の捕捉フェーズに付いていて、当たり判定も断片の
@@ -3366,8 +3383,6 @@ function setEditMode(next) {
   //   (c) 気づかないうちにドラッグされて edit.json に書き込まれる
   // が起きていた（実機 2026-08-07。誤ドラッグ 4 件が混入）。入口ごと閉じる。
   window.akari?.interaction?.setEnabled?.(editMode);
-  lastSelectionShown = null;
-  updateSelectionHint();
   // 当たり判定は編集中だけ毎フレーム測る（tick 参照）。ON にした瞬間は、今見えている
   // 断片ぶんをここで 1 回そろえておく
   if (editMode) {
@@ -3377,11 +3392,14 @@ function setEditMode(next) {
     }
   }
   if (!editMode) window.akari.interaction?.clearSelection?.();
+  updateSelectionHint();
+}
+
+function setEditMode(next) {
+  applyToolMode(next ? 'edit' : 'none');
 }
 editToggle.addEventListener('click', () => {
-  const next = !editMode;
-  if (next) { penEnable(false); }
-  setEditMode(next);
+  applyToolMode(editMode ? 'none' : 'edit');
 });
 // 選択は interaction 側で変わるので、ポインタ操作のたびに見に行く（差分があるときだけ描く）
 for (const type of ['pointerup', 'click']) {
@@ -3996,6 +4014,7 @@ function showHint(text, holdMs = 2600) {
   const editHint = document.getElementById('edit-hint');
   if (!editHint) return;
   if (editHintTimer) { clearTimeout(editHintTimer); editHintTimer = 0; }
+  if (holdMs > 0) lastSelectionShown = undefined;
   if (!text) { editHint.hidden = true; editHint.style.opacity = '0'; return; }
   editHint.hidden = false;
   editHint.textContent = text;
@@ -4008,22 +4027,31 @@ function showHint(text, holdMs = 2600) {
 // 部品を掴んだつもりで「動画全体に敷いてある背景」を掴んでいることがある
 // （bg-live は 0〜123.6 秒 = 全編。実機報告 2026-08-07「次の背景も同じ量だけ動く」の正体）。
 // 選択は可視である限り持ち越されるので、スクラブしても掴んだままになる点も見えるようにする。
-function updateSelectionHint() {
-  if (!editMode) { if (lastSelectionShown !== null) { lastSelectionShown = null; showHint(null); } return; }
-  const el = document.querySelector('[data-akari-interaction-selected]');
-  const id = el?.dataset?.overlayId ?? null;
-  if (id === lastSelectionShown) return;
-  lastSelectionShown = id;
-  if (!id) { showHint('編集モード: 素材をクリックで選択', 0); return; }
-  const ov = (summary?.overlays || []).find(o => String(o.id) === String(id));
-  const range = ov ? `${fmtRange(ov.start)}〜${fmtRange(ov.start + ov.duration)}` : '範囲不明';
-  const whole = ov && ov.duration >= totalDuration * 0.9 ? '（動画ほぼ全編に敷かれています）' : '';
+function computeSelectionHintText({ editMode: isEdit, overlayId, overlay, totalDuration: total }) {
+  if (!isEdit) return null;
+  if (!overlayId) return '編集モード: 素材をクリックで選択';
+  const range = overlay ? `${fmtRange(overlay.start)}〜${fmtRange(overlay.start + overlay.duration)}` : '範囲不明';
+  const whole = overlay && total > 0 && overlay.duration >= total * 0.9 ? '（動画ほぼ全編に敷かれています）' : '';
   // 背景（role==="background"）は動かせないので「0 キーで位置を戻す」は意味を持たない。
   // 代わりに「動かせない」ことと Delete での差し替え動線を伝える。
-  const trailer = ov?.role === 'background'
+  const trailer = overlay?.role === 'background'
     ? '（背景・移動不可）・ Delete キーで削除'
     : '・ 0 キーで位置を戻す ・ Delete キーで削除';
-  showHint(`選択中: ${id} ・ ${range}${whole}${trailer}`, 0);
+  return `選択中: ${overlayId} ・ ${range}${whole}${trailer}`;
+}
+function updateSelectionHint() {
+  const el = document.querySelector('[data-akari-interaction-selected]');
+  const id = el?.dataset?.overlayId ?? null;
+  const ov = id ? (summary?.overlays || []).find(o => String(o.id) === String(id)) : null;
+  const nextText = computeSelectionHintText({
+    editMode,
+    overlayId: id,
+    overlay: ov,
+    totalDuration,
+  });
+  if (nextText === lastSelectionShown) return;
+  lastSelectionShown = nextText;
+  showHint(nextText, 0);
 }
 
 // 選択中の素材を「作者が書いた位置」へ厳密に戻す。
