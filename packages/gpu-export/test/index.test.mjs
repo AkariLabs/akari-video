@@ -251,6 +251,11 @@ test("GPU export muxes audio by stream copy contract and removes the video-only 
   assert.deepEqual(result.receipt.audio, { mode: "copy", source: "cut.mp4", source_has_audio: true });
   assert.equal(await readFile(out, "utf8"), "final-with-audio");
   await assert.rejects(access(launchOptions.out));
+  // 実行の記録は以前と同じく出力先の隣（render/run.json）に残り、中間物の一時置き場と一緒に消えない。
+  const keptRun = JSON.parse(await readFile(join(renderDirectory, "run.json"), "utf8"));
+  assert.equal(keptRun.status, "completed");
+  assert.deepEqual(keptRun.audio, result.run.audio);
+  assert.equal(keptRun.persistentPath, ".akari/gpu-run.json");
   await rm(projectRoot, { recursive: true, force: true });
 });
 
@@ -379,6 +384,10 @@ test("GPU export preserves a failed run and attaches its closed reason to the er
     assert.equal(caught.gpuFailureRunPath, ".akari/gpu-run-failed.json");
     const persisted = JSON.parse(await readFile(join(projectRoot, caught.gpuFailureRunPath), "utf8"));
     assert.equal(persisted.status, "failed");
+    // 失敗の記録も以前と同じく出力先の隣（render/run.json）に残る。
+    const keptRun = JSON.parse(await readFile(join(projectRoot, "render", "run.json"), "utf8"));
+    assert.equal(keptRun.status, "failed");
+    assert.equal(keptRun.reasonCode, "caption-measure-unstable");
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
   }

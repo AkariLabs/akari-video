@@ -1,0 +1,234 @@
+// 実行の記録（run.json）と --dump-frames の生フレームは、書き出しの成否に関わらず
+// 出力先の隣（`dirname(out)/run.json`・`dirname(out)/raw/`）に残る成果物。
+// CI（engine-v2 の gpu-export-soft など）は `--out <dir>/composite.mp4` のあと `<dir>/run.json` を読む。
+// 中間物（映像のみのファイル・連番）は実行専用の一時置き場に置き、その置き場だけを片付ける。
+import assert from "node:assert/strict";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { runCli } from "../bin/akari-gpu-export.mjs";
+import { exportWithGpu } from "../src/index.mjs";
+
+const ELIGIBILITY = { eligible: true, entries: [] };
+const LAUNCHER = { tier: 2, kind: "npm-electron", executable: "/electron" };
+const FRAME_HASHES = ["a", "b", "c"];
+
+async function makeProject(t) {
+  const root = await mkdtemp(join(tmpdir(), "akari-gpu-run-record-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, "edit.json"), `${JSON.stringify({ version: 1, cuts: [], sources: [], overlays: [], audio: {} })}\n`);
+  return root;
+}
+
+function baseOptions(root, out, overrides = {}) {
+  return {
+    projectRoot: root,
+    out,
+    fps: 30,
+    width: 16,
+    height: 16,
+    duration: 0.1,
+    frames: 3,
+    eligibility: ELIGIBILITY,
+    launcher: LAUNCHER,
+    io: { log() {}, error() {} },
+    videoTagger: async ({ outputPath }) => { await writeFile(outputPath, "tagged-video"); },
+    finalVerifier: async () => ({ matched: true, checks: {}, measured: { streams: [{ codec_type: "video", duration: "0.1" }] } }),
+    ...overrides,
+  };
+}
+
+// 子（electron-main）と同じく、run.json を `dirname(options.out)` に書く。
+async function writeChildRun(options, run) {
+  await writeFile(join(dirname(options.out), "run.json"), `${JSON.stringify(run, null, 2)}\n`);
+}
+
+async function assertNoWorkDirectory(directory) {
+  const leftovers = (await readdir(directory)).filter((name) => name.startsWith(".akari-gpu-export-"));
+  assert.deepEqual(leftovers, [], `一時置き場が残っている: ${leftovers.join(", ")}`);
+}
+
+test("成功時: --out <dir>/composite.mp4 で <dir>/run.json が最終の記録として残り、一時置き場は残らない", async (t) => {
+  const root = await makeProject(t);
+  const directory = join(root, "gpu-run-a");
+  const out = join(directory, "composite.mp4");
+  const result = await exportWithGpu(baseOptions(root, out, {
+    verifyFrames: true,
+    launcherRunner: async (_launcher, options) => {
+      await writeFile(options.out, "encoded-video");
+      await writeChildRun(options, { status: "completed", gpu: {}, memory: {}, frameHashes: FRAME_HASHES });
+    },
+  }));
+  const run = JSON.parse(await readFile(join(directory, "run.json"), "utf8"));
+  assert.equal(run.status, "completed");
+  assert.deepEqual(run.frameHashes, FRAME_HASHES);
+  // 以前と同じ中身: 子の記録に親の audio / finalVerify / timing を足した最終形（.akari/gpu-run.json と同一）。
+  assert.deepEqual(run.audio, { mode: "none", source: null, source_has_audio: null });
+  assert.equal(run.finalVerify.matched, true);
+  // timing は記録を書いた後の段（run_json / parent_receipt）も返り値にだけ足されるので比べない。
+  assert.deepEqual({ ...run, timing: null }, { ...result.run, timing: null });
+  assert.equal(run.persistentPath, ".akari/gpu-run.json");
+  assert.equal(await readFile(join(directory, "run.json"), "utf8"), await readFile(join(root, ".akari", "gpu-run.json"), "utf8"));
+  assert.deepEqual((await readdir(directory)).sort(), ["composite.mp4", "run.json"]);
+  await assertNoWorkDirectory(directory);
+});
+
+test("encoder 非対応（unsupported + --verify-frames）でも <dir>/run.json の frameHashes が残る", async (t) => {
+  const root = await makeProject(t);
+  const directory = join(root, "gpu-run-a");
+  const out = join(directory, "composite.mp4");
+  const result = await exportWithGpu(baseOptions(root, out, {
+    verifyFrames: true,
+    launcherRunner: async (_launcher, options) => {
+      await writeChildRun(options, { status: "unsupported", gpu: {}, memory: {}, frameHashes: FRAME_HASHES });
+    },
+  }));
+  assert.equal(result.run.status, "unsupported");
+  const run = JSON.parse(await readFile(join(directory, "run.json"), "utf8"));
+  assert.equal(run.status, "unsupported");
+  assert.deepEqual(run.frameHashes, FRAME_HASHES);
+  assert.deepEqual((await readdir(directory)).sort(), ["run.json"]);
+  await assertNoWorkDirectory(directory);
+});
+
+test("失敗時: 子が残した失敗の記録が <dir>/run.json に残り、一時置き場は残らない", async (t) => {
+  const root = await makeProject(t);
+  const directory = join(root, "gpu-run-a");
+  const out = join(directory, "composite.mp4");
+  let caught;
+  await exportWithGpu(baseOptions(root, out, {
+    launcherRunner: async (_launcher, options) => {
+      await writeFile(options.out, "partial-video");
+      await writeChildRun(options, { status: "failed", reasonCode: "caption-measure-unstable", error: "Error: boom" });
+      throw new Error("Electron exited 1");
+    },
+  })).catch((error) => { caught = error; });
+  assert.ok(caught instanceof Error);
+  assert.equal(caught.reasonCode, "caption-measure-unstable");
+  assert.equal(caught.gpuFailureRunPath, ".akari/gpu-run-failed.json");
+  const run = JSON.parse(await readFile(join(directory, "run.json"), "utf8"));
+  assert.equal(run.status, "failed");
+  assert.equal(run.reasonCode, "caption-measure-unstable");
+  assert.deepEqual((await readdir(directory)).sort(), ["run.json"]);
+  await assertNoWorkDirectory(directory);
+});
+
+test("後段の失敗（skippedLayers）でも completed の記録が <dir>/run.json に残る", async (t) => {
+  const root = await makeProject(t);
+  const directory = join(root, "gpu-run-a");
+  const out = join(directory, "composite.mp4");
+  await assert.rejects(exportWithGpu(baseOptions(root, out, {
+    launcherRunner: async (_launcher, options) => {
+      await writeFile(options.out, "encoded-video");
+      await writeChildRun(options, { status: "completed", gpu: {}, memory: {}, frameEngineMetrics: { skippedLayers: 2 } });
+    },
+  })), /skipped 2 layer draw\(s\)/u);
+  const run = JSON.parse(await readFile(join(directory, "run.json"), "utf8"));
+  assert.equal(run.status, "completed");
+  assert.deepEqual(run.frameEngineMetrics, { skippedLayers: 2 });
+  await assertNoWorkDirectory(directory);
+});
+
+test("--dump-frames の生フレームは <dir>/raw/ に残る", async (t) => {
+  const root = await makeProject(t);
+  const directory = join(root, "exports");
+  const out = join(directory, "run.mp4");
+  await exportWithGpu(baseOptions(root, out, {
+    verifyFrames: true,
+    dumpFrames: [0],
+    launcherRunner: async (_launcher, options) => {
+      assert.deepEqual(options.dumpFrames, [0]);
+      await writeFile(options.out, "encoded-video");
+      // electron-main の gpuRawFramePath(out, n) と同じ置き場。
+      await mkdir(join(dirname(options.out), "raw"), { recursive: true });
+      await writeFile(join(dirname(options.out), "raw", "frame-0.rgba"), "rgba-bytes");
+      await writeChildRun(options, { status: "completed", gpu: {}, memory: {} });
+    },
+  }));
+  assert.equal(await readFile(join(directory, "raw", "frame-0.rgba"), "utf8"), "rgba-bytes");
+  assert.equal(JSON.parse(await readFile(join(directory, "run.json"), "utf8")).status, "completed");
+  await assertNoWorkDirectory(directory);
+});
+
+test("readback の PNG 出力でも run.json は連番ディレクトリの隣に残る", async (t) => {
+  const root = await makeProject(t);
+  const ffprobe = join(root, "ffprobe-fixture.mjs");
+  await writeFile(ffprobe, `#!/usr/bin/env node
+console.log(JSON.stringify({ streams: [{ codec_type: "video", codec_name: "png", width: 16, height: 16 }], format: {} }));
+`);
+  await chmod(ffprobe, 0o755);
+  const ffmpeg = join(root, "ffmpeg-fixture.mjs");
+  await writeFile(ffmpeg, `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+writeFileSync(process.argv.at(-1), "wav");
+`);
+  await chmod(ffmpeg, 0o755);
+  const directory = join(root, "exports");
+  const out = join(directory, "frames");
+  await exportWithGpu(baseOptions(root, out, {
+    codec: "png",
+    sink: "readback",
+    frames: 1,
+    ffmpegCommand: ffmpeg,
+    ffprobeCommand: ffprobe,
+    launcherRunner: async (_launcher, options) => {
+      await mkdir(options.out, { recursive: true });
+      await writeFile(join(options.out, "frame-00001.png"), "frame");
+      await writeChildRun(options, { status: "completed", gpu: {}, memory: {} });
+    },
+  }));
+  const run = JSON.parse(await readFile(join(directory, "run.json"), "utf8"));
+  assert.equal(run.status, "completed");
+  assert.equal(run.finalVerify.matched, true);
+  assert.deepEqual((await readdir(directory)).sort(), ["frames", "run.json"]);
+});
+
+test("<dir>/run.json が別の場所へのシンボリックリンクでも、リンク先を書き換えずに記録を置く", async (t) => {
+  const root = await makeProject(t);
+  const directory = join(root, "gpu-run-a");
+  const out = join(directory, "composite.mp4");
+  const outside = join(root, "precious.json");
+  await writeFile(outside, "precious");
+  await mkdir(directory, { recursive: true });
+  await symlink(outside, join(directory, "run.json"));
+  await exportWithGpu(baseOptions(root, out, {
+    launcherRunner: async (_launcher, options) => {
+      await writeFile(options.out, "encoded-video");
+      await writeChildRun(options, { status: "completed", gpu: {}, memory: {} });
+    },
+  }));
+  assert.equal(await readFile(outside, "utf8"), "precious");
+  assert.equal((await lstat(join(directory, "run.json"))).isFile(), true);
+  assert.equal(JSON.parse(await readFile(join(directory, "run.json"), "utf8")).status, "completed");
+});
+
+test("CLI: CI と同じ --out <dir>/composite.mp4 --soft --verify-frames で <dir>/run.json が読める", async (t) => {
+  const root = await makeProject(t);
+  const directory = join(root, "gpu-run-a");
+  const out = join(directory, "composite.mp4");
+  const code = await runCli([root, "--out", out, "--duration", "0.1", "--frames", "3", "--fps", "30",
+    "--width", "16", "--height", "16", "--soft", "--verify-frames"], {
+    io: { log() {}, error() {} },
+    loadAndBuildGpuPage: async () => ({ eligibility: ELIGIBILITY }),
+    enumerateProjectRenderInputs: async () => [],
+    withRenderMediaReferences: async (_root, _inputs, callback) => callback(),
+    exportWithGpu: (options) => exportWithGpu({
+      ...options,
+      launcher: LAUNCHER,
+      io: { log() {}, error() {} },
+      launcherRunner: async (_launcher, launchOptions) => {
+        assert.equal(launchOptions.verifyFrames, true);
+        await writeFile(launchOptions.out, "encoded-video");
+        await writeChildRun(launchOptions, { status: "completed", gpu: {}, memory: {}, frameHashes: FRAME_HASHES });
+      },
+      finalVerifier: async () => ({ matched: true, checks: {}, measured: { streams: [{ codec_type: "video", duration: "0.1" }] } }),
+    }),
+  });
+  assert.equal(code, 0);
+  const run = JSON.parse(await readFile(join(directory, "run.json"), "utf8"));
+  assert.equal(run.status, "completed");
+  assert.deepEqual(run.frameHashes, FRAME_HASHES);
+  assert.deepEqual((await readdir(directory)).sort(), ["composite.mp4", "run.json"]);
+});
