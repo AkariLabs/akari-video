@@ -62,6 +62,7 @@ import {
   updateAnnotation,
 } from './annotations.mjs';
 import { renderPreviewIndex } from './preview-index.mjs';
+import { readPreviewSelection } from './selection-data.mjs';
 
 // The companion CLI carries the product version in both source and packaged layouts.
 const writerVersion = (() => {
@@ -770,6 +771,14 @@ function addOutputRoutes(routes) {
     const r = outReadJson(editFile());
     r.error ? respond(res, 404, { error: r.error }) : respond(res, 200, r.data);
   };
+  routes['GET /api/output/selection'] = (req, res) => {
+    if (!hasEdit()) return respond(res, 404, { error: 'edit.output.json not found' });
+    try {
+      respond(res, 200, readPreviewSelection(projectRoot, { editFile: editFile(), captionsFile: captionsFile() }));
+    } catch (e) {
+      respondPreviewReadError(res, e);
+    }
+  };
   routes['GET /api/output/timeline'] = (req, res) => {
     if (!hasEdit()) return respond(res, 404, { error: 'edit.output.json not found' });
     const r = outReadJson(editFile());
@@ -919,6 +928,13 @@ const router = {
     }
     if (r.error) return respondPreviewReadError(res, r.error);
     respond(res, 200, r.data);
+  },
+  'GET /api/selection': (req, res) => {
+    try {
+      respond(res, 200, readPreviewSelection(projectRoot));
+    } catch (e) {
+      respondPreviewReadError(res, e);
+    }
   },
   'PUT /api/edit.json': async (req, res) => {
     const body = await collectBody(req);

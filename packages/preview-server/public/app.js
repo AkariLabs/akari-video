@@ -78,6 +78,7 @@ import {
 import { createAnnotationController } from '/annotation-ui.js';
 import { clipLookForCut, sourceEffectsForCut, layerChromaEffects } from '/video-fx-source.js';
 import { engineRenderTime, transitionAudioBoundaries, snapToCut } from '/timeline-read.js';
+import { applySelectionPayload, selectionLockedIds } from '/selection-data.js';
 
 captionOutlineRuntime().install(document);
 
@@ -98,6 +99,7 @@ const frameEngineEnabled = new URLSearchParams(location.search).get('frameEngine
 const api = {
   timeline: isOutputMode ? '/api/output/timeline' : '/api/timeline',
   summary: isOutputMode ? '/api/output/summary' : '/api/summary',
+  selection: isOutputMode ? '/api/output/selection' : '/api/selection',
   edit: '/api/edit.json',
   audioPriority: '/api/preview-audio/priority',
   captions: isOutputMode ? '/api/output/captions.json' : '/api/captions.json',
@@ -181,6 +183,7 @@ const fullscreenIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 
 const restoreIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4V7h3V4zm6 0h2v3h3v2h-5zM4 15h5v5H7v-3H4zm16 0v2h-3v3h-2v-5z"/></svg>';
 
 let summary = null;
+let selectionData = { overlays: [], tree: [], lockedIds: [] };
 let timelineData = null;
 let isPlaying = false;
 let outputTime = 0;
@@ -292,6 +295,25 @@ async function loadCaptionApiPayload() {
   }
   lastCaptionDisplayFallbackCode = code;
   return body;
+}
+
+async function fetchSelectionPayload() {
+  try {
+    const response = await fetch(api.selection);
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+function applySelectionState(payload, target = summary) {
+  selectionData = payload && typeof payload === 'object'
+    ? payload : { overlays: [], tree: [], lockedIds: [] };
+  if (target) applySelectionPayload(target, selectionData);
+  window.akari = window.akari || {};
+  window.akari.lockedIds = new Set(selectionLockedIds(selectionData));
+  window.akari.capabilities = { ...(window.akari.capabilities || {}), elementSelection: true };
 }
 
 // All geometry/capture paths await the exact repository-owned variable font.
@@ -406,15 +428,17 @@ async function init() {
     // Observe early failures while fetches run; awaiting the original promise still reports them.
     frameEngineModule?.catch(() => {});
     window.__akariCaptionFontReady?.catch(() => {});
-    const [timelineRes, editRes, captionsBody] = await Promise.all([
+    const [timelineRes, editRes, captionsBody, selectionPayload] = await Promise.all([
       fetch(api.timeline),
       fetch(api.summary),
       loadCaptionApiPayload(),
+      fetchSelectionPayload(),
     ]);
     if (!timelineRes.ok) throw new Error(await apiReadError(timelineRes, 'timeline'));
     if (!editRes.ok) throw new Error(await apiReadError(editRes, 'summary'));
     timelineData = await timelineRes.json();
     summary = await editRes.json();
+    applySelectionState(selectionPayload, summary);
     if (captionsBody !== null) applyCaptionApiPayload(captionsBody);
     else captionsData = [];
     fps = timelineData.fps || 30;
@@ -584,6 +608,7 @@ async function refreshAudioSummary() {
       return;
     }
     summary = next;
+    applySelectionState(selectionData, summary);
     window.akari.state.summary = summary;
     frameEnginePreview?.updateAudio(summary);
   } catch (error) {
@@ -3074,6 +3099,7 @@ async function reloadSummary() {
   const res = await fetch(api.summary);
   if (!res.ok) throw new Error(await apiReadError(res, 'summary'));
   summary = await res.json();
+  applySelectionState(selectionData, summary);
   updateStageScale();
   return summary;
 }
@@ -3097,16 +3123,18 @@ async function applySoftReload(changedPaths = [], overlayIds = []) {
   const signatureBefore = overlaySignature(summary);
   if (isPlaying) pause();
 
-  const [timelineRes, editRes, captionsBody] = await Promise.all([
+  const [timelineRes, editRes, captionsBody, selectionPayload] = await Promise.all([
     fetch(api.timeline),
     fetch(api.summary),
     loadCaptionApiPayload(),
+    fetchSelectionPayload(),
   ]);
   if (!timelineRes.ok || !editRes.ok) {
     throw new Error(`reload fetch failed (timeline=${timelineRes.status}, summary=${editRes.status})`);
   }
   timelineData = await timelineRes.json();
   summary = await editRes.json();
+  applySelectionState(selectionPayload ?? selectionData, summary);
   window.akari?.threeRuntime?.invalidateAssets?.(changedPaths);
   if (captionsBody !== null) {
     applyCaptionApiPayload(captionsBody);
@@ -3598,6 +3626,7 @@ for (const type of ['pointerup', 'click']) {
     updateSelectionHint();
   });
 }
+window.addEventListener('akari-preview-scope-selection', () => updateSelectionHint());
 // --- Indicator popup ---
 indicatorBtn.addEventListener('click', () => {
   const h = indicatorPopup.hidden;
@@ -4227,18 +4256,49 @@ function computeSelectionHintText({
   layerId = null,
   layer = null,
   totalDuration: total,
+  elementFocus = null,
+  node = null,
+  parent = null,
+  locked = false,
 }) {
+  if (elementFocus && overlayId) {
+    const label = elementFocus.label || elementFocus.ref || '要素';
+    const ref = elementFocus.ref ? `（${elementFocus.ref}）` : '';
+    const trailer = outputOnly
+      ? '（出力プレビュー・閲覧専用）'
+      : !isEdit
+        ? '（編集ボタンを ON にすると移動できます）'
+        : locked
+          ? '（ロック中・移動不可）'
+          : '（ドラッグで移動 ・ Esc で部品へ戻る）';
+    return `選択中: ${overlayId} の要素 ${label}${ref} ・ 親: ${overlayId}${trailer}`;
+  }
+  if (node && node.kind !== 'leaf') {
+    const kindLabel = node.kind === 'group' ? 'グループ' : '部品袋';
+    const parentLabel = parent ? `${parent.label ?? parent.id}（${parent.id}）` : 'なし';
+    const trailer = outputOnly
+      ? '（出力プレビュー・閲覧専用）'
+      : !isEdit
+        ? '（編集ボタンを ON にすると移動できます）'
+        : locked
+          ? '（ロック中・移動不可）'
+          : '（ドラッグで移動 ・ Enter で中へ）';
+    return `選択中: ${kindLabel} ${node.label ?? node.id}（${node.id}） ・ 親: ${parentLabel}${trailer}`;
+  }
   if (overlayId) {
     const range = overlay ? `${fmtRange(overlay.start)}〜${fmtRange(overlay.start + overlay.duration)}` : '範囲不明';
     const whole = overlay && total > 0 && overlay.duration >= total * 0.9 ? '（動画ほぼ全編に敷かれています）' : '';
+    const parentText = parent ? ` ・ 親: ${parent.label ?? parent.id}（${parent.id}）` : '';
     // 背景（role==="background"）は動かせないので「0 キーで位置を戻す」は意味を持たない。
     // 代わりに「動かせない」ことと Delete での差し替え動線を伝える。
     const trailer = outputOnly
       ? '（出力プレビュー・閲覧専用）'
-      : !isEdit
-        ? (overlay?.role === 'background' ? '（背景・移動不可 ・ 編集ボタンで削除可）' : '（編集ボタンを ON にすると移動・削除できます）')
-        : (overlay?.role === 'background' ? '（背景・移動不可）・ Delete キーで削除' : '・ 0 キーで位置を戻す ・ Delete キーで削除');
-    return `選択中: ${overlayId} ・ ${range}${whole}${trailer}`;
+      : locked
+        ? '（ロック中・移動不可）'
+        : !isEdit
+          ? (overlay?.role === 'background' ? '（背景・移動不可 ・ 編集ボタンで削除可）' : '（編集ボタンを ON にすると移動・削除できます）')
+          : (overlay?.role === 'background' ? '（背景・移動不可）・ Delete キーで削除' : '・ 0 キーで位置を戻す ・ Delete キーで削除');
+    return `選択中: ${overlayId} ・ ${range}${whole}${parentText}${trailer}`;
   }
   if (layerId) {
     const start = Number(layer?.t ?? layer?.start ?? 0);
@@ -4254,9 +4314,17 @@ function computeSelectionHintText({
   return isEdit && !outputOnly ? '編集モード: 素材をクリックで選択' : null;
 }
 function updateSelectionHint() {
+  const interaction = window.akari?.interaction;
   const el = document.querySelector('[data-akari-interaction-selected]');
-  const id = el?.dataset?.overlayId ?? null;
+  const interactionId = interaction?.selectedId ?? null;
+  const elementFocus = interaction?.elementFocus ?? null;
+  const id = interactionId ?? elementFocus?.overlayId ?? el?.dataset?.overlayId ?? null;
   const ov = id ? (summary?.overlays || []).find(o => String(o.id) === String(id)) : null;
+  const tree = Array.isArray(summary?.tree) ? summary.tree : [];
+  const node = id ? tree.find(candidate => String(candidate.id) === String(id)) ?? null : null;
+  const parent = node?.parentId
+    ? tree.find(candidate => String(candidate.id) === String(node.parentId)) ?? null : null;
+  const locked = id ? window.akari?.lockedIds?.has?.(String(id)) === true : false;
   const layer = !id && selectedLayerId !== null
     ? (summary?.layers || []).find(l => String(l.id) === String(selectedLayerId)) : null;
   const nextText = computeSelectionHintText({
@@ -4267,6 +4335,10 @@ function updateSelectionHint() {
     layerId: !id ? selectedLayerId : null,
     layer,
     totalDuration,
+    elementFocus,
+    node,
+    parent,
+    locked,
   });
   if (nextText === lastSelectionShown) return;
   lastSelectionShown = nextText;
@@ -4282,8 +4354,12 @@ async function resetSelectedOverlayTransform() {
     return;
   }
   const el = document.querySelector('[data-akari-interaction-selected]');
-  const id = el?.dataset?.overlayId;
+  const id = window.akari?.interaction?.selectedId ?? el?.dataset?.overlayId;
   if (!id) { showHint('位置を戻す素材が選択されていません（編集モードで選んでください）'); return; }
+  if (window.akari?.lockedIds?.has?.(String(id)) === true) {
+    showHint(`${id} はロック中のため位置を戻せません`);
+    return;
+  }
   try {
     await overlayWriteViaPut('edit.json', id, { transform: null });
     showHint(`${id} の位置を作者の位置へ戻しました`);
@@ -4303,8 +4379,12 @@ async function deleteSelectedOverlay() {
     return;
   }
   const el = document.querySelector('[data-akari-interaction-selected]');
-  const id = el?.dataset?.overlayId;
+  const id = window.akari?.interaction?.selectedId ?? el?.dataset?.overlayId;
   if (!id) { showHint('削除する素材が選択されていません（編集モードで選んでください）'); return; }
+  if (window.akari?.lockedIds?.has?.(String(id)) === true) {
+    showHint(`${id} はロック中のため削除できません`);
+    return;
+  }
   try {
     await deleteOverlayViaPut(id);
     showHint(`${id} を削除しました`);
@@ -4867,7 +4947,11 @@ function connectWs() {
       if (m.type === 'annotations-reload') { void annotationController?.refreshAnnotations(); return; }
       if (m.type === 'captions-reload') {
         Promise.all([fetch(api.summary), loadCaptionApiPayload()]).then(async ([summaryResponse, captionsBody]) => {
-          if (summaryResponse.ok) summary = await summaryResponse.json();
+          if (summaryResponse.ok) {
+            summary = await summaryResponse.json();
+            applySelectionState(selectionData, summary);
+            window.akari.state = { editPath: 'edit.json', summary };
+          }
           if (captionsBody !== null) {
             applyCaptionApiPayload(captionsBody);
             for (const row of captionRows.values()) row.caption = null;
