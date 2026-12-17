@@ -518,6 +518,12 @@ export function createCaptionSelectController(options = {}) {
     if (fragments || (Number(entry.caption?.fragmentCount) || 1) > 1) {
       return { editable: false, messageKey: 'preview.captionSelect.hint.split' };
     }
+    // 原文（text）と表示用の文字（display_text）が違う行は、表示されている文字を直しても
+    // 原文への対応が付かない（表示文字を原文として保存し、display_text と runs が消える）。
+    // 選ぶ・動かすはできるが、文字は直接直せない（台本側で直す）。
+    if (typeof source.display_text === 'string' && source.display_text !== source.text) {
+      return { editable: false, messageKey: 'preview.captionSelect.hint.markup' };
+    }
     if (typeof expected === 'string' && activeText !== expected) {
       return {
         editable: false,

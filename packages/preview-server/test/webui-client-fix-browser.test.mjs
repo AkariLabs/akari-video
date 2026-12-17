@@ -266,3 +266,84 @@ test('注釈は元に戻すの対象外: 注釈を作った直後の元に戻す
     await context.close();
   }
 });
+
+test('原文と表示用の文字が違う字幕は選べて動かせるが文字は直接直せず、原文＝表示文字の装飾つき字幕は装飾を保って直せる', { timeout: 120_000 }, async () => {
+  // display_policy があると、画面の字幕の text は表示用の文字（display_text）になる
+  const captions = {
+    default_text_style: { size_px: 40 },
+    display_policy: {
+      mode: 'single_line_sequential',
+      algorithm: 'a4-ja-two-fragment-v1',
+      unit_metric: 'ascii-half-other-one-v1',
+      max_line_units: 40,
+      minimum_fragment_duration_seconds: 0.72,
+      locale: 'ja',
+    },
+    captions: [
+      { id: 'c-0001', start: 0, end: 4, text: 'えーと今日は晴れ', display_text: '今日は晴れ！',
+        runs: [{ from: 0, to: 2, role: 'emphasis' }], speaker: null, sourceRef: null, edited: false },
+      { id: 'c-0002', start: 5, end: 9, text: '装飾つき字幕', display_text: '装飾つき字幕',
+        runs: [{ from: 0, to: 2, role: 'emphasis' }], speaker: null, sourceRef: null, edited: false },
+    ],
+  };
+  const project = await startProject({ captions });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  const writes = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/api/caption-write')) writes.push(request.postDataJSON());
+  });
+  try {
+    await openPreview(page, project.baseUrl);
+    await seekTo(page, 1, '今日は晴れ！');
+    await setEditMode(page, true);
+    const before = fs.readFileSync(project.file('captions.json'), 'utf8');
+    const point = await captionPoint(page, '今日は晴れ！');
+    await page.mouse.dblclick(point.x, point.y);
+    await page.waitForTimeout(600);
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector('[data-akari-caption-editing="true"]'))), false,
+      '文字の編集に入らない');
+    assert.match(await page.textContent('#edit-hint'), /直接編集はできません/u);
+    assert.equal(writes.filter(write => 'text' in (write.patch ?? {})).length, 0);
+    assert.equal(fs.readFileSync(project.file('captions.json'), 'utf8'), before);
+
+    // 動かすことはできる
+    const movePoint = await captionPoint(page, '今日は晴れ！');
+    const move = page.waitForResponse(r => r.url().endsWith('/api/caption-write'));
+    await page.mouse.move(movePoint.x, movePoint.y);
+    await page.mouse.down();
+    await page.mouse.move(movePoint.x + 50, movePoint.y - 30, { steps: 8 });
+    await page.mouse.up();
+    assert.equal((await move).status(), 200);
+    await waitForCheck(() => Boolean(project.readJson('captions.json').captions[0].text_style?.position), 5000, 'moved');
+    const moved = project.readJson('captions.json').captions[0];
+    assert.equal(moved.text, 'えーと今日は晴れ');
+    assert.equal(moved.display_text, '今日は晴れ！');
+    assert.deepEqual(moved.runs, [{ from: 0, to: 2, role: 'emphasis' }]);
+
+    // 原文＝表示文字の装飾つき字幕は今までどおり直せて装飾が残る
+    await seekTo(page, 6, '装飾つき字幕');
+    const decoratedPoint = await captionPoint(page, '装飾つき字幕');
+    await page.mouse.dblclick(decoratedPoint.x, decoratedPoint.y);
+    await page.waitForSelector('[data-akari-caption-editing="true"]');
+    await page.evaluate(() => {
+      const editor = document.querySelector('[data-akari-caption-editing="true"]');
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await page.keyboard.type('です');
+    const save = page.waitForResponse(r => r.url().endsWith('/api/caption-write'));
+    await page.keyboard.press(commitKey);
+    assert.equal((await save).status(), 200);
+    await waitForCheck(() => captionText(project, 'c-0002') === '装飾つき字幕です', 5000, 'decorated saved');
+    const decorated = project.readJson('captions.json').captions[1];
+    assert.equal(decorated.display_text, '装飾つき字幕です');
+    assert.deepEqual(decorated.runs, [{ from: 0, to: 2, role: 'emphasis' }]);
+  } finally {
+    await context.close();
+  }
+});

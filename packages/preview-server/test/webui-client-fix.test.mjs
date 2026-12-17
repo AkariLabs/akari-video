@@ -182,3 +182,41 @@ test('保存の応答は履歴の状態を返し、通知には送った操作 I
     && message.ts > moveBroadcast.ts);
   assert.equal('opId' in badBroadcast, false);
 });
+
+// --- 字幕の表示用の文字と部分装飾 ---
+
+test('字幕の文字の変更で表示用の文字と部分装飾が消える書き込みは拒否し、原文＝表示文字の行は装飾を保って通す', async (t) => {
+  const env = await makeServer(t, {
+    captions: {
+      captions: [
+        { id: 'c-0001', start: 0, end: 1, text: 'えーと今日は晴れ', display_text: '今日は晴れ！',
+          runs: [{ from: 0, to: 2, role: 'emphasis' }], speaker: null, sourceRef: null, edited: false },
+        { id: 'c-0002', start: 1, end: 2, text: '装飾つき字幕', display_text: '装飾つき字幕',
+          runs: [{ from: 0, to: 2, role: 'emphasis' }], speaker: null, sourceRef: null, edited: false },
+        { id: 'c-0003', start: 2, end: 3, text: 'えーと表示だけ', display_text: '表示だけ', speaker: null, sourceRef: null, edited: false },
+      ],
+    },
+  });
+  if (!env) return;
+  const captionsPath = path.join(env.project, 'captions.json');
+  const before = await readFile(captionsPath, 'utf8');
+  // 画面が表示文字（display_text）をそのまま原文として送る形
+  const lossy = await post(env.base, '/api/caption-write', { captionId: 'c-0001', patch: { text: '今日は晴れ！！' } });
+  const lossyBody = await lossy.json();
+  assert.equal(lossy.status, 422, JSON.stringify(lossyBody));
+  assert.match(lossyBody.error, /表示用の文字/u);
+  const noRuns = await post(env.base, '/api/caption-write', { captionId: 'c-0003', patch: { text: '表示だけです' } });
+  assert.equal(noRuns.status, 422);
+  assert.equal(await readFile(captionsPath, 'utf8'), before, '拒否した書き込みは何も書かない');
+
+  const decorated = await post(env.base, '/api/caption-write', { captionId: 'c-0002', patch: { text: '装飾つき字幕です' } });
+  assert.equal(decorated.status, 200, await decorated.text());
+  const saved = JSON.parse(await readFile(captionsPath, 'utf8')).captions.find(caption => caption.id === 'c-0002');
+  assert.equal(saved.text, '装飾つき字幕です');
+  assert.equal(saved.display_text, '装飾つき字幕です');
+  assert.deepEqual(saved.runs, [{ from: 0, to: 2, role: 'emphasis' }], '原文＝表示文字の行は装飾が残る');
+
+  // 行の削除（空文字）は従来どおり通す
+  const removed = await post(env.base, '/api/caption-write', { captionId: 'c-0001', patch: { text: '' } });
+  assert.equal(removed.status, 200);
+});
