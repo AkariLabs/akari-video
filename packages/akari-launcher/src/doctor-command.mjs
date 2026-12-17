@@ -99,7 +99,8 @@ function linuxRows({ display, root, electron_libs: libs, tmp, akari_home: home }
   return [
     ['display', checked, `DISPLAY ${yesNo(display.display)} / WAYLAND_DISPLAY ${yesNo(display.wayland_display)} / xvfb-run ${yesNo(display.xvfb_run)}`],
     ['root', yesNo(root), cliText('cli.doctor.detail.root')],
-    ['electron_libs', libs.checked ? checked : unknown, libraries],
+    ['electron_libs', libs.checked ? checked : unknown,
+      libs.checked ? `${libraries} — ${cliText('cli.doctor.ldd.systemSearch')}` : libraries],
     ['tmp', tmp.available_bytes === null ? unknown : checked, `${tmp.path} — ${space(tmp.available_bytes)}`],
     ['akari_home', cliText(home.writable ? 'cli.doctor.status.writable' : 'cli.doctor.status.notWritable'),
       `${home.path} — ${space(home.available_bytes)}`],

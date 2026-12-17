@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
@@ -32,9 +32,14 @@ async function fixture(t, { managed = false } = {}) {
   const renderCut = join(packages, 'render-cut', 'bin', 'render-cut.mjs');
   const electronModule = join(distribution, 'node_modules', 'electron');
   const electron = join(electronModule, 'dist', 'electron');
+  const launcherDirectory = join(root, managed ? 'npm-cli' : 'checkout', 'packages', 'akari-launcher', 'src');
   await mkdir(dirname(installRefPath), { recursive: true });
+  await mkdir(launcherDirectory, { recursive: true });
   await put(renderCut);
   await put(join(packages, 'edit-lint', 'bin', 'edit-lint.mjs'));
+  for (const name of ['ffmpeg', 'ffprobe']) {
+    await put(join(root, name), '#!/bin/sh\nexit 0\n', 0o755);
+  }
   await put(join(electronModule, 'index.js'), "module.exports = require('node:path').join(__dirname, 'dist', 'electron');\n");
   await put(electron, '', 0o755);
   await put(join(dirname(electron), 'version'), 'v39.8.7\n');
@@ -57,7 +62,7 @@ async function fixture(t, { managed = false } = {}) {
       platform: 'linux',
       env,
       homeDirectory: root,
-      launcherDirectory: join(root, managed ? 'npm-cli' : 'checkout', 'packages', 'akari-launcher', 'src'),
+      launcherDirectory,
       defaultAppResources: [],
       loadMediaBin: async () => ({
         resolveFfmpeg: () => join(root, 'ffmpeg'), resolveFfprobe: () => join(root, 'ffprobe'),
@@ -129,6 +134,69 @@ test('B1: Linux distinguishes unloadable render-cut runners from missing Electro
   assert.match(report.next_steps.join('\n'), /export runner.*install\.sh/u);
 });
 
+for (const location of ['shared ancestor', 'linked render-cut entry', 'linked OSR runner']) {
+  test(`Linux never loads an export runner outside the selected trusted distribution: ${location}`, {
+    skip: process.platform === 'win32',
+  }, async (t) => {
+    const { options, root, packages, renderCut } = await fixture(t, { managed: true });
+    const outsidePackages = join(root, location === 'linked render-cut entry' ? 'external' : 'shared', 'packages');
+    options.launcherDirectory = join(root, 'shared', 'private', 'checkout', 'packages', 'akari-launcher', 'src');
+    await mkdir(options.launcherDirectory, { recursive: true });
+    options.resolveGpuLauncher = async () => ({ tier: 3 });
+    const osrRelative = join('osr-export', 'src', 'runner.mjs');
+    const outsideRunner = join(outsidePackages, osrRelative);
+    if (location === 'linked OSR runner') {
+      await rm(join(packages, osrRelative));
+      await symlink(outsideRunner, join(packages, osrRelative));
+    } else if (location === 'shared ancestor') {
+      await cp(packages, outsidePackages, { recursive: true });
+    } else {
+      await mkdir(dirname(outsidePackages), { recursive: true });
+      await rename(packages, outsidePackages);
+      await mkdir(dirname(renderCut), { recursive: true });
+      await symlink(join(outsidePackages, 'render-cut', 'bin', 'render-cut.mjs'), renderCut);
+    }
+    const marker = join(root, 'runner-loaded');
+    const original = location === 'linked OSR runner' ? '' : await readFile(outsideRunner, 'utf8');
+    await put(outsideRunner, `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(marker)}, '');
+${original}`);
+    const report = await resolveDoctorReport(options);
+    await assert.rejects(readFile(marker), { code: 'ENOENT' });
+    assert.equal(report.render_cut.origin, location === 'shared ancestor' ? 'monorepo' : 'managed-app');
+    assert.equal(report.verdict, 'broken');
+    assert.equal(report.export.available, false);
+    assert.ok(report.export.blockers.includes('export-runner-unavailable'));
+  });
+}
+
+test('Linux accepts the real distribution at an explicitly set app resources path', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { options, root, packages, electron } = await fixture(t);
+  const resources = join(root, 'resources');
+  await symlink(dirname(packages), resources, 'dir');
+  options.launcherDirectory = join(root, 'npm-cli', 'packages', 'akari-launcher', 'src');
+  await mkdir(options.launcherDirectory, { recursive: true });
+  options.env.AKARI_APP_RESOURCES = resources;
+  const report = await resolveDoctorReport(options);
+  assert.equal(report.render_cut.origin, 'app-bundle');
+  assert.equal(report.export.available, true);
+  assert.equal(report.export.electron.path, electron);
+});
+
+test('Linux blocks export when only the required GPU runner is missing', async (t) => {
+  const { options, packages, electron } = await fixture(t);
+  const osrRunner = await import(pathToFileURL(join(packages, 'osr-export', 'src', 'runner.mjs')).href);
+  await rm(join(packages, 'gpu-export', 'src', 'runner.mjs'));
+  const osr = await osrRunner.resolveElectronLauncher(options);
+  assert.equal(osr.executable, electron);
+  const report = await resolveDoctorReport(options);
+  assert.equal(report.verdict, 'broken');
+  assert.equal(report.export.available, false);
+  assert.deepEqual(report.export.blockers, ['export-runner-unavailable']);
+});
+
 test('B2: Linux resolves the OSR-only desktop runtime when GPU and npm Electron are unavailable', async (t) => {
   const { options, root, electron } = await fixture(t);
   const desktop = join(root, '.local', 'bin', 'akari-video');
@@ -148,6 +216,7 @@ test('B2: Linux resolves the OSR-only desktop runtime when GPU and npm Electron 
   });
   assert.deepEqual(checked, [desktop]);
   assert.equal(report.verdict, 'ok');
+  assert.match(report.next_steps.join('\n'), /--engine osr/u);
 });
 
 test('B2: Linux selects the OSR executable when the separate GPU executable lacks libraries', async (t) => {
@@ -169,6 +238,7 @@ test('B2: Linux selects the OSR executable when the separate GPU executable lack
   assert.deepEqual(checked, [electron, desktop]);
   assert.deepEqual(report.linux.electron_libs, { checked: true, missing: [] });
   assert.equal(report.verdict, 'ok');
+  assert.match(report.next_steps.join('\n'), /--engine osr/u);
 });
 
 test('B3: Linux rejects Electron without execute permission and an Electron path that is a directory', { skip: process.platform === 'win32' }, async (t) => {
@@ -207,8 +277,78 @@ test('Linux honors a missing explicit ffmpeg even when the default ffmpeg is on 
   assert.match(report.next_steps.join('\n'), /Correct or unset AKARI_FFMPEG_BIN/u);
 });
 
+test('Linux uses the render-cut media overrides before the media-bin overrides', async (t) => {
+  const { options, root } = await fixture(t);
+  const ffmpeg = join(root, 'preferred-ffmpeg');
+  const ffprobe = join(root, 'preferred-ffprobe');
+  await put(ffmpeg, '', 0o755);
+  await put(ffprobe, '', 0o755);
+  options.loadMediaBin = async () => ({ resolveFfmpeg, resolveFfprobe });
+  Object.assign(options.env, {
+    FFMPEG: 'preferred-ffmpeg', FFPROBE: ffprobe,
+    AKARI_FFMPEG_BIN: join(root, 'missing-ffmpeg'), FFMPEG_PATH: join(root, 'legacy-ffmpeg'),
+    AKARI_FFPROBE_BIN: join(root, 'ffprobe'),
+  });
+  const report = await resolveDoctorReport(options);
+  assert.deepEqual(report.ffmpeg, { path: ffmpeg, origin: 'path' });
+  assert.deepEqual(report.ffprobe, { path: ffprobe, origin: 'path' });
+  assert.equal(report.export.available, true);
+  assert.doesNotMatch(report.next_steps.join('\n'), /--engine osr/u);
+
+  options.env.FFPROBE = join(root, 'missing-ffprobe');
+  const unavailable = await resolveDoctorReport(options);
+  assert.deepEqual(unavailable.export.blockers, ['ffprobe-override-missing']);
+  assert.match(unavailable.next_steps.join('\n'), /Correct or unset FFPROBE/u);
+
+  options.env.FFPROBE = '';
+  const empty = await resolveDoctorReport(options);
+  assert.deepEqual(empty.export.blockers, ['ffprobe-override-missing']);
+  assert.match(empty.next_steps.join('\n'), /Correct or unset FFPROBE/u);
+});
+
+test('Linux rejects directories and non-executable files for explicit or default media tools', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { options, root } = await fixture(t);
+  const regularFile = join(root, 'not-executable');
+  await put(regularFile, '', 0o644);
+  for (const [variable, value] of [
+    ['FFMPEG', ''], ['FFMPEG', root], ['AKARI_FFMPEG_BIN', regularFile], ['FFMPEG_PATH', root],
+  ]) {
+    const report = await resolveDoctorReport({ ...options, env: { ...options.env, [variable]: value } });
+    assert.equal(report.verdict, 'broken');
+    assert.deepEqual(report.export.blockers, ['ffmpeg-override-missing']);
+    assert.ok(report.next_steps.some((step) => step.includes(`Correct or unset ${variable}.`)));
+  }
+  const report = await resolveDoctorReport({
+    ...options,
+    loadMediaBin: async () => ({ resolveFfmpeg: () => root, resolveFfprobe: () => regularFile }),
+  });
+  assert.equal(report.verdict, 'broken');
+  assert.deepEqual(report.export.blockers, ['ffmpeg-missing', 'ffprobe-missing']);
+});
+
+test('Linux PATH lookup skips directories named like media tools or xvfb-run', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { options, root } = await fixture(t);
+  const first = join(root, 'first');
+  await mkdir(join(first, 'ffmpeg'), { recursive: true });
+  await mkdir(join(first, 'xvfb-run'), { recursive: true });
+  options.env.PATH = [first, root].join(':');
+  delete options.linuxProbes.findExecutable;
+  options.linuxProbes.spawnSync = () => ({ status: 0, stdout: '' });
+  options.loadMediaBin = async () => { throw new Error('fixture unavailable'); };
+  const report = await resolveDoctorReport(options);
+  assert.equal(report.ffmpeg.path, join(root, 'ffmpeg'));
+  assert.equal(report.linux.display.xvfb_run, false);
+  await put(join(root, 'xvfb-run'), '', 0o755);
+  assert.equal((await resolveDoctorReport(options)).linux.display.xvfb_run, true);
+});
+
 test('Linux display, effective UID and filesystem diagnostics are informational', async (t) => {
   const { options, root, electron } = await fixture(t);
+  await put(join(root, 'xvfb-run'), '', 0o755);
   options.env.DISPLAY = '';
   options.env.WAYLAND_DISPLAY = 'wayland-0';
   options.linuxProbes.euid = 0;
@@ -272,7 +412,9 @@ test('Linux names missing Electron libraries while preserving the GPU launcher r
   assert.deepEqual(report.export.blockers, ['electron-missing-libs']);
   assert.deepEqual(report.linux.electron_libs, { checked: true, missing: ['liba.so.1', 'libb.so.0'] });
   assert.match(report.next_steps.join('\n'), /liba\.so\.1, libb\.so\.0/u);
-  for (const [language, message] of [['en', /Missing libraries/u], ['ja', /不足しているライブラリ/u]]) {
+  for (const [language, message] of [
+    ['en', /Missing libraries.*system library search/u], ['ja', /不足しているライブラリ.*システム標準のライブラリ検索/u],
+  ]) {
     setLanguage(language);
     try {
       const lines = [];
@@ -294,7 +436,7 @@ test('Linux distinguishes an absent, failing and timed-out ldd', async (t) => {
     ['ldd-failed', { status: 1, stderr: 'not a dynamic executable' }],
     ['ldd-timeout', { error: { code: 'ETIMEDOUT' }, status: null, stdout: 'libc.so.6 => not found' }],
   ]) {
-    options.linuxProbes.findExecutable = () => result ? join(root, 'ldd') : null;
+    options.linuxProbes.findExecutable = (name) => result && name === 'ldd' ? join(root, 'ldd') : null;
     options.linuxProbes.spawnSync = () => {
       assert.ok(result, 'ldd must not run when it is absent');
       return result;
@@ -306,7 +448,7 @@ test('Linux distinguishes an absent, failing and timed-out ldd', async (t) => {
     assert.equal(report.linux.akari_home.available_bytes, null);
     assert.equal(report.linux.akari_home.writable, true);
     assert.equal(report.linux.root, false);
-    assert.deepEqual(report.linux.display, { display: false, wayland_display: false, xvfb_run: !!result });
+    assert.deepEqual(report.linux.display, { display: false, wayland_display: false, xvfb_run: false });
     assert.equal(report.export.available, true);
     assert.equal(report.verdict, 'ok');
     const lines = [];

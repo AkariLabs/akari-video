@@ -111,6 +111,8 @@ OK になったら、場面の代表コマを並べたコンタクトシート�
   どちらにも実行できる Electron がない場合（tier 3）は `broken` と判定され、終了コードは 1 です。
   起動モジュールを読み込めない場合、Electron がない場合、Electron を実行できない場合で対処案が変わります。
   共有ライブラリが不足している場合は、`linux.electron_libs` と対処案に不足名が出ます。
+  `ldd` は `LD_LIBRARY_PATH` を除いたシステム標準のライブラリ検索で確認します。
+  OSR だけが使える場合は、`next_steps` に `render-cut` へ `--engine osr` を指定する案内が出ます。
   `linux` には画面環境と Xvfb の有無、root での実行有無、一時フォルダと AKARI の置き場の
   空き容量、置き場への書き込み可否も出ます。`akari doctor` では同じ項目を表で確認できます。
 - **lint FAIL で始まらない** → [QA・レビューして直す](./review-and-fix.ja.md)。

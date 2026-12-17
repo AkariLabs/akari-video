@@ -120,6 +120,8 @@ same save data**, so what you saw is exactly what comes out.
   status 1. The repair guidance distinguishes missing runners, missing Electron,
   and an Electron path that cannot be executed. Missing shared libraries are listed
   by name under `linux.electron_libs` and in the repair guidance.
+  The `ldd` check uses the system library search without `LD_LIBRARY_PATH`.
+  When only OSR is usable, `next_steps` tells you to run `render-cut` with `--engine osr`.
   The `linux` section also shows display and Xvfb availability, whether the process runs as
   root, free space for the temporary directory and AKARI home, and whether AKARI home is writable.
   Run `akari doctor` for the same checks in a table.
