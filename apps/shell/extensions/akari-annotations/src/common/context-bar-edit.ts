@@ -1,6 +1,7 @@
 import { evaluatedItemTransform, hasItemKeyframeGroup, writeItemOpacityAt, writeItemTransformAt, type TransformV2 } from '@akari-video/edit-store';
 import { EditV2Document, moveTreeV2Item } from './edit-v2-mutations';
 import { t as translate } from '@akari-video/i18n';
+import { previewSelectionLockedIds } from '../../../../../../packages/overlay-runtime/src/selection-data.mjs';
 
 /**
  * 出力プレビューの上のバー・要素の上の小さなメニュー（コピー / スタイルをコピー / 貼り付け / 複製 / 削除 / ロック）の
@@ -364,17 +365,7 @@ export function isItemLocked(doc: EditV2Document | undefined, id: string | undef
 
 /** 映像トラックの木の中でロック中の item の id。 */
 export function lockedItemIds(doc: EditV2Document): string[] {
-    const ids: string[] = [];
-    const walk = (list: unknown): void => {
-        if (!Array.isArray(list)) return;
-        for (const item of list) {
-            if (!isRecord(item)) continue;
-            if (item.locked === true && typeof item.id === 'string') ids.push(item.id);
-            walk(item.items);
-        }
-    };
-    for (const { track } of visualTracks(doc)) walk(track.items);
-    return ids;
+    return previewSelectionLockedIds(doc);
 }
 
 export function setItemLocked(doc: EditV2Document, id: string, locked: boolean): EditV2Document {
