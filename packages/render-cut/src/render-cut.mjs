@@ -790,7 +790,11 @@ export async function renderProject(input, options = {}, io = console) {
     reporter.stageEnd("prepare");
     const audioSourcePath = await runCutAudioStage({ state, plan, capabilities, projectRoot, temporaryDirectory, progressEnabled, reporter });
     const compositePath = join(temporaryDirectory, container.kind === "directory" ? "composite" : `composite.${container.ext}`);
-    const alphaLayers = await prepareAlphaLayers(planningEdit, { projectRoot });
+    const alphaLayers = await prepareAlphaLayers(edit, {
+      projectRoot,
+      env,
+      resolveInput: createDeclaredMediaResolver(projectRoot, { env }),
+    });
     for (const warning of alphaLayers.warnings) addWarning(state, warning);
     const commonV2Options = {
       projectRoot,
