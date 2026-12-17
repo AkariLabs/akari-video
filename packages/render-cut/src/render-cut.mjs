@@ -129,6 +129,7 @@ Exit codes: 0 verified pass (or plan complete), 1 refusal/verify fail, 2 executi
 // N4: 退避の理由コード（engine_fallback.reason）だけでは実際の原因が分からない。
 // 元の GPU 失敗メッセージを 1 行に潰して短く切り、receipt に併記する。退避の条件は変えない。
 const GPU_FALLBACK_MESSAGE_MAX = 200;
+const LINUX_HEADLESS_GPU_STARTUP_REASON = "linux-headless-gpu-startup-failed";
 
 export function shortGpuFallbackMessage(error) {
   const text = messageOf(error).replace(/\s+/gu, " ").trim();
@@ -143,9 +144,13 @@ export async function runGpuWithRuntimeFallback({ engineRequested, runGpu, runOs
     return { engine: "gpu", result: await runGpu() };
   } catch (error) {
     if (isVgpuFailure(error)) throw error;
-    const reason = gpuRuntimeFallbackReason(error, FALLBACK_REASONS);
+    const headlessStartupFailed = error?.electronExit?.linuxHeadlessGpuStartupFailed === true;
+    const reason = headlessStartupFailed ? LINUX_HEADLESS_GPU_STARTUP_REASON : gpuRuntimeFallbackReason(error, FALLBACK_REASONS);
     if (engineRequested === "gpu" && reason === "hevc-unsupported") {
       throw new RefusalError(renderText('render.gpu.error.hevcUnsupported'));
+    }
+    if (engineRequested === "gpu" && headlessStartupFailed) {
+      error.message += "\nOn headless Linux, retry with --engine osr or --engine auto.";
     }
     if (engineRequested !== "auto" || reason === null) throw error;
     const message = shortGpuFallbackMessage(error);
