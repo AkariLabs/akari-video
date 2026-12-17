@@ -65,6 +65,7 @@ import { renderPreviewIndex } from './preview-index.mjs';
 import { applyCaptionWrite, captionWriteLabel } from './caption-write.mjs';
 import { t as i18nT } from '../../i18n/index.mjs';
 import { readPreviewSelection } from './selection-data.mjs';
+import { resolveProjectRealPath } from './project-real-path.mjs';
 
 // The companion CLI carries the product version in both source and packaged layouts.
 const writerVersion = (() => {
@@ -570,6 +571,23 @@ function isWavBuffer(buffer) {
     && buffer.toString('ascii', 0, 4) === 'RIFF'
     && buffer.toString('ascii', 8, 12) === 'WAVE';
 }
+const REVIEW_SESSION_FILES = [
+  'session.json', 'session.json.tmp', 'edit.snapshot.json', 'events.jsonl', 'audio.wav', 'audio.webm',
+];
+// 録音セッションの置き場（review/sessions/<id>）とその中のファイルが、プロジェクト外を指すリンクを
+// 経由していないことを確かめる。fs の書き込み・追記・rename はリンクを辿るため。
+function assertReviewSessionInsideProject(rootDir, sessionId) {
+  resolveProjectRealPath(rootDir, `review/sessions/${sessionId}`, { expect: 'directory' });
+  for (const name of REVIEW_SESSION_FILES) {
+    resolveProjectRealPath(rootDir, `review/sessions/${sessionId}/${name}`, { expect: 'file' });
+  }
+}
+function reviewFailure(error) {
+  return {
+    status: Number.isInteger(error?.status) ? error.status : 500,
+    body: { error: error instanceof Error ? error.message : String(error) },
+  };
+}
 function readReviewSessionState(rootDir, sessionId) {
   const r = readJson(reviewSessionPath(rootDir, sessionId));
   return r.error ? null : r.data;
@@ -589,6 +607,7 @@ function startReviewSession({ rootDir, startedAt, timelineT, playing }) {
     throw error;
   }
   const sessionsRoot = path.join(rootDir, 'review', 'sessions');
+  resolveProjectRealPath(rootDir, 'review/sessions', { expect: 'directory' });
   ensureDir(sessionsRoot);
   const dirs = fs.readdirSync(sessionsRoot).filter(d => REVIEW_SESSION_ID_PATTERN.test(d));
   const maxNum = dirs.reduce((m, d) => Math.max(m, parseInt(d.slice(2), 10)), 0);
@@ -600,6 +619,7 @@ function startReviewSession({ rootDir, startedAt, timelineT, playing }) {
     ? startedAt
     : new Date().toISOString();
   fs.mkdirSync(sessionDir, { recursive: true });
+  assertReviewSessionInsideProject(rootDir, id);
   fs.writeFileSync(reviewSnapshotPath(rootDir, id), snapshot);
   fs.writeFileSync(reviewAudioPath(rootDir, id, 'audio.wav'), emptyWavHeader());
   fs.writeFileSync(reviewEventsPath(rootDir, id), `${JSON.stringify({
@@ -623,6 +643,7 @@ function snapshotReviewSession({ rootDir, sessionId }) {
   try {
     const sessionDir = reviewSessionDir(rootDir, sessionId);
     if (!fs.existsSync(sessionDir)) return { status: 404, body: { error: 'Session not found' } };
+    assertReviewSessionInsideProject(rootDir, sessionId);
     const snapshotPath = reviewSnapshotPath(rootDir, sessionId);
     if (!fs.existsSync(snapshotPath)) {
       const raw = fs.readFileSync(path.join(rootDir, 'edit.json'));
@@ -636,7 +657,7 @@ function snapshotReviewSession({ rootDir, sessionId }) {
     const stored = fs.readFileSync(snapshotPath);
     return { status: 200, body: { ok: true, editHash: state?.editHash || reviewHash(stored) } };
   } catch (e) {
-    return { status: 500, body: { error: e.message } };
+    return reviewFailure(e);
   }
 }
 function appendReviewSessionEvents({ rootDir, sessionId, events }) {
@@ -644,17 +665,19 @@ function appendReviewSessionEvents({ rootDir, sessionId, events }) {
     const sessionDir = reviewSessionDir(rootDir, sessionId);
     if (!fs.existsSync(sessionDir)) return { status: 404, body: { error: 'Session not found' } };
     if (!Array.isArray(events)) return { status: 400, body: { error: 'Invalid review session events' } };
+    assertReviewSessionInsideProject(rootDir, sessionId);
     const lines = events.map(e => JSON.stringify(e)).join('\n') + (events.length ? '\n' : '');
     fs.appendFileSync(reviewEventsPath(rootDir, sessionId), lines, 'utf8');
     return { status: 200, body: { ok: true } };
   } catch (e) {
-    return { status: 500, body: { error: e.message } };
+    return reviewFailure(e);
   }
 }
 function saveReviewSessionAudio({ rootDir, sessionId, buffer, ffmpegAvailable = false, ffmpegPath: binaryPath = null }) {
   try {
     const sessionDir = reviewSessionDir(rootDir, sessionId);
     if (!fs.existsSync(sessionDir)) return { status: 404, body: { error: 'Session not found' } };
+    assertReviewSessionInsideProject(rootDir, sessionId);
     const data = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer ?? []);
     const state = readReviewSessionState(rootDir, sessionId) || { version: 1, id: sessionId };
     const wavPath = reviewAudioPath(rootDir, sessionId, 'audio.wav');
@@ -703,7 +726,7 @@ function saveReviewSessionAudio({ rootDir, sessionId, buffer, ffmpegAvailable = 
     writeReviewSessionState(rootDir, sessionId, state);
     return { status: 200, body: { ok: true, audio: 'audio.wav' } };
   } catch (e) {
-    return { status: 500, body: { error: e.message } };
+    return reviewFailure(e);
   }
 }
 function endReviewSession({ rootDir, sessionId, endedAt, recT, timelineT, editHash }) {
@@ -713,6 +736,7 @@ function endReviewSession({ rootDir, sessionId, endedAt, recT, timelineT, editHa
     if (!Number.isFinite(recT) || recT < 0 || !Number.isFinite(timelineT)) {
       return { status: 400, body: { error: 'Invalid review session end request' } };
     }
+    assertReviewSessionInsideProject(rootDir, sessionId);
     const existing = readJson(sessionPath).data || {};
     const ended = typeof endedAt === 'string' && !Number.isNaN(Date.parse(endedAt))
       ? endedAt
@@ -748,7 +772,7 @@ function endReviewSession({ rootDir, sessionId, endedAt, recT, timelineT, editHa
     writeJson(sessionPath, manifest);
     return { status: 200, body: { ok: true } };
   } catch (e) {
-    return { status: 500, body: { error: e.message } };
+    return reviewFailure(e);
   }
 }
 

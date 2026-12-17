@@ -209,3 +209,167 @@ test('注釈・録音開始・録音終了の本文の projectRoot・rootDir・s
   assert.equal(existsSync(path.join(outside, 'review')), false);
   assert.equal(existsSync(path.join(env.project, 'review', 'sessions', 's-0099')), false);
 });
+
+// --- 2. リンク越しにプロジェクト外へ書かない ---
+
+test('断片のディレクトリがプロジェクト外を指すリンクなら、断片の書き戻しを拒否して外を変えない', async (t) => {
+  const { cleanupRoot, project } = await makeProject();
+  const outsideOverlays = path.join(cleanupRoot, 'outside-overlays');
+  await cp(path.join(project, 'overlays'), outsideOverlays, { recursive: true });
+  await rm(path.join(project, 'overlays'), { recursive: true, force: true });
+  await symlink(outsideOverlays, path.join(project, 'overlays'), 'dir');
+  const env = await startServer(t, project, { cleanupRoot });
+  if (!env) return;
+  const outsideFragment = path.join(outsideOverlays, 'plain.html');
+  const before = await readFile(outsideFragment, 'utf8');
+  const editBefore = await readFile(path.join(project, 'edit.json'), 'utf8');
+
+  const itemWrite = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'overlay-edit', patch: { html: '<div class="plain">外へ書く</div>' },
+  });
+  const itemText = await itemWrite.text();
+  assert.equal(itemWrite.status, 422, itemText);
+  assert.match(JSON.parse(itemText).error, /プロジェクト外/u);
+
+  const overlayHtml = await post(env.base, '/api/overlay-html', {
+    id: 'overlay-edit', html: '<div class="plain">外へ書く</div>',
+  }, { method: 'PUT' });
+  assert.equal(overlayHtml.status, 422, await overlayHtml.text());
+
+  assert.equal(await readFile(outsideFragment, 'utf8'), before);
+  assert.equal(await readFile(path.join(project, 'edit.json'), 'utf8'), editBefore);
+});
+
+test('履歴の置き場がプロジェクト外を指すリンクなら、退避も古い世代の削除も外で行わない', async (t) => {
+  const { cleanupRoot, project } = await makeProject();
+  const outsideHistory = path.join(cleanupRoot, 'outside-history');
+  await mkdir(outsideHistory);
+  for (let index = 0; index < 101; index += 1) {
+    const name = `0000-keep-${String(index).padStart(3, '0')}`;
+    await mkdir(path.join(outsideHistory, name));
+    await writeFile(path.join(outsideHistory, name, 'meta.json'),
+      JSON.stringify({ label: 'keep', at: '2000-01-01T00:00:00.000Z', files: [] }));
+  }
+  await mkdir(path.join(project, '.akari'), { recursive: true });
+  await symlink(outsideHistory, path.join(project, '.akari', 'history'), 'dir');
+  const env = await startServer(t, project, { cleanupRoot });
+  if (!env) return;
+
+  const listed = await fetch(`${env.base}/api/edit-history`);
+  assert.equal(listed.status, 200);
+  assert.deepEqual((await listed.json()).entries, []);
+  assert.equal(dirCount(outsideHistory), 101, '一覧の整理で外のディレクトリを消さない');
+
+  const moved = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 12, y: 3 } },
+  });
+  assert.equal(moved.status, 200, await moved.text());
+  assert.equal(dirCount(outsideHistory), 101, '退避を外へ書かない');
+  assert.equal(findItem(await readEdit(project), 'overlay-edit').transform.x, 12);
+
+  await assert.rejects(() => snapshotHistory({ projectDir: project, label: 'x' }), /outside the project/u);
+  assert.deepEqual(await listHistory(project), []);
+  assert.equal(dirCount(outsideHistory), 101);
+});
+
+test('録音セッションの置き場やファイルがプロジェクト外を指すリンクなら、作成・追記を拒否する', async (t) => {
+  const env = await makeServer(t, { lint: false });
+  if (!env) return;
+  // 1) review/ 自体が外を指すリンク
+  const outsideReview = path.join(env.cleanupRoot, 'outside-review');
+  await mkdir(outsideReview);
+  await symlink(outsideReview, path.join(env.project, 'review'), 'dir');
+  const rejected = await post(env.base, '/api/review/start', { timelineT: 0, playing: false });
+  assert.equal(rejected.status, 422, await rejected.text());
+  assert.equal(dirCount(outsideReview), 0);
+  await rm(path.join(env.project, 'review'));
+
+  // 2) セッション内のファイルが外を指すリンク
+  const started = await post(env.base, '/api/review/start', { timelineT: 0, playing: false });
+  assert.equal(started.status, 200, await started.text());
+  const outsideEvents = path.join(env.cleanupRoot, 'outside-events.jsonl');
+  await writeFile(outsideEvents, 'outside\n');
+  const eventsPath = path.join(env.project, 'review', 'sessions', 's-0001', 'events.jsonl');
+  await rm(eventsPath);
+  await symlink(outsideEvents, eventsPath, 'file');
+  const appended = await post(env.base, '/api/review/s-0001/events', [{ recT: 1, type: 'seek', timelineT: 2 }]);
+  assert.equal(appended.status, 422, await appended.text());
+  const ended = await post(env.base, '/api/review/s-0001/end', { recT: 1, timelineT: 1 });
+  assert.equal(ended.status, 422, await ended.text());
+  assert.equal(await readFile(outsideEvents, 'utf8'), 'outside\n');
+});
+
+test('ライブラリ断片の実体化先がプロジェクト外を指すリンクなら、写さずに拒否する', async (t) => {
+  const { cleanupRoot, project } = await makeProject();
+  const assetId = `telop-${path.basename(cleanupRoot).replace(/[^a-z0-9-]/giu, '-').toLowerCase()}`;
+  const libraryHome = path.join(cleanupRoot, 'library');
+  const libraryDir = path.join(libraryHome, 'assets', 'overlay', assetId);
+  await mkdir(libraryDir, { recursive: true });
+  await writeFile(path.join(libraryDir, 'fragment.html'), '<div data-start="0" data-duration="6">ライブラリ</div>');
+  const libPath = `assets/overlay/${assetId}/fragment.html`;
+  const editPath = path.join(project, 'edit.json');
+  const edit = JSON.parse(await readFile(editPath, 'utf8'));
+  findItem(edit, 'overlay-edit').source.path = libPath;
+  await writeFile(editPath, `${JSON.stringify(edit, null, 2)}\n`);
+  await mkdir(path.join(project, '.akari'), { recursive: true });
+  await writeFile(path.join(project, '.akari', 'asset-references.json'),
+    JSON.stringify({ version: 0, references: [{ category: 'overlay', id: assetId }] }));
+  const outsideOverlay = path.join(cleanupRoot, 'outside-overlay');
+  await mkdir(outsideOverlay);
+  await symlink(outsideOverlay, path.join(project, 'assets', 'overlay'), 'dir');
+  // lint を外して検査する: lint は実体化の後に edit.json 候補の参照先がプロジェクト外だと気づくだけで、
+  // その時点では既にプロジェクト外へ写している。書き込み口そのものが拒否することを確かめる。
+  const env = await startServer(t, project, { cleanupRoot, env: { AKARI_HOME: libraryHome }, lint: false });
+  if (!env) return;
+  const before = await readFile(editPath, 'utf8');
+  const response = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'overlay-edit',
+    patch: { html: '<div data-start="0" data-duration="6">変更後</div>' },
+  });
+  assert.equal(response.status, 422, await response.text());
+  assert.equal(dirCount(outsideOverlay), 0);
+  assert.equal(await readFile(editPath, 'utf8'), before);
+});
+
+test('プロジェクト自体がリンク配下でも、断片・移動・履歴・注釈・録音・復元を拒否しない', async (t) => {
+  const { cleanupRoot, project } = await makeProject();
+  const linked = path.join(cleanupRoot, 'linked-project');
+  await symlink(project, linked, 'dir');
+  const env = await startServer(t, linked, { cleanupRoot });
+  if (!env) return;
+
+  const html = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'overlay-edit', patch: { html: '<div class="plain">リンク経由</div>' },
+  });
+  assert.equal(html.status, 200, await html.text());
+  assert.match(await readFile(path.join(project, 'overlays', 'plain.html'), 'utf8'), /リンク経由/u);
+
+  const moved = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 40, y: 5 } },
+  });
+  assert.equal(moved.status, 200, await moved.text());
+  const history = await (await fetch(`${env.base}/api/edit-history`)).json();
+  assert.ok(history.entries.length >= 1);
+
+  const overlayHtml = await post(env.base, '/api/overlay-html', {
+    id: 'overlay-edit', html: '<div class="plain">リンク経由 2</div>',
+  }, { method: 'PUT' });
+  assert.equal(overlayHtml.status, 200, await overlayHtml.text());
+
+  const annotation = await post(env.base, '/api/annotations', { sourceT: 1, text: 'リンク経由の注釈' });
+  assert.equal(annotation.status, 200, await annotation.text());
+  assert.ok(existsSync(path.join(project, 'review.json')));
+
+  const started = await post(env.base, '/api/review/start', { timelineT: 0, playing: false });
+  assert.equal(started.status, 200, await started.text());
+  const snapshot = await fetch(`${env.base}/api/review/s-0001/snapshot`, { method: 'POST' });
+  assert.equal(snapshot.status, 200, await snapshot.text());
+  const events = await post(env.base, '/api/review/s-0001/events', [{ recT: 0.5, type: 'seek', timelineT: 1 }]);
+  assert.equal(events.status, 200, await events.text());
+  const ended = await post(env.base, '/api/review/s-0001/end', { recT: 1, timelineT: 1 });
+  assert.equal(ended.status, 200, await ended.text());
+
+  const restore = await post(env.base, '/api/edit-history/restore', { id: history.entries[0].id });
+  assert.equal(restore.status, 200, await restore.text());
+  assert.ok((await listHistory(linked)).length >= 1);
+});

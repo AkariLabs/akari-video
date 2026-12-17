@@ -8,6 +8,7 @@ import {
   withoutFragmentRootTiming,
 } from '../../overlay-runtime/src/fragment-source-write.mjs';
 import { resolveProjectAssetPathSync } from '../../asset-resolver/src/shell-reference-sync.mjs';
+import { resolveProjectRealPath } from './project-real-path.mjs';
 
 /** プロジェクト内の書き込み先だけを返す（プロジェクト外を指す参照は null）。 */
 export function resolveProjectWritePath(projectRoot, relativePath) {
@@ -41,6 +42,9 @@ export function prepareOverlayFragmentWrite({ projectRoot, overlayId, htmlPath, 
   let materialized = null;
   let sourcePath = target;
   try {
+    // 途中のディレクトリや断片自体がプロジェクト外を指すリンクなら、読む前に拒否する
+    // （既存ファイルでも字面の検査だけでは rename・読み取りがリンク先で行われる）。
+    resolveProjectRealPath(projectRoot, htmlPath, { expect: 'file', allowMissing: true });
     if (!fs.existsSync(target)) {
       sourcePath = resolveProjectAssetPathSync(projectRoot, htmlPath);
       if (!sourcePath) {
@@ -54,6 +58,7 @@ export function prepareOverlayFragmentWrite({ projectRoot, overlayId, htmlPath, 
         nonce ?? crypto.randomUUID().replaceAll('-', ''),
       );
       materialized = { ...plan, directory: path.join(projectRoot, plan.targetDirectory) };
+      resolveProjectRealPath(projectRoot, plan.targetDirectory, { expect: 'directory', allowMissing: true });
       if (fs.existsSync(materialized.directory)) throw new Error('断片の実体化先が既にあります');
       target = path.join(projectRoot, plan.targetPath);
     }
@@ -74,10 +79,13 @@ export function prepareOverlayFragmentWrite({ projectRoot, overlayId, htmlPath, 
     if (error && typeof error === 'object' && !Number.isInteger(error.status)) error.status = 422;
     throw error;
   }
+  const relativeTarget = path.relative(path.resolve(projectRoot), path.resolve(target)).split(path.sep).join('/');
   return {
+    projectRoot,
     overlayId,
     htmlPath,
     target,
+    relativeTarget,
     sourcePath,
     source,
     candidate,
@@ -92,6 +100,10 @@ export function copyMaterializedFragmentDirectory(plan, htmlPath = plan.htmlPath
   let sourceDirectory = path.dirname(plan.sourcePath);
   for (let depth = 1; depth < htmlPath.split(/[\\/]/).length - 3; depth++) {
     sourceDirectory = path.dirname(sourceDirectory);
+  }
+  if (plan.projectRoot) {
+    const relativeDirectory = path.relative(path.resolve(plan.projectRoot), plan.materialized.directory);
+    resolveProjectRealPath(plan.projectRoot, relativeDirectory, { expect: 'directory', allowMissing: true });
   }
   fs.mkdirSync(path.dirname(plan.materialized.directory), { recursive: true });
   fs.cpSync(sourceDirectory, plan.materialized.directory, {
