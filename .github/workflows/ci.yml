@@ -419,13 +419,16 @@ jobs:
       # 以前は shell レーンに Chrome が無く、Chrome が無いと skip しない新規の仮枠カード系テストが
       # 落ちていた。overlay-runtime / unit-media と同じ headless-shell を用意し、AKARI_TEST_CHROME_PATH
       # で browser.mjs に渡す（Chrome のあるジョブで実際に走らせる）。
+      # fonts-noto-cjk も入れる: caption-vertical-position-browser / caption-vertical-wrap-browser は
+      # sans-serif の CJK 字を縦書きして矩形を測るため、ランナーに CJK フォントが無いと
+      # グリフ幅・縦方向送りが変わり、手元どおりの矩形判定にならない（テストを skip せず走らせる）。
       - name: Install overlay Chrome headless shell for shell browser tests
         working-directory: ${{ github.workspace }}
         shell: bash
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y libnss3 libgbm1 libgtk-3-0 libasound2t64 libatk-bridge2.0-0 libxkbcommon0
+          sudo apt-get install -y fonts-noto-cjk libnss3 libgbm1 libgtk-3-0 libasound2t64 libatk-bridge2.0-0 libxkbcommon0
           shell_version="$(node -p "require('puppeteer-core').PUPPETEER_REVISIONS['chrome-headless-shell']")"
           shell_bin="$(node node_modules/puppeteer-core/node_modules/@puppeteer/browsers/lib/main-cli.js \
             install "chrome-headless-shell@$shell_version" --path "$HOME/.cache/puppeteer" --format '{{path}}')"
