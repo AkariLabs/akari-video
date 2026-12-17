@@ -4,6 +4,10 @@
 
 Resolves the `ffmpeg` / `ffprobe` / `whisper-cli` binaries for every AKARI Video package (`src/index.mjs`). ffmpeg and ffprobe are searched as `AKARI_FFMPEG_BIN` / `AKARI_FFPROBE_BIN` → `FFMPEG_PATH` (ffmpeg only, legacy) → `PATH` → the bundled `vendor/` binary pinned by `binary-manifest.mjs`; `whisper-cli` is searched as `AKARI_WHISPER_BIN` → bundled binary → `PATH`. When nothing is found the error says what to install instead of silently falling back to a command name.
 
+`postinstall` (`scripts/fetch-binaries.mjs`) downloads, checks (`sha256`), and extracts the pinned archives into `vendor/` (passing `--no-same-owner` to GNU `tar` on Linux, with a one-shot `python3` `lzma` + `tarfile` fallback when `xz` is missing).
+On Linux only, if `postinstall` cannot fetch or extract the bundled archive and both `ffmpeg` and `ffprobe` already work via `PATH` or `AKARI_FFMPEG_BIN` / `AKARI_FFPROBE_BIN` (`-version`), it logs a warning and exits `0` (`sha256` mismatches and manifest inconsistencies still fail on every OS).
+Set `AKARI_MEDIA_BIN_STRICT=1` to disable this Linux `postinstall` fallback; importing `ensureVendorBinaries()` directly (for desktop app bundling) always stays strict and throws on failure.
+
 ## Preview audio sidecars (`src/preview-audio-sidecar.mjs`)
 
 `ensurePreviewAudioSidecar` produces the 48 kHz FLAC sidecars (`preview-audio-flac-v1`) that the preview plays instead of heavy WAVs and speed-changed speech, cached under `<project>/.akari/cache/preview-audio/<key>.flac` and pruned by `sweepPreviewAudioSidecars`.
