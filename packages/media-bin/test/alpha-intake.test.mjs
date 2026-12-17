@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -200,6 +200,55 @@ test("prepareAlphaLayers reports baked-layer intake failures separately while or
   assert.equal(prepared.warnings.length, 2);
   assert.match(prepared.warnings[0], /bake-o1/u);
   assert.match(prepared.warnings[1], /ordinary/u);
+});
+
+test("B15: 壊れたシンボリックリンクのロックでも alpha 取り込みが止まらず警告して層を外す", {
+  timeout: 120_000,
+}, async (t) => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "akari-alpha-broken-lock-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  await mkdir(join(projectRoot, "footage"), { recursive: true });
+  const input = join(projectRoot, "footage", "person.webm");
+  generateAlphaWebm(input);
+  const lockPath = `${colorPathFor(input)}.intake.lock`;
+  await symlink(join(projectRoot, "missing-lock-target"), lockPath, "dir");
+  const moduleUrl = new URL("../src/alpha-intake.mjs", import.meta.url).href;
+  const script = `
+    import { colorPathFor, ensureAlphaIntake, prepareAlphaLayers } from ${JSON.stringify(moduleUrl)};
+    const projectRoot = ${JSON.stringify(projectRoot)};
+    const input = ${JSON.stringify(input)};
+    const prepared = await prepareAlphaLayers({
+      layers: [{ id: "person", src: "footage/person.webm" }],
+    }, { projectRoot });
+    const direct = await ensureAlphaIntake(input, {
+      projectRoot,
+      colorOut: colorPathFor(input),
+    });
+    console.log(JSON.stringify({
+      layers: prepared.edit.layers.length,
+      warnings: prepared.warnings,
+      ok: direct.ok,
+      reason: direct.reason,
+    }));
+  `;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: projectRoot,
+    encoding: "utf8",
+    timeout: 20_000,
+    killSignal: "SIGKILL",
+  });
+  assert.equal(result.error, undefined, `child did not finish in time: ${result.error?.message ?? ""}`);
+  assert.equal(result.status, 0, result.stderr);
+  const parsed = JSON.parse(result.stdout.trim().split("\n").at(-1));
+  assert.equal(parsed.layers, 0);
+  assert.equal(parsed.warnings.length, 1);
+  assert.match(parsed.warnings[0], /ロック|lock/u);
+  assert.match(parsed.warnings[0], /シンボリック|ディレクトリ/u);
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.reason, /ロック|lock/u);
+  assert.match(parsed.reason, /シンボリック|ディレクトリ/u);
+  assert.equal((await lstat(lockPath)).isSymbolicLink(), true);
+  await assert.rejects(stat(colorPathFor(input)), { code: "ENOENT" });
 });
 
 test("B9: prepareAlphaLayers rejects outside paths and symlinks before probe/convert", async (t) => {

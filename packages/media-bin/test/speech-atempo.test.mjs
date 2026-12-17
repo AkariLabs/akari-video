@@ -82,14 +82,15 @@ test('統合サイドカーは pad を atempo 前に含め、別キーと旧 WAV
     assert.equal(first.channels, 2);
     assert.ok(Math.abs(first.durationSec - 1.4) < 0.04, String(first.durationSec));
     const legacy = path.join(cacheDir, 'speech-atempo');
+    const legacyFile = path.join(legacy, `${'a'.repeat(40)}.wav`);
     fs.mkdirSync(legacy, { recursive: true });
-    fs.writeFileSync(path.join(legacy, 'old.wav'), Buffer.alloc(64));
+    fs.writeFileSync(legacyFile, Buffer.alloc(64));
     const swept = sweepPreviewAudioSidecars({ cacheDir, keepKeys: [first.key] });
     assert.equal(fs.existsSync(first.path), true);
     assert.equal(fs.existsSync(path.join(cacheDir, 'preview-audio', `${first.key}.json`)), true);
     assert.equal(fs.existsSync(orphan.path), false);
     assert.equal(fs.existsSync(path.join(cacheDir, 'preview-audio', `${orphan.key}.json`)), false);
-    assert.equal(fs.existsSync(path.join(legacy, 'old.wav')), false);
+    assert.equal(fs.existsSync(legacyFile), false);
     // 孤児 FLAC に同伴するメタデータ JSON も掃除するため、削除数は旧 WAV と合わせて 3 件。
     assert.equal(swept.removed, 3);
   } finally {

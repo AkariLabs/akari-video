@@ -5,9 +5,9 @@
 // キーは `sha256(executable の絶対パス + "\n" + Electron の version ファイル内容)`。
 // 置き場は `<projectRoot>/.akari/cache/gpu-capabilities/<key>.json` で、project の外には書かない。
 // 壊れた JSON・欠けたキー・未知の launcher はすべて「未知」= null（従来どおり保守的に判定）。
-import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const CAPABILITY_CACHE_DIRECTORY = join(".akari", "cache", "gpu-capabilities");
 const UNKNOWN_VERSION = "unknown";
@@ -76,10 +76,92 @@ export function normalizeCachedCapabilities(value) {
   };
 }
 
+function isSameOrInside(root, target) {
+  const local = relative(root, target);
+  return local === "" || (local !== ".." && !local.startsWith(`..${sep}`) && !isAbsolute(local));
+}
+
+// キャッシュの祖先を実体 root から lstat で辿る（media-bin の
+// inspectColorIntakeCacheDirectory と同じ考え方）。リンク経由の project root でも誤拒否しない。
+// 存在しない下位ディレクトリはこれから作る予定として安全。
+async function inspectCapabilityCacheAncestors(projectRoot, targetPath) {
+  if (typeof projectRoot !== "string" || projectRoot === "") {
+    return { safe: false, reason: "projectRoot is missing" };
+  }
+  const lexicalRoot = resolve(projectRoot);
+  const target = resolve(targetPath);
+  let root;
+  try {
+    root = await realpath(lexicalRoot);
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return { safe: true, reason: null };
+    return { safe: false, reason: `project root cannot be resolved: ${error?.message ?? error}` };
+  }
+  let relativeTarget;
+  if (isSameOrInside(lexicalRoot, target)) relativeTarget = relative(lexicalRoot, target);
+  else if (isSameOrInside(root, target)) relativeTarget = relative(root, target);
+  else return { safe: false, reason: "cache path escapes the project" };
+  const components = relativeTarget === "" ? [] : relativeTarget.split(sep).filter(Boolean);
+  let current = root;
+  for (const component of components) {
+    const candidate = join(current, component);
+    let info;
+    try {
+      info = await lstat(candidate);
+    } catch (error) {
+      if (error?.code === "ENOENT") return { safe: true, reason: null };
+      return { safe: false, reason: `cannot inspect ${component}: ${error?.message ?? error}` };
+    }
+    if (info.isSymbolicLink()) {
+      let actual;
+      try {
+        actual = await realpath(candidate);
+      } catch (error) {
+        return { safe: false, reason: `${component} symlink cannot be resolved: ${error?.message ?? error}` };
+      }
+      if (!isSameOrInside(root, actual)) {
+        return { safe: false, reason: `${component} symlink points outside the project` };
+      }
+      let actualInfo;
+      try {
+        actualInfo = await stat(actual);
+      } catch (error) {
+        return { safe: false, reason: `${component} cannot be inspected: ${error?.message ?? error}` };
+      }
+      if (!actualInfo.isDirectory()) {
+        return { safe: false, reason: `${component} does not point to a directory` };
+      }
+      current = actual;
+      continue;
+    }
+    if (!info.isDirectory()) {
+      return { safe: false, reason: `${component} is not a directory` };
+    }
+    current = candidate;
+  }
+  return { safe: true, reason: null };
+}
+
+async function inspectCapabilityCacheTarget(projectRoot, cachePath) {
+  const directoryInspection = await inspectCapabilityCacheAncestors(projectRoot, dirname(cachePath));
+  if (!directoryInspection.safe) return directoryInspection;
+  let info;
+  try {
+    info = await lstat(resolve(cachePath));
+  } catch (error) {
+    if (error?.code === "ENOENT") return directoryInspection;
+    return { safe: false, reason: `cannot inspect cache file: ${error?.message ?? error}` };
+  }
+  if (info.isSymbolicLink()) return { safe: false, reason: "cache file is a symbolic link" };
+  if (!info.isFile()) return { safe: false, reason: "cache file is not a regular file" };
+  return directoryInspection;
+}
+
 export async function readCapabilityCache({ projectRoot, launcher } = {}) {
   if (typeof projectRoot !== "string" || projectRoot === "") return null;
   const located = await capabilityCachePath({ projectRoot, launcher });
   if (located === null) return null;
+  if (!(await inspectCapabilityCacheTarget(projectRoot, located.path)).safe) return null;
   try {
     const parsed = JSON.parse(await readFile(located.path, "utf8"));
     // 保存形式は { version: 1, capabilities }。旧形式（capabilities を直に置く）も読む。
@@ -95,10 +177,11 @@ export async function writeCapabilityCache({ projectRoot, launcher, capabilities
   if (normalized === null) return null;
   const located = await capabilityCachePath({ projectRoot, launcher });
   if (located === null) return null;
+  if (!(await inspectCapabilityCacheTarget(projectRoot, located.path)).safe) return null;
   const directory = dirname(located.path);
   await mkdir(directory, { recursive: true });
-  const temporary = `${located.path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ version: 1, capabilities: normalized }, null, 2)}\n`);
+  const temporary = `${located.path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  await writeFile(temporary, `${JSON.stringify({ version: 1, capabilities: normalized }, null, 2)}\n`, { flag: "wx" });
   try {
     await rename(temporary, located.path);
   } catch (error) {
