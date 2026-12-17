@@ -149,14 +149,20 @@ export function ensureMask(webmPath, options = {}) {
     if (dependencyError && (!options.ffmpeg || !options.ffprobe)) throw dependencyError;
     const inputStat = fs.statSync(input);
     if (!inputStat.isFile()) throw new Error(`入力が通常ファイルではありません: ${input}`);
-    if (!options.force) {
-      try {
-        if (fs.statSync(output).mtimeMs >= inputStat.mtimeMs) {
-          return { ...result, ok: true, skipped: true, reason: null, elapsedMs: performance.now() - startedAt };
-        }
-      } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
-      }
+    let outputInfo = null;
+    try {
+      outputInfo = fs.lstatSync(output);
+    } catch (error) {
+      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
+    }
+    if (outputInfo && (outputInfo.isSymbolicLink() || !outputInfo.isFile())) {
+      throw new Error(`マスクの出力先が通常ファイルではありません: ${output}`);
+    }
+    if (output === input || (outputInfo && fs.realpathSync(output) === fs.realpathSync(input))) {
+      throw new Error(`マスクの出力先が入力と同じ実体です: ${output}`);
+    }
+    if (!options.force && outputInfo && outputInfo.mtimeMs >= inputStat.mtimeMs) {
+      return { ...result, ok: true, skipped: true, reason: null, elapsedMs: performance.now() - startedAt };
     }
     const ffmpeg = options.ffmpeg ?? resolveFfmpeg();
     const ffprobe = options.ffprobe ?? resolveFfprobe();

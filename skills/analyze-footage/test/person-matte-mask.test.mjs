@@ -83,3 +83,29 @@ test("createMaskResolver converts each color source once and degrades failures t
   assert.equal(calls, 2);
   assert.equal(warnings.length, 1);
 });
+
+test("ensureMask refuses symlink and directory output targets without overwriting", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "person-matte-mask-safety-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const input = path.join(directory, "source.webm");
+  fs.writeFileSync(input, "alpha-input");
+
+  const realTarget = path.join(directory, "real.mp4");
+  fs.writeFileSync(realTarget, "keep-real-bytes");
+  const linkOut = path.join(directory, "link.mask.mp4");
+  fs.symlinkSync(realTarget, linkOut);
+
+  const linkResult = ensureMask(input, { out: linkOut, ffmpeg: "ffmpeg", ffprobe: "ffprobe" });
+  assert.equal(linkResult.ok, false);
+  assert.match(linkResult.reason, /通常ファイルではありません/u);
+  assert.equal(fs.readFileSync(realTarget, "utf8"), "keep-real-bytes");
+  assert.equal(fs.lstatSync(linkOut).isSymbolicLink(), true);
+
+  const dirOut = path.join(directory, "dir.mask.mp4");
+  fs.mkdirSync(dirOut);
+  fs.writeFileSync(path.join(dirOut, "inside.txt"), "keep-dir");
+  const dirResult = ensureMask(input, { out: dirOut, ffmpeg: "ffmpeg", ffprobe: "ffprobe" });
+  assert.equal(dirResult.ok, false);
+  assert.match(dirResult.reason, /通常ファイルではありません/u);
+  assert.equal(fs.readFileSync(path.join(dirOut, "inside.txt"), "utf8"), "keep-dir");
+});

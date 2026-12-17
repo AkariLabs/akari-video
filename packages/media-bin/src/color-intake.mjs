@@ -186,6 +186,38 @@ function metaPathFor(output) {
   return `${output}.json`;
 }
 
+// 派生物・メタデータの末端を lstat で見る。シンボリックリンクや通常ファイル以外
+// （FIFO・ディレクトリ・デバイス等）は開かず、待たずに拒否する。
+function inspectTerminalFile(filePath) {
+  try {
+    const info = fs.lstatSync(filePath);
+    if (info.isSymbolicLink()) {
+      return { state: "unsafe", info, reason: `シンボリックリンクです: ${filePath}` };
+    }
+    if (!info.isFile()) {
+      return { state: "unsafe", info, reason: `通常ファイルではありません: ${filePath}` };
+    }
+    return { state: "file", info, reason: null };
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
+      return { state: "missing", info: null, reason: null };
+    }
+    return { state: "unsafe", info: null, reason: `末端を確認できません: ${filePath}: ${error?.message ?? error}` };
+  }
+}
+
+function inspectDerivativeTerminals(output, metaPath = metaPathFor(output)) {
+  const outputStatus = inspectTerminalFile(output);
+  if (outputStatus.state === "unsafe") {
+    return { safe: false, reason: `派生物の末端が安全ではありません（${outputStatus.reason}）` };
+  }
+  const metaStatus = inspectTerminalFile(metaPath);
+  if (metaStatus.state === "unsafe") {
+    return { safe: false, reason: `メタデータの末端が安全ではありません（${metaStatus.reason}）` };
+  }
+  return { safe: true, reason: null };
+}
+
 function releaseFileLock(lockPath) {
   try {
     fs.rmdirSync(lockPath);
@@ -584,6 +616,8 @@ function acquireFileLock(lockPath) {
 }
 
 function readMeta(metaPath) {
+  const status = inspectTerminalFile(metaPath);
+  if (status.state !== "file") return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
     return parsed !== null && typeof parsed === "object" ? parsed : null;
@@ -597,19 +631,17 @@ function readMeta(metaPath) {
  * 変わっていれば入力 sha256 を計算して内容一致を確かめる（mtime だけの判定にしない）。
  */
 export function isColorDerivativeFresh({ input, output, metaPath = metaPathFor(output) }) {
-  let outputStat;
-  try {
-    outputStat = fs.statSync(output);
-    if (!outputStat.isFile() || outputStat.size === 0) return false;
-  } catch {
-    return false;
-  }
+  const outputStatus = inspectTerminalFile(output);
+  if (outputStatus.state !== "file" || outputStatus.info.size === 0) return false;
+  const outputStat = outputStatus.info;
+  if (inspectTerminalFile(metaPath).state !== "file") return false;
   const meta = readMeta(metaPath);
   if (meta === null) return false;
   if (meta.cache_version !== CACHE_VERSION) return false;
   let inputStat;
   try {
     inputStat = fs.statSync(input);
+    if (!inputStat.isFile()) return false;
   } catch {
     return false;
   }
@@ -623,6 +655,10 @@ export function isColorDerivativeFresh({ input, output, metaPath = metaPathFor(o
 }
 
 function writeMeta(metaPath, payload) {
+  const terminal = inspectTerminalFile(metaPath);
+  if (terminal.state === "unsafe") {
+    throw new Error(`メタデータの末端が安全ではありません（${terminal.reason}）`);
+  }
   const temporary = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
@@ -692,6 +728,10 @@ async function ensureTaggedSidecarSync(input, output, options) {
     if (TAGGED_SUFFIX && input.endsWith(TAGGED_SUFFIX)) {
       return { ...base, ok: true, applied: false, skipped: true, reason: "already-a-sidecar", elapsedMs: 0 };
     }
+    const initialInputStat = fs.statSync(input);
+    if (!initialInputStat.isFile()) {
+      throw new Error(`入力が通常ファイルではありません: ${input}`);
+    }
     const ffprobe = options.ffprobe ?? resolveFfprobe();
     const ffmpeg = options.ffmpeg ?? resolveFfmpeg();
     const source = probeVideoColor(input, { ffprobe });
@@ -734,6 +774,17 @@ async function ensureTaggedSidecarSync(input, output, options) {
         elapsedMs: performance.now() - startedAt,
       };
     }
+    const terminalInspection = inspectDerivativeTerminals(output);
+    if (!terminalInspection.safe) {
+      return {
+        ...base,
+        ok: false,
+        applied: false,
+        skipped: false,
+        reason: terminalInspection.reason,
+        elapsedMs: performance.now() - startedAt,
+      };
+    }
     fs.mkdirSync(path.dirname(output), { recursive: true });
     const metaPath = metaPathFor(output);
     const inputStat = fs.statSync(input);
@@ -753,6 +804,17 @@ async function ensureTaggedSidecarSync(input, output, options) {
     const lockPath = `${output}.intake.lock`;
     acquireFileLock(lockPath);
     try {
+      const lockedTerminalInspection = inspectDerivativeTerminals(output, metaPath);
+      if (!lockedTerminalInspection.safe) {
+        return {
+          ...base,
+          ok: false,
+          applied: false,
+          skipped: false,
+          reason: lockedTerminalInspection.reason,
+          elapsedMs: performance.now() - startedAt,
+        };
+      }
       if (options.force !== true && isColorDerivativeFresh({ input, output, metaPath })) {
         const meta = readMeta(metaPath);
         return {
@@ -868,6 +930,10 @@ function ensureBrowserProxySync(input, output, options) {
     if (input.endsWith(BROWSER_PROXY_SUFFIX)) {
       return { ...base, ok: true, applied: false, skipped: true, reason: "already-a-sidecar", elapsedMs: 0 };
     }
+    const initialInputStat = fs.statSync(input);
+    if (!initialInputStat.isFile()) {
+      throw new Error(`入力が通常ファイルではありません: ${input}`);
+    }
     const ffprobe = options.ffprobe ?? resolveFfprobe();
     const ffmpeg = options.ffmpeg ?? resolveFfmpeg();
     const source = probeVideoColor(input, { ffprobe });
@@ -877,6 +943,17 @@ function ensureBrowserProxySync(input, output, options) {
     const classification = classifyVideoColor(source);
     if (classification.browserDecodable) {
       return { ...base, ok: true, applied: false, skipped: true, reason: "browser-decodable", classification, elapsedMs: performance.now() - startedAt };
+    }
+    const terminalInspection = inspectDerivativeTerminals(output);
+    if (!terminalInspection.safe) {
+      return {
+        ...base,
+        ok: false,
+        applied: false,
+        skipped: false,
+        reason: terminalInspection.reason,
+        elapsedMs: performance.now() - startedAt,
+      };
     }
     fs.mkdirSync(path.dirname(output), { recursive: true });
     const metaPath = metaPathFor(output);
@@ -897,6 +974,17 @@ function ensureBrowserProxySync(input, output, options) {
     const lockPath = `${output}.intake.lock`;
     acquireFileLock(lockPath);
     try {
+      const lockedTerminalInspection = inspectDerivativeTerminals(output, metaPath);
+      if (!lockedTerminalInspection.safe) {
+        return {
+          ...base,
+          ok: false,
+          applied: false,
+          skipped: false,
+          reason: lockedTerminalInspection.reason,
+          elapsedMs: performance.now() - startedAt,
+        };
+      }
       if (options.force !== true && isColorDerivativeFresh({ input, output, metaPath })) {
         const meta = readMeta(metaPath);
         return {
@@ -1026,7 +1114,26 @@ export async function ensureColorIntake(inputPath, options = {}) {
   // 宣言だけで実体が無い（未取得のライブラリ参照・これから作る素材）ものは、この段では触らない。
   // ライブラリ参照でも実体が解決できたものは、呼び出し側がその絶対パスを渡してくる。
   // 実体の不在は呼び出し側の解決（または既存のエラー）が扱う。
-  if (!fs.existsSync(input)) return noop("missing-input");
+  let inputStat;
+  try {
+    inputStat = fs.statSync(input);
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return noop("missing-input");
+    return {
+      ...noop("probe-failed"),
+      ok: false,
+      skipped: false,
+      reason: summarize(error?.message, "映像の入力ファイルを確認できませんでした"),
+    };
+  }
+  if (!inputStat.isFile()) {
+    return {
+      ...noop("probe-failed"),
+      ok: false,
+      skipped: false,
+      reason: `入力が通常ファイルではありません: ${input}`,
+    };
+  }
   let classification;
   try {
     const probe = probeVideoColor(input, { ffprobe });

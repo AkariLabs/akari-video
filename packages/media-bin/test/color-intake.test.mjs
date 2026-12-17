@@ -714,6 +714,133 @@ test("B14: リンク経由のプロジェクト root でも色取り込みのキ
   assert.ok((await stat(join(projectRoot, real.edit.sources[0].path))).isFile());
 });
 
+test("派生物やメタデータが FIFO のときは読まずに取り込みを見送り、元の素材で続ける", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 60_000,
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-fifo-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = await makeFixture(root, "untagged.mp4", "untagged");
+  const prores = await makeFixture(root, "prores.mov", "prores");
+  const cacheDirA = join(root, ".akari", "cache", "media-a");
+  const cacheDirB = join(root, ".akari", "cache", "media-b");
+  const cacheDirC = join(root, ".akari", "cache", "media-c");
+  await mkdir(cacheDirA, { recursive: true });
+  await mkdir(cacheDirB, { recursive: true });
+  await mkdir(cacheDirC, { recursive: true });
+  const outputA = taggedSidecarPathFor(input, cacheDirA);
+  const outputB = taggedSidecarPathFor(input, cacheDirB);
+  const outputC = browserProxyPathFor(prores, cacheDirC);
+  await writeFile(outputA, "existing-derivative");
+  await writeFile(outputC, "existing-proxy");
+  const metaFifo = `${outputA}.json`;
+  const derivativeFifo = outputB;
+  const proxyMetaFifo = `${outputC}.json`;
+  const fifoA = spawnSync("mkfifo", [metaFifo], { encoding: "utf8" });
+  if (fifoA.error || fifoA.status !== 0) {
+    t.skip(`mkfifo が使えない環境です: ${fifoA.error?.message ?? fifoA.stderr}`);
+    return;
+  }
+  const fifoB = spawnSync("mkfifo", [derivativeFifo], { encoding: "utf8" });
+  assert.equal(fifoB.status, 0, fifoB.error?.message ?? fifoB.stderr);
+  const fifoC = spawnSync("mkfifo", [proxyMetaFifo], { encoding: "utf8" });
+  assert.equal(fifoC.status, 0, fifoC.error?.message ?? fifoC.stderr);
+
+  const moduleUrl = new URL("../src/color-intake.mjs", import.meta.url).href;
+  const script = `
+    import { applyColorIntakeToEdit, ensureBrowserProxy, ensureTaggedSidecar, isColorDerivativeFresh } from ${JSON.stringify(moduleUrl)};
+    const input = ${JSON.stringify(input)};
+    const prores = ${JSON.stringify(prores)};
+    const cacheDirA = ${JSON.stringify(cacheDirA)};
+    const cacheDirB = ${JSON.stringify(cacheDirB)};
+    const cacheDirC = ${JSON.stringify(cacheDirC)};
+    const outputA = ${JSON.stringify(outputA)};
+    const outputB = ${JSON.stringify(outputB)};
+    const freshMetaFifo = isColorDerivativeFresh({ input, output: outputA });
+    const freshDerivativeFifo = isColorDerivativeFresh({ input, output: outputB });
+    const directMetaFifo = await ensureTaggedSidecar(input, { cacheDir: cacheDirA });
+    const directDerivativeFifo = await ensureTaggedSidecar(input, { cacheDir: cacheDirB });
+    const directProxyMetaFifo = await ensureBrowserProxy(prores, { cacheDir: cacheDirC });
+    const intake = await applyColorIntakeToEdit({ version: 1, source: { path: "untagged.mp4" } }, {
+      projectRoot: ${JSON.stringify(root)},
+      cacheDir: cacheDirA,
+    });
+    console.log(JSON.stringify({
+      freshMetaFifo,
+      freshDerivativeFifo,
+      metaOk: directMetaFifo.ok,
+      metaReason: directMetaFifo.reason,
+      derivativeOk: directDerivativeFifo.ok,
+      derivativeReason: directDerivativeFifo.reason,
+      proxyMetaOk: directProxyMetaFifo.ok,
+      proxyMetaReason: directProxyMetaFifo.reason,
+      path: intake.edit.source.path,
+      warnings: intake.warnings,
+    }));
+  `;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 15_000,
+    killSignal: "SIGKILL",
+  });
+  assert.equal(result.error, undefined, `child did not finish in time: ${result.error?.message ?? ""}`);
+  assert.equal(result.status, 0, result.stderr);
+  const parsed = JSON.parse(result.stdout.trim().split("\n").at(-1));
+  assert.equal(parsed.freshMetaFifo, false);
+  assert.equal(parsed.freshDerivativeFifo, false);
+  assert.equal(parsed.metaOk, false);
+  assert.match(parsed.metaReason, /通常ファイル|シンボリック|メタデータ/u);
+  assert.equal(parsed.derivativeOk, false);
+  assert.match(parsed.derivativeReason, /通常ファイル|シンボリック|派生物/u);
+  assert.equal(parsed.proxyMetaOk, false);
+  assert.match(parsed.proxyMetaReason, /通常ファイル|シンボリック|メタデータ/u);
+  assert.equal(parsed.path, "untagged.mp4");
+  assert.equal(parsed.warnings.length, 1);
+  assert.match(parsed.warnings[0], /元の素材/u);
+  assert.equal((await lstat(metaFifo)).isFIFO(), true);
+  assert.equal((await lstat(derivativeFifo)).isFIFO(), true);
+  assert.equal((await lstat(proxyMetaFifo)).isFIFO(), true);
+  assert.equal(await readFile(outputA, "utf8"), "existing-derivative");
+  assert.equal(await readFile(outputC, "utf8"), "existing-proxy");
+});
+
+test("シンボリックリンクの派生物・メタデータは使わず、リンク先も変更しない", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-symlink-terminal-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = await makeFixture(root, "untagged.mp4", "untagged");
+  const cacheDir = join(root, ".akari", "cache", "media");
+  await mkdir(cacheDir, { recursive: true });
+  const output = taggedSidecarPathFor(input, cacheDir);
+
+  // メタデータが外向きのシンボリックリンク。
+  await writeFile(output, "existing-derivative");
+  const outsideMeta = join(root, "outside-meta.json");
+  const outsideMetaText = JSON.stringify({ cache_version: "color-intake-v1", kind: "tagged", input, output });
+  await writeFile(outsideMeta, outsideMetaText);
+  await symlink(outsideMeta, `${output}.json`);
+  const metaResult = await ensureTaggedSidecar(input, { cacheDir });
+  assert.equal(metaResult.ok, false);
+  assert.match(metaResult.reason, /通常ファイル|シンボリック|メタデータ/u);
+  assert.equal(await readFile(outsideMeta, "utf8"), outsideMetaText);
+  assert.equal(await readFile(output, "utf8"), "existing-derivative");
+
+  // 派生物が外向きのシンボリックリンク。
+  await rm(`${output}.json`, { force: true });
+  await rm(output, { force: true });
+  const outsideDerivative = join(root, "outside-derivative.mp4");
+  await writeFile(outsideDerivative, "keep-outside-bytes");
+  await symlink(outsideDerivative, output);
+  const derivativeResult = await ensureTaggedSidecar(input, { cacheDir });
+  assert.equal(derivativeResult.ok, false);
+  assert.match(derivativeResult.reason, /通常ファイル|シンボリック|派生物/u);
+  assert.equal(await readFile(outsideDerivative, "utf8"), "keep-outside-bytes");
+  assert.equal((await lstat(output)).isSymbolicLink(), true);
+});
+
 test("古い非空ロックは中身ごと消さず、取り込みを見送って元のパスで続ける", {
   skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
   timeout: 120_000,

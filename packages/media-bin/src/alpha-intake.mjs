@@ -75,6 +75,10 @@ function inputDecoderArguments(source) {
 }
 
 function probeVideo(filePath, ffprobe) {
+  const status = inspectTerminalFile(filePath);
+  if (status.state !== "file") {
+    throw new Error(`映像ファイルが通常ファイルではありません: ${filePath}${status.reason ? ` (${status.reason})` : ""}`);
+  }
   const result = run(ffprobe, [
     "-v", "error", "-select_streams", "v:0", "-count_frames",
     "-show_entries", "stream=codec_name,pix_fmt,width,height,r_frame_rate,nb_frames,nb_read_frames,start_pts,duration",
@@ -122,6 +126,26 @@ function verifyPair(source, colorPath, maskPath, ffprobe) {
   }
   if (failures.length > 0) throw new Error(`alpha 取り込み結果の検証に失敗しました: ${failures.join(", ")}`);
   return { color, mask };
+}
+
+// 派生物・メタデータの末端を lstat で見る。シンボリックリンクや通常ファイル以外
+// （FIFO・ディレクトリ・デバイス等）は開かず、待たずに拒否する。
+function inspectTerminalFile(filePath) {
+  try {
+    const info = fs.lstatSync(filePath);
+    if (info.isSymbolicLink()) {
+      return { state: "unsafe", info, reason: `シンボリックリンクです: ${filePath}` };
+    }
+    if (!info.isFile()) {
+      return { state: "unsafe", info, reason: `通常ファイルではありません: ${filePath}` };
+    }
+    return { state: "file", info, reason: null };
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
+      return { state: "missing", info: null, reason: null };
+    }
+    return { state: "unsafe", info: null, reason: `末端を確認できません: ${filePath}: ${error?.message ?? error}` };
+  }
 }
 
 function acquireFileLock(lockPath) {
@@ -202,15 +226,23 @@ function releaseFileLock(lockPath) {
 function ensureColor(input, source, { output, ffmpeg, ffprobe, force }) {
   const inputStat = fs.statSync(input);
   const pixelFormat = colorPixelFormatFor(source);
-  if (!force) {
-    try {
-      const fresh = fs.statSync(output).mtimeMs >= inputStat.mtimeMs;
-      // 以前の版が書いた yuv420p の色 mp4 を 4444 入力で掴み直さない（品質の後退を防ぐ）。
-      if (fresh && (pixelFormat === "yuv420p" || probeVideo(output, ffprobe).pix_fmt === pixelFormat)) {
-        return { skipped: true };
-      }
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
+  let outputInfo = null;
+  try {
+    outputInfo = fs.lstatSync(output);
+  } catch (error) {
+    if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
+  }
+  if (outputInfo && (outputInfo.isSymbolicLink() || !outputInfo.isFile())) {
+    throw new Error(`色 mp4 の出力先が通常ファイルではありません: ${output}`);
+  }
+  if (output === input || (outputInfo && fs.realpathSync(output) === fs.realpathSync(input))) {
+    throw new Error(`色 mp4 の出力先が入力と同じ実体です: ${output}`);
+  }
+  if (!force && outputInfo) {
+    const fresh = outputInfo.mtimeMs >= inputStat.mtimeMs;
+    // 以前の版が書いた yuv420p の色 mp4 を 4444 入力で掴み直さない（品質の後退を防ぐ）。
+    if (fresh && (pixelFormat === "yuv420p" || probeVideo(output, ffprobe).pix_fmt === pixelFormat)) {
+      return { skipped: true };
     }
   }
   const gop = Math.max(1, Math.floor(source.fps));
