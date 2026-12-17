@@ -373,3 +373,70 @@ test('プロジェクト自体がリンク配下でも、断片・移動・履�
   assert.equal(restore.status, 200, await restore.text());
   assert.ok((await listHistory(linked)).length >= 1);
 });
+
+// --- 3. 別サイトからの書き込み ---
+
+test('別 origin・単純リクエスト形式・待ち受けていない Host からの書き込みを拒否し、API に * の CORS を付けない', async (t) => {
+  const env = await makeServer(t, { lint: false });
+  if (!env) return;
+  const editPath = path.join(env.project, 'edit.json');
+  const before = await readFile(editPath, 'utf8');
+  const move = JSON.stringify({ kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 77, y: 1 } } });
+
+  const crossSite = await rawRequest(env.port, {
+    method: 'POST', route: '/api/item-write', body: move,
+    headers: { 'content-type': 'application/json', origin: 'http://evil.example' },
+  });
+  assert.equal(crossSite.status, 403, crossSite.text);
+  const simple = await rawRequest(env.port, {
+    method: 'POST', route: '/api/item-write', body: move,
+    headers: { 'content-type': 'text/plain;charset=UTF-8' },
+  });
+  assert.equal(simple.status, 415, simple.text);
+  const rebinding = await rawRequest(env.port, {
+    method: 'POST', route: '/api/item-write', body: move,
+    headers: { 'content-type': 'application/json', host: `evil.example:${env.port}`, origin: `http://evil.example:${env.port}` },
+  });
+  assert.equal(rebinding.status, 403, rebinding.text);
+  const rebindingRead = await rawRequest(env.port, {
+    route: '/api/raw-edit.json', headers: { host: `evil.example:${env.port}` },
+  });
+  assert.equal(rebindingRead.status, 403);
+  const deleteAnnotation = await rawRequest(env.port, {
+    method: 'DELETE', route: '/api/annotations/a-0001', headers: { origin: 'http://evil.example' },
+  });
+  assert.equal(deleteAnnotation.status, 403);
+  const reviewStart = await rawRequest(env.port, {
+    method: 'POST', route: '/api/review/start', body: '{"timelineT":0,"playing":false}',
+    headers: { 'content-type': 'text/plain' },
+  });
+  assert.equal(reviewStart.status, 415);
+  const audio = await rawRequest(env.port, {
+    method: 'POST', route: '/api/review/s-0001/audio', body: 'RIFF', headers: { 'content-type': 'text/plain' },
+  });
+  assert.equal(audio.status, 415);
+  assert.equal(await readFile(editPath, 'utf8'), before);
+  assert.equal(existsSync(path.join(env.project, 'review')), false);
+
+  for (const route of ['/api/raw-edit.json', '/api/summary', '/api/edit-history', '/overlays/plain.html']) {
+    const read = await rawRequest(env.port, { route });
+    assert.equal(read.status, 200, `${route}: ${read.text}`);
+    assert.equal(read.headers['access-control-allow-origin'], undefined, route);
+  }
+  assert.equal(await wsUpgrade(env.port, { origin: 'http://evil.example' }), 403);
+  assert.equal(await wsUpgrade(env.port, { origin: env.base }), 101);
+
+  // Web UI 自身（同じ origin）・localhost 名・Origin の無いクライアントは通る。
+  const sameOrigin = await rawRequest(env.port, {
+    method: 'POST', route: '/api/item-write', body: move,
+    headers: { 'content-type': 'application/json; charset=utf-8', origin: env.base },
+  });
+  assert.equal(sameOrigin.status, 200, sameOrigin.text);
+  const localhostName = await rawRequest(env.port, {
+    method: 'POST', route: '/api/item-write',
+    body: JSON.stringify({ kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 78, y: 1 } } }),
+    headers: { 'content-type': 'application/json', host: `localhost:${env.port}`, origin: `http://localhost:${env.port}` },
+  });
+  assert.equal(localhostName.status, 200, localhostName.text);
+  assert.equal(findItem(await readEdit(env.project), 'overlay-edit').transform.x, 78);
+});

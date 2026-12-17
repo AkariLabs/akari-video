@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
 import { runtimes, runtimeRoot, registryPath, browserManifest, extractRuntimeAssetReferences } from '../../overlay-runtime/runtimes.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -351,11 +353,110 @@ function resolveSafe(base, userPath) {
   return resolved;
 }
 
+// API の応答とプロジェクトの中身には Access-Control-Allow-Origin を付けない（別 origin のページから
+// 読ませない）。Web UI は同じ origin から読むので CORS は要らない。`*` を付けるのはリポ所有の
+// 固定ルート（字幕フォント・3D ランタイムなど、プロジェクトに依存しない配布物）だけ。
+const REPO_ASSET_CORS = { 'access-control-allow-origin': '*' };
+
 function respond(res, status, data, contentType = 'application/json; charset=utf-8') {
   const body = typeof data === 'string' ? data : JSON.stringify(data);
-  res.writeHead(status, { 'content-type': contentType, 'access-control-allow-origin': '*', 'cache-control': 'no-cache' });
+  res.writeHead(status, { 'content-type': contentType, 'cache-control': 'no-cache' });
   res.end(body);
 }
+
+// --- 別サイトからの書き込みと DNS rebinding への備え ---
+// Host はサーバーが待ち受けている名前（loopback と --host で指定された名前）に限る。
+// --host がワイルドカード（0.0.0.0 / ::）のときは LAN 越しに開く使い方なので、IP アドレスの直書きと
+// このマシンのホスト名も通す（DNS rebinding はドメイン名を使うので IP 直書きでは成立しない）。
+// 書き込み（PUT・POST・PATCH・DELETE）は Origin が無い（CLI・テスト・エージェント）か、
+// Host と同じ origin（Web UI 自身）のときだけ通す。JSON を受ける API は Content-Type: application/json 必須。
+const WRITE_METHODS = new Set(['PUT', 'POST', 'PATCH', 'DELETE']);
+const WILDCARD_BIND_HOSTS = new Set(['0.0.0.0', '::', '[::]', '']);
+const CORS_SAFELISTED_TYPES = new Set(['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data']);
+
+function normalizeHostname(value) {
+  const lowered = String(value ?? '').trim().toLowerCase().replace(/\.$/u, '');
+  if (!lowered) return '';
+  if (!lowered.startsWith('[') && net.isIPv6(lowered)) return `[${lowered}]`;
+  return lowered;
+}
+
+function hostnameOfHostHeader(hostHeader) {
+  const value = String(hostHeader).trim().toLowerCase();
+  if (!value) return null;
+  if (value.startsWith('[')) {
+    const end = value.indexOf(']');
+    if (end < 0) return null;
+    const rest = value.slice(end + 1);
+    if (rest && !/^:\d+$/u.test(rest)) return null;
+    return value.slice(0, end + 1);
+  }
+  const match = /^([^:]+)(?::\d+)?$/u.exec(value);
+  return match ? match[1].replace(/\.$/u, '') : null;
+}
+
+function allowedHostPolicy(bindHost) {
+  const names = new Set(['localhost', '127.0.0.1', '[::1]']);
+  const wildcard = WILDCARD_BIND_HOSTS.has(String(bindHost ?? '').trim());
+  if (!wildcard) names.add(normalizeHostname(bindHost));
+  else {
+    const machine = normalizeHostname(os.hostname());
+    if (machine) {
+      names.add(machine);
+      if (!machine.includes('.')) names.add(`${machine}.local`);
+    }
+  }
+  return { names, wildcard };
+}
+
+function isAllowedHostHeader(hostHeader, policy) {
+  if (hostHeader === undefined) return true; // HTTP/1.0 の非ブラウザ。ブラウザは必ず Host を送る。
+  const name = hostnameOfHostHeader(hostHeader);
+  if (!name) return false;
+  if (policy.names.has(name)) return true;
+  return policy.wildcard && net.isIP(name.replace(/^\[|\]$/gu, '')) !== 0;
+}
+
+function isAllowedOrigin(headers) {
+  const origin = headers.origin;
+  if (origin === undefined) return true;
+  if (typeof origin !== 'string' || typeof headers.host !== 'string') return false;
+  return origin.trim().toLowerCase() === `http://${headers.host.trim().toLowerCase()}`;
+}
+
+function requestMediaType(headers) {
+  return String(headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+}
+
+function writeContentTypeError(method, pathname, headers) {
+  if (method === 'DELETE') return null;
+  // 本文を持たない書き込み（開始時スナップショット）。Origin の検査だけで守る。
+  if (/^\/api\/review\/s-\d{4}\/snapshot$/u.test(pathname)) return null;
+  if (/^\/api\/review\/s-\d{4}\/audio$/u.test(pathname)) {
+    const type = requestMediaType(headers);
+    return !type || CORS_SAFELISTED_TYPES.has(type)
+      ? '録音音声は音声の Content-Type（audio/webm など）で送ってください'
+      : null;
+  }
+  return requestMediaType(headers) === 'application/json'
+    ? null
+    : 'Content-Type: application/json が必要です';
+}
+
+/** 共通ルーターの手前の検査。拒否するときは { status, error } を返す。 */
+function rejectRequest(method, pathname, headers, policy) {
+  if (!isAllowedHostHeader(headers.host, policy)) {
+    return { status: 403, error: 'このホスト名からの要求は受け付けません' };
+  }
+  if (!WRITE_METHODS.has(method)) return null;
+  if (!isAllowedOrigin(headers)) {
+    return { status: 403, error: '別のサイトからの書き込みは受け付けません' };
+  }
+  if (!pathname.startsWith('/api/')) return null;
+  const typeError = writeContentTypeError(method, pathname, headers);
+  return typeError ? { status: 415, error: typeError } : null;
+}
+const hostPolicy = allowedHostPolicy(host);
 
 // mtime + サイズの検証子。中身のハッシュではないので編集は必ず検知でき、
 // かつ stat 1 回で済む（効果音のような多数の小ファイルでも安い）。
@@ -380,7 +481,6 @@ function serveFile(res, filePath, contentType, extraHeaders = {}, reqHeaders = n
   const etag = fileEtag(stat);
   const headers = {
     'content-type': contentType,
-    'access-control-allow-origin': '*',
     'cache-control': 'no-cache',
     etag,
     'last-modified': new Date(stat.mtimeMs).toUTCString(),
@@ -413,7 +513,6 @@ function serveRange(res, filePath, contentType, rangeHeader) {
       'access-control-expose-headers': 'Content-Range, Accept-Ranges, Content-Length',
       'accept-ranges': 'bytes',
       'content-length': chunkSize,
-      'access-control-allow-origin': '*',
     });
     fs.createReadStream(filePath, { start, end }).pipe(res);
   } catch {
@@ -1491,6 +1590,12 @@ const server = http.createServer(async (req, res) => {
   const pathname = decodeURIComponent(url.pathname);
   const routeKey = `${req.method} ${pathname}`;
 
+  const rejected = rejectRequest(req.method, pathname, req.headers, hostPolicy);
+  if (rejected) {
+    req.resume();
+    return respond(res, rejected.status, { error: rejected.error });
+  }
+
   const handler = router[routeKey];
   if (handler) return handler(req, res);
 
@@ -1529,7 +1634,7 @@ const server = http.createServer(async (req, res) => {
 
   // 3D ランタイム（リポ所有の固定ルート。断片が 3D を宣言した時だけ取りに来る）
   if (THREE_ROUTES[pathname] && req.method === 'GET') {
-    return serveFile(res, THREE_ROUTES[pathname], MIME['.js'], {}, req.headers);
+    return serveFile(res, THREE_ROUTES[pathname], MIME['.js'], REPO_ASSET_CORS, req.headers);
   }
 
   // 3D text の既定フォント。projectRoot を経由しない固定ルートに限定し、ランタイムへは
@@ -1541,7 +1646,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, {
           'content-type': 'font/ttf',
           'content-length': size,
-          'access-control-allow-origin': '*',
+          ...REPO_ASSET_CORS,
           'cache-control': 'public, max-age=31536000, immutable',
         });
         return res.end();
@@ -1550,6 +1655,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     return serveFile(res, DEFAULT_THREE_FONT_PATH, 'font/ttf', {
+      ...REPO_ASSET_CORS,
       'cache-control': 'public, max-age=31536000, immutable',
     });
   }
@@ -1565,7 +1671,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, {
           'content-type': 'font/ttf',
           'content-length': size,
-          'access-control-allow-origin': '*',
+          ...REPO_ASSET_CORS,
           'cache-control': 'public, max-age=31536000, immutable',
         });
         return res.end();
@@ -1574,6 +1680,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     return serveFile(res, fontPath, 'font/ttf', {
+      ...REPO_ASSET_CORS,
       'cache-control': 'public, max-age=31536000, immutable',
     });
   }
@@ -1597,7 +1704,9 @@ const server = http.createServer(async (req, res) => {
   respond(res, 404, { error: 'Not found' });
 });
 
-const wss = new MiniWSServer(server);
+const wss = new MiniWSServer(server, {
+  verifyUpgrade: req => isAllowedHostHeader(req.headers.host, hostPolicy) && isAllowedOrigin(req.headers),
+});
 const unsubscribePreviewAudio = subscribePreviewAudioSidecarEvents(({ key, state }) => {
   wss.broadcast(JSON.stringify({ type: 'preview-audio', key, state, ts: Date.now() }));
 });
