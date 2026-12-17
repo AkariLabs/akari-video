@@ -1751,6 +1751,40 @@
       "owner": "E4",
       "contract": "scratch.promote",
       "notes": "取り消せないため種で止める。受け口は未提供。"
+    },
+    {
+      "id": "refs.fetchPlaybook",
+      "family": "task",
+      "action": "refs.fetchPlaybook",
+      "target": "refs",
+      "intent": "動画の設計図を ID から取ってプロジェクトに置く",
+      "commands": [
+        {
+          "commandId": "akari.refs.fetchPlaybook"
+        }
+      ],
+      "valueSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "tierMax": 1,
+      "reversible": "yes",
+      "explicitWords": [],
+      "needsUi": [],
+      "available": true,
+      "owner": "E4",
+      "contract": "refs.fetchPlaybook",
+      "notes": "読むだけの取得。チケットは使わない。権利が無ければ案内を返す。"
     }
   ],
   "settingsOpenSections": [

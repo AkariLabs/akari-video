@@ -91,6 +91,27 @@ export function resolveDownloadUrl(env = process.env, credentials, productId) {
   return `${DEFAULT_STORE_API}/api/store/v1/download/${encodeURIComponent(productId)}`;
 }
 
+/**
+ * 店の基底 URL（`.../api/store`）。優先順位は resolveEntitlementsUrl と同一
+ * （AKARI_STORE_API → credentials.url → 既定ホスト）。
+ */
+export function resolveStoreBaseUrl(env = process.env, credentials) {
+  if (env.AKARI_STORE_API) {
+    return `${trimTrailingSlash(String(env.AKARI_STORE_API))}/api/store`;
+  }
+  if (credentials?.url !== undefined && credentials?.url !== null && credentials?.url !== '') {
+    return trimTrailingSlash(String(credentials.url));
+  }
+  return `${DEFAULT_STORE_API}/api/store`;
+}
+
+/**
+ * 動画の設計図 API（`GET {storeBase}/v1/refs/{id}/playbook`）。
+ */
+export function resolveRefPlaybookUrl(env = process.env, credentials, id) {
+  return `${resolveStoreBaseUrl(env, credentials)}/v1/refs/${encodeURIComponent(id)}/playbook`;
+}
+
 /** Pro item の記述子 API。専用上書き → 店 API → 接続情報 → 既定ホスト。 */
 export function resolveProAssetUrl(env = process.env, credentials, category, id) {
   const suffix = `${encodeURIComponent(category)}/${encodeURIComponent(id)}`;

@@ -928,5 +928,29 @@ export const JEV_LOCAL_ACTIONS = [
         "commandId": "akari.browser.close"
       }
     ]
+  },
+  {
+    "id": "refs.fetchPlaybook",
+    "tierMax": 1,
+    "reversible": "yes",
+    "valueSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "commands": [
+      {
+        "commandId": "akari.refs.fetchPlaybook"
+      }
+    ]
   }
 ] as const;

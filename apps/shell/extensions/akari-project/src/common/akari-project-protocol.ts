@@ -484,6 +484,8 @@ export interface AkariProjectService {
      * ref は category/id を指定する。bare id はカタログ内で一意な場合だけ互換解決する。
      */
     resolveAsset(ref: string, projectUri: string, options?: { force?: boolean }): Promise<AssetResolveOutcome>;
+    /** 動画の設計図を ID から取得してプロジェクトの planning/refs/ に配置する（読むだけ）。 */
+    fetchRefPlaybook(id: string, projectUri: string): Promise<RefPlaybookFetchOutcome>;
     /** カタログ外の置き場素材を検証し、既存の CoW コピーで assets/ へ配置する。 */
     placeLibraryAsset(source: LibraryAssetPlacementSource, projectUri: string): Promise<AssetResolveOutcome>;
     recordLibraryUsage(category: string, id: string, projectUri: string): Promise<void>;
@@ -507,3 +509,39 @@ export interface AkariProjectService {
 export interface LibraryCheckFinding {
     level: 'warning' | 'error'; category: string; id: string; dir: string; code: string; message: string;
 }
+
+export type RefPlaybookErrorReason =
+    | 'bad_id'
+    | 'no_project'
+    | 'conflict'
+    | 'not_connected'
+    | 'bad_store_url'
+    | 'unauthorized'
+    | 'token_revoked'
+    | 'lifetime_required'
+    | 'ticket_required'
+    | 'not_found'
+    | 'pending'
+    | 'rate_limited'
+    | 'unsupported'
+    | 'network'
+    | 'too_large'
+    | 'invalid_response'
+    | 'write_failed';
+
+export type RefPlaybookFetchOutcome =
+    | {
+        ok: true;
+        status: 'fetched' | 'already';
+        id: string;
+        title: string;
+        version: string;
+        path: string;
+        chars: number;
+    }
+    | {
+        ok: false;
+        error: RefPlaybookErrorReason;
+        id: string | null;
+        labUrl?: string;
+    };

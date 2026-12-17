@@ -942,5 +942,22 @@
   "project.library.playbook.empty.title": "テンプレートはまだありません。",
   "project.library.playbook.empty.description": "自分の動画の、まとまり（グループ）1 つを書き出すとここに並びます。",
   "project.library.playbook.empty.command": "akari template export <プロジェクト> --item <まとまりの項目 id> --id <テンプレート id>",
-  "project.library.shelf.assetsLabel": "素材"
+  "project.library.shelf.assetsLabel": "素材",
+  "project.refs.fetch.badIdMessage": "動画の ID の形が違います（英数字と _ -、64 文字まで）。カートの文の ID をそのまま渡してください。",
+  "project.refs.fetch.noProjectMessage": "先に AKARI Video のプロジェクトを開いてください。",
+  "project.refs.fetch.conflictMessage": "大文字と小文字だけ違う別の動画の設計図が planning/refs/ にあります。どちらを使うか本人に確認してください（自動で消さない）。",
+  "project.refs.fetch.notConnectedMessage": "アカウントにつながっていません。設定の「アカウント」でつないでから、もう一度お試しください。",
+  "project.refs.fetch.badStoreUrlMessage": "接続先の設定が正しくありません。設定の「アカウント」でつなぎ直してください。",
+  "project.refs.fetch.unauthorizedMessage": "接続が切れています。設定の「アカウント」でつなぎ直してください。",
+  "project.refs.fetch.tokenRevokedMessage": "別の端末でつないだので、この端末の接続が切れました。設定の「アカウント」でつなぎ直してください。",
+  "project.refs.fetch.lifetimeRequiredMessage": "動画の設計図は Lifetime で使えます。Lab（{labUrl}）で確かめてください。",
+  "project.refs.fetch.ticketRequiredMessage": "Lab で設計図チケットを使ってください（{labUrl}）。本人が Lab でこの動画（{id}）にチケットを使ったあと、もう一度取得してください。AI はチケットを使えない・使わないでください。",
+  "project.refs.fetch.notFoundMessage": "この ID の動画はありません。カートの文の ID を確かめてください。",
+  "project.refs.fetch.pendingMessage": "この動画の分析は準備中です。いまは取得できません。",
+  "project.refs.fetch.rateLimitedMessage": "取得が多すぎます。少し待ってからもう一度お試しください（自動でやり直さない）。",
+  "project.refs.fetch.unsupportedMessage": "まだこの取得に対応していません。少し後でもう一度お試しください。",
+  "project.refs.fetch.networkMessage": "店に届きませんでした。通信を確かめてもう一度お試しください。",
+  "project.refs.fetch.tooLargeMessage": "店の応答が大きすぎました。何度も続くなら知らせてください。",
+  "project.refs.fetch.invalidResponseMessage": "店の応答の形が違いました。何度も続くなら知らせてください。",
+  "project.refs.fetch.writeFailedMessage": "planning/refs/ に書けませんでした。フォルダの権限と空きを確かめてください。"
 }

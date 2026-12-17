@@ -942,5 +942,22 @@
   "project.library.playbook.empty.title": "No templates yet.",
   "project.library.playbook.empty.description": "Export one group from your video to see it here.",
   "project.library.playbook.empty.command": "akari template export <project> --item <group item id> --id <template id>",
-  "project.library.shelf.assetsLabel": "Assets"
+  "project.library.shelf.assetsLabel": "Assets",
+  "project.refs.fetch.badIdMessage": "Invalid video ID format (alphanumeric, _, and -, up to 64 chars). Pass the exact ID from the cart text.",
+  "project.refs.fetch.noProjectMessage": "Open an AKARI Video project first.",
+  "project.refs.fetch.conflictMessage": "Another video blueprint whose ID differs only by letter case exists in planning/refs/. Ask the user which one to use (do not delete it automatically).",
+  "project.refs.fetch.notConnectedMessage": "Not connected to an account. Connect under Settings → Account and try again.",
+  "project.refs.fetch.badStoreUrlMessage": "The store endpoint configuration is invalid. Reconnect under Settings → Account.",
+  "project.refs.fetch.unauthorizedMessage": "Your account connection has expired. Reconnect under Settings → Account.",
+  "project.refs.fetch.tokenRevokedMessage": "This device was disconnected because another device signed in. Reconnect under Settings → Account.",
+  "project.refs.fetch.lifetimeRequiredMessage": "Video blueprints are available with Lifetime. Check details on Lab ({labUrl}).",
+  "project.refs.fetch.ticketRequiredMessage": "Please use a blueprint ticket on Lab ({labUrl}). After the user applies a ticket to this video ({id}) on Lab, fetch it again. AI cannot and must not use tickets.",
+  "project.refs.fetch.notFoundMessage": "No video exists with this ID. Check the ID in the cart text.",
+  "project.refs.fetch.pendingMessage": "Analysis for this video is still being prepared and cannot be fetched yet.",
+  "project.refs.fetch.rateLimitedMessage": "Too many requests. Wait a moment before trying again (do not retry automatically).",
+  "project.refs.fetch.unsupportedMessage": "Fetching video blueprints is not available yet. Try again later.",
+  "project.refs.fetch.networkMessage": "Could not reach the store. Check your network connection and try again.",
+  "project.refs.fetch.tooLargeMessage": "The store response exceeded the size limit. Report this if it persists.",
+  "project.refs.fetch.invalidResponseMessage": "The store response did not match the expected format. Report this if it persists.",
+  "project.refs.fetch.writeFailedMessage": "Could not write to planning/refs/. Check folder permissions and free disk space."
 }

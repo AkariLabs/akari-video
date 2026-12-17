@@ -8,6 +8,7 @@ import { AssetSiteListing } from '../common/asset-sites';
 import { loadAssetSiteListings } from './asset-site-listings';
 import { libraryImportScript, libraryPacksScript, libraryImportWaveformScript } from './library-import-scripts';
 import { assetResolveOutcome, restrictedReferenceCount } from '../common/project-asset-reference';
+import { isRefPlaybookErrorReason } from '../common/ref-playbook-import';
 import { loadTextstyleCatalogSync } from '@akari-video/edit-store/lib/textstyle-library-node';
 import type { LibraryTextstylePreset } from '@akari-video/edit-store';
 import { mediaCliCandidates, captionsCliCandidates } from '../common/akari-tools-cli-candidates';
@@ -41,6 +42,7 @@ import {
     EntitledProduct,
     AssetEntitlementsStatus,
     AssetResolveOutcome, ProjectAssetReference, AssetBundleOutcome,
+    RefPlaybookFetchOutcome,
     LibraryAssetPlacementSource,
     DiffPreparationResult,
     DiffResourcePair,
@@ -1203,6 +1205,43 @@ try {
             return assetResolveOutcome(parsed, join(projectPath, 'assets', parsed.category ?? '', parsed.id ?? ref.slice(ref.lastIndexOf('/') + 1)));
         } catch {
             return { success: false, error: t('project.workspace.service.couldNotParseResolverResponseError', { value1: stdout.slice(0, 300) }) };
+        }
+    }
+
+    async fetchRefPlaybook(id: string, projectUri: string): Promise<RefPlaybookFetchOutcome> {
+        const srcDir = await this.findAssetResolverSrcDir();
+        if (!srcDir) {
+            return { ok: false, error: 'unsupported', id: null };
+        }
+        const module = await this.loadLibraryResolverModule(srcDir, 'refs-playbook.mjs', 'fetchRefPlaybook');
+        if (!module) {
+            return { ok: false, error: 'unsupported', id: null };
+        }
+        try {
+            const result = await module.fetchRefPlaybook({
+                id,
+                projectDir: this.fsPath(projectUri),
+                env: process.env
+            });
+            if (result && result.ok === true) {
+                return {
+                    ok: true,
+                    status: result.status === 'already' ? 'already' : 'fetched',
+                    id: String(result.id),
+                    title: String(result.title),
+                    version: String(result.version),
+                    path: String(result.path),
+                    chars: Number(result.chars)
+                };
+            }
+            return {
+                ok: false,
+                error: isRefPlaybookErrorReason(result?.error) ? result.error : 'network',
+                id: typeof result?.id === 'string' ? result.id : null,
+                ...(typeof result?.labUrl === 'string' ? { labUrl: result.labUrl } : {})
+            };
+        } catch {
+            return { ok: false, error: 'network', id: null };
         }
     }
 

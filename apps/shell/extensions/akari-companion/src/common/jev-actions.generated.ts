@@ -50,7 +50,8 @@ export const JEV_DERIVED_COMMAND_IDS = [
   "akari.sketch.submit",
   "akari.browser.search",
   "akari.browser.pickMode",
-  "akari.browser.close"
+  "akari.browser.close",
+  "akari.refs.fetchPlaybook"
 ] as const;
 export const JEV_SETTINGS_OPEN_SECTIONS = [
   "account",
@@ -319,6 +320,20 @@ export const JEV_COMMAND_VALUE_SCHEMAS = {
     "type": "object",
     "properties": {},
     "required": [],
+    "additionalProperties": false
+  },
+  "akari.refs.fetchPlaybook": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+      }
+    },
+    "required": [
+      "id"
+    ],
     "additionalProperties": false
   }
 } as Record<string, import('./jev-catalog-validate').JevValueSchema>;

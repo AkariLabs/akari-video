@@ -19,6 +19,11 @@ import {
     AssetCatalogImportResult,
     createAssetCatalogImporter
 } from '../common/asset-catalog-import';
+import {
+    RefPlaybookFetchRequest,
+    RefPlaybookFetchResult,
+    createRefPlaybookImporter
+} from '../common/ref-playbook-import';
 
 /**
  * F12「カタログを開く」コマンド（task 2026-08-05-welcome-screen）。
@@ -52,6 +57,9 @@ export const AkariCatalogCommands = {
     } as Command,
     IMPORT_ASSET: {
         id: 'akari.catalog.importAsset'
+    } as Command,
+    FETCH_REF_PLAYBOOK: {
+        id: 'akari.refs.fetchPlaybook'
     } as Command,
     SHOW_PREMIUM_PROMPT: {
         id: 'akari.library.showPremiumPrompt'
@@ -97,6 +105,11 @@ export class AkariCatalogCommandContribution implements CommandContribution {
                 isFile: !child.isDirectory
             }));
         }
+    });
+
+    protected readonly fetchRefPlaybook = createRefPlaybookImporter({
+        getWorkspaceRoot: () => this.workflow.workspaceRoot?.toString(),
+        fetch: (id, root) => this.projectService.fetchRefPlaybook(id, root)
     });
 
     registerCommands(registry: CommandRegistry): void {
@@ -241,6 +254,10 @@ export class AkariCatalogCommandContribution implements CommandContribution {
                 }
                 return result;
             }
+        });
+        registry.registerCommand({ id: 'akari.refs.fetchPlaybook' }, {
+            execute: async (request?: RefPlaybookFetchRequest): Promise<RefPlaybookFetchResult> =>
+                this.fetchRefPlaybook(request)
         });
     }
 }
