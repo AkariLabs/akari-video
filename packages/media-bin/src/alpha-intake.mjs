@@ -128,7 +128,10 @@ function acquireFileLock(lockPath) {
   const startedAt = Date.now();
   const waitArray = new Int32Array(new SharedArrayBuffer(4));
   let waited = false;
+  const timeout = () => new Error(`alpha 取り込み lock の待機がタイムアウトしました: ${lockPath}`);
+  const timedOut = () => Date.now() - startedAt >= LOCK_WAIT_MS;
   while (true) {
+    if (timedOut()) throw timeout();
     try {
       fs.mkdirSync(lockPath);
       return waited;
@@ -136,17 +139,31 @@ function acquireFileLock(lockPath) {
       if (error?.code !== "EEXIST") throw error;
       waited = true;
     }
+    // 壊れたシンボリックリンクは statSync が ENOENT になる。lstat で実体を見て、
+    // 通常のディレクトリ以外（リンク・ファイル等）は待たずに拒否する（B15）。
+    let info;
     try {
-      if (Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS) {
-        fs.rmSync(lockPath, { recursive: true, force: true });
-        waited = false;
+      info = fs.lstatSync(lockPath);
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        if (timedOut()) throw timeout();
         continue;
       }
-    } catch (error) {
-      if (error?.code === "ENOENT") continue;
       throw error;
     }
-    if (Date.now() - startedAt >= LOCK_WAIT_MS) throw new Error(`alpha 取り込み lock の待機がタイムアウトしました: ${lockPath}`);
+    if (info.isSymbolicLink()) {
+      throw new Error(`alpha 取り込み lock がシンボリックリンクです（拒否しました）: ${lockPath}`);
+    }
+    if (!info.isDirectory()) {
+      throw new Error(`alpha 取り込み lock が通常のディレクトリではありません（拒否しました）: ${lockPath}`);
+    }
+    if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
+      fs.rmSync(lockPath, { recursive: true, force: true });
+      waited = false;
+      if (timedOut()) throw timeout();
+      continue;
+    }
+    if (timedOut()) throw timeout();
     Atomics.wait(waitArray, 0, 0, 100);
   }
 }

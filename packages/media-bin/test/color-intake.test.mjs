@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -574,6 +574,72 @@ test("B13: キャッシュ保存先がプロジェクト外を指すと色取り
   assert.equal(direct2.ok, false);
   assert.match(direct2.reason, /キャッシュ保存先/u);
   await assert.rejects(stat(join(root2, ".akari", "cache", "media")), { code: "ENOTDIR" });
+});
+
+test("B15: 壊れたシンボリックリンクや通常ファイルのロックでも止まらず、警告して元のパスで続ける", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-broken-lock-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = await makeFixture(root, "untagged.mp4", "untagged");
+  const cacheDir = join(root, ".akari", "cache", "media");
+  const fileCacheDir = join(root, ".akari", "cache", "media-file");
+  await mkdir(cacheDir, { recursive: true });
+  await mkdir(fileCacheDir, { recursive: true });
+  const output = taggedSidecarPathFor(input, cacheDir);
+  const lockPath = `${output}.intake.lock`;
+  await symlink(join(root, "missing-lock-target"), lockPath, "dir");
+  const fileOutput = taggedSidecarPathFor(input, fileCacheDir);
+  const fileLockPath = `${fileOutput}.intake.lock`;
+  await writeFile(fileLockPath, "not-a-directory");
+  const edit = {
+    version: 2,
+    output: { width: 160, height: 90, fps: 30 },
+    sources: [{ id: "u", path: "untagged.mp4" }],
+    tracks: tracksFor("u"),
+  };
+  const moduleUrl = new URL("../src/color-intake.mjs", import.meta.url).href;
+  const script = `
+    import { applyColorIntakeToEdit, ensureTaggedSidecar } from ${JSON.stringify(moduleUrl)};
+    const input = ${JSON.stringify(input)};
+    const root = ${JSON.stringify(root)};
+    const ensureResult = await ensureTaggedSidecar(input, { cacheDir: ${JSON.stringify(cacheDir)} });
+    const fileResult = await ensureTaggedSidecar(input, { cacheDir: ${JSON.stringify(fileCacheDir)} });
+    const intake = await applyColorIntakeToEdit(${JSON.stringify(edit)}, {
+      projectRoot: root,
+      cacheDir: ${JSON.stringify(cacheDir)},
+    });
+    console.log(JSON.stringify({
+      ok: ensureResult.ok,
+      reason: ensureResult.reason,
+      fileOk: fileResult.ok,
+      fileReason: fileResult.reason,
+      path: intake.edit.sources[0].path,
+      warnings: intake.warnings,
+    }));
+  `;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 15_000,
+    killSignal: "SIGKILL",
+  });
+  assert.equal(result.error, undefined, `child did not finish in time: ${result.error?.message ?? ""}`);
+  assert.equal(result.status, 0, result.stderr);
+  const parsed = JSON.parse(result.stdout.trim().split("\n").at(-1));
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.reason, /ロック|lock/u);
+  assert.match(parsed.reason, /シンボリック|ディレクトリ/u);
+  assert.equal(parsed.fileOk, false);
+  assert.match(parsed.fileReason, /ロック|lock/u);
+  assert.match(parsed.fileReason, /シンボリック|ディレクトリ/u);
+  assert.equal(parsed.path, "untagged.mp4");
+  assert.equal(parsed.warnings.length, 1);
+  assert.match(parsed.warnings[0], /ロック|lock/u);
+  assert.equal((await lstat(lockPath)).isSymbolicLink(), true);
+  await assert.rejects(stat(output), { code: "ENOENT" });
+  await assert.rejects(stat(fileOutput), { code: "ENOENT" });
 });
 
 test("非 blocker 1: collectUsedSourceIds は item.mask と regions[].maskRef も使用 source に含める", async () => {
