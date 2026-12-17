@@ -74,6 +74,14 @@ test('出力モードの初期化で編集・ペンボタンを閉じ、保存�
     extractFunction(appSource, 'clearWriteError'),
     extractFunction(appSource, 'assertPreviewWritable'),
     extractFunction(appSource, 'currentItemWritePlayhead'),
+    // 保存の応答を編集履歴へ積む部分（操作 ID の付与と応答の記録）
+    'let historyUndoStack = []; let historyRedoStack = []; let historyInitialized = false; const historyOwnOps = new Set(); let historyOpSerial = 0;',
+    ...['HISTORY_UNTRACKED_HINT', 'HISTORY_PARTIAL_HINT', 'HISTORY_FAILED_HINT']
+      .map(name => appSource.match(new RegExp(`^const ${name} = [^\\n]*;$`, 'mu'))[0]),
+    extractFunction(appSource, 'newHistoryOpId'),
+    extractFunction(appSource, 'recordHistorySave'),
+    extractFunction(appSource, 'withHistoryOp'),
+    extractFunction(appSource, 'recordHistoryResponse'),
     extractFunction(appSource, 'postItemWrite'),
     extractFunction(appSource, 'translateItemWriteError'),
     extractFunction(appSource, 'overlayWriteViaPut'),

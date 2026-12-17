@@ -1,0 +1,268 @@
+// Web UI プレビューの画面側の直し（元に戻す・やり直しの分岐、字幕の表示文字、ロック、編集 OFF、
+// 部品袋、注釈の再表示、録音の終了、字幕と操作 UI の重なり）を headless Chrome の通しで固定する。
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after, before } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+
+const serverPath = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
+const sourceMedia = path.resolve(import.meta.dirname, '..', '..', '..', 'test-project', 'source.mp4');
+const systemChrome = process.env.CHROME_PATH
+  || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : null);
+const commitKey = process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter';
+const undoKey = process.platform === 'darwin' ? 'Meta+Z' : 'Control+Z';
+const redoKey = process.platform === 'darwin' ? 'Meta+Shift+Z' : 'Control+Shift+Z';
+
+let browser;
+const servers = [];
+
+async function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.on('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForServer(url, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(2000) });
+      if (res.ok) return;
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw new Error(`Server did not start within ${timeoutMs}ms`);
+}
+
+async function waitForCheck(check, timeoutMs = 5000, label = 'condition') {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+function baseEdit() {
+  return {
+    version: 2,
+    output: { width: 1280, height: 720, fps: 30 },
+    sources: [{ id: 'main', path: 'assets/source.mp4' }],
+    tracks: [
+      { id: 'v1', lane: 'visual', items: [
+        { id: 'cut-1', at: 0, duration: 600, source: { kind: 'media', src: 'main', in: 0, out: 20 } },
+      ] },
+      { id: 'v2', lane: 'visual', items: [
+        { id: 'captions', name: '字幕', at: 0, duration: 600, items: [],
+          source: { kind: 'captions', path: 'captions.json' } },
+      ] },
+    ],
+  };
+}
+
+function baseCaptions() {
+  return {
+    default_text_style: { size_px: 40 },
+    captions: [
+      { id: 'c-0001', start: 0, end: 4, text: '最初の字幕', speaker: null, sourceRef: null, edited: false },
+      { id: 'c-0002', start: 5, end: 9, text: '二番目の字幕', speaker: null, sourceRef: null, edited: false },
+    ],
+  };
+}
+
+/** 一時プロジェクトとサーバーを起こす。files は { 相対パス: 文字列 }。 */
+async function startProject({ edit = baseEdit(), captions = baseCaptions(), files = {} } = {}) {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akari-webui-client-fix-'));
+  fs.mkdirSync(path.join(projectDir, 'assets'), { recursive: true });
+  fs.copyFileSync(sourceMedia, path.join(projectDir, 'assets', 'source.mp4'));
+  for (const [relative, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(projectDir, relative)), { recursive: true });
+    fs.writeFileSync(path.join(projectDir, relative), content);
+  }
+  fs.writeFileSync(path.join(projectDir, 'edit.json'), JSON.stringify(edit, null, 2));
+  if (captions) fs.writeFileSync(path.join(projectDir, 'captions.json'), JSON.stringify(captions, null, 2));
+  const port = await freePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [serverPath, projectDir, '--port', String(port), '--no-lint'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, AKARI_LANG: 'ja' },
+  });
+  const entry = { projectDir, child, baseUrl };
+  servers.push(entry);
+  await waitForServer(`${baseUrl}/api/summary`);
+  return {
+    ...entry,
+    file: relative => path.join(projectDir, relative),
+    readJson: relative => JSON.parse(fs.readFileSync(path.join(projectDir, relative), 'utf8')),
+  };
+}
+
+before(async () => {
+  browser = await chromium.launch({
+    headless: true,
+    ...(systemChrome && fs.existsSync(systemChrome) ? { executablePath: systemChrome } : {}),
+  });
+});
+
+after(async () => {
+  if (browser) await browser.close();
+  for (const { child, projectDir } of servers) {
+    if (child.exitCode === null) {
+      const closed = new Promise(resolve => child.once('close', resolve));
+      child.kill('SIGTERM');
+      await Promise.race([closed, new Promise(resolve => setTimeout(resolve, 3000))]);
+    }
+    fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+async function openPreview(page, baseUrl, query = 'frameEngine=0') {
+  await page.goto(`${baseUrl}/${query ? `?${query}` : ''}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => Boolean(window.akari?.captionSelect)
+    && typeof window.akari?.editMode !== 'undefined'
+    && Number(document.getElementById('seek')?.max) > 0);
+}
+
+async function seekTo(page, seconds, expectedText = '') {
+  await page.waitForFunction(({ value, text }) => {
+    const seek = document.getElementById('seek');
+    const plate = document.getElementById('caption-plate');
+    if (!seek) return false;
+    seek.value = String(value);
+    seek.dispatchEvent(new Event('input', { bubbles: true }));
+    return !text || Boolean(plate?.textContent.includes(text));
+  }, { value: seconds, text: expectedText }, { timeout: 10000 });
+}
+
+async function captionPoint(page, expectedText) {
+  const point = await page.evaluate((text) => {
+    const plates = [...document.querySelectorAll('.caption-row-plate')];
+    const plate = plates.find(row => row.textContent.includes(text));
+    if (!plate) return null;
+    const elements = [...plate.querySelectorAll('.akari-caption__line, .akari-caption__resolved-line, .akari-caption__block')];
+    const target = elements[0] || plate.querySelector('.akari-caption__plate') || plate;
+    const rect = target.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  }, expectedText);
+  assert.ok(point, `caption ${expectedText} not found`);
+  return point;
+}
+
+async function setEditMode(page, on) {
+  const current = await page.evaluate(() => Boolean(window.akari.editMode));
+  if (current !== on) await page.click('#edit-toggle');
+  await page.waitForFunction(value => Boolean(window.akari.editMode) === value, on);
+}
+
+async function editCaptionText(page, fromText, toText) {
+  const point = await captionPoint(page, fromText);
+  await page.mouse.dblclick(point.x, point.y);
+  await page.waitForSelector('[data-akari-caption-editing="true"]');
+  await page.evaluate(() => {
+    const editor = document.querySelector('[data-akari-caption-editing="true"]');
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.keyboard.type(toText);
+  const response = page.waitForResponse(r => r.url().endsWith('/api/caption-write'));
+  await page.keyboard.press(commitKey);
+  return response;
+}
+
+function captionText(project, id) {
+  const root = project.readJson('captions.json');
+  const list = Array.isArray(root) ? root : root.captions;
+  return list.find(caption => caption.id === id)?.text;
+}
+
+test('字幕 A→B → 元に戻す → C → やり直し で C のまま（新しい編集でやり直し側を捨てる）', { timeout: 120_000 }, async () => {
+  const project = await startProject();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  try {
+    await openPreview(page, project.baseUrl);
+    await seekTo(page, 1, '最初の字幕');
+    await setEditMode(page, true);
+
+    assert.equal((await editCaptionText(page, '最初の字幕', '二度目の字幕')).status(), 200);
+    await waitForCheck(() => captionText(project, 'c-0001') === '二度目の字幕', 5000, 'B saved');
+    await seekTo(page, 1, '二度目の字幕');
+
+    const undo = page.waitForResponse(r => r.url().endsWith('/api/edit-history/restore'));
+    await page.keyboard.press(undoKey);
+    assert.equal((await undo).status(), 200);
+    await waitForCheck(() => captionText(project, 'c-0001') === '最初の字幕', 5000, 'undo to A');
+    await seekTo(page, 1, '最初の字幕');
+
+    assert.equal((await editCaptionText(page, '最初の字幕', '三度目の字幕')).status(), 200);
+    await waitForCheck(() => captionText(project, 'c-0001') === '三度目の字幕', 5000, 'C saved');
+    await seekTo(page, 1, '三度目の字幕');
+
+    const restores = [];
+    page.on('request', request => { if (request.url().endsWith('/api/edit-history/restore')) restores.push(request.url()); });
+    await page.keyboard.press(redoKey);
+    await page.waitForTimeout(800);
+    assert.equal(restores.length, 0, 'やり直し側は新しい編集で捨てられている');
+    assert.equal(captionText(project, 'c-0001'), '三度目の字幕', 'やり直しで新しい編集が消えない');
+
+    // 元に戻すは新しい編集（C）を 1 手戻して A に戻り、やり直しで C に進める
+    const undo2 = page.waitForResponse(r => r.url().endsWith('/api/edit-history/restore'));
+    await page.keyboard.press(undoKey);
+    assert.equal((await undo2).status(), 200);
+    await waitForCheck(() => captionText(project, 'c-0001') === '最初の字幕', 5000, 'undo C to A');
+    await seekTo(page, 1, '最初の字幕');
+    const redo2 = page.waitForResponse(r => r.url().endsWith('/api/edit-history/restore'));
+    await page.keyboard.press(redoKey);
+    assert.equal((await redo2).status(), 200);
+    await waitForCheck(() => captionText(project, 'c-0001') === '三度目の字幕', 5000, 'redo to C');
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('注釈は元に戻すの対象外: 注釈を作った直後の元に戻すは履歴に載った字幕の保存を戻し、注釈は残し、範囲を案内する', { timeout: 120_000 }, async () => {
+  const project = await startProject();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  try {
+    await openPreview(page, project.baseUrl);
+    await seekTo(page, 1, '最初の字幕');
+    await setEditMode(page, true);
+    assert.equal((await editCaptionText(page, '最初の字幕', '直した字幕')).status(), 200);
+    await waitForCheck(() => captionText(project, 'c-0001') === '直した字幕', 5000, 'caption saved');
+    const created = await page.evaluate(async () => {
+      const response = await fetch('/api/annotations', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sourceT: 1, text: '注釈メモ' }),
+      });
+      return response.status;
+    });
+    assert.equal(created, 200);
+    await page.waitForTimeout(300);
+    const undo = page.waitForResponse(r => r.url().endsWith('/api/edit-history/restore'));
+    await page.keyboard.press(undoKey);
+    assert.equal((await undo).status(), 200);
+    await waitForCheck(() => captionText(project, 'c-0001') === '最初の字幕', 5000, 'caption undone');
+    const review = project.readJson('review.json');
+    assert.equal(review.annotations.length, 1, '注釈は元に戻すで消えない');
+    await page.waitForFunction(() => /注釈/u.test(document.getElementById('edit-hint')?.textContent ?? ''));
+  } finally {
+    await context.close();
+  }
+});

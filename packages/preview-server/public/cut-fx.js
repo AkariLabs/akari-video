@@ -56,7 +56,7 @@ function visualSignature(cutIndex, list) {
 
 const LAYER_STYLE = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;';
 
-export function createCutFxController(readState) {
+export function createCutFxController(readState, { writeFetch = (url, init) => fetch(url, init) } = {}) {
   const host = document.getElementById('cut-fx-layer');
   const controls = document.getElementById('cut-fx-controls');
   if (!host || !controls) return { update() {} };
@@ -101,7 +101,7 @@ export function createCutFxController(readState) {
         const target = edit?.cuts?.[cutIndex]?.fx?.[sourceIndex];
         if (!target || target.id !== id) throw new Error('保存対象の FX が変更されました');
         target.intensity = intensity;
-        const put = await fetch('/api/edit.json', {
+        const put = await writeFetch('/api/edit.json', {
           method: 'PUT',
           headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
           body: JSON.stringify(edit),

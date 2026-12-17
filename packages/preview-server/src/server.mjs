@@ -982,6 +982,32 @@ async function snapshotEditBeforeWrite(label = 'Web プレビューで編集') {
   }
 }
 
+// 画面が書き込みごとに付ける操作 ID（x-akari-op-id）。保存・復元の通知（reload / captions-reload）に
+// そのまま載せて返し、画面は「自分の操作の通知」と「ほかのタブ・外部の変更の通知」を区別する
+// （時間の窓では区別しない）。形式が違えば付けない。
+const OP_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u;
+function requestOpId(req) {
+  const value = req?.headers?.['x-akari-op-id'];
+  return typeof value === 'string' && OP_ID_PATTERN.test(value) ? value : undefined;
+}
+function withOpId(message, req) {
+  const opId = requestOpId(req);
+  return JSON.stringify(opId ? { ...message, opId } : message);
+}
+
+/**
+ * 保存が編集履歴（edit.json / captions.json の世代）に載ったかを画面へ返す。
+ * - recorded: 変更前の世代を退避した（元に戻すで戻せる）
+ * - partial: JSON は退避したが、同時に書いた断片 HTML は履歴の対象外（戻すと HTML だけ残る）
+ * - untracked: 断片 HTML だけの変更で、履歴の対象外（元に戻すでは戻らない）
+ * - failed: JSON を変えたが退避に失敗した（これより前へ戻すとこの保存も消える）
+ */
+function historyStatus({ jsonChanged, fragmentChanged = false, snapshot }) {
+  if (!jsonChanged) return fragmentChanged ? 'untracked' : 'recorded';
+  if (!snapshot) return 'failed';
+  return fragmentChanged ? 'partial' : 'recorded';
+}
+
 function makeLintWriteError(findings) {
   const error = new Error('Lint failed');
   error.findings = findings;
@@ -1079,7 +1105,6 @@ async function lintWriteCandidates({ files, editText, fragmentName }) {
  * 途中で失敗・中断しても、書いた分は元のバイト列へ戻る。
  */
 async function commitPlannedWrite(plan) {
-  const snapshot = plan.snapshot === false ? null : await snapshotEditBeforeWrite(plan.label);
   const files = {};
   const expectedHashes = {};
   for (const [name, entry] of Object.entries(plan.json ?? {})) {
@@ -1087,6 +1112,10 @@ async function commitPlannedWrite(plan) {
     files[name] = entry.next;
     expectedHashes[name] = projectFileHash(entry.current);
   }
+  // 履歴が退避するのは edit.json と captions.json だけ。断片 HTML だけの変更では退避しない
+  // （中身の同じ世代が積まれ、元に戻すが「何も起きない 1 手」になるのを防ぐ）。
+  const jsonChanged = Object.keys(files).length > 0;
+  const snapshot = plan.snapshot === false || !jsonChanged ? null : await snapshotEditBeforeWrite(plan.label);
   const fragment = plan.fragment?.changed ? plan.fragment : null;
   let fragmentName;
   let materializedCreated = false;
@@ -1101,7 +1130,7 @@ async function commitPlannedWrite(plan) {
       files[fragmentName] = fragmentWriteText(fragment);
       if (!fragment.materialized) expectedHashes[fragmentName] = projectFileHash(fragment.source);
     }
-    if (Object.keys(files).length === 0) return { snapshot, written: false };
+    if (Object.keys(files).length === 0) return { snapshot, written: false, history: 'recorded' };
     await lintWriteCandidates({ files, editText: plan.json?.['edit.json']?.current, fragmentName });
     if ('edit.json' in files) markSelfWrite();
     if ('captions.json' in files) markSelfWrite('captions.json');
@@ -1121,7 +1150,11 @@ async function commitPlannedWrite(plan) {
     }
     throw error;
   }
-  return { snapshot, written: true };
+  return {
+    snapshot,
+    written: true,
+    history: historyStatus({ jsonChanged, fragmentChanged: Boolean(fragmentName), snapshot }),
+  };
 }
 
 /**
@@ -1135,7 +1168,7 @@ function runTargetedWrite(build) {
       if (!plan.changed) return { plan, changed: false, snapshot: null };
       try {
         const committed = await commitPlannedWrite(plan);
-        return { plan, changed: committed.written, snapshot: committed.snapshot };
+        return { plan, changed: committed.written, snapshot: committed.snapshot, history: committed.history };
       } catch (error) {
         if (!isWriteConflict(error)) throw error;
         if (attempt >= MAX_TARGETED_WRITE_ATTEMPTS) {
@@ -1247,8 +1280,8 @@ const router = {
         }
         return taken;
       });
-      wss.broadcast(JSON.stringify({ type: 'reload', ts: Date.now() }));
-      respond(res, 200, { ok: true, snapshot });
+      wss.broadcast(withOpId({ type: 'reload', ts: Date.now() }, req));
+      respond(res, 200, { ok: true, snapshot, history: historyStatus({ jsonChanged: true, snapshot }) });
     } catch (e) {
       if (Array.isArray(e?.findings)) {
         respond(res, 422, { error: 'Lint failed', findings: e.findings });
@@ -1278,7 +1311,7 @@ const router = {
           write: candidates => writeProjectFilesGuarded(projectRoot, candidates),
         });
       });
-      wss.broadcast(JSON.stringify({ type: 'reload', ts: Date.now() }));
+      wss.broadcast(withOpId({ type: 'reload', ts: Date.now() }, req));
       respond(res, 200, { ok: true, restored: result.restored, snapshot: result.snapshot });
     } catch (e) {
       respond(res, /not found/i.test(e.message) ? 404 : 422, { error: e.message });
@@ -1330,8 +1363,8 @@ const router = {
         await writeProjectFilesGuarded(projectRoot, { 'captions.json': text });
         return taken;
       });
-      wss.broadcast(JSON.stringify({ type: 'captions-reload', ts: Date.now() }));
-      respond(res, 200, { ok: true, snapshot });
+      wss.broadcast(withOpId({ type: 'captions-reload', ts: Date.now() }, req));
+      respond(res, 200, { ok: true, snapshot, history: historyStatus({ jsonChanged: true, snapshot }) });
     } catch (e) {
       respondEditWriteFailure(res, e);
     }
@@ -1362,9 +1395,9 @@ const router = {
         return respond(res, 200, { ok: true, changed: false, snapshot: null, notices: [] });
       }
       const { applied } = result.plan;
-      wss.broadcast(JSON.stringify({ type: 'captions-reload', ts: Date.now() }));
+      wss.broadcast(withOpId({ type: 'captions-reload', ts: Date.now() }, req));
       respond(res, 200, {
-        ok: true, changed: true, snapshot: result.snapshot,
+        ok: true, changed: true, snapshot: result.snapshot, history: result.history,
         ...(applied.notices?.length ? { notices: applied.notices } : {}),
         ...(applied.removed ? { removed: true } : {}),
       });
@@ -1415,9 +1448,11 @@ const router = {
         const editCandidate = fragment.changed && fragment.materialized
           ? replaceFragmentReference(originalEdit, id, htmlPath, fragment.materialized.targetPath, serializeEdit)
           : undefined;
+        // 断片だけの変更は履歴に退避しない（commitPlannedWrite が JSON の変更の有無で決める）。
+        // ライブラリ断片の実体化で edit.json の参照も変わるときは、その edit.json を退避する。
         return {
           changed: fragment.changed,
-          snapshot: false,
+          label: 'Web プレビューで編集',
           json: { 'edit.json': { current: originalEdit, next: editCandidate } },
           fragment,
           htmlPath,
@@ -1430,9 +1465,9 @@ const router = {
     if (!result.changed) return respond(res, 200, { ok: true, changed: false });
     const { fragment, htmlPath } = result.plan;
     overlayWatchTargets = watchedOverlayPaths();
-    wss.broadcast(JSON.stringify({ type: 'reload', ts: Date.now(),
-      changedPaths: [(fragment.materialized?.targetPath ?? htmlPath)].map(value => value.replaceAll('\\', '/')), overlayIds: [id] }));
-    respond(res, 200, { ok: true, changed: true });
+    wss.broadcast(withOpId({ type: 'reload', ts: Date.now(),
+      changedPaths: [(fragment.materialized?.targetPath ?? htmlPath)].map(value => value.replaceAll('\\', '/')), overlayIds: [id] }, req));
+    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot, history: result.history });
   },
   // 対象を指定する書き込み。summary 全体を往復せず、正本の対象 1 件だけを書き換える。
   'POST /api/item-write': async (req, res) => {
@@ -1467,13 +1502,13 @@ const router = {
     if (!result.changed) return respond(res, 200, { ok: true, changed: false });
     const plan = result.plan.item;
     overlayWatchTargets = watchedOverlayPaths();
-    wss.broadcast(JSON.stringify({
+    wss.broadcast(withOpId({
       type: 'reload',
       ts: Date.now(),
       ...(plan.changedPaths?.length ? { changedPaths: plan.changedPaths } : {}),
       ...(plan.overlayIds?.length ? { overlayIds: plan.overlayIds } : {}),
-    }));
-    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot });
+    }, req));
+    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot, history: result.history });
   },
   'POST /api/item-write-batch': async (req, res) => {
     let raw;
@@ -1504,8 +1539,8 @@ const router = {
     }
     if (!result.changed) return respond(res, 200, { ok: true, changed: false });
     overlayWatchTargets = watchedOverlayPaths();
-    wss.broadcast(JSON.stringify({ type: 'reload', ts: Date.now() }));
-    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot });
+    wss.broadcast(withOpId({ type: 'reload', ts: Date.now() }, req));
+    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot, history: result.history });
   },
   'GET /api/codec-info': (req, res) => {
     respond(res, 200, {

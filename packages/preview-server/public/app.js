@@ -226,9 +226,11 @@ let reviewEvents = [];
 let reviewStartEditHash = null;
 let historyUndoStack = [];
 let historyRedoStack = [];
-let historyActionDepth = 0;
-let historyOwnRestoreAt = -Infinity;
 let historyInitialized = false;
+// この画面が送った書き込み・復元の操作 ID。サーバーは保存・復元の通知に同じ ID を載せて返すので、
+// 自分の操作の通知と、ほかのタブ・外部の変更の通知を ID で区別する（時間の窓では区別しない）。
+const historyOwnOps = new Set();
+let historyOpSerial = 0;
 let trackWaveforms = { bgm: null, narration: null, sfx: null };
 let captionsData = null;
 let captionSelect = null;
@@ -237,7 +239,9 @@ let audioRefreshTimer = null;
 let audioRefreshInFlight = false;
 let audioRefreshNeeded = false;
 let frameEngineRequestedTime = 0;
-const cutFx = createCutFxController(() => ({ summary, segment: getActiveSegment(outputTime), outputTime }));
+const cutFx = createCutFxController(() => ({ summary, segment: getActiveSegment(outputTime), outputTime }), {
+  writeFetch: (url, init) => historyTrackedFetch(url, init),
+});
 let captionsResolvedTimeline = false;
 let captionStylesInjected = false;
 // 字幕時計: 表示判定に使う cue は全件「出力秒」。shell と同じ共有カーネル normalizeCaptionClock
@@ -559,7 +563,7 @@ async function init() {
       showHint,
       showWriteError,
       clearWriteError,
-      fetch: (url, init) => fetch(url, init),
+      fetch: (url, init) => (url === '/api/caption-write' ? historyTrackedFetch(url, init) : fetch(url, init)),
       refreshCaptions: refreshCaptionsFromServer,
       pauseForEdit: () => { if (isPlaying) pause(); },
     });
@@ -1834,11 +1838,12 @@ function currentItemWritePlayhead() {
   return typeof outputTime === 'number' && Number.isFinite(outputTime) ? outputTime : undefined;
 }
 async function postItemWrite(path, payload) {
-  const res = await fetch(path, {
+  const res = await fetch(path, withHistoryOp({
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
-  });
+  }));
+  await recordHistoryResponse(res);
   if (!res.ok) {
     const error = new Error(await editSaveErrorMessage(res));
     error.status = res.status;
@@ -3160,7 +3165,6 @@ function requestSoftReload(changedPaths = [], overlayIds = []) {
 }
 
 async function applySoftReload(changedPaths = [], overlayIds = []) {
-  if (historyActionDepth === 0 && performance.now() - historyOwnRestoreAt > 1500) resetHistoryStacks();
   const keep = { t: outputTime, playing: isPlaying };
   const signatureBefore = overlaySignature(summary);
   if (isPlaying) pause();
@@ -3357,10 +3361,11 @@ function renderCutInfoContent(seg) {
     cut.at = atVal ? Number(atVal) : undefined;
     cut.transition_out = toType ? { ...cut.transition_out, type: toType, duration: Number.isFinite(toDur) && toDur > 0 ? toDur : 0.3 } : undefined;
     try {
-      const res = await fetch('/api/edit.json', {
+      const res = await fetch('/api/edit.json', withHistoryOp({
         method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
         body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
-      });
+      }));
+      await recordHistoryResponse(res);
       if (res.ok) {
         clearWriteError();
         buildSegments();
@@ -3441,10 +3446,11 @@ async function addCutAt(index, where) {
   }
   const idx = where === 'before' ? index : index + 1;
   const newCuts = [...cuts.slice(0, idx), newCut, ...cuts.slice(idx)];
-  const res = await fetch('/api/edit.json', {
+  const res = await fetch('/api/edit.json', withHistoryOp({
     method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
     body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
-  });
+  }));
+  await recordHistoryResponse(res);
   if (res.ok) {
     clearWriteError();
     buildSegments();
@@ -3468,10 +3474,11 @@ async function moveCut(index, dir) {
   if (target < 0 || target >= cuts.length) return;
   const newCuts = [...cuts];
   [newCuts[index], newCuts[target]] = [newCuts[target], newCuts[index]];
-  const res = await fetch('/api/edit.json', {
+  const res = await fetch('/api/edit.json', withHistoryOp({
     method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
     body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
-  });
+  }));
+  await recordHistoryResponse(res);
   if (res.ok) {
     clearWriteError();
     buildSegments();
@@ -3492,10 +3499,11 @@ async function deleteCut(index) {
   const cuts = summary?.cuts;
   if (!Array.isArray(cuts) || cuts.length <= 1) return;
   const newCuts = [...cuts.slice(0, index), ...cuts.slice(index + 1)];
-  const res = await fetch('/api/edit.json', {
+  const res = await fetch('/api/edit.json', withHistoryOp({
     method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
     body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
-  });
+  }));
+  await recordHistoryResponse(res);
   if (res.ok) {
     clearWriteError();
     buildSegments();
@@ -4897,7 +4905,12 @@ function esc(s) { const d = document.createElement('div'); d.textContent = s; re
 
 // --- 編集履歴の元に戻す / やり直し（Ctrl/Cmd+Z・Shift+Ctrl/Cmd+Z） ---
 // サーバーの履歴 API（/api/edit-history と /api/edit-history/restore）を使う。
-// 戻す・進むはスナップショット ID のスタックで管理し、リスト先頭（直前の状態）から始める。
+// 戻す・進むはスナップショット ID のスタックで管理する。
+// - 元に戻す先は「保存の応答が返したスナップショット」を積む（画面を開いて最初の 1 手だけは、
+//   それ以前の保存も戻せるようにサーバーの一覧の先頭から始める）
+// - 新しい編集が確定したらやり直し側を捨てる（古い世代へ進んで新しい編集を消さない）
+// - 履歴に載るのは edit.json と captions.json だけ。注釈（review.json）と断片 HTML は対象外
+// - ほかのタブ・外部の変更が入ったらスタックを捨てる（その変更を巻き戻さない）
 function resolveHistoryShortcut(event) {
   if (!event || event.code !== 'KeyZ' || !(event.ctrlKey || event.metaKey) || event.altKey) return null;
   return event.shiftKey ? 'redo' : 'undo';
@@ -4914,6 +4927,66 @@ function resetHistoryStacks() {
   historyRedoStack = [];
   historyInitialized = false;
 }
+function newHistoryOpId() {
+  historyOpSerial += 1;
+  const id = `op-${Date.now().toString(36)}-${historyOpSerial}-${Math.random().toString(36).slice(2, 8)}`;
+  historyOwnOps.add(id);
+  if (historyOwnOps.size > 256) historyOwnOps.delete(historyOwnOps.values().next().value);
+  return id;
+}
+function isOwnHistoryBroadcast(message) {
+  return typeof message?.opId === 'string' && historyOwnOps.has(message.opId);
+}
+// 保存・復元の通知を受けたとき: 自分の操作なら応答の側で積むので何もしない。
+// ほかのタブや外部（エージェント・アプリ）の変更なら、手元のスタックはもう正しくないので捨てる。
+function noteHistoryBroadcast(message) {
+  if (isOwnHistoryBroadcast(message)) return;
+  resetHistoryStacks();
+}
+const HISTORY_UNTRACKED_HINT = '部品の中の文字の変更は編集履歴に残らないため、元に戻す（Ctrl/Cmd+Z）では戻りません';
+const HISTORY_PARTIAL_HINT = '位置などは元に戻せますが、部品の中の文字の変更は元に戻す（Ctrl/Cmd+Z）では戻りません';
+const HISTORY_UNDO_HINT = '編集履歴を 1 つ戻しました（注釈と部品の中の文字の変更は元に戻すの対象外です）';
+const HISTORY_REDO_HINT = '編集履歴を 1 つ進めました';
+const HISTORY_FAILED_HINT = 'この変更は編集履歴に退避できなかったため、元に戻す（Ctrl/Cmd+Z）ではこれより前へ戻れません';
+// 保存の応答（snapshot・history）を基準に履歴を積む。
+function recordHistorySave(result) {
+  if (!result || typeof result !== 'object' || result.changed === false) return;
+  historyRedoStack = [];
+  const id = typeof result.snapshot?.id === 'string' && result.snapshot.id ? result.snapshot.id : null;
+  const status = typeof result.history === 'string' ? result.history : (id ? 'recorded' : 'failed');
+  if (status === 'untracked') {
+    // 断片 HTML だけの変更。履歴に載らないので積まない（戻しても HTML はそのまま）。
+    showHint(HISTORY_UNTRACKED_HINT, 4000);
+    return;
+  }
+  if ((status === 'recorded' || status === 'partial') && id) {
+    if (historyInitialized) historyUndoStack.push(id);
+    if (status === 'partial') showHint(HISTORY_PARTIAL_HINT, 4000);
+    return;
+  }
+  // 変更前を退避できなかった保存。これより前の世代へ戻すとこの保存も消えるので、ここを履歴の端にする。
+  historyUndoStack = [];
+  historyInitialized = true;
+  showHint(HISTORY_FAILED_HINT, 5000);
+}
+// 履歴に載る書き込み（edit.json / captions.json を変える API）は、操作 ID を付けて送り
+// （withHistoryOp）、成功した応答を履歴へ積む（recordHistoryResponse。本文は clone して読むので
+// 呼び出し側でも読める）。
+function withHistoryOp(init = {}) {
+  return { ...init, headers: { ...(init.headers ?? {}), 'x-akari-op-id': newHistoryOpId() } };
+}
+async function recordHistoryResponse(response) {
+  if (!response?.ok) return;
+  let body;
+  try { body = await (typeof response.clone === 'function' ? response.clone() : response).json(); }
+  catch { body = { changed: true }; }
+  recordHistorySave(body);
+}
+async function historyTrackedFetch(url, init = {}) {
+  const response = await fetch(url, withHistoryOp(init));
+  await recordHistoryResponse(response);
+  return response;
+}
 async function fetchEditHistory() {
   const res = await fetch('/api/edit-history');
   if (!res.ok) throw new Error(await apiReadError(res, '編集履歴の取得'));
@@ -4923,60 +4996,70 @@ async function fetchEditHistory() {
 async function restoreHistoryEntry(id) {
   const res = await fetch('/api/edit-history/restore', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-akari-op-id': newHistoryOpId() },
     body: JSON.stringify({ id }),
   });
   if (!res.ok) throw new Error(await apiReadError(res, '編集履歴の復元'));
   return res.json();
 }
+let historyBusy = false;
 async function performHistoryUndo() {
   if (isOutputMode) return false;
-  historyActionDepth += 1;
+  if (historyBusy) return false;
+  historyBusy = true;
+  let target = null;
   try {
-    let target = null;
     if (!historyInitialized) {
       const entries = await fetchEditHistory();
-      if (!entries.length) return false;
-      target = typeof entries[0]?.id === 'string' && entries[0].id ? entries[0].id : null;
-      if (!target) return false;
-      historyInitialized = true;
-      for (let i = entries.length - 1; i >= 1; i -= 1) {
-        if (typeof entries[i]?.id === 'string' && entries[i].id) historyUndoStack.push(entries[i].id);
+      if (historyInitialized) {
+        // 一覧を待つ間に保存の応答で初期化された（そのスナップショットは一覧にも載っている）
+        target = historyUndoStack.pop() || null;
+      } else {
+        if (!entries.length) return false;
+        target = typeof entries[0]?.id === 'string' && entries[0].id ? entries[0].id : null;
+        if (!target) return false;
+        historyInitialized = true;
+        for (let i = entries.length - 1; i >= 1; i -= 1) {
+          if (typeof entries[i]?.id === 'string' && entries[i].id) historyUndoStack.push(entries[i].id);
+        }
       }
     } else {
       target = historyUndoStack.pop() || null;
-      if (!target) return false;
     }
-    historyOwnRestoreAt = performance.now();
+    if (!target) return false;
     const result = await restoreHistoryEntry(target);
+    target = null;
     const left = result?.snapshot?.id;
     if (typeof left === 'string' && left) historyRedoStack.push(left);
-    historyOwnRestoreAt = performance.now();
+    showHint(HISTORY_UNDO_HINT, 3500);
     return true;
   } catch (e) {
+    // 復元に失敗したら取り出した世代を戻す（失敗のたびに戻せる世代が減らないように）
+    if (target) historyUndoStack.push(target);
     showWriteError(e);
     return false;
   } finally {
-    historyActionDepth -= 1;
+    historyBusy = false;
   }
 }
 async function performHistoryRedo() {
   if (isOutputMode) return false;
-  if (!historyRedoStack.length) return false;
-  historyActionDepth += 1;
+  if (!historyRedoStack.length || historyBusy) return false;
+  historyBusy = true;
+  let target = historyRedoStack.pop();
   try {
-    const target = historyRedoStack.pop();
-    historyOwnRestoreAt = performance.now();
     const result = await restoreHistoryEntry(target);
+    target = null;
     const left = result?.snapshot?.id;
     if (typeof left === 'string' && left) historyUndoStack.push(left);
-    historyOwnRestoreAt = performance.now();
+    showHint(HISTORY_REDO_HINT, 2500);
     return true;
   } catch (e) {
+    if (target) historyRedoStack.push(target);
     showWriteError(e);
     return false;
   } finally {
-    historyActionDepth -= 1;
+    historyBusy = false;
   }
 }
 function handlePreviewHistoryShortcut(event) {
@@ -5053,9 +5136,14 @@ function connectWs() {
         requestAudioRefresh();
         return;
       }
-      if (m.type === 'reload') { requestSoftReload(m.changedPaths, m.overlayIds); return; }
+      if (m.type === 'reload') {
+        noteHistoryBroadcast(m);
+        requestSoftReload(m.changedPaths, m.overlayIds);
+        return;
+      }
       if (m.type === 'annotations-reload') { void annotationController?.refreshAnnotations(); return; }
       if (m.type === 'captions-reload') {
+        noteHistoryBroadcast(m);
         globalThis.window?.akari?.captionSelect?.invalidateSourceCache?.();
         void refreshCaptionsFromServer().catch(() => {});
         return;
