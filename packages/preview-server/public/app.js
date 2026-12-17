@@ -149,6 +149,11 @@ const indicatorBtn = document.getElementById('indicator-toggle');
 const indicatorPopup = document.getElementById('indicator-popup');
 const reviewRecordBtn = document.getElementById('review-record-btn');
 const reviewTimer = document.getElementById('review-timer');
+const reviewRecordingBadge = document.getElementById('review-recording-badge');
+const reviewRecordingBadgeTime = document.getElementById('review-recording-badge-time');
+const writeErrorBanner = document.getElementById('write-error-banner');
+const writeErrorMessage = document.getElementById('write-error-message');
+const writeErrorDismiss = document.getElementById('write-error-dismiss');
 
 const transitionApplicator = createTransitionVisualApplicator({
   stage: previewStage,
@@ -204,6 +209,7 @@ let reviewStream = null;
 let reviewRecStart = 0;
 let reviewTimerRAF = 0;
 let reviewEvents = [];
+let reviewStartEditHash = null;
 let trackWaveforms = { bgm: null, narration: null, sfx: null };
 let captionsData = null;
 let frameEnginePreview = null;
@@ -4560,6 +4566,33 @@ document.addEventListener('keydown', (e) => {
   if (e.code === 'Escape' && !previewMessage.hidden) showMessage(null);
 });
 
+// 映像を覆わずに残すエラー通知帯（保存失敗・録音通信失敗）。ユーザーが × で閉じるか、
+// 次の正常保存・録音開始まで残す。
+function formatPreviewSavePrefix() {
+  const raw = window.__AKARI_PREVIEW_MESSAGES__?.couldNotSaveError;
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.replace(/:\s*\{0\}\s*$/u, '').trim();
+  }
+  return '書き込みに失敗しました';
+}
+function showWriteError(err, prefix = '') {
+  const detail = typeof err === 'string' ? err : String(err?.message || err || '');
+  if (!detail) return;
+  const text = prefix && !detail.startsWith(prefix) ? `${prefix}: ${detail}` : detail;
+  if (writeErrorBanner && writeErrorMessage) {
+    writeErrorMessage.textContent = text;
+    writeErrorBanner.hidden = false;
+  } else {
+    showHint(text, 6000);
+  }
+}
+function clearWriteError() {
+  if (!writeErrorBanner) return;
+  writeErrorBanner.hidden = true;
+  if (writeErrorMessage) writeErrorMessage.textContent = '';
+}
+writeErrorDismiss?.addEventListener('click', () => clearWriteError());
+
 let wsTickLast = 0;
 function connectWs() {
   const p = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -4607,63 +4640,73 @@ function sendWsTick() {
 }
 
 // --- Review recording ---
-reviewRecordBtn.addEventListener('click', async () => {
+function setReviewRecordingUiActive(active) {
+  reviewRecordBtn.classList.toggle('is-recording', active);
+  reviewRecordBtn.setAttribute('aria-pressed', String(active));
+  reviewTimer.classList.toggle('is-active', active);
+  if (reviewRecordingBadge) reviewRecordingBadge.hidden = !active;
+  if (active) {
+    reviewTimer.textContent = '0:00';
+    if (reviewRecordingBadgeTime) reviewRecordingBadgeTime.textContent = '0:00';
+  }
+}
+
+async function toggleReviewRecording() {
   if (reviewSession) { await stopReviewRecording(); return; }
+  clearWriteError();
   try {
     reviewStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     reviewRecorder = new MediaRecorder(reviewStream, { mimeType: 'audio/webm;codecs=opus' });
   } catch {
     reviewStream = null; reviewRecorder = null;
-    showMessage('マイクへのアクセスを許可してください');
+    showWriteError('マイクへのアクセスを許可してください');
     return;
   }
-  showMessage('レビュー録音中…');
   const startedAt = new Date().toISOString();
   try {
     const r = await fetch('/api/review/start', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ startedAt }),
     });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) throw new Error(await apiReadError(r, 'レビュー録音開始'));
     const data = await r.json();
     reviewSession = data.id;
+    const snapRes = await fetch('/api/review/' + reviewSession + '/snapshot', { method: 'POST' });
+    if (!snapRes.ok) throw new Error(await apiReadError(snapRes, 'スナップショット保存'));
+    const snapData = await snapRes.json();
+    reviewStartEditHash = snapData?.editHash ?? null;
   } catch (e) {
     reviewStream.getTracks().forEach(t => t.stop());
     reviewStream = null; reviewRecorder = null;
-    showMessage('セッション開始に失敗: ' + e.message);
+    reviewSession = null; reviewStartEditHash = null;
+    showWriteError('レビュー録音の開始に失敗しました: ' + (e?.message || String(e)));
     return;
   }
   reviewRecStart = performance.now();
-  reviewRecordBtn.classList.add('is-recording');
-  reviewRecordBtn.setAttribute('aria-pressed', 'true');
-  reviewTimer.classList.add('is-active');
-  reviewTimer.textContent = '0:00';
+  setReviewRecordingUiActive(true);
   reviewTimerRAF = requestAnimationFrame(updateReviewTimer);
-  // Snapshot edit.json at start
-  fetch('/api/review/' + reviewSession + '/snapshot', { method: 'POST' }).catch(() => {});
-  // Start MediaRecorder
   const audioChunks = [];
   reviewRecorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunks.push(e.data); };
   reviewRecorder.onstop = async () => {
     cancelAnimationFrame(reviewTimerRAF);
-    reviewTimer.classList.remove('is-active');
-    reviewRecordBtn.classList.remove('is-recording');
-    reviewRecordBtn.setAttribute('aria-pressed', 'false');
+    setReviewRecordingUiActive(false);
     try {
       await sendReviewAudio(audioChunks);
       await sendReviewEvents();
       await sendReviewEnd();
     } catch (e) {
-      showMessage('録音の保存に失敗: ' + e.message);
+      showWriteError('録音の保存に失敗しました: ' + (e?.message || String(e)));
+    } finally {
+      reviewStream?.getTracks().forEach(t => t.stop());
+      reviewStream = null; reviewRecorder = null;
+      reviewSession = null;
+      reviewEvents = [];
+      reviewStartEditHash = null;
     }
-    reviewStream.getTracks().forEach(t => t.stop());
-    reviewStream = null; reviewRecorder = null;
-    reviewSession = null;
-    reviewEvents = [];
-    showMessage(null);
   };
   reviewRecorder.start();
-});
+}
+reviewRecordBtn.addEventListener('click', () => { void toggleReviewRecording(); });
 reviewRecordBtn.addEventListener('dblclick', async () => {
   if (!reviewSession) return;
   await stopReviewRecording();
@@ -4674,32 +4717,34 @@ async function stopReviewRecording() {
 async function sendReviewAudio(chunks) {
   if (!chunks.length) return;
   const blob = new Blob(chunks, { type: 'audio/webm' });
-  // Convert to WAV-ish blob or just send raw
-  await fetch('/api/review/' + reviewSession + '/audio', {
+  const res = await fetch('/api/review/' + reviewSession + '/audio', {
     method: 'POST',
     body: blob,
   });
+  if (!res.ok) throw new Error(await apiReadError(res, '録音音声の送信'));
 }
 async function sendReviewEvents() {
   if (!reviewEvents.length) return;
-  await fetch('/api/review/' + reviewSession + '/events', {
+  const res = await fetch('/api/review/' + reviewSession + '/events', {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify(reviewEvents),
   });
+  if (!res.ok) throw new Error(await apiReadError(res, '録音イベントの送信'));
 }
 async function sendReviewEnd() {
-  const editRes = await fetch('/api/review/' + reviewSession + '/snapshot', { method: 'POST' });
-  const { editHash } = editRes.ok ? await editRes.json() : {};
-  await fetch('/api/review/' + reviewSession + '/end', {
+  const res = await fetch('/api/review/' + reviewSession + '/end', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ endedAt: new Date().toISOString(), editHash }),
+    body: JSON.stringify({ endedAt: new Date().toISOString(), editHash: reviewStartEditHash }),
   });
+  if (!res.ok) throw new Error(await apiReadError(res, '録音セッションの終了'));
 }
 function updateReviewTimer() {
   const elapsed = (performance.now() - reviewRecStart) / 1000;
   const m = Math.floor(elapsed / 60);
   const s = Math.floor(elapsed % 60);
-  reviewTimer.textContent = m + ':' + String(s).padStart(2, '0');
+  const label = m + ':' + String(s).padStart(2, '0');
+  reviewTimer.textContent = label;
+  if (reviewRecordingBadgeTime) reviewRecordingBadgeTime.textContent = label;
   reviewTimerRAF = requestAnimationFrame(updateReviewTimer);
 }
 function logReviewEvent(type, extra) {
