@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -187,6 +187,47 @@ test("B17: 既存の非空ディレクトリは前回の書き出しと確かめ
     /--out must not replace/u,
   );
   assert.deepEqual((await readdir(legacy)).sort(), ["audio.wav", "frame-00001.png"]);
+});
+
+
+test("B17: PNG 出力先がリンク切れのシンボリックリンクなら拒否してリンクを残す", async (t) => {
+  const edit = compatibilityEdit({});
+  const root = await makeProject({
+    "edit.json": `${JSON.stringify(edit)}\n`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const declaredInputs = await enumerateDeclaredRenderInputs({ projectRoot: root, edit });
+  const out = join(root, "exports", "frames-link");
+  await mkdir(dirname(out), { recursive: true });
+  await symlink(join(root, "missing-target"), out);
+
+  assert.throws(
+    () => ensureOutputDoesNotReplaceInput(root, edit, out, declaredInputs, { directory: true }),
+    /--out must not replace a symbolic link for PNG sequence output/u,
+  );
+  assert.equal((await lstat(out)).isSymbolicLink(), true);
+});
+
+test("render-cut の実行専用の一時出力先は PNG 連番でも動画でも拒否されない", async (t) => {
+  const edit = compatibilityEdit({
+    sources: [{ id: "clip", path: "footage/clip.mp4" }],
+    cuts: [{ id: "cut-1", src: "clip", in: 0, out: 1 }],
+  });
+  const root = await makeProject({
+    "edit.json": `${JSON.stringify(edit)}\n`,
+    "footage/clip.mp4": "clip-bytes",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const declaredInputs = await enumerateDeclaredRenderInputs({ projectRoot: root, edit });
+  const compositeDirectory = join(root, ".akari", "render-tmp", "run-1", "composite");
+  const compositeFile = join(root, ".akari", "render-tmp", "run-1", "composite.mp4");
+
+  assert.doesNotThrow(() => ensureOutputDoesNotReplaceInput(
+    root, edit, compositeDirectory, declaredInputs, { directory: true },
+  ));
+  assert.doesNotThrow(() => ensureOutputDoesNotReplaceInput(
+    root, edit, compositeFile, declaredInputs,
+  ));
 });
 
 test("B17: 空のディレクトリと前回の書き出し（印つき）は置き換えられる", async (t) => {

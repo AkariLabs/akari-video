@@ -1,11 +1,16 @@
 import { spawn } from "node:child_process";
-import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
 import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
 import { verifyBakedAlphaVideo, verifyFinalVideo, verifyPngSequence } from "./ffprobe.mjs";
 import { buildOsrReceipt, normalizeOsrWarmUp } from "./receipt.mjs";
 import { launchElectronExport, resolveElectronLauncher } from "./runner.mjs";
+import {
+  ensureOutputDoesNotReplaceInput,
+  loadProjectEditForOutputSafety,
+  writePngOutputReceipt,
+} from "./output-safety.mjs";
 
 export async function exportWithOsr({
   projectRoot,
@@ -37,6 +42,7 @@ export async function exportWithOsr({
   launcherResolver = resolveElectronLauncher,
   launcherRunner = launchElectronExport,
   launcher: suppliedLauncher = null,
+  declaredInputs = [],
 } = {}) {
   const baked = bake !== null && bake !== undefined;
   if (baked && (!bake.overlayId || String(bake.overlayId) === "")) {
@@ -46,13 +52,26 @@ export async function exportWithOsr({
   // ベイクも stamp 検証を使う（透明ページでも stamp 行は出力前に落とす）。
   const runtime = resolveOsrRuntimeOptions({ env, soft, verify });
   const effectiveVerify = runtime.verify;
+  const pngOutput = effectiveCodec === "png";
+  let outputEdit = null;
+  if (pngOutput) {
+    // 単体 CLI も render-cut と同じ規則で出力先を確かめてから書く。
+    outputEdit = await loadProjectEditForOutputSafety(projectRoot, editPath);
+    ensureOutputDoesNotReplaceInput(projectRoot, outputEdit, out, declaredInputs, { directory: true });
+  }
   const launcher = suppliedLauncher ?? await launcherResolver({ env });
   if (launcher.tier === 3) {
     throw new Error(`OSR export unavailable: ${launcher.reason ?? "Electron unavailable"}`);
   }
-  const videoOnlyPath = effectiveCodec === "png"
-    ? `${out}.osr-frames`
-    : `${out}.osr-video.${effectiveCodec === "prores422" || effectiveCodec === "prores4444" ? "mov" : "mp4"}`;
+  let workDirectory = null;
+  let videoOnlyPath;
+  if (pngOutput) {
+    await mkdir(dirname(out), { recursive: true });
+    workDirectory = await mkdtemp(join(dirname(out), ".akari-osr-png-"));
+    videoOnlyPath = join(workDirectory, "frames");
+  } else {
+    videoOnlyPath = `${out}.osr-video.${effectiveCodec === "prores422" || effectiveCodec === "prores4444" ? "mov" : "mp4"}`;
+  }
   try {
     const launched = await launcherRunner(launcher, {
       projectRoot, out: videoOnlyPath, fps, width, height, outputWidth, outputHeight, duration, frames, quality, encoder, codec: effectiveCodec,
@@ -77,7 +96,9 @@ export async function exportWithOsr({
     if (baked) {
       // ベイク mov は音声を持たない（断片内の音声は捨てる・契約 §14）。
       await copyFile(videoOnlyPath, out);
-    } else if (codec === "png") {
+    } else if (pngOutput) {
+      ensureOutputDoesNotReplaceInput(projectRoot, outputEdit, out, declaredInputs, { directory: true });
+      await writePngOutputReceipt(videoOnlyPath);
       await rm(out, { recursive: true, force: true });
       await rename(videoOnlyPath, out);
       sourceHasAudio = await exportPcmAudio({
@@ -147,7 +168,11 @@ export async function exportWithOsr({
       }),
     };
   } finally {
-    await rm(videoOnlyPath, { recursive: effectiveCodec === "png", force: true }).catch(() => {});
+    if (workDirectory !== null) {
+      await rm(workDirectory, { recursive: true, force: true }).catch(() => {});
+    } else {
+      await rm(videoOnlyPath, { force: true }).catch(() => {});
+    }
   }
 }
 

@@ -1,9 +1,6 @@
-export class RefusalError extends Error {
-  constructor(message, exitCode = 1) {
-    super(message);
-    this.exitCode = exitCode;
-  }
-}
+import { RefusalError } from "../../osr-export/src/output-safety.mjs";
+export { RefusalError };
+
 export class ExecutionError extends Error {}
 
 export function parseJson(text, label) {
@@ -13,7 +10,6 @@ export function parseJson(text, label) {
     throw new ExecutionError(`${label} is not valid JSON: ${messageOf(error)}`);
   }
 }
-
 
 export function messageOf(error) {
   return error instanceof Error ? error.message : String(error);

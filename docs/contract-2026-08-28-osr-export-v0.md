@@ -101,6 +101,12 @@ ffmpeg入力は `-f rawvideo -pixel_format bgra -video_size WxH -framerate fps -
 
 ffprobe timeoutは `max(120000, frames × 100)` msとする。尺、フレーム数、解像度をplanと照合する。
 
+`codec: "png"` の連番出力は、単体 CLI と `exportWithOsr` のどちらも `render-cut` と同じ出力先検査を通す
+（宣言済み入力の祖先・同一、プロジェクト root とその祖先、`edit.json` のあるディレクトリ、シンボリックリンク、
+印の無い非空ディレクトリを拒否し、前回の印 `.akari-render-receipt.json` がある連番だけを置き換える）。
+連番は実行ごとに排他作成した一時ディレクトリへ書き、`out` へ移す前に印を付ける。片付けるのはその実行が
+作った一時ディレクトリだけで、既存の `${out}.osr-frames` 等や出力先を再帰削除しない。
+
 ## 8. メモリと長尺
 
 - GPU描画の警戒線: 768 MiB / export、hard stop: 1,024 MiB / export（1080p 基準）。

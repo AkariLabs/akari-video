@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { t } from "../../i18n/index.mjs";
-import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 
 import { BAKED_ALPHA_INTAKE_REASON } from "../../media-bin/src/alpha-intake.mjs";
@@ -19,6 +19,11 @@ import { buildGpuReceipt } from "./receipt.mjs";
 import { buildGpuElectronArguments, buildGpuOutputArguments, launchGpuExport, resolveGpuLauncher } from "./runner.mjs";
 import { writeCapabilityCache } from "./capability-cache.mjs";
 import { DOM_LAYER_UNAVAILABLE_REASON } from "./dom-capability-probe.js";
+import {
+  ensureOutputDoesNotReplaceInput,
+  loadProjectEditForOutputSafety,
+  writePngOutputReceipt,
+} from "../../osr-export/src/output-safety.mjs";
 
 export const HEVC_UNSUPPORTED_REASON = "hevc-unsupported";
 // auto のとき OSR へ切り替えて完走させる失敗理由。memory-hard-stop は「この機械では
@@ -100,6 +105,7 @@ export async function exportWithGpu({
   audioMuxer = muxSourceAudio,
   videoTagger = tagVideoOnly,
   finalVerifier = verifyFinalVideoWithDecode,
+  declaredInputs = [],
 } = {}) {
   if (eligibility?.eligible !== true && !(force && eligibility?.summary?.unsupported === 0)) {
     throw new Error(`GPU eligibility failed: ${formatEligibilityFailures(eligibility)}`);
@@ -116,6 +122,10 @@ export async function exportWithGpu({
     throw new Error(`GPU codec must be h264|hevc for the webcodecs sink, got: ${codec}`);
   }
   if (sinkMode && trapReadback) throw new Error("--trap-readback cannot be combined with the readback sink");
+  const outputEdit = codec === "png" ? await loadProjectEditForOutputSafety(projectRoot) : null;
+  if (codec === "png") {
+    ensureOutputDoesNotReplaceInput(projectRoot, outputEdit, out, declaredInputs, { directory: true });
+  }
   const encoding = sinkMode
     ? { quality, bitrate: null, quantizer: null }
     : resolveGpuEncoding({
@@ -128,10 +138,12 @@ export async function exportWithGpu({
       });
   const launcher = suppliedLauncher ?? await launcherResolver({ env });
   if (launcher?.tier === 3) throw new Error(`GPU export unavailable: ${launcher.reason ?? "Electron unavailable"}`);
+  await mkdir(dirname(out), { recursive: true });
+  const workDirectory = await mkdtemp(join(dirname(out), ".akari-gpu-export-"));
   const videoOnlyPath = sinkMode
-    ? codec === "png" ? `${out}.gpu-frames` : `${out}.gpu-video.mov`
-    : `${out}.gpu-video.mp4`;
-  const runPath = join(dirname(videoOnlyPath), "run.json");
+    ? codec === "png" ? join(workDirectory, "frames") : join(workDirectory, "video.mov")
+    : join(workDirectory, "video.mp4");
+  const runPath = join(workDirectory, "run.json");
   try {
     const launched = await launcherRunner(launcher, {
       projectRoot,
@@ -154,7 +166,7 @@ export async function exportWithGpu({
       verifyFrames,
       dumpFrames,
       preview,
-      previewOutputDirectory,
+      previewOutputDirectory: previewOutputDirectory ?? join(dirname(out), "previews"),
       collectLuma,
       progress,
       gpuPreference,
@@ -193,6 +205,9 @@ export async function exportWithGpu({
         codec,
         out,
         videoOnlyPath,
+        projectRoot,
+        edit: outputEdit,
+        declaredInputs,
         audioSourcePath,
         ffmpegCommand: ffmpegCommand ?? resolveFfmpeg({ env }),
         ffprobeCommand: resolvedFfprobe,
@@ -301,7 +316,7 @@ export async function exportWithGpu({
     await attachGpuFailureContext(error, runPath, projectRoot);
     throw error;
   } finally {
-    await rm(videoOnlyPath, { recursive: true, force: true }).catch(() => {});
+    await rm(workDirectory, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -325,6 +340,9 @@ async function finalizeReadbackSink({
   codec,
   out,
   videoOnlyPath,
+  projectRoot,
+  edit,
+  declaredInputs,
   audioSourcePath,
   ffmpegCommand,
   ffprobeCommand,
@@ -337,6 +355,8 @@ async function finalizeReadbackSink({
   io,
 }) {
   if (codec === "png") {
+    ensureOutputDoesNotReplaceInput(projectRoot, edit, out, declaredInputs, { directory: true });
+    await writePngOutputReceipt(videoOnlyPath);
     await rm(out, { recursive: true, force: true });
     await rename(videoOnlyPath, out);
     const sourceHasAudio = await exportPcmAudio({
