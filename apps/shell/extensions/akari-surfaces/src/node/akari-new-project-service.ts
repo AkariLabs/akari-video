@@ -5,7 +5,10 @@ import { dirname, resolve, join, basename, extname, isAbsolute, relative, win32 
 import { homedir } from 'os';
 import { pathToFileURL } from 'url';
 import URI from '@theia/core/lib/common/uri';
-import { AkariLibraryStatus, AkariNewProjectService, AkariPlaybook, AkariPlaybookListEntry, AkariToolId, AkariToolInstallProgress, AkariToolInstallResult } from '../common/akari-new-project-protocol';
+import { detectInjectionSuspect } from 'akari-project/lib/common/external-text';
+import { normalizeAkariUrl } from 'akari-video/src/service-urls.cjs';
+import { AkariLabHandoffResult, AkariLibraryStatus, AkariNewProjectService, AkariPlaybook, AkariPlaybookListEntry, AkariToolId, AkariToolInstallProgress, AkariToolInstallResult } from '../common/akari-new-project-protocol';
+import { LAB_HANDOFF_CODE_PATTERN, LAB_HANDOFF_MAX_BODY_BYTES, parseAndValidateHandoffEnvelope } from '../common/lab-handoff-link';
 import { LibraryStorageItem, summarizeLibraryStorage } from '../common/library-storage';
 import { selectLabCleanupTargets } from './library-cleanup';
 import { LibraryMigrationContribution } from './library-migration-contribution';
@@ -77,6 +80,106 @@ const UPWARD_SEARCH_MAX_DEPTH = 12;
 const PLAYBOOK_CATEGORIES = new Set(['film', 'short-drama', 'mv', 'explainer', 'product', 'vlog', 'cm', 'education', 'clip', 'logo']);
 const PREVIEW_MAX_BYTES = 1024 * 1024;
 const PREVIEW_MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
+const STORE_CREDENTIALS_FILE = 'store-credentials.json';
+const LAB_HANDOFF_DIRNAME = 'lab-handoff';
+const LAB_HANDOFF_TIMEOUT_MS = 15_000;
+const LAB_HANDOFF_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+interface PlaybookValidatorModule {
+    validatePlaybookFiles(
+        jsonPath: string,
+        markdownPath?: string
+    ): Promise<{ ok: boolean; errors: string[]; warnings: string[] }>;
+}
+
+function buildHandoffEndpoint(storeUrl: string, code: string): string | undefined {
+    let parsed: URL;
+    try {
+        parsed = new URL(storeUrl);
+    } catch {
+        return undefined;
+    }
+    const allowedHttps = parsed.protocol === 'https:';
+    const allowedLoopbackHttp = parsed.protocol === 'http:'
+        && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+    if (!allowedHttps && !allowedLoopbackHttp) {
+        return undefined;
+    }
+    return `${storeUrl.replace(/\/+$/, '')}/v1/handoff/${encodeURIComponent(code)}`;
+}
+
+async function readResponseTextWithLimit(
+    response: Response,
+    maxBytes: number
+): Promise<{ ok: true; text: string } | { ok: false; status: 'too-large' | 'network' }> {
+    const contentLengthHeader = response.headers?.get?.('content-length');
+    if (contentLengthHeader !== null && contentLengthHeader !== undefined && contentLengthHeader !== '') {
+        const declared = Number(contentLengthHeader);
+        if (Number.isFinite(declared) && declared > maxBytes) {
+            await response.body?.cancel?.().catch(() => undefined);
+            return { ok: false, status: 'too-large' };
+        }
+    }
+    if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        const chunks: Buffer[] = [];
+        let total = 0;
+        try {
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) {
+                    break;
+                }
+                const chunk = Buffer.isBuffer(value)
+                    ? value
+                    : value instanceof Uint8Array
+                        ? Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+                        : Buffer.from(String(value), 'utf8');
+                total += chunk.byteLength;
+                if (total > maxBytes) {
+                    await reader.cancel().catch(() => undefined);
+                    return { ok: false, status: 'too-large' };
+                }
+                chunks.push(chunk);
+            }
+            return { ok: true, text: Buffer.concat(chunks, total).toString('utf8') };
+        } catch {
+            await reader.cancel().catch(() => undefined);
+            return { ok: false, status: 'network' };
+        }
+    }
+    try {
+        if (typeof response.arrayBuffer === 'function') {
+            const buffer = await response.arrayBuffer();
+            if (buffer.byteLength > maxBytes) {
+                return { ok: false, status: 'too-large' };
+            }
+            return { ok: true, text: Buffer.from(buffer).toString('utf8') };
+        }
+        if (typeof response.text === 'function') {
+            const text = await response.text();
+            if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+                return { ok: false, status: 'too-large' };
+            }
+            return { ok: true, text };
+        }
+        return { ok: false, status: 'network' };
+    } catch {
+        return { ok: false, status: 'network' };
+    }
+}
+
+function hasSuspectInstruction(markdown: string): boolean {
+    if (detectInjectionSuspect(markdown)) {
+        return true;
+    }
+    for (let offset = 2500; offset < markdown.length; offset += 2500) {
+        if (detectInjectionSuspect(markdown.slice(offset))) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /** Resolve only small images inside the playbook directory, including after symlinks. */
 async function playbookPreviewData(dir: string, preview: AkariPlaybook['preview']): Promise<{ coverUri?: string; frameUris?: string[] }> {
@@ -165,6 +268,14 @@ function isPlaybook(value: unknown): value is AkariPlaybook {
 export class AkariNewProjectServiceImpl implements AkariNewProjectService {
     @inject(LibraryMigrationContribution)
     protected readonly migration!: LibraryMigrationContribution;
+
+    protected fetchImpl: typeof fetch = fetch;
+    protected now: () => number = () => Date.now();
+    protected akariHome?: string;
+
+    protected resolveAkariHome(): string {
+        return this.akariHome || process.env.AKARI_HOME || join(homedir(), '.akari');
+    }
 
     async takeLibraryMigrationNotice(): Promise<string | undefined> {
         return this.migration.takeNotice();
@@ -343,6 +454,221 @@ export class AkariNewProjectServiceImpl implements AkariNewProjectService {
         const html = await fs.readFile(report, 'utf8');
         const note = `<p>${t('surfaces.home.playbookFallbackNote.message')}</p>`;
         await fs.writeFile(report, html.includes('</body>') ? html.replace('</body>', `${note}</body>`) : `${html}\n${note}`);
+    }
+
+    async fetchLabHandoff(code: string): Promise<AkariLabHandoffResult> {
+        if (typeof code !== 'string' || !LAB_HANDOFF_CODE_PATTERN.test(code)) {
+            return { status: 'invalid' };
+        }
+        const home = this.resolveAkariHome();
+        const handoffRoot = join(home, LAB_HANDOFF_DIRNAME);
+        await this.cleanupStaleLabHandoffs(handoffRoot);
+
+        const credentials = await this.readStoreCredentials(home);
+        if (!credentials) {
+            return { status: 'not-connected' };
+        }
+        const endpoint = buildHandoffEndpoint(credentials.url, code);
+        if (!endpoint) {
+            return { status: 'network' };
+        }
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), LAB_HANDOFF_TIMEOUT_MS);
+        let response: Response;
+        let bodyResult: { ok: true; text: string } | { ok: false; status: 'too-large' | 'network' };
+        try {
+            try {
+                response = await this.fetchImpl(endpoint, {
+                    method: 'GET',
+                    headers: {
+                        authorization: `Bearer ${credentials.token}`,
+                        accept: 'application/json'
+                    },
+                    redirect: 'error',
+                    signal: controller.signal
+                });
+            } catch {
+                return { status: 'network' };
+            }
+            bodyResult = await readResponseTextWithLimit(response, LAB_HANDOFF_MAX_BODY_BYTES);
+        } finally {
+            clearTimeout(timer);
+        }
+
+        if ('status' in bodyResult) {
+            return { status: bodyResult.status };
+        }
+
+        let parsedBody: unknown;
+        let hasJson = false;
+        try {
+            parsedBody = JSON.parse(bodyResult.text);
+            hasJson = true;
+        } catch {
+            hasJson = false;
+        }
+
+        if (response.status !== 200) {
+            const errorCode = hasJson && parsedBody && typeof parsedBody === 'object' && 'error' in parsedBody
+                && typeof (parsedBody as { error?: unknown }).error === 'string'
+                ? (parsedBody as { error: string }).error
+                : undefined;
+            if (response.status === 401 && (errorCode === 'unauthorized' || errorCode === 'token_revoked' || errorCode === undefined)) {
+                return { status: 'reconnect' };
+            }
+            if (response.status === 404) {
+                return { status: 'not-found' };
+            }
+            if (response.status === 410) {
+                if (errorCode === 'handoff_expired') {
+                    return { status: 'expired' };
+                }
+                if (errorCode === 'handoff_used') {
+                    return { status: 'used' };
+                }
+                return { status: 'network' };
+            }
+            if (response.status === 429) {
+                return { status: 'rate-limited' };
+            }
+            return { status: 'network' };
+        }
+
+        if (!hasJson) {
+            return { status: 'network' };
+        }
+
+        const prepared = parseAndValidateHandoffEnvelope(parsedBody);
+        if ('status' in prepared) {
+            return { status: prepared.status };
+        }
+        if (!isPlaybook(prepared.playbook)) {
+            return { status: 'invalid' };
+        }
+
+        const validator = await this.loadPlaybookValidator();
+        if (!validator) {
+            return { status: 'invalid' };
+        }
+
+        const playbook = prepared.playbook;
+        const playbookMd = prepared.playbookMd;
+        const hadHandoffRoot = await this.isDirectory(handoffRoot);
+        const tempDir = join(handoffRoot, `.staging-${playbook.id}-${process.pid}-${this.now()}-${Math.random().toString(36).slice(2, 8)}`);
+        const finalDir = join(handoffRoot, playbook.id);
+        try {
+            await fs.mkdir(tempDir, { recursive: true });
+            const tempJsonPath = join(tempDir, 'playbook.json');
+            const tempMdPath = join(tempDir, 'playbook.md');
+            await fs.writeFile(tempJsonPath, `${JSON.stringify(playbook, null, 2)}\n`, 'utf8');
+            await fs.writeFile(tempMdPath, playbookMd, 'utf8');
+
+            const checked = await validator.validatePlaybookFiles(tempJsonPath, tempMdPath);
+            if (!checked?.ok) {
+                throw new Error('invalid-playbook');
+            }
+
+            const backupDir = `${tempDir}-prev`;
+            let movedExisting = false;
+            if (await fs.lstat(finalDir).then(() => true, () => false)) {
+                try {
+                    await fs.rename(finalDir, backupDir);
+                    movedExisting = true;
+                } catch {
+                    await fs.rm(finalDir, { recursive: true, force: true });
+                }
+            }
+            try {
+                await fs.rename(tempDir, finalDir);
+            } catch (renameError) {
+                if (movedExisting) {
+                    await fs.rename(backupDir, finalDir).catch(() => undefined);
+                }
+                throw renameError;
+            }
+            if (movedExisting) {
+                await fs.rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
+            }
+        } catch {
+            await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+            if (!hadHandoffRoot) {
+                await fs.rmdir(handoffRoot).catch(() => undefined);
+            }
+            return { status: 'invalid' };
+        }
+
+        const warnings: Array<'suspect'> = hasSuspectInstruction(playbookMd) ? ['suspect'] : [];
+        const entry: AkariPlaybookListEntry = {
+            dir: finalDir,
+            source: 'lab',
+            playbook
+        };
+        return { status: 'ok', entry, warnings };
+    }
+
+    protected async readStoreCredentials(home: string): Promise<{ url: string; token: string } | undefined> {
+        try {
+            const raw = await fs.readFile(join(home, STORE_CREDENTIALS_FILE), 'utf8');
+            const parsed = JSON.parse(raw) as { token?: unknown; url?: unknown };
+            if (typeof parsed?.token !== 'string' || !parsed.token || typeof parsed?.url !== 'string' || !parsed.url) {
+                return undefined;
+            }
+            return { token: parsed.token, url: normalizeAkariUrl(parsed.url) };
+        } catch {
+            return undefined;
+        }
+    }
+
+    protected async cleanupStaleLabHandoffs(handoffRoot: string): Promise<void> {
+        const cutoff = this.now() - LAB_HANDOFF_RETENTION_MS;
+        const entries = await fs.readdir(handoffRoot, { withFileTypes: true }).catch(() => []);
+        for (const entry of entries) {
+            if (!entry.isDirectory() && !entry.isSymbolicLink()) {
+                continue;
+            }
+            const candidate = join(handoffRoot, entry.name);
+            try {
+                const stat = await fs.lstat(candidate);
+                if (stat.mtimeMs < cutoff) {
+                    await fs.rm(candidate, { recursive: true, force: true });
+                }
+            } catch {
+                // Ignore cleanup errors and continue receiving the current handoff.
+            }
+        }
+    }
+
+    protected async loadPlaybookValidator(): Promise<PlaybookValidatorModule | undefined> {
+        const candidates: string[] = [];
+        const scaffoldCandidate = await this.findUpwardFile('packages/project-scaffold/src/index.mjs');
+        if (scaffoldCandidate) {
+            candidates.push(resolve(dirname(scaffoldCandidate), '../../schemas/validate-playbook.mjs'));
+        }
+        for (const relativeTarget of [
+            'packages/schemas/validate-playbook.mjs',
+            'schemas/validate-playbook.mjs',
+            'packages/akari-launcher/vendor/packages/schemas/validate-playbook.mjs'
+        ]) {
+            const found = await this.findUpwardFile(relativeTarget);
+            if (found && !candidates.includes(found)) {
+                candidates.push(found);
+            }
+        }
+        for (const candidate of candidates) {
+            if (!(await this.isFile(candidate)) || !(await this.isFile(join(dirname(candidate), 'playbook.schema.json')))) {
+                continue;
+            }
+            try {
+                const validator = await importEsm<PlaybookValidatorModule>(pathToFileURL(candidate).toString());
+                if (typeof validator?.validatePlaybookFiles === 'function') {
+                    return validator;
+                }
+            } catch {
+                // Try the next candidate location.
+            }
+        }
+        return undefined;
     }
 
     protected async loadScaffoldModule(): Promise<ProjectScaffoldModule> {

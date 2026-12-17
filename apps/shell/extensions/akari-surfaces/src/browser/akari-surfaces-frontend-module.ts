@@ -20,6 +20,7 @@ import { AkariHomeWidget } from './akari-home-widget';
 import { AkariUpdateToast } from './home/update-toast';
 import { AkariProjectLauncherCommandContribution } from './akari-project-launcher-dialog';
 import { AkariPreferenceContribution, AKARI_VIBE_PREVIEW_ENABLED } from './akari-preferences';
+import { AkariLabHandoffHomeOpener, AkariLabHandoffOpenHandler } from './akari-lab-handoff-open-handler';
 import { AkariSurfaceOpenHandler } from './akari-surface-open-handler';
 import { AkariWelcomeWindowTitleContribution, AkariWelcomeWindowTitleUpdater } from './akari-welcome-window-title-contribution';
 import { AkariNewProjectService, AKARI_NEW_PROJECT_SERVICE_PATH } from '../common/akari-new-project-protocol';
@@ -143,6 +144,9 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     bind(CommandContribution).toService(AkariHomeCommandContribution);
     bind(MenuContribution).toService(AkariHomeCommandContribution);
     bind(KeybindingContribution).toService(AkariHomeCommandContribution);
+    bind(AkariLabHandoffHomeOpener).toService(AkariHomeCommandContribution);
+    bind(AkariLabHandoffOpenHandler).toSelf().inSingletonScope();
+    bind(OpenHandler).toService(AkariLabHandoffOpenHandler);
 
     // プロジェクト・ランチャーの手動再表示コマンド（task 2026-08-17-home-launcher-popup・
     // 正本 §3.2「手動再表示」）。ダイアログ自体は akari-project-launcher-dialog.ts が持つ。

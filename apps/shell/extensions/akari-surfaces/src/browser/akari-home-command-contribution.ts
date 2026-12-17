@@ -187,7 +187,7 @@ export class AkariHomeCommandContribution implements CommandContribution, MenuCo
     }
 
     /** ホームを main エリアに出して前面にする（無ければ作る）。 */
-    protected async revealHome(): Promise<AkariHomeWidget> {
+    async revealHome(): Promise<AkariHomeWidget> {
         const widget = await this.widgetManager.getOrCreateWidget<AkariHomeWidget>(AkariHomeWidget.ID);
         if (!widget.isAttached) {
             this.shell.addWidget(widget, { area: 'main', rank: 10 });

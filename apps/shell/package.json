@@ -67,6 +67,7 @@
           "editor.unusualLineTerminators": "off"
         },
         "electron": {
+          "uriScheme": "akari-video",
           "windowOptions": {
             "titleBarStyle": "hiddenInset",
             "trafficLightPosition": { "x": 12, "y": 12 },
@@ -479,6 +480,12 @@
         "filter": [
           "*.mjs"
         ]
+      }
+    ],
+    "protocols": [
+      {
+        "name": "AKARI Video",
+        "schemes": ["akari-video"]
       }
     ],
     "mac": {

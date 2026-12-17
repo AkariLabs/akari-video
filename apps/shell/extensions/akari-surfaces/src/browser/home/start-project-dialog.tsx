@@ -14,6 +14,7 @@ export interface StartProjectDialogProps {
     step: 'start' | 'playbooks'; playbooks: AkariPlaybookListEntry[];
     selected?: AkariPlaybookListEntry; category?: PlaybookCategory; source: PlaybookSource;
     tools?: AkariToolCheckResponse; busy: boolean;
+    handoff?: { dir: string; warnings?: ReadonlyArray<'suspect'> };
     onName: (value: string) => void; onChannelMenu: () => void; onChannel: (value: string) => void;
     onNewChannel: () => void; onStandalone: () => void; onStep: (step: 'start' | 'playbooks') => void;
     onCategory: (category?: PlaybookCategory) => void; onSource: (source: PlaybookSource) => void;
@@ -88,6 +89,8 @@ export function StartProjectDialog(p: StartProjectDialogProps): React.ReactEleme
     const visible = p.playbooks.filter(entry => (!p.category || entry.playbook.category === p.category)
         && (p.source === 'all' || entry.source === p.source));
     const selected = p.selected && visible.some(entry => entry.dir === p.selected?.dir) ? p.selected : undefined;
+    const isHandoffSelected = Boolean(selected && p.handoff && selected.dir === p.handoff.dir);
+    const showHandoffSuspect = Boolean(isHandoffSelected && p.handoff?.warnings?.includes('suspect'));
     const rows = selected && p.tools ? buildPlaybookSheetRows(selected.playbook, p.tools) : [];
     const sourceEntries = p.playbooks.filter(entry => p.source === 'all' || entry.source === p.source);
     const categoryCount = (category?: PlaybookCategory): number => sourceEntries.filter(entry => !category || entry.playbook.category === category).length;
@@ -120,7 +123,7 @@ export function StartProjectDialog(p: StartProjectDialogProps): React.ReactEleme
             <div className='akari-start-list'><h4>{t('surfaces.home.playbookListHeading.message', { category: p.category ? playbookCategoryLabel(p.category) : t('surfaces.home.playbookAll.label'), count: visible.length })}</h4><div className='akari-start-card-grid'>{visible.length === 0 ? (p.source === 'lab'
                 ? <p data-akari-playbook-empty='true'>{t('surfaces.home.playbookLabEmpty.message')} <a href='https://akari.video/lab/#playbooks' target='_blank' rel='noopener noreferrer'>{t('surfaces.home.playbookLabCatalog.link')}</a><br />{t('surfaces.home.playbookLabInstall.message')}</p>
                 : <p data-akari-playbook-empty='true'>{t('surfaces.home.playbookEmpty.message')}</p>) : visible.map(entry => <PlaybookCard key={entry.dir} entry={entry} selected={selected?.dir === entry.dir} onSelect={() => p.onSelect(entry)} />)}</div></div>
-            <aside className='akari-start-detail'>{selected ? <><h4>{selected.playbook.name}</h4><div className='akari-start-sheet' data-akari-playbook-sheet='true'><PlaybookPreview entry={selected} />{p.tools ? rows.map(row => <section key={row.key} data-akari-sheet-row={row.key}><div className='akari-start-row-heading'><b>{row.label}</b><span>{row.summary}</span></div>{row.settingPairs && <div className='akari-start-settings-table'>{row.settingPairs.map(([key, value]) => <React.Fragment key={key}><small>{key}</small><small>{value}</small></React.Fragment>)}</div>}{row.items.map((item, index) => <small key={index}>{item}</small>)}</section>) : <p>{t('surfaces.home.playbookCheckingTools.message')}</p>}</div>
+            <aside className='akari-start-detail'>{selected ? <><h4>{selected.playbook.name}</h4><div className='akari-start-sheet' data-akari-playbook-sheet='true'>{showHandoffSuspect && <div className='akari-start-standalone-note' role='alert' data-akari-lab-handoff-suspect='true'><p>{t('surfaces.home.labHandoffSuspect.message')}</p></div>}{isHandoffSelected && <p data-akari-lab-handoff-received='true'>{t('surfaces.home.labHandoffReceived.label')}</p>}<PlaybookPreview entry={selected} />{p.tools ? rows.map(row => <section key={row.key} data-akari-sheet-row={row.key}><div className='akari-start-row-heading'><b>{row.label}</b><span>{row.summary}</span></div>{row.settingPairs && <div className='akari-start-settings-table'>{row.settingPairs.map(([key, value]) => <React.Fragment key={key}><small>{key}</small><small>{value}</small></React.Fragment>)}</div>}{row.items.map((item, index) => <small key={index}>{item}</small>)}</section>) : <p>{t('surfaces.home.playbookCheckingTools.message')}</p>}</div>
                 <div className='akari-start-actions'><button type='button' className='akari-start-button' onClick={() => p.onRead(selected)}><span aria-hidden='true'>▤</span>{t('surfaces.home.playbookRead.button')}</button><button type='button' className='akari-start-button primary' disabled={p.busy} onClick={() => p.onApply(selected)}><span aria-hidden='true'>＋</span>{t('surfaces.home.playbookApply.button')}</button></div></> : <p>{t('surfaces.home.playbookSelectHint.message')}</p>}</aside>
         </div>}
     </div>;

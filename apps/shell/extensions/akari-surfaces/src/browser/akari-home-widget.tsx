@@ -84,6 +84,8 @@ import { GuideAnnouncementToast } from '../onboarding/announcement-toast';
 import { shouldResumeOnboarding } from '../onboarding/model';
 import { CurrentProjectBand, HomeScrim, homePanelCss } from './home/home-panels';
 import { StartProjectDialog, PlaybookCategory, PlaybookSource } from './home/start-project-dialog';
+import { labHandoffErrorMessage, mergePlaybooksWithHandoff } from './home/start-project-model';
+import { LabHandoffExecutionGate } from './akari-lab-handoff-open-handler';
 import { BUILTIN_PROJECT_TEMPLATES, defaultProjectTitle, parseTemplateMarkdown, planFileName, ProjectTemplate } from './home/project-templates';
 import { computeProjectStages, EMPTY_PRESENCE, ProjectProgressService, stageSummary, ProjectStageKey } from './home/project-progress';
 import { ProjectCard, ProjectListView, projectListCss } from './home/project-list-view';
@@ -442,6 +444,9 @@ export class AkariHomeWidget extends ReactWidget {
     protected startSource: PlaybookSource = 'all';
     protected startTools: AkariToolCheckResponse | undefined;
     protected startPlaybookLoadId = 0;
+    protected startHandoffEntry: AkariPlaybookListEntry | undefined;
+    protected startHandoffWarnings: Array<'suspect'> = [];
+    protected readonly labHandoffGate = new LabHandoffExecutionGate();
     protected startChannelCreation = false;
     protected startStandaloneFlow = false;
     protected pendingCreatePlaybook: AkariPlaybookListEntry | undefined;
@@ -1690,6 +1695,8 @@ export class AkariHomeWidget extends ReactWidget {
         this.startSource = 'all';
         this.startStandaloneFlow = false;
         this.pendingCreatePlaybook = undefined;
+        this.startHandoffEntry = undefined;
+        this.startHandoffWarnings = [];
         try {
             const rootUri = this.creatorRootUri ?? (this.creatorRootUri = await this.resolveCreatorRootDir());
             this.channels = rootUri ? await this.resolveManifestChannels(rootUri) : [CREATOR_ROOT_DEFAULT_CHANNEL];
@@ -1702,14 +1709,73 @@ export class AkariHomeWidget extends ReactWidget {
         }
     };
 
-    protected async loadStartPlaybooks(): Promise<void> {
+    openLabHandoff = async (code: string): Promise<void> => {
+        if (this.startingNewProject || this.labHandoffGate.isRunning) return;
+        await this.labHandoffGate.run(async () => {
+            let postAction: (() => void) | undefined;
+            this.startingNewProject = true;
+            this.update();
+            try {
+                const result = await this.newProjectService.fetchLabHandoff(code);
+                if (result.status !== 'ok') {
+                    if (result.status === 'not-connected' || result.status === 'reconnect') {
+                        const connectButton = t('surfaces.home.labHandoffConnect.button');
+                        postAction = () => {
+                            void this.messages.info(t('surfaces.home.labHandoffConnect.message'), connectButton).then(action => {
+                                if (action === connectButton) {
+                                    void this.openStoreSettings();
+                                }
+                            });
+                        };
+                    } else {
+                        const message = labHandoffErrorMessage(result.status);
+                        postAction = () => { void this.messages.warn(message); };
+                    }
+                    return;
+                }
+                const { entry, warnings } = result;
+                const now = new Date();
+                this.startDefaultName = defaultProjectTitle(t('surfaces.home.startDefaultName.label'), now);
+                this.startName = entry.playbook.name;
+                this.startStep = 'playbooks';
+                this.startChannelMenu = false;
+                this.startCategory = undefined;
+                this.startSource = 'all';
+                this.startStandaloneFlow = false;
+                this.pendingCreatePlaybook = undefined;
+                this.startHandoffEntry = entry;
+                this.startHandoffWarnings = warnings;
+
+                const rootUri = this.creatorRootUri ?? (this.creatorRootUri = await this.resolveCreatorRootDir());
+                this.channels = rootUri ? await this.resolveManifestChannels(rootUri) : [CREATOR_ROOT_DEFAULT_CHANNEL];
+                const preferredChannel = this.listChannel();
+                this.startChannel = this.channels.includes(preferredChannel) ? preferredChannel : this.channels[0];
+                this.startPlaybooks = [entry];
+                this.startSelected = entry;
+                this.homeDialog = 'start';
+                this.update();
+                await this.loadStartPlaybooks(entry);
+            } catch (error) {
+                console.error('[akari-surfaces] failed to open Lab handoff:', error);
+                postAction = () => { void this.messages.warn(t('surfaces.home.labHandoffNetwork.message')); };
+            } finally {
+                this.startingNewProject = false;
+                this.update();
+            }
+            postAction?.();
+        });
+    };
+
+    protected async loadStartPlaybooks(preferredSelected?: AkariPlaybookListEntry): Promise<void> {
         const loadId = ++this.startPlaybookLoadId;
         this.startTools = undefined;
         const tools = this.newProjectService.checkTools().catch(() => ({ platform: 'darwin', checkedAt: '', tools: [] } as AkariToolCheckResponse));
         const entries = await this.newProjectService.listPlaybooks(this.startChannel).catch(() => []);
         if (loadId !== this.startPlaybookLoadId) return;
-        this.startPlaybooks = entries;
-        this.startSelected = undefined;
+        const merged = mergePlaybooksWithHandoff(entries, this.startHandoffEntry);
+        this.startPlaybooks = merged;
+        const candidate = preferredSelected ?? this.startHandoffEntry;
+        this.startSelected = candidate && merged.some(item => item.dir === candidate.dir) ? candidate : undefined;
         this.update();
         const checked = await tools;
         if (loadId === this.startPlaybookLoadId) { this.startTools = checked; this.update(); }
@@ -2660,7 +2726,7 @@ export class AkariHomeWidget extends ReactWidget {
         } catch { this.messages.error(t('surfaces.home.openOutputPreview.error')); }
     }
 
-    protected closeHomeDialog = (): void => { this.homeDialog = undefined; this.startStandaloneFlow = false; this.startChannelCreation = false; this.update(); };
+    protected closeHomeDialog = (): void => { this.homeDialog = undefined; this.startStandaloneFlow = false; this.startChannelCreation = false; this.startHandoffEntry = undefined; this.startHandoffWarnings = []; this.update(); };
 
     protected async chooseStandaloneFolder(): Promise<void> {
         const picked = await this.fileDialogs.showOpenDialog({
@@ -2813,6 +2879,7 @@ export class AkariHomeWidget extends ReactWidget {
                 name={this.startName} channel={this.startChannel} channels={this.channels} channelMenu={this.startChannelMenu}
                 step={this.startStep} playbooks={this.startPlaybooks} selected={this.startSelected}
                 category={this.startCategory} source={this.startSource} tools={this.startTools} busy={this.startingNewProject}
+                handoff={this.startHandoffEntry ? { dir: this.startHandoffEntry.dir, warnings: this.startHandoffWarnings } : undefined}
                 onName={value => { this.startName = value; this.update(); }}
                 onChannelMenu={() => { this.startChannelMenu = !this.startChannelMenu; this.update(); }}
                 onChannel={value => { this.startChannel = value; this.startStandaloneFlow = false; this.startChannelMenu = false; if (this.startStep === 'playbooks') void this.loadStartPlaybooks(); this.update(); }}

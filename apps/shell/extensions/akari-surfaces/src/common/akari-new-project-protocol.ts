@@ -54,6 +54,10 @@ export interface AkariPlaybookListEntry {
     playbook: AkariPlaybook;
 }
 
+export type AkariLabHandoffResult =
+    | { status: 'ok'; entry: AkariPlaybookListEntry; warnings: Array<'suspect'> }
+    | { status: 'not-connected' | 'reconnect' | 'not-found' | 'expired' | 'used' | 'rate-limited' | 'network' | 'too-large' | 'invalid' };
+
 export interface AkariLibraryStatus {
     root: string;
     cloud: string | null;
@@ -131,6 +135,7 @@ export interface AkariNewProjectService {
     createProject(destinationUri: string, title?: string): Promise<void>;
     listPlaybooks(channel?: string): Promise<AkariPlaybookListEntry[]>;
     createProjectFromPlaybook(destinationUri: string, playbookDir: string, title?: string): Promise<void>;
+    fetchLabHandoff(code: string): Promise<AkariLabHandoffResult>;
 
     /**
      * U5「チャンネルに入れる」（task 2026-08-03-home-v5-terms）。単体プロジェクト

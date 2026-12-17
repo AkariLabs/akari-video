@@ -1,13 +1,19 @@
-import { app, BrowserWindow } from '@theia/core/electron-shared/electron';
+import { app, BrowserWindow, ipcMain } from '@theia/core/electron-shared/electron';
 import { isWindows } from '@theia/core/lib/common/os';
+import type { MaybePromise } from '@theia/core/lib/common/types';
 import { ElectronMainApplication, ElectronMainApplicationContribution } from '@theia/core/lib/electron-main/electron-main-application';
+import type { TheiaBrowserWindowOptions } from '@theia/core/lib/electron-main/theia-electron-window';
 import { injectable } from '@theia/core/shared/inversify';
 import type { FrontendApplicationConfig } from '@theia/application-package/lib/application-props';
+
+const APP_STATE_CHANGED_CHANNEL = 'ApplicationStateChanged';
 
 /** Theia が起動時の frame 設定を読む前に、Windows の古い native 設定を直す。 */
 @injectable()
 export class AkariElectronMainApplication extends ElectronMainApplication {
     protected normalizedFrame = false;
+    protected pendingOpenUrl: string | undefined;
+    protected readonly readyWindowIds = new Set<number>();
 
     protected override getDefaultOptions() {
         return { ...super.getDefaultOptions(), backgroundColor: '#0b1222' };
@@ -22,6 +28,46 @@ export class AkariElectronMainApplication extends ElectronMainApplication {
             }
         }
         return super.getTitleBarStyle(config);
+    }
+
+    override async createWindow(asyncOptions: MaybePromise<TheiaBrowserWindowOptions> = this.getDefaultTheiaWindowOptions()): Promise<BrowserWindow> {
+        const window = await super.createWindow(asyncOptions);
+        const id = window.webContents.id;
+        const onStateChanged = (event: Electron.IpcMainEvent, state: unknown): void => {
+            if (event.sender.id !== id) {
+                return;
+            }
+            if (state === 'ready') {
+                this.readyWindowIds.add(id);
+                const queued = this.pendingOpenUrl;
+                if (queued !== undefined) {
+                    this.pendingOpenUrl = undefined;
+                    void this.openUrl(queued);
+                }
+            } else {
+                this.readyWindowIds.delete(id);
+            }
+        };
+        ipcMain.on(APP_STATE_CHANGED_CHANNEL, onStateChanged);
+        window.once('closed', () => {
+            this.readyWindowIds.delete(id);
+            ipcMain.removeListener(APP_STATE_CHANGED_CHANNEL, onStateChanged);
+        });
+        return window;
+    }
+
+    override async openUrl(url: string): Promise<void> {
+        const readyIds = this.activeWindowStack.filter(id => this.readyWindowIds.has(id) && this.windows.has(id));
+        if (readyIds.length === 0) {
+            this.pendingOpenUrl = url;
+            return;
+        }
+        for (const id of readyIds) {
+            const window = this.windows.get(id);
+            if (window && await window.openUrl(url)) {
+                break;
+            }
+        }
     }
 }
 

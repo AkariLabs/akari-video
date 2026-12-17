@@ -2391,5 +2391,16 @@
   "surfaces.home.playbookPreviewPause.button": "Pause preview",
   "surfaces.home.playbookPreviewResume.button": "Resume preview",
   "surfaces.home.playbookPreviewFrame.button": "Show preview frame {frame}",
-  "surfaces.home.projectHomeActionHistory.button": "Activity"
+  "surfaces.home.projectHomeActionHistory.button": "Activity",
+  "surfaces.home.labHandoffReceived.label": "Playbook received from Lab",
+  "surfaces.home.labHandoffSuspect.message": "This Playbook contains text that looks like instructions to the AI. Read its contents before importing.",
+  "surfaces.home.labHandoffConnect.message": "Connect AKARI Video to your account, then click \"Open in app\" in Lab again.",
+  "surfaces.home.labHandoffConnect.button": "Connect",
+  "surfaces.home.labHandoffExpired.message": "This handoff expired (10 minutes). Click \"Open in app\" in Lab again.",
+  "surfaces.home.labHandoffUsed.message": "This handoff has already been used. Click \"Open in app\" in Lab again.",
+  "surfaces.home.labHandoffNotFound.message": "Handoff not found. Make sure you are signed in to Lab with the same account connected to this app.",
+  "surfaces.home.labHandoffRateLimited.message": "Too many handoff requests. Wait a moment and try again.",
+  "surfaces.home.labHandoffNetwork.message": "Could not receive the Playbook from Lab. Check your connection and try again.",
+  "surfaces.home.labHandoffTooLarge.message": "The received Playbook is too large.",
+  "surfaces.home.labHandoffInvalid.message": "Could not open the received Playbook because its format is invalid."
 }

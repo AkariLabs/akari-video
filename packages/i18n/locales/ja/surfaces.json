@@ -2391,5 +2391,16 @@
   "surfaces.home.playbookPreviewPause.button": "見本の再生を止める",
   "surfaces.home.playbookPreviewResume.button": "見本の再生を再開する",
   "surfaces.home.playbookPreviewFrame.button": "見本のコマ {frame} を見る",
-  "surfaces.home.projectHomeActionHistory.button": "やったこと"
+  "surfaces.home.projectHomeActionHistory.button": "やったこと",
+  "surfaces.home.labHandoffReceived.label": "Lab から受け取った作り方です",
+  "surfaces.home.labHandoffSuspect.message": "この作り方の文に、AI への指示のような文が含まれています。中身を読んでから取り込んでください",
+  "surfaces.home.labHandoffConnect.message": "AKARI Video をアカウントにつないでから、Lab でもう一度「アプリで開く」を押してください",
+  "surfaces.home.labHandoffConnect.button": "つなぐ",
+  "surfaces.home.labHandoffExpired.message": "受け渡しの期限（10 分）が切れました。Lab でもう一度「アプリで開く」を押してください",
+  "surfaces.home.labHandoffUsed.message": "この受け渡しはもう使われています。Lab でもう一度「アプリで開く」を押してください",
+  "surfaces.home.labHandoffNotFound.message": "受け渡しが見つかりません。Lab で、このアプリとつないだアカウントでログインしているか確かめてください",
+  "surfaces.home.labHandoffRateLimited.message": "受け渡しが続きました。少し待ってからもう一度お試しください",
+  "surfaces.home.labHandoffNetwork.message": "Lab から受け取れませんでした。通信を確かめて、もう一度お試しください",
+  "surfaces.home.labHandoffTooLarge.message": "受け取った作り方が大きすぎます",
+  "surfaces.home.labHandoffInvalid.message": "受け取った作り方の形が正しくないため、開けませんでした"
 }
