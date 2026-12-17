@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
-import { existsSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { constants as fsConstants, existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import * as runner from "../src/runner.mjs";
 
@@ -487,7 +491,7 @@ test("完了報告後に子が残れば SIGKILL し、報告 code 0 と出力で
     const result = await launchElectronExport({ tier: 2, executable: "/electron" }, {
       ...exportOptions(out), onStderr: (text) => warnings.push(text), onStdout: (text) => stdout.push(text),
     }, {
-      platform: "linux", env: {}, exitGraceMs: 20,
+      platform: "linux", getEffectiveUid: () => 1000, env: {}, exitGraceMs: 20,
       spawnImpl: lingeringSpawn({ chunks: ["PROGRESS exit code=0\n"], beforeOutput: () => writeFile(out, "video"), state }),
     });
     assert.equal(result.launcher.tier, 2);
@@ -505,7 +509,7 @@ test("完了報告 code 1 の子が残れば停止し、既存形式の失敗を
   await assert.rejects(launchElectronExport({ tier: 2, executable: "/electron" }, {
     ...exportOptions("/unused.mp4"), onStderr: (text) => warnings.push(text),
   }, {
-    platform: "linux", env: {}, exitGraceMs: 20,
+    platform: "linux", getEffectiveUid: () => 1000, env: {}, exitGraceMs: 20,
     spawnImpl: lingeringSpawn({ chunks: ["PROGRESS exit code=1\n"], state }),
   }), /OSR Electron が終了しました（終了コード: 1/u);
   assert.deepEqual(state.kills, ["SIGKILL"]);
@@ -522,7 +526,7 @@ test("停止要求が例外を投げても、報告 code 0 と出力で成功す
     await launchElectronExport({ tier: 2, executable: "/electron" }, {
       ...exportOptions(out), onStderr: (text) => warnings.push(text),
     }, {
-      platform: "linux", env: {}, exitGraceMs: 20,
+      platform: "linux", getEffectiveUid: () => 1000, env: {}, exitGraceMs: 20,
       spawnImpl: lingeringSpawn({ chunks: ["PROGRESS exit code=0\n"], beforeOutput: () => writeFile(out, "video"),
         killError: new Error("kill failed"), state }),
     });
@@ -538,7 +542,7 @@ test("完了報告後に猶予内で close すれば終了コードをそのま�
     const out = join(root, "video.mp4");
     const state = { kills: [] };
     await launchElectronExport({ tier: 2, executable: "/electron" }, exportOptions(out), {
-      platform: "linux", env: {}, exitGraceMs: 40,
+      platform: "linux", getEffectiveUid: () => 1000, env: {}, exitGraceMs: 40,
       spawnImpl: lingeringSpawn({ chunks: ["PROGRESS exit code=0\n"], beforeOutput: () => writeFile(out, "video"), closeAfterMs: 5, state }),
     });
     assert.deepEqual(state.kills, []);
@@ -551,7 +555,7 @@ test("完了報告なしの子は猶予より長く待っても止めず、close
     const out = join(root, "video.mp4");
     const state = { kills: [] };
     await launchElectronExport({ tier: 2, executable: "/electron" }, exportOptions(out), {
-      platform: "linux", env: {}, exitGraceMs: 10,
+      platform: "linux", getEffectiveUid: () => 1000, env: {}, exitGraceMs: 10,
       spawnImpl: lingeringSpawn({ beforeOutput: () => writeFile(out, "video"), closeAfterMs: 30, state }),
     });
     assert.deepEqual(state.kills, []);
@@ -567,7 +571,7 @@ test("分割された完了行は行末で一度だけ認識する", async () =>
     await launchElectronExport({ tier: 2, executable: "/electron" }, {
       ...exportOptions(out), onStderr: (text) => warnings.push(text),
     }, {
-      platform: "linux", env: {}, exitGraceMs: 20,
+      platform: "linux", getEffectiveUid: () => 1000, env: {}, exitGraceMs: 20,
       spawnImpl: lingeringSpawn({ chunks: ["PROGRESS exit code=", "0\nPROGRESS exit code=0\n"], chunkGapMs: 30,
         beforeOutput: () => writeFile(out, "video"), state }),
     });
@@ -582,7 +586,7 @@ test("終了コードの桁が分割されても改行前の code 1 を誤検出
   await assert.rejects(launchElectronExport({ tier: 2, executable: "/electron" }, {
     ...exportOptions("/unused.mp4"), onStderr: (text) => warnings.push(text),
   }, {
-    platform: "linux", env: {}, exitGraceMs: 20,
+    platform: "linux", getEffectiveUid: () => 1000, env: {}, exitGraceMs: 20,
     spawnImpl: lingeringSpawn({ chunks: ["PROGRESS exit code=1", "0\n"], chunkGapMs: 30, state }),
   }), /終了コード: 10/u);
   assert.deepEqual(state.kills, ["SIGKILL"]);
@@ -609,7 +613,7 @@ test("強制終了でも一時 userData を削除し、注入 stderr へ警告�
     await launchElectronExport({ tier: 2, executable: "/electron" }, {
       ...exportOptions(out), onStderr: (text) => otherWarnings.push(text),
     }, {
-      platform: "linux", env: { AKARI_EXPORT_EXIT_GRACE_MS: "20" },
+      platform: "linux", getEffectiveUid: () => 1000, env: { AKARI_EXPORT_EXIT_GRACE_MS: "20" },
       temporaryDirectory: () => root,
       stderr: { write: (text) => warnings.push(text) },
       spawnImpl: lingeringSpawn({
@@ -668,7 +672,7 @@ test("Electron の失敗は stderr の末尾 4KB を保持して転送する", a
   await assert.rejects(
     launchElectronExport({ tier: 1, executable: "/electron" }, { ...exportOptions("/unused.mp4"), onStderr: (text) => forwarded.push(text) }, {
       spawnImpl: spawnMock({ code: 1, stderr: ["x".repeat(5000), tail] }),
-      platform: "linux", env: {},
+      platform: "linux", getEffectiveUid: () => 1000, env: {},
     }),
     (error) => {
       assert.match(error.message, /末尾のエラー/u);
@@ -740,7 +744,7 @@ test("tier 1 の Electron 子プロセスは親の ELECTRON_RUN_AS_NODE を継�
     const calls = [];
     await launchElectronExport({ tier: 1, executable: "/desktop" }, exportOptions(out), {
       spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }),
-      env: { ELECTRON_RUN_AS_NODE: "1", PATH: "/usr/bin" },
+      env: { ELECTRON_RUN_AS_NODE: "1", PATH: "/usr/bin", DISPLAY: ":1" }, getEffectiveUid: () => 1000,
     });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].command, "/desktop");
@@ -932,7 +936,7 @@ test("darwin / linux / soft / off / OSR 出口の auto は registry に触らず
     const out = join(root, "video.mp4");
     const cases = [
       { platform: "darwin", options: {}, env: {}, reason: "platform" },
-      { platform: "linux", options: { exit: "gpu" }, env: {}, reason: "platform" },
+      { platform: "linux", options: { exit: "gpu" }, env: { DISPLAY: ":1" }, reason: "platform" },
       { platform: "win32", options: { soft: true, exit: "gpu" }, env: {}, reason: "soft" },
       { platform: "win32", options: { exit: "gpu" }, env: { AKARI_EXPORT_GPU_PREFERENCE: "off" }, reason: "policy-off" },
       { platform: "win32", options: { exit: "osr", gpuPreference: "auto" }, env: {}, reason: "not-gpu-exit" },
@@ -943,7 +947,8 @@ test("darwin / linux / soft / off / OSR 出口の auto は registry に触らず
       const calls = [];
       const launchOptions = { ...exportOptions(out), ...options, userDataDir: join(root, "explicit-user-data") };
       const result = await launchElectronExport({ tier: 2, executable: WINDOWS_ELECTRON }, launchOptions, {
-        spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }), env: { AKARI_HOME: root, ...env }, platform, ...mocks,
+        spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }), env: { AKARI_HOME: root, ...env }, platform,
+        getEffectiveUid: () => 1000, ...mocks,
       });
       assert.equal(mocks.log.filter(([name]) => name === "write" || name === "remove").length, 0, `${platform}/${reason}`);
       assert.equal(result.gpuPreference.reason, reason);
@@ -1056,6 +1061,179 @@ function gpuDllStderr(code = -1073741515, marker = "") {
     + `[123:FATAL:content\\browser\\gpu\\gpu_data_manager_impl_private.cc:415] GPU process isn't usable. Goodbye. ${marker}\r\n`;
 }
 
+const LINUX_HEADLESS_SWITCH = "--ozone-platform=headless";
+const MISSING_DISPLAY = "Missing X server or $DISPLAY\n";
+const OZONE_FAILURE = "The platform failed to initialize. Exiting.\n";
+
+test("Linux display mode honors X11, Wayland and explicit overrides", () => {
+  const scenarios = [
+    ["linux", {}, "headless"],
+    ["linux", { DISPLAY: "", WAYLAND_DISPLAY: "", AKARI_EXPORT_LINUX_DISPLAY: "auto" }, "headless"],
+    ["linux", { DISPLAY: ":1" }, "none"],
+    ["linux", { WAYLAND_DISPLAY: "wayland-0" }, "none"],
+    ["linux", { DISPLAY: ":1", AKARI_EXPORT_LINUX_DISPLAY: "headless" }, "headless"],
+    ["linux", { WAYLAND_DISPLAY: "wayland-0", AKARI_EXPORT_LINUX_DISPLAY: "xvfb" }, "xvfb"],
+    ["linux", { AKARI_EXPORT_LINUX_DISPLAY: "none" }, "none"],
+    ["darwin", { AKARI_EXPORT_LINUX_DISPLAY: "headless" }, "none"],
+    ["win32", { AKARI_EXPORT_LINUX_DISPLAY: "xvfb" }, "none"],
+  ];
+  for (const [platform, env, expected] of scenarios) {
+    assert.equal(runner.resolveLinuxDisplayMode({ platform, env }), expected);
+  }
+});
+
+for (const tier of [1, 2]) {
+  test(`Linux headless and root switches are in the Chromium argument group at tier ${tier}`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "osr-linux-args-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const out = join(root, "out.mp4");
+    const mainScript = "/repo/packages/gpu-export/src/electron-main.mjs";
+    const calls = [];
+    const warnings = [];
+    await launchElectronExport({ tier, executable: "/electron" }, { ...exportOptions(out), mainScript }, {
+      platform: "linux", env: {}, getEffectiveUid: () => 0,
+      stderr: { write: (line) => warnings.push(line) },
+      spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }),
+    });
+
+    assert.equal(calls.length, 1);
+    const [{ args }] = calls;
+    for (const flag of [LINUX_HEADLESS_SWITCH, "--no-sandbox"]) {
+      assert.equal(args.filter((arg) => arg === flag).length, 1);
+      assert.ok(args.indexOf(flag) < args.indexOf(tier === 1 ? "--akari-main" : "--render"));
+      if (tier === 2) assert.ok(args.indexOf(flag) > args.indexOf(mainScript));
+    }
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /warning:.*root.*--no-sandbox/u);
+  });
+}
+
+for (const { name, platform = "linux", env = {}, uid = 1000, extraArgs = [], headless = false, noSandbox = false } of [
+  { name: "X11", env: { DISPLAY: ":1" } },
+  { name: "Wayland", env: { WAYLAND_DISPLAY: "wayland-0" } },
+  { name: "root already has the switch", uid: 0, extraArgs: ["--no-sandbox"], headless: true, noSandbox: true },
+  { name: "forced headless", env: { DISPLAY: ":1", AKARI_EXPORT_LINUX_DISPLAY: "headless" }, headless: true },
+  { name: "forced none", env: { AKARI_EXPORT_LINUX_DISPLAY: "none" } },
+  { name: "macOS", platform: "darwin", env: { AKARI_EXPORT_LINUX_DISPLAY: "headless" }, uid: 0 },
+  { name: "Windows", platform: "win32", env: { AKARI_EXPORT_LINUX_DISPLAY: "xvfb" }, uid: 0 },
+]) {
+  test(`Electron display and sandbox arguments for ${name}`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "osr-linux-args-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const out = join(root, "out.mp4");
+    const calls = [];
+    const warnings = [];
+    await launchElectronExport({ tier: 2, executable: "/electron" }, { ...exportOptions(out), extraArgs }, {
+      platform, env, getEffectiveUid: () => uid, guiSession: { probe: () => "Aqua" },
+      stderr: { write: (line) => warnings.push(line) },
+      spawnImpl: spawnMock({ calls, beforeClose: () => writeFile(out, "video") }),
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].command, "/electron");
+    assert.equal(calls[0].args.filter((arg) => arg === LINUX_HEADLESS_SWITCH).length, Number(headless));
+    assert.equal(calls[0].args.filter((arg) => arg === "--no-sandbox").length, Number(noSandbox));
+    assert.equal(warnings.length, Number(noSandbox));
+  });
+}
+
+test("Linux xvfb-run lookup skips empty and relative PATH entries and requires an executable file", async () => {
+  const checked = [];
+  const found = await runner.findXvfbRun(":/missing:./relative:bin:/denied:/directory:/bin:", {
+    accessFile: async (path, mode) => {
+      assert.equal(mode, fsConstants.X_OK);
+      checked.push(path);
+      const code = { "/missing/xvfb-run": "ENOENT", "/denied/xvfb-run": "EACCES" }[path];
+      if (code) throw Object.assign(new Error(code), { code });
+    },
+    statFile: async (path) => ({ isFile: () => path !== "/directory/xvfb-run" }),
+  });
+  assert.deepEqual(checked, ["/missing/xvfb-run", "/denied/xvfb-run", "/directory/xvfb-run", "/bin/xvfb-run"]);
+  assert.equal(found, "/bin/xvfb-run");
+});
+
+for (const code of ["ENOENT", "EACCES"]) {
+  test(`Linux xvfb-run lookup returns null on ${code}`, async () => {
+    assert.equal(await runner.findXvfbRun("/bin", {
+      accessFile: async () => { throw Object.assign(new Error(code), { code }); },
+      statFile: () => assert.fail("inaccessible paths should not be inspected"),
+    }), null);
+  });
+}
+
+for (const { name, mode, xvfbInstalled, firstFailure, firstStdout = [], retryFailure, attempts, hasHint = false } of [
+  { name: "auto retries Missing X", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, attempts: 2 },
+  { name: "auto retries ozone initialization failure once", xvfbInstalled: true, firstFailure: OZONE_FAILURE, retryFailure: OZONE_FAILURE, attempts: 2, hasHint: true },
+  { name: "auto does not add a display hint to an unrelated retry failure", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, retryFailure: "ffmpeg: No space left on device\n", attempts: 2 },
+  { name: "auto does not retry after the first frame starts", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, firstStdout: ["PROGRESS frame-", "start\n"], attempts: 1 },
+  { name: "auto does not retry after an older runtime has processed a frame", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, firstStdout: ["PROGRESS frame=1 total=2\n"], attempts: 1 },
+  { name: "auto reports a missing display without xvfb-run", firstFailure: MISSING_DISPLAY, attempts: 1, hasHint: true },
+  { name: "auto ignores unrelated child failures", xvfbInstalled: true, firstFailure: "render failed\n", attempts: 1 },
+  { name: "forced headless does not retry", mode: "headless", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, attempts: 1, hasHint: true },
+  { name: "forced xvfb wraps the initial launch", mode: "xvfb", xvfbInstalled: true, attempts: 1 },
+  { name: "forced xvfb reports a missing executable", mode: "xvfb", attempts: 0, hasHint: true },
+  { name: "forced none disables display handling", mode: "none", xvfbInstalled: true, firstFailure: MISSING_DISPLAY, attempts: 1 },
+]) {
+  test(`Linux display launch: ${name}`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "osr-linux-display-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const out = join(root, "out.mp4");
+    const xvfbRun = "/usr/bin/xvfb-run";
+    const path = ":./bin:/usr/bin:bin:/bin:";
+    const calls = [];
+    const warnings = [];
+    const launched = launchElectronExport({ tier: 2, executable: "/electron" }, exportOptions(out), {
+      platform: "linux", env: { PATH: path, AKARI_EXPORT_LINUX_DISPLAY: mode }, getEffectiveUid: () => 1000,
+      findXvfbRun: async (searchPath) => {
+        assert.equal(searchPath, path);
+        return xvfbInstalled ? xvfbRun : null;
+      },
+      stderr: { write: (line) => warnings.push(line) }, temporaryDirectory: () => root,
+      spawnImpl: (command, args, options) => {
+        const failure = calls.length === 0 ? firstFailure : retryFailure;
+        const stderr = failure === MISSING_DISPLAY
+          ? [failure.slice(0, 12), failure.slice(12), "x".repeat(4096)]
+          : failure ? [failure] : [];
+        return spawnMock({
+          calls, code: failure ? 1 : 0, stderr, stdout: calls.length === 0 ? firstStdout : [],
+          beforeClose: failure ? undefined : () => writeFile(out, "video"),
+        })(command, args, options);
+      },
+    });
+    if (hasHint || retryFailure || (firstFailure && attempts === 1)) {
+      await assert.rejects(launched, (error) => {
+        assert.equal(/画面.*xvfb.*DISPLAY/u.test(error.message), hasHint);
+        return true;
+      });
+    } else {
+      await launched;
+    }
+
+    assert.equal(calls.length, attempts);
+    const first = calls[0];
+    if (first && mode !== "xvfb") {
+      assert.equal(first.command, "/electron");
+      assert.ok(!first.options.detached);
+      assert.equal(first.options.env.PATH, path);
+      assert.equal(first.args.includes(LINUX_HEADLESS_SWITCH), mode !== "none");
+    }
+    if (attempts === 2 || (mode === "xvfb" && first)) {
+      const wrapped = calls.at(-1);
+      assert.equal(wrapped.command, xvfbRun);
+      assert.ok(!wrapped.options.detached);
+      assert.equal(wrapped.options.env.PATH, "/usr/bin:/bin");
+      assert.deepEqual(wrapped.args.slice(0, 2), ["-a", "/electron"]);
+      assert.equal(wrapped.args.includes(LINUX_HEADLESS_SWITCH), false);
+      if (attempts === 2) assert.deepEqual(wrapped.args.slice(2), first.args.filter((arg) => arg !== LINUX_HEADLESS_SWITCH));
+    }
+    assert.equal(warnings.length, attempts === 2 ? 1 : 0);
+    if (attempts === 2) assert.match(warnings[0], /warning:.*xvfb-run.*再試行/u);
+    for (const { args } of calls) {
+      const arg = args.find((value) => value.startsWith("--user-data-dir="));
+      assert.equal(existsSync(arg.slice("--user-data-dir=".length)), false);
+    }
+  });
+}
+
 test("GPU sandbox retry predicate accepts only Windows GPU DLL load failures without the switch", () => {
   for (const code of [-1073741515, -1073741790]) {
     const input = { platform: "win32", stderrTail: gpuDllStderr(code), args: ["main.mjs", "--render"] };
@@ -1067,6 +1245,144 @@ test("GPU sandbox retry predicate accepts only Windows GPU DLL load failures wit
     assert.equal(runner.shouldRetryGpuSandbox({ platform: "win32", stderrTail, args: [] }), false);
   }
 });
+
+test("Linux root warns once per root launch, Xvfb retry, and descendant timeout", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "osr-xvfb-exit-grace-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const out = join(root, "out.mp4");
+  const warnings = [];
+  const signals = [];
+  const calls = [];
+  const state = { kills: [] };
+  await launchElectronExport({ tier: 2, executable: "/electron" }, exportOptions(out), {
+    platform: "linux", env: {}, getEffectiveUid: () => 0, exitGraceMs: 20,
+    stderr: { write: (line) => warnings.push(line) },
+    findXvfbRun: async () => "/usr/bin/xvfb-run",
+    listDescendantPids: (pid) => {
+      assert.equal(pid, 12345);
+      return [12349, 12347, 12346];
+    },
+    killProcess: (pid, signal) => { signals.push([pid, signal]); },
+    spawnImpl: (command, args, options) => {
+      calls.push({ command, args, options });
+      if (calls.length === 1) return spawnMock({ code: 1, stderr: [MISSING_DISPLAY] })(command, args, options);
+      const child = lingeringSpawn({
+        chunks: ["PROGRESS exit code=0\n"], state, beforeOutput: () => writeFile(out, "video"),
+      })(command, args);
+      child.pid = 12345;
+      return child;
+    },
+  });
+  assert.deepEqual(calls.map(({ command }) => command), ["/electron", "/usr/bin/xvfb-run"]);
+  assert.ok(!calls[1].options.detached);
+  assert.equal(calls[1].options.env.PATH, "/usr/bin:/bin");
+  for (const { args } of calls) assert.equal(args.filter((arg) => arg === "--no-sandbox").length, 1);
+  assert.deepEqual(signals, [[12349, "SIGKILL"], [12347, "SIGKILL"], [12346, "SIGKILL"]]);
+  assert.deepEqual(state.kills, ["SIGKILL"]);
+  assert.equal(warnings.length, 3);
+  assert.match(warnings[0], /warning:.*root.*--no-sandbox/u);
+  assert.match(warnings[1], /warning:.*xvfb-run.*再試行/u);
+  assert.match(warnings[2], /warning:.*終了しないため停止/u);
+});
+
+for (const { name, listFails, wrapperStops, warning } of [
+  { name: "process listing fails", listFails: true, wrapperStops: true, warning: /子孫.*失敗.*本体には停止を要求/u },
+  { name: "one descendant refuses the signal", wrapperStops: true, warning: /子孫.*失敗.*本体には停止を要求/u },
+  { name: "the wrapper also refuses the signal", wrapperStops: false, warning: /子孫.*本体.*停止要求に失敗/u },
+]) {
+  test(`Xvfb timeout still stops the wrapper when ${name}`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "osr-xvfb-kill-failure-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const out = join(root, "out.mp4");
+    const signals = [];
+    const warnings = [];
+    const state = { kills: [] };
+    await launchElectronExport({ tier: 2, executable: "/electron" }, exportOptions(out), {
+      platform: "linux", env: { AKARI_EXPORT_LINUX_DISPLAY: "xvfb" }, getEffectiveUid: () => 1000, exitGraceMs: 20,
+      findXvfbRun: async () => "/usr/bin/xvfb-run",
+      stderr: { write: (line) => warnings.push(line) },
+      listDescendantPids: () => {
+        if (listFails) throw new Error("ps failed");
+        return [12346, 12347];
+      },
+      killProcess: (pid, signal) => {
+        signals.push([pid, signal]);
+        if (pid === 12346) throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+      },
+      spawnImpl: (command, args) => {
+        const child = lingeringSpawn({
+          chunks: ["PROGRESS exit code=0\n"], state, beforeOutput: () => writeFile(out, "video"),
+        })(command, args);
+        child.pid = 12345;
+        if (!wrapperStops) child.kill = (signal) => { state.kills.push(signal); return false; };
+        return child;
+      },
+    });
+    assert.deepEqual(signals, listFails ? [] : [[12346, "SIGKILL"], [12347, "SIGKILL"]]);
+    assert.deepEqual(state.kills, ["SIGKILL"]);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], warning);
+  });
+}
+
+const xvfbTreeFixture = fileURLToPath(new URL("fixtures/xvfb-process-tree.mjs", import.meta.url));
+
+// Ignore zombies, which cannot continue the export and may still await reaping on CI hosts.
+function liveProcessIds(pids) {
+  if (pids.length === 0) return [];
+  const { stdout, stderr, error } = spawnSync("/bin/ps", ["-p", pids.join(","), "-o", "pid=", "-o", "stat="], {
+    encoding: "utf8", timeout: 1_000, killSignal: "SIGKILL",
+  });
+  if (error) throw error;
+  assert.equal(stderr, "");
+  return [...stdout.matchAll(/^\s*(\d+)\s+[^Z\s]/gm)].map((match) => Number(match[1]));
+}
+
+for (const signal of ["SIGINT", "SIGTERM", "SIGKILL", null]) {
+  test(`Xvfb process tree exits ${signal ? `on group ${signal} after completion` : "when the exit grace period expires"}`, {
+    skip: process.platform === "win32", timeout: 10_000,
+  }, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "osr-xvfb-process-tree-"));
+    const out = join(root, "out.mp4");
+    await writeFile(out, "video");
+    // As in desktop export, only the CLI is a new process group leader.
+    const cli = spawn(process.execPath, [xvfbTreeFixture, "runner", out, signal ? "60000" : "200"], {
+      detached: true, stdio: ["ignore", "pipe", "pipe"],
+    });
+    const closed = once(cli, "close");
+    const pids = [];
+    let stderr = "";
+    cli.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    t.after(async () => {
+      const alive = liveProcessIds(pids);
+      if (cli.pid && cli.exitCode === null && cli.signalCode === null) alive.push(-cli.pid);
+      for (const pid of alive) {
+        try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      }
+      await closed;
+      await rm(root, { recursive: true, force: true });
+    });
+
+    let completionReported = false;
+    for await (const line of createInterface({ input: cli.stdout })) {
+      if (line.startsWith("TREE ")) pids.push(...line.slice(5).split(" ").map(Number));
+      if (line === "PROGRESS exit code=0") {
+        completionReported = true;
+        if (signal) process.kill(-cli.pid, signal);
+      }
+    }
+    assert.equal(completionReported, true, stderr);
+    assert.equal(pids.length, 4, stderr);
+    assert.deepEqual(await closed, signal ? [null, signal] : [0, null], stderr);
+    const deadline = Date.now() + 600;
+    let survivors = liveProcessIds(pids);
+    while (survivors.length && Date.now() < deadline) {
+      await delay(20);
+      survivors = liveProcessIds(pids);
+    }
+    assert.deepEqual(survivors, [], "Xvfb wrapper, display server, Electron and Chromium descendant must exit");
+  });
+}
 
 for (const tier of [1, 2]) {
   for (const soft of [false, true]) {
@@ -1185,7 +1501,7 @@ for (const scenario of [
         ...exportOptions(join(root, "video.mp4")),
         extraArgs: scenario.disabled ? ["--disable-gpu-sandbox"] : [],
       }, {
-        ...gpuPreferenceMocks(), platform: scenario.platform, env: { AKARI_HOME: root }, guiSession: { probe: () => "Aqua" },
+        ...gpuPreferenceMocks(), platform: scenario.platform, getEffectiveUid: () => 1000, env: { AKARI_HOME: root }, guiSession: { probe: () => "Aqua" },
         spawnImpl: spawnMock({ calls, code: 2147483651, signal: scenario.signal, stderr: [scenario.stderrTail] }),
       }), (error) => {
         assert.equal(error.message.includes("GPU サンドボックスを外しても"), Boolean(scenario.disabled));

@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import electron from "electron";
-import { appendExportDisabledFeatures } from "../../osr-export/src/runner.mjs";
+import { appendExportDisabledFeatures, LINUX_FRAME_START } from "../../osr-export/src/runner.mjs";
 
 import { collectGpuDevices } from "../../osr-export/src/gpu-adapters.mjs";
 import { createMemorySampler, memoryHardStopError, MEMORY_HARD_STOP_MARKER, MEMORY_HARD_STOP_REASON, resolveMemoryBudget } from "../../osr-export/src/memory.mjs";
@@ -16,7 +16,7 @@ import { createIncrementalMp4Writer } from "./mp4-mux.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
 import { isReadbackSinkCodec, startReadbackSink } from "./readback-sink.mjs";
 import { CAPTION_MEASURE_UNSTABLE_REASON, DOM_FRAGMENT_RUNTIME_REASON } from "./eligibility.mjs";
-import { describeError, extractGpuDiagnostics, stripGpuDiagnosticsMarker } from "./gpu-diagnostics.mjs";
+import { describeError, extractGpuDiagnostics, H264_ENCODER_UNSUPPORTED_REASON, isH264HardwareEncoderUnsupported, stripGpuDiagnosticsMarker } from "./gpu-diagnostics.mjs";
 import { resolveDecoderOptions } from "./decoder-options.mjs";
 import { DOM_LAYER_UNAVAILABLE_REASON, runDomCapabilityProbe } from "./dom-capability-probe.js";
 import { readCapabilityCache } from "./capability-cache.mjs";
@@ -480,6 +480,7 @@ export async function runGpuExport(options) {
       });
       recordTiming("sink_start", sinkStarted);
     }
+    if (process.platform === "linux") process.stdout.write(`${LINUX_FRAME_START}\n`);
     const result = await executeWithTimeout(
       windowRef.webContents.executeJavaScript("window.__akariGpuRun()"),
       processTimeoutMs,
@@ -603,9 +604,10 @@ export async function runGpuExport(options) {
   }
 }
 
-export function gpuFailureReasonCode(error, { eligibility = null } = {}) {
+export function gpuFailureReasonCode(error, { eligibility = null, platform = process.platform } = {}) {
   const message = describeError(error);
   if (message.includes(HEVC_UNSUPPORTED_REASON)) return HEVC_UNSUPPORTED_REASON;
+  if (platform === "linux" && isH264HardwareEncoderUnsupported(message)) return H264_ENCODER_UNSUPPORTED_REASON;
   // RSS hard stop は「この機械では GPU 経路が通らない」であって編集の不備ではないので、
   // auto なら OSR で完走させる（issue #52）
   if (message.includes(MEMORY_HARD_STOP_MARKER)) return MEMORY_HARD_STOP_REASON;

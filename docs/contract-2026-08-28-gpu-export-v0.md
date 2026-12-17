@@ -825,6 +825,8 @@ cut 段は `cut-audio.mp4`、尺延長が必要な場合は続けて `cut-audio-
 - 明示 `--engine gpu` は従来どおり fail-closed（理由を表示して exit ≠ 0）。フォールバックは `auto` だけ
 - `akari capture --engine auto` も同じ関数・同じ理由コード集合でフォールバックし、`capture.json.engine.fallback` に記録する
 - フォールバック対象外の失敗（デコード不可・Electron クラッシュ等）は従来どおり失敗のまま。集合を広げるときは本契約に追記する
+- Linux に限り、WebCodecs の `prefer-hardware` で H.264 の設定が非対応だった場合は `h264-encoder-unsupported` を記録する。
+  DOM 層の有無にかかわらず `--engine auto` は OSR へ切り替える。フレーム capture は PNG のため、このエンコーダを使わない。
 
 ### 12.4 要求 C — gpu 書き出しの生フレーム dump（検証専用）
 

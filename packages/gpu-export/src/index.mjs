@@ -13,7 +13,7 @@ import { verifyPngSequence } from "../../osr-export/src/ffprobe.mjs";
 import { COLOR_ARGS, H264_COLOR_TAG_BSF, HEVC_COLOR_TAG_BSF } from "../../render-cut/src/encode-preset.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
 import { CAPTION_MEASURE_UNSTABLE_REASON, DOM_FRAGMENT_RUNTIME_REASON } from "./eligibility.mjs";
-import { describeHardwareEncoderFailure, firstLine, HARDWARE_ENCODER_UNSUPPORTED_MARKER } from "./gpu-diagnostics.mjs";
+import { describeHardwareEncoderFailure, firstLine, H264_ENCODER_UNSUPPORTED_REASON, HARDWARE_ENCODER_UNSUPPORTED_MARKER, isH264HardwareEncoderUnsupported } from "./gpu-diagnostics.mjs";
 import { isReadbackSinkCodec } from "./readback-sink.mjs";
 import { buildGpuReceipt } from "./receipt.mjs";
 import { buildGpuElectronArguments, buildGpuOutputArguments, launchGpuExport, resolveGpuLauncher } from "./runner.mjs";
@@ -26,6 +26,7 @@ export const HEVC_UNSUPPORTED_REASON = "hevc-unsupported";
 export const FALLBACK_REASONS = Object.freeze([
   CAPTION_MEASURE_UNSTABLE_REASON,
   HEVC_UNSUPPORTED_REASON,
+  H264_ENCODER_UNSUPPORTED_REASON,
   MEMORY_HARD_STOP_REASON,
   // 能力プローブで DOM 層の属性が効かないと分かった版（fail-closed）。
   DOM_LAYER_UNAVAILABLE_REASON,
@@ -660,7 +661,7 @@ function runFfprobeWithStderr(command, args, timeoutMs, spawnImpl) {
   });
 }
 
-export async function attachGpuFailureContext(error, runPath, projectRoot) {
+export async function attachGpuFailureContext(error, runPath, projectRoot, { platform = process.platform } = {}) {
   const run = await readFile(runPath, "utf8").then(JSON.parse).catch(() => null);
   if (run?.status !== "failed") return;
   const persistentRunPath = join(projectRoot, ".akari", "gpu-run-failed.json");
@@ -669,7 +670,12 @@ export async function attachGpuFailureContext(error, runPath, projectRoot) {
   const runFallback = typeof run.error === "string"
     ? gpuRuntimeFallbackReason({ message: run.error }, FALLBACK_REASONS)
     : null;
-  error.reasonCode = run.reasonCode ?? runFallback ?? gpuRuntimeFallbackReason(error);
+  // 古いデスクトップでは固有の理由コードがなく、platform が欠けていれば親の OS を使う。
+  const linux = platform === "linux" && (run.gpu?.platform ?? platform) === "linux";
+  error.reasonCode = linux && isH264HardwareEncoderUnsupported(run.error)
+    ? H264_ENCODER_UNSUPPORTED_REASON
+    : run.reasonCode ?? runFallback ?? gpuRuntimeFallbackReason(error);
+  if (!linux && error.reasonCode === H264_ENCODER_UNSUPPORTED_REASON) error.reasonCode = null;
   error.gpuFailureRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
   error.gpuFailureRun = run;
   // 3D 初期化エラーの本文は run.json の追加フィールド threeError に残る。CLI の最終エラーにも

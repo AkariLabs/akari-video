@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { FALLBACK_REASONS } from "../../gpu-export/src/index.mjs";
+import { attachGpuFailureContext, FALLBACK_REASONS } from "../../gpu-export/src/index.mjs";
 
 import {
   assertGpuEligibility,
@@ -81,6 +81,57 @@ test("explicit gpu remains fail-closed", async () => {
     error,
   );
 });
+
+const H264_CAUSE = "WebCodecs H.264 config is unsupported: prefer-hardware (avc1.640028) renderer=SwiftShader";
+const H264_REASON = "h264-encoder-unsupported";
+const DOM_REASON = "dom-fragment-runtime";
+
+for (const { platform, recordedPlatform, reasonCode, hasDom = false, expectedReason } of [
+  { platform: "linux", recordedPlatform: "linux", reasonCode: H264_REASON, expectedReason: H264_REASON },
+  { platform: "linux", recordedPlatform: "linux", reasonCode: DOM_REASON, hasDom: true, expectedReason: H264_REASON },
+  { platform: "linux", expectedReason: H264_REASON },
+  { platform: "linux", recordedPlatform: "win32", expectedReason: null },
+  { platform: "darwin", recordedPlatform: "linux", expectedReason: null },
+  { platform: "darwin", expectedReason: null },
+  { platform: "darwin", recordedPlatform: "darwin", reasonCode: DOM_REASON, hasDom: true, expectedReason: DOM_REASON },
+  { platform: "win32", recordedPlatform: "win32", expectedReason: null },
+  { platform: "win32", recordedPlatform: "win32", reasonCode: DOM_REASON, hasDom: true, expectedReason: DOM_REASON },
+]) {
+  test(`H.264 hardware encoding failure on ${platform} (recorded platform=${recordedPlatform}, reason=${reasonCode})`, async (t) => {
+    const projectRoot = await mkdtemp(join(tmpdir(), "render-gpu-h264-"));
+    t.after(() => rm(projectRoot, { recursive: true, force: true }));
+    const runPath = join(projectRoot, "run.json");
+    const entries = hasDom ? [{ classification: "dom" }] : [];
+    await writeFile(runPath, JSON.stringify({
+      status: "failed", error: H264_CAUSE, reasonCode, eligibility: { entries },
+      gpu: { platform: recordedPlatform },
+    }));
+    const error = new Error("GPU Electron exited 1");
+    await attachGpuFailureContext(error, runPath, projectRoot, { platform });
+    assert.equal(error.reasonCode, expectedReason);
+    assert.match(error.message, /--engine osr/u);
+    assert.doesNotMatch(error.message, /[\r\n]/u);
+    assert.equal(error.originalMessage, "GPU Electron exited 1");
+
+    const runGpu = async () => { throw error; };
+    const runOsr = async (reason) => {
+      assert.equal(reason, expectedReason);
+      return { receipt: { engine: "osr" } };
+    };
+    const automatic = runGpuWithRuntimeFallback({ engineRequested: "auto", runGpu, runOsr });
+    if (expectedReason) {
+      const result = await automatic;
+      assert.equal(result.engine, "osr");
+      assert.equal(result.fallback.reason, expectedReason);
+      assert.equal(result.gpuFailureRunPath, ".akari/gpu-run-failed.json");
+    } else {
+      await assert.rejects(automatic, (failure) => failure === error);
+    }
+    await assert.rejects(runGpuWithRuntimeFallback({
+      engineRequested: "gpu", runGpu, runOsr: async () => assert.fail("explicit GPU must not fall back"),
+    }), (failure) => failure === error);
+  });
+}
 
 test("explicit gpu rejects an ineligible project", () => {
   assert.throws(

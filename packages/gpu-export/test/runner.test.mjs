@@ -65,7 +65,7 @@ test("GPU 経路も完了報告後に残る Electron を止める", async () => 
     const result = await launchGpuExport({ tier: 2, executable: "/electron" }, {
       projectRoot: "/p", out, fps: 30, width: 16, height: 16, duration: 1, frames: 30,
       onStderr: (text) => warnings.push(text),
-    }, { spawnImpl, platform: "linux", env: {}, exitGraceMs: 20 });
+    }, { spawnImpl, platform: "linux", getEffectiveUid: () => 1000, env: {}, exitGraceMs: 20 });
     assert.equal(result.launcher.tier, 2);
     assert.deepEqual(kills, ["SIGKILL"]);
     assert.equal(warnings.length, 1);
@@ -234,7 +234,7 @@ test("launchGpuExport passes exit: \"gpu\" to launchElectronExport (observed thr
     const result = await launchGpuExport({ tier: 2, executable: "/npm/electron" }, {
       projectRoot: "/p", out, fps: 30, width: 16, height: 16, duration: 1, frames: 30, quality: "high",
     }, {
-      spawnImpl, env: {}, platform: "linux",
+      spawnImpl, env: {}, platform: "linux", getEffectiveUid: () => 1000,
       argumentBuilder: (launcher, options) => { observed = options; return buildGpuElectronArguments(launcher, options); },
     });
     assert.equal(observed.exit, "gpu");
@@ -253,7 +253,7 @@ test("GPU 経路の Electron 終了エラーは GPU Electron と表示する", a
     projectRoot: "/p", out: "/unused.mp4", fps: 30, width: 16, height: 16,
     duration: 1, frames: 30, quality: "high",
   }, {
-    platform: "linux", env: {},
+    platform: "linux", getEffectiveUid: () => 1000, env: {},
     spawnImpl: () => {
       setImmediate(() => { child.stdout.end(); child.stderr.end(); child.emit("close", 1, null); });
       return child;
