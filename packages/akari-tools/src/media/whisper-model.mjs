@@ -253,7 +253,7 @@ async function requestModel(url, proxyValue) {
   try {
     const host = hostname(url);
     const [response] = await request(url, {
-      headers: downloadHeaders,
+      headers: { ...downloadHeaders, host: url.host },
       createConnection: (options) => tls.connect({ ...options, socket, host, servername: isIP(host) ? "" : host }),
     });
     return response;
@@ -291,7 +291,9 @@ export async function downloadModel(url, { env = process.env, fetchImpl = fetch,
       const status = response.statusCode;
       if (redirects.has(status) && response.headers.location && remaining > 0) {
         response.destroy();
-        target = new URL(response.headers.location, target);
+        const next = new URL(response.headers.location, target);
+        if (next.href === target.href) throw httpError(status);
+        target = next;
         continue;
       }
       if (status < 200 || status >= 300) {
