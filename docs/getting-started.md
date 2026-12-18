@@ -102,6 +102,7 @@ For a branch or commit SHA, `akari --version` may report that `.akari-install-re
 Pass `bash -s -- --no-agent` in the install command or set `AKARI_INSTALL_NO_AGENT=1` to skip AI agent setup.
 On success, the last stdout line starts with `AKARI_INSTALL_RESULT ` and contains JSON with the
 absolute paths, installed ref, and `export_ready`. Run `$AKARI_HOME/bin/akari` using the path reported as `akari`, even in shells that skip startup files.
+The `source` field is `tarball`, `git`, or `existing` when the installer reuses a checkout.
 
 For local transcription on Linux, follow the [Whisper setup steps](./how-to/faq.md#linux-cli-transcription).
 

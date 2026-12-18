@@ -127,7 +127,7 @@
   "cli.doctor.ldd.lddTimeout": "ldd timed out",
   "cli.doctor.ldd.lddFailed": "ldd failed to check shared libraries",
   "cli.doctor.ldd.systemSearch": "ldd uses the system library search without LD_LIBRARY_PATH",
-  "cli.doctor.steps.pathMissing": "Add `~/.akari/cli/bin` to PATH.",
+  "cli.doctor.steps.pathMissing": "Add `{directory}` to PATH.",
   "cli.doctor.steps.falMissing": "FAL_KEY is missing. Set it in the environment or credentials.env to use fal generation (export still works without it).",
   "cli.doctor.location.new": "new",
   "cli.doctor.location.old": "old",

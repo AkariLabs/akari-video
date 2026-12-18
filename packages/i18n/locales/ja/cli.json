@@ -127,7 +127,7 @@
   "cli.doctor.ldd.lddTimeout": "ldd が制限時間を超えました",
   "cli.doctor.ldd.lddFailed": "ldd で共有ライブラリを確認できませんでした",
   "cli.doctor.ldd.systemSearch": "ldd は LD_LIBRARY_PATH を除いたシステム標準のライブラリ検索で確認します",
-  "cli.doctor.steps.pathMissing": "`~/.akari/cli/bin` を PATH に追加してください。",
+  "cli.doctor.steps.pathMissing": "`{directory}` を PATH に追加してください。",
   "cli.doctor.steps.falMissing": "FAL_KEY がありません。環境変数 FAL_KEY か credentials.env に置くと fal の生成が使えます（無くても書き出しは動きます）。",
   "cli.doctor.location.new": "新",
   "cli.doctor.location.old": "旧",

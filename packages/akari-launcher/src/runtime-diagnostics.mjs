@@ -178,7 +178,6 @@ export async function resolveDoctorReport(options = {}) {
   const gpuExport = await resolveGpuExportAvailability({ ...options, env, platform });
   const falKey = resolveFalKeySource({ env, homeDirectory: options.homeDirectory });
   const akariHome = resolveAkariHome(env);
-  const cliShimDir = join(akariHome, 'cli', 'bin');
   const report = {
     cli: {
       version: options.cliVersion ?? readOwnVersion(),
@@ -194,10 +193,7 @@ export async function resolveDoctorReport(options = {}) {
     ffprobe: mediaBin.ffprobe,
     gpu_export: gpuExport,
     fal_key: falKey,
-    path: {
-      cli_shim_dir: cliShimDir,
-      on_path: pathContains(pathEnv, cliShimDir, platform),
-    },
+    path: describeCliPath(akariHome, pathEnv, platform),
   };
   let exportLauncher;
   if (platform === 'linux') {
@@ -548,10 +544,23 @@ function describeMediaExecutable(executable) {
   return { path: executable, origin: normalized.includes('/media-bin/') ? 'media-bin' : 'path' };
 }
 
+function describeCliPath(akariHome, pathEnv, platform) {
+  const candidates = [
+    join(akariHome, 'bin', 'akari'), // install.sh
+    join(akariHome, 'cli', 'bin', platform === 'win32' ? 'akari.cmd' : 'akari'), // Desktop
+  ];
+  const installed = candidates.filter((entry) => isExecutableFile(entry)).map((entry) => dirname(entry));
+  const onPath = installed.find((directory) => pathContains(pathEnv, directory, platform));
+  return {
+    cli_shim_dir: onPath ?? installed[0] ?? null,
+    on_path: Boolean(onPath),
+  };
+}
+
 function pathContains(pathEnv, directory, platform) {
   const delimiter = platform === 'win32' ? ';' : path.delimiter;
   const normalize = (value) => {
-    const normalized = resolve(value);
+    const normalized = realPathOrNull(value) ?? resolve(value);
     return platform === 'win32' ? normalized.toLowerCase() : normalized;
   };
   const expected = normalize(directory);
@@ -594,8 +603,8 @@ function doctorNextSteps(report, exportLauncher) {
   if (missingLibraries?.length) {
     steps.push(cliText('cli.doctor.steps.electronMissingLibs', { names: missingLibraries.join(', ') }));
   }
-  if (!report.path.on_path && report.render_cut.origin !== 'monorepo') {
-    steps.push(cliText('cli.doctor.steps.pathMissing'));
+  if (!report.path.on_path && report.path.cli_shim_dir) {
+    steps.push(cliText('cli.doctor.steps.pathMissing', { directory: report.path.cli_shim_dir }));
   }
   if (report.fal_key?.source === 'missing') {
     steps.push(cliText('cli.doctor.steps.falMissing'));

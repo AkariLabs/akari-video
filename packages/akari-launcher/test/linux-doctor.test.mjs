@@ -124,6 +124,52 @@ test('B1: Linux diagnoses the managed render-cut runners even when the npm CLI h
   assert.equal(report.verdict, 'ok');
 });
 
+for (const onPath of [true, false]) {
+  test(`Linux doctor --json reports the installed CLI bin (on PATH: ${onPath})`, async (t) => {
+    const { options, installRefPath } = await fixture(t, { managed: true });
+    await writeFile(installRefPath, 'v1.2.3\n');
+    const bin = join(options.env.AKARI_HOME, 'bin');
+    await put(join(bin, 'akari'), '#!/bin/sh\n', 0o755);
+    if (onPath) options.env.PATH = `${options.env.PATH}:${bin}`;
+    delete options.env.FAL_KEY;
+    const output = [];
+    await runDoctorCommand(['--json'], { ...options, log: (line) => output.push(line) });
+    const report = JSON.parse(output[0]);
+
+    assert.equal(report.path.on_path, onPath);
+    assert.equal(report.path.cli_shim_dir, bin);
+    const pathSteps = report.next_steps.filter((step) => step.includes('PATH'));
+    assert.deepEqual(pathSteps, onPath ? [] : [`Add \`${bin}\` to PATH.`]);
+    assert.equal(report.fal_key.source, 'missing');
+    assert.equal(report.export.available, true);
+    assert.equal(report.verdict, 'ok');
+  });
+}
+
+test('Linux doctor accepts the desktop shim on PATH when both entry points exist', async (t) => {
+  const { options } = await fixture(t, { managed: true });
+  const home = options.env.AKARI_HOME;
+  const desktopBin = join(home, 'cli', 'bin');
+  await put(join(home, 'bin', 'akari'), '#!/bin/sh\n', 0o755);
+  await put(join(desktopBin, 'akari'), '#!/bin/sh\n', 0o755);
+  options.env.PATH = `${options.env.PATH}:${desktopBin}`;
+  const report = await resolveDoctorReport(options);
+  assert.deepEqual(report.path, { cli_shim_dir: desktopBin, on_path: true });
+  assert.doesNotMatch(report.next_steps.join('\n'), /PATH/u);
+});
+
+test('Linux doctor omits PATH advice when neither directory has a usable CLI entry point', async (t) => {
+  const { options } = await fixture(t, { managed: true });
+  const home = options.env.AKARI_HOME;
+  const desktopBin = join(home, 'cli', 'bin');
+  await put(join(home, 'bin', 'akari'), '', 0o644);
+  await mkdir(desktopBin, { recursive: true });
+  options.env.PATH = `${options.env.PATH}:${desktopBin}`;
+  const report = await resolveDoctorReport(options);
+  assert.deepEqual(report.path, { cli_shim_dir: null, on_path: false });
+  assert.doesNotMatch(report.next_steps.join('\n'), /PATH/u);
+});
+
 test('B1: Linux distinguishes unloadable render-cut runners from missing Electron', async (t) => {
   const { options, packages } = await fixture(t);
   await rm(join(packages, 'osr-export', 'src', 'runner.mjs'));
@@ -588,12 +634,12 @@ test('B4: Linux diagnoses a stored non-release install ref without the installat
   assert.match(describeInstalledVersions(versionInfo, report).join('\n'), /damaged/u);
 });
 
-// Byte-for-byte snapshots recorded before the Linux diagnostics, using POSIX fixture paths.
+// Byte-for-byte snapshots for non-Linux reports with no installed shim, using POSIX fixture paths.
 for (const [platform, jsonHash] of [
-  ['darwin', 'bf823d77d4408458bef819b775a2d3194ca9478cb15a7f2b855d40c6814ddb58'],
-  ['win32', '0a31437be5f51dd82522d3fb07a98aed57ff30fd8ea4fdd1c80d5485c5928679'],
+  ['darwin', '4ee9bc183ab151d9f55c5e49009f110518bfeaa8b1aa54c076c08099b3ac3178'],
+  ['win32', 'cb26cf660a749c4e1237b41fc1edc7c50aad1e1771a3ae82dddd0ab3412b9306'],
 ]) {
-  test(`${platform} doctor JSON and text retain their previous bytes`, { skip: process.platform === 'win32' }, async () => {
+  test(`${platform} doctor JSON and text match the snapshots without a CLI shim`, { skip: process.platform === 'win32' }, async () => {
     const options = {
       platform,
       env: { AKARI_HOME: '/fixture/home', AKARI_CREDENTIALS_FILE: '/fixture/credentials.env', PATH: '' },
@@ -609,7 +655,7 @@ for (const [platform, jsonHash] of [
     };
     for (const [args, hash] of [
       [['--json'], jsonHash],
-      [[], 'e3df11803dd4fa048a7e7a0b8c18eac80d907f548eb52b001709473e9091dd75'],
+      [[], 'ea83ca1646bd64d8530d6dc333f0ef14e92f6757585d55565279271c5109b4af'],
     ]) {
       const result = await runDoctorCommand(args, {
         ...options, log: (output) => assert.equal(createHash('sha256').update(output).digest('hex'), hash),

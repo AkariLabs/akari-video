@@ -66,6 +66,9 @@ const fakeTools = {
         if [[ "$http" != 200 && "$TEST_CURL_TRAILING_DIAGNOSTIC" == 1 ]]; then
           printf 'curl: closing connection\n' >&2
         fi
+        if [[ "$http" != 200 && -n "$TEST_CURL_URL_DIAGNOSTIC" ]]; then
+          printf 'curl: failed URL %s\n' "$TEST_CURL_URL_DIAGNOSTIC" >&2
+        fi
         [[ "$http" == 200 ]] || exit 22
         exit "$TEST_CURL_EXIT" ;;
       *) exit 99 ;;
@@ -382,7 +385,7 @@ test('uses AKARI_HOME for the app and portable Node and reports absolute paths',
   const node = join(f.akariHome, 'runtime', 'node-v20.20.2-linux-x64', 'bin', 'node');
   assert.deepEqual(resultLine(result), {
     app, akari: join(f.akariHome, 'bin', 'akari'), node, ref: 'v1.7.9', akari_home: f.akariHome,
-    render_cut: join(app, renderCut), export_ready: true,
+    render_cut: join(app, renderCut), export_ready: true, source: 'tarball',
   });
   assert.doesNotMatch(result.stdout + result.stderr, /No AI agent found|AI agent is required|Install opencode now/);
   assert.match(await readFile(join(f.root, 'curl'), 'utf8'), /nodejs\.org/);
@@ -394,6 +397,33 @@ test('uses AKARI_HOME for the app and portable Node and reports absolute paths',
   assert.deepEqual(JSON.parse(launch.stdout), {
     home: f.akariHome, args: ['update', '--rollback', '--force', '--dismiss'], pathHead: dirname(node),
   });
+});
+
+for (const [mode, env, args, expected] of [
+  ['with agent', {}, [], [0, 1, 2, 3, 4]],
+  ['with --no-agent', {}, ['--no-agent'], [0, 1, 2, 3]],
+  ['with AKARI_INSTALL_NO_AGENT', { AKARI_INSTALL_NO_AGENT: '1' }, [], [0, 1, 2, 3]],
+]) {
+  test(`Quick start steps are consecutive ${mode}`, async t => {
+    const f = await fixture(t);
+    await writeFile(join(f.bin, 'opencode'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+    const result = f.run(env, args);
+    resultLine(result);
+    const quickStart = result.stdout.split('Quick start:')[1];
+    assert.ok(quickStart);
+    assert.deepEqual([...quickStart.matchAll(/^    (\d+)\. /gm)].map((match) => Number(match[1])), expected);
+  });
+}
+
+test('reports the existing checkout as the source when download is skipped', async t => {
+  const f = await fixture(t);
+  const app = join(f.root, 'release');
+  await writeFile(join(app, dirname(launcher), '../package.json'), '{"version":"1.6.0"}');
+  const result = resultLine(f.run({ AKARI_INSTALL_DIR: app }));
+  assert.equal(result.app, app);
+  assert.equal(result.ref, '1.6.0');
+  assert.equal(result.source, 'existing');
+  await assert.rejects(readFile(join(f.root, 'curl')), { code: 'ENOENT' });
 });
 
 test('the reported entry point uses the installed Node and keeps all arguments with an old release', async t => {
@@ -607,6 +637,7 @@ for (const blocked of [{ TEST_TAG_HTTP: '403' }, { TEST_TAG_HTTP: '401' }, { TES
     const result = f.run({ ...gitFallback, ...blocked, AKARI_REF: 'v1.7.9' });
     const installed = resultLine(result);
     assert.equal(installed.ref, 'v1.7.9');
+    assert.equal(installed.source, 'git');
     assert.equal(await readFile(join(installed.app, 'git-ref'), 'utf8'), 'tag:v1.7.9\n');
     assert.match(result.stdout, /using git/i);
     assert.match(await readFile(join(f.root, 'git'), 'utf8'), /clone .*--depth 1 .*v1\.7\.9/);
@@ -617,6 +648,19 @@ for (const blocked of [{ TEST_TAG_HTTP: '403' }, { TEST_TAG_HTTP: '401' }, { TES
     }
   });
 }
+
+test('reports the failed archive URL and HTTP status before falling back to git', async t => {
+  const f = await fixture(t);
+  const ref = 'v1.7.9';
+  const url = `${archiveBase}/refs/tags/${ref}`;
+  const result = f.run({
+    ...gitFallback, AKARI_REF: ref, TEST_CURL_TRAILING_DIAGNOSTIC: '1',
+    TEST_CURL_URL_DIAGNOSTIC: 'https://fixture-user:fixture-password@example.invalid/archive?token=fixture-token',
+  });
+  resultLine(result);
+  assert.equal(result.stderr.split('\n').filter((line) => line.includes(url) && line.includes('HTTP 403')).length, 1);
+  assert.doesNotMatch(result.stderr, /fixture-user|fixture-password|fixture-token/);
+});
 
 for (const ref of ['feature/x', commitSha]) {
   test(`Linux honors explicit git ref ${ref}`, async t => {

@@ -52,7 +52,7 @@ export function formatDoctorReport(report) {
         ? report.fal_key.credentials_path
         : cliText('cli.doctor.detail.falMissing')],
     [cliText('cli.doctor.detail.keyLocation'), cliText(`cli.doctor.location.${({ 新: 'new', 旧: 'old', 両方: 'both', なし: 'none' })[report.fal_key?.location] ?? 'none'}`), cliText('cli.doctor.detail.keyLocationLegend')],
-    ['path', report.path.on_path ? 'ok' : 'missing', report.path.cli_shim_dir],
+    ['path', report.path.on_path ? 'ok' : 'missing', report.path.cli_shim_dir ?? cliText('cli.doctor.detail.missing')],
   ];
   if (report.export) {
     const { available, launcher_tier, electron, blockers } = report.export;
