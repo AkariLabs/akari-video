@@ -554,7 +554,7 @@ import { AkariAnnotationsClientImpl } from './akari-annotations-client';
 import { AkariEditHistoryService, HistoryEntry, HistoryExecution } from './akari-edit-history-service';
 import { projectFileContentHash } from '@akari-video/edit-store';
 import { captionCommandHistory } from './caption-command-history';
-import { captionTextSnapshot, writeCaptionSnapshot } from './caption-snapshot-write';
+import { writeCaptionSnapshot } from './caption-snapshot-write';
 import { offerCaptionLookMigration } from './caption-look-migration-offer';
 import { ReviewModel } from './review-model';
 import {
@@ -3838,8 +3838,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
                         if (session) {
                             const restore = async (captionsSource: string, captionsBaseSource: string): Promise<void> => {
                                 await writeCaptionSnapshot(this.annotationsService, { editUri: location.editUri.toString(),
-                                    projectRootUri, captionsUri, captionsSource: captionTextSnapshot(captionsSource, request.id),
-                                    captionsBaseSource: captionTextSnapshot(captionsBaseSource, request.id) });
+                                    projectRootUri, captionsUri, captionsSource, captionsBaseSource });
                                 await this.reloadCaptions();
                             };
                             if (request.phase === 'cancel') {

@@ -48,6 +48,8 @@ export class AkariEditHistoryService {
 
     protected past: HistoryEntry[] = [];
     protected future: HistoryEntry[] = [];
+    protected executionTail = Promise.resolve();
+    protected historyGeneration = 0;
 
     protected readonly onDidChangeEmitter = new Emitter<void>();
     readonly onDidChange: Event<void> = this.onDidChangeEmitter.event;
@@ -106,47 +108,52 @@ export class AkariEditHistoryService {
     }
 
     clear(): void {
+        this.historyGeneration++;
         this.past = [];
         this.future = [];
         this.onDidChangeEmitter.fire();
     }
 
-    async undo(): Promise<void> {
-        if (this.materialTrial.entry && this.trialUndo) { await this.trialUndo(); return; }
-        const entry = this.past.pop();
-        if (!entry) {
-            return;
-        }
-        try {
-            await entry.undo();
-            this.future = [...this.future, entry].slice(-HISTORY_LIMIT);
-            this.onDidExecuteEmitter.fire({ kind: 'undo', entry });
-        } catch (error) {
-            this.onDidExecuteEmitter.fire({ kind: 'undo', entry, error });
-            // UI 側が失敗を表示できるよう、実行元へ reject をそのまま伝播する。
-            throw error;
-        } finally {
-            this.onDidChangeEmitter.fire();
-        }
+    undo(): Promise<void> {
+        return this.executeHistory('undo');
     }
 
-    async redo(): Promise<void> {
-        if (this.materialTrial.entry) return;
-        const entry = this.future.pop();
-        if (!entry) {
-            return;
-        }
-        try {
-            await entry.redo();
-            this.past = [...this.past, entry].slice(-HISTORY_LIMIT);
-            this.onDidExecuteEmitter.fire({ kind: 'redo', entry });
-        } catch (error) {
-            this.onDidExecuteEmitter.fire({ kind: 'redo', entry, error });
-            // UI 側が失敗を表示できるよう、実行元へ reject をそのまま伝播する。
-            throw error;
-        } finally {
-            this.onDidChangeEmitter.fire();
-        }
+    redo(): Promise<void> {
+        return this.executeHistory('redo');
+    }
+
+    protected executeHistory(kind: HistoryExecution['kind']): Promise<void> {
+        const generation = this.historyGeneration;
+        const run = this.executionTail.then(async () => {
+            if (generation !== this.historyGeneration) return;
+            if (this.materialTrial.entry) {
+                if (kind === 'redo') return;
+                if (this.trialUndo) { await this.trialUndo(); return; }
+            }
+            const source = kind === 'undo' ? this.past : this.future;
+            const entry = source[source.length - 1];
+            if (!entry) return;
+            const future = this.future;
+            try {
+                await entry[kind]();
+                if (kind === 'undo') {
+                    const index = this.past.lastIndexOf(entry);
+                    if (index >= 0) this.past.splice(index, 1);
+                    if (index >= 0 && this.future === future) this.future = [...future, entry].slice(-HISTORY_LIMIT);
+                } else if (this.future === future) {
+                    future.pop();
+                    this.past = [...this.past, entry].slice(-HISTORY_LIMIT);
+                }
+                this.onDidExecuteEmitter.fire({ kind, entry });
+            } catch (error) {
+                this.onDidExecuteEmitter.fire({ kind, entry, error });
+                throw error;
+            } finally {
+                this.onDidChangeEmitter.fire();
+            }
+        });
+        this.executionTail = run.catch(() => undefined);
+        return run;
     }
 
     isTop(entry: HistoryEntry): boolean {

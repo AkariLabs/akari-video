@@ -1,4 +1,4 @@
-import { captionTextSnapshot, writeCaptionSnapshot } from 'akari-annotations/lib/browser/caption-snapshot-write';
+import { writeCaptionSnapshot } from 'akari-annotations/lib/browser/caption-snapshot-write';
 import { t } from '../transcript-text';
 import { formatDate, getLanguage, localizedPresetText, t as catalogText } from '@akari-video/i18n';
 import { PLACE_TEXT_COMMAND_ID } from 'akari-annotations/lib/common/place-text';
@@ -6807,7 +6807,7 @@ export class AkariDaihonWidget extends BaseWidget {
         if (decision.emptyRejected) this.notifyError(t('transcript.akariDaihonWidget.ui.captionTextCannotEmptyError'));
         const restoreText = (source: string, expected: string): Promise<void> =>
             writeCaptionSnapshot(this.annotationsService, { editUri, projectRootUri, captionsUri,
-                captionsSource: captionTextSnapshot(source, row.id), captionsBaseSource: captionTextSnapshot(expected, row.id) });
+                captionsSource: source, captionsBaseSource: expected });
         const restore = async (source: string, expected: string): Promise<void> => {
             await this.captionEditQueue.read(() => restoreText(source, expected));
             await this.requestReload();

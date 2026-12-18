@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { AkariAnnotationsServiceImpl } from '../../akari-annotations/lib/node/akari-annotations-service.js';
+import { AkariEditHistoryService } from '../../akari-annotations/lib/browser/akari-edit-history-service.js';
+import * as snapshots from '../../akari-annotations/lib/browser/caption-snapshot-write.js';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -47,14 +53,20 @@ test('閉じた欄の遅い input は無視し、同じ行の次の編集は途�
     assert.deepEqual(writes, ['一元', '二一元']);
 });
 
-function finishMethod() {
+let splitHistory;
+
+function historyMethods() {
     const text = readFileSync(new URL('../src/browser/daihon/akari-daihon-widget.ts', import.meta.url), 'utf8');
     const start = text.indexOf('    protected finishEdit(');
     const end = text.indexOf('    protected replaceRenderedRow(', start);
     assert.ok(start >= 0 && end > start);
-    const compiled = ts.transpileModule(`class Harness { ${text.slice(start, end)} }`,
+    const history = text.slice(text.indexOf('    protected async withHistory('),
+        text.indexOf('    protected async readCutMotionSnapshots('));
+    const compiled = ts.transpileModule(`class Harness { ${text.slice(start, end)} ${history} }`,
         { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    return new Function('decideDaihonCaptionEdit', 't', `${compiled}\nreturn Harness;`)(decideDaihonCaptionEdit, transcriptText).prototype.finishEdit;
+    return new Function('decideDaihonCaptionEdit', 't', 'writeCaptionSnapshot', 'daihonHistoryService',
+        `${compiled}\nreturn Harness;`)(decideDaihonCaptionEdit, transcriptText, snapshots.writeCaptionSnapshot,
+        () => splitHistory).prototype;
 }
 
 test('見放した保存が後から返しても通知の副作用を出さない', async () => {
@@ -62,7 +74,9 @@ test('見放した保存が後から返しても通知の副作用を出さな�
     const start = text.indexOf('    protected async setCaptionFieldsWithNotice(');
     const end = text.indexOf('    @inject(AkariEditHistoryService)', start);
     assert.ok(start >= 0 && end > start);
-    const compiled = ts.transpileModule(`class Harness { ${text.slice(start, end)} }`,
+    const history = text.slice(text.indexOf('    protected async withHistory('),
+        text.indexOf('    protected async readCutMotionSnapshots('));
+    const compiled = ts.transpileModule(`class Harness { ${text.slice(start, end)} ${history} }`,
         { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const Harness = new Function('nextCaptionNotices', `${compiled}\nreturn Harness;`)(nextCaptionNotices);
     const widget = new Harness();
@@ -78,7 +92,7 @@ test('見放した保存が後から返しても通知の副作用を出さな�
 
 for (const cancel of [false, true]) {
     test(`${cancel ? '取消' : '確定'}の直後に入力欄を外し、古い blur は二度目の保存をしない`, async () => {
-        const finishEdit = finishMethod();
+        const { finishEdit } = historyMethods();
         let source = '元';
         let editorPresent = true;
         let writes = 0;
@@ -149,7 +163,7 @@ for (const cancel of [false, true]) {
 }
 
 test('再読込が失敗しても確定した行の上書きを外さない', async () => {
-    const finishEdit = finishMethod();
+    const { finishEdit } = historyMethods();
     const row = { id: 'c', text: '元' };
     const state = { id: 'c', original: '元', input: { value: '新' }, cancelled: false,
         lifecycle: new DaihonCaptionEditSession(), before: Promise.resolve('元'),
@@ -165,4 +179,57 @@ test('再読込が失敗しても確定した行の上書きを外さない', as
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(row.text, '新');
     assert.equal(clears, 0);
+});
+
+test('分割と文字変更を Undo 2 回、Redo 2 回で元のバイト列まで復元できる', async t => {
+    const directory = await fs.mkdtemp(join(tmpdir(), 'daihon-caption-history-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const path = join(directory, 'captions.json');
+    const edit = join(directory, 'edit.json');
+    const original = '{\n  "captions": [\n    { "id": "c-0001", "start": 0, "end": 2, "text": "猫犬", "words": [{"text":"猫","start":0,"end":1},{"text":"犬","start":1,"end":2}] }\n  ]\n}\n';
+    await fs.writeFile(path, original);
+    await fs.writeFile(edit, '{"version":2,"tracks":[]}\n');
+    const methods = historyMethods();
+    const history = new AkariEditHistoryService();
+    splitHistory = history;
+    const service = new AkariAnnotationsServiceImpl();
+    const captionsUri = pathToFileURL(path);
+    const rootUri = pathToFileURL(directory);
+    const editUri = pathToFileURL(edit);
+    const request = { captionsUri: captionsUri.toString(), projectRootUri: rootUri.toString(), captionId: 'c-0001' };
+    const widget = Object.assign(Object.create(methods), {
+        annotationsService: service, captionsUri, rootUri, editUri, historyService: history,
+        readText: uri => fs.readFile(uri, 'utf8'),
+        setCaptionFieldsWithNotice: options => service.setCaptionFields(options),
+        captionEditQueue: {
+            read: operation => operation(),
+            write(_id, _text, operation, _visible, afterWrite, beforeWrite) {
+                return this.saved = Promise.resolve().then(beforeWrite)
+                    .then(() => operation({ abandoned: false })).then(afterWrite);
+            },
+            revisionFor: () => 1, clearSavedOverride: () => false
+        },
+        async reload() {}, async requestReload() { return true; },
+        replaceRenderedRow() {}, restoreRowsFocusAfterEdit() {}, notify() {}, notifyError() {}
+    });
+    await widget.withHistory('split', () => service.splitCaption({ ...request, wordIndex: 1, newCaptionId: 'c-0002' }));
+    const split = await widget.readText(captionsUri);
+    assert.equal(JSON.parse(split).captions.length, 2);
+    widget.rows = [{ id: 'c-0001', text: '猫' }];
+    widget.editing = { id: 'c-0001', original: '猫', input: { value: '鳥' },
+        before: Promise.resolve(split), lifecycle: new DaihonCaptionEditSession() };
+    widget.finishEdit(widget.editing);
+    await widget.captionEditQueue.saved;
+    const edited = await widget.readText(captionsUri);
+    assert.equal(JSON.parse(edited).captions[0].text, '鳥');
+
+    await history.undo();
+    const undoText = await widget.readText(captionsUri);
+    await history.undo();
+    assert.equal(await widget.readText(captionsUri), original);
+    assert.equal(undoText, split);
+    await history.redo();
+    assert.equal(await widget.readText(captionsUri), split);
+    await history.redo();
+    assert.equal(await widget.readText(captionsUri), edited);
 });
