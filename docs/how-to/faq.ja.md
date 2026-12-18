@@ -98,11 +98,13 @@ OSR になったときは書き出しの画面に理由が出ます。`--engine 
 
 ### Linux CLI で文字起こし
 
-Linux x64 または arm64 で、CMake、make、C/C++ コンパイラを使えるようにします
+対象は Linux x64 または arm64 で、`install.sh` で導入した CLI またはリポジトリのチェックアウトを使う場合です。
+CMake、make、C/C++ コンパイラを使えるようにします
 （Debian と Ubuntu のパッケージ名は `cmake` と `build-essential`）。
 `akari tools install whisper` を一度実行すると、必要に応じて whisper-cli をビルドし、認識モデルを取得します。
 画面のないコンテナでも実行でき、既定の置き場は `~/.akari/tools/` の `bin/` と `models/` です。
 ホームが読み取り専用の場合は、導入と文字起こしの前に書き込み可能なディレクトリを `AKARI_HOME` に設定します。
+ビルドの一時ファイルを別のファイルシステムに置くには、`AKARI_WHISPER_WORK_DIR` または `TMPDIR` を設定します。
 `akari media transcribe <素材のパス> --backend whisper-cpp` を実行します。
 
 ## 編集・データ

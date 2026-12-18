@@ -85,7 +85,7 @@ function compilerExists(setting, commands, spawn, env) {
 }
 
 function linuxFlags(target, portable) {
-  const flags = ["-DGGML_CUDA=OFF", "-DGGML_VULKAN=OFF", "-DGGML_BLAS=OFF", "-DGGML_OPENMP=OFF",
+  const flags = ["-DGGML_CUDA=OFF", "-DGGML_VULKAN=OFF", "-DGGML_BLAS=OFF", "-DGGML_OPENMP=OFF", "-DGGML_CCACHE=OFF",
     `-DGGML_NATIVE=${portable ? "OFF" : "ON"}`];
   if (!portable) return flags;
 
@@ -102,10 +102,20 @@ function linuxFlags(target, portable) {
   return flags;
 }
 
-function verifyHelp(binary, spawn, env) {
-  const result = spawn(binary, ["--help"], { encoding: "utf8", env });
+function verifyHelp(binary, spawn, env, timeout) {
+  const result = spawn(binary, ["--help"], { encoding: "utf8", env, timeout });
   if (result.error || result.status !== 0) {
     throw new Error(`whisper-cli --help failed: ${result.error?.message ?? `exit ${result.status}`} ${result.stderr?.slice(0, 500) ?? ""}`);
+  }
+}
+
+function canReuseLinuxBinary(binary, spawn, env, log) {
+  try {
+    verifyHelp(binary, spawn, env, 5000);
+    return true;
+  } catch (error) {
+    log(`build-whisper: existing executable will be rebuilt: ${error.message.trim()}`);
+    return false;
   }
 }
 
@@ -136,7 +146,7 @@ async function publishLinuxBinary(builtBinary, dest, portable, spawn, env, log) 
     const stagedBinary = path.join(stage, path.basename(dest));
     await copyFile(builtBinary, stagedBinary);
     await chmod(stagedBinary, 0o755);
-    verifyHelp(stagedBinary, spawn, env);
+    verifyHelp(stagedBinary, spawn, env, 5000);
     if (portable) verifyLinuxLibraries(stagedBinary, spawn, env, log);
     await rename(stagedBinary, dest);
     return [];
@@ -159,7 +169,7 @@ async function findSingleSubdirectory(dir) {
  * vendor または outDir へ配置する。ビルドツールが無い環境では { supported: false } を返す。
  */
 export async function buildWhisperCli({
-  target = currentTarget(), force = false, outDir, env = process.env, portable = env.AKARI_WHISPER_PORTABLE === "1",
+  target = currentTarget(), force = false, outDir, workDir, env = process.env, portable = env.AKARI_WHISPER_PORTABLE === "1",
   log = () => {}, spawn = spawnSync, source = WHISPER_CPP_SOURCE, downloadFile = download,
 } = {}) {
   const linux = target === "linux-x64" || target === "linux-arm64";
@@ -169,7 +179,7 @@ export async function buildWhisperCli({
   }
 
   const dest = outDir ? path.resolve(outDir, "whisper-cli") : vendorBinaryPath("whisper-cli", target);
-  if (existsSync(dest) && !force && !(linux && portable)) {
+  if (!force && existsSync(dest) && (!linux || (!portable && canReuseLinuxBinary(dest, spawn, env, log)))) {
     log(`build-whisper: 既に存在するためスキップします: ${path.relative(VENDOR_ROOT, dest)}`);
     return { supported: true, whisperCli: dest, skipped: true };
   }
@@ -194,11 +204,16 @@ export async function buildWhisperCli({
   }
 
   // Linux installs can run from a read-only checkout or npm package.
-  const workDir = linux ? await mkdtemp(path.join(os.tmpdir(), "akari-build-whisper-")) : BUILD_ROOT;
+  let buildWorkDir = BUILD_ROOT;
+  if (linux) {
+    const workRoot = path.resolve(workDir || env.AKARI_WHISPER_WORK_DIR || env.TMPDIR || os.tmpdir());
+    await mkdir(workRoot, { recursive: true });
+    buildWorkDir = await mkdtemp(path.join(workRoot, "akari-build-whisper-"));
+  }
   try {
-    return await build({ dest, workDir, linux, portable, target, spawn, env, source, downloadFile, log });
+    return await build({ dest, workDir: buildWorkDir, linux, portable, target, spawn, env, source, downloadFile, log });
   } finally {
-    if (linux) await rm(workDir, { recursive: true, force: true });
+    if (linux) await rm(buildWorkDir, { recursive: true, force: true });
   }
 }
 
@@ -223,7 +238,8 @@ async function build({ dest, workDir, linux, portable, target, spawn, env, sourc
 
   const extractDir = path.join(workDir, "src");
   await mkdir(extractDir, { recursive: true });
-  const extractResult = spawn("tar", ["-xf", archivePath, "-C", extractDir], { stdio: "inherit", env });
+  const extractResult = spawn("tar", ["-xf", archivePath, "-C", extractDir, ...(linux ? ["--no-same-owner"] : [])],
+    { stdio: "inherit", env });
   if (extractResult.status !== 0) {
     throw new Error(`tar -xf ${archivePath} が失敗しました（exit ${extractResult.status}）`);
   }
@@ -296,11 +312,13 @@ export function parseBuildArgs(args, env = process.env) {
     force: { type: "boolean" },
     portable: { type: "boolean" },
     out: { type: "string" },
+    "work-dir": { type: "string" },
   } });
   return {
     force: values.force ?? false,
     portable: values.portable ?? env.AKARI_WHISPER_PORTABLE === "1",
     outDir: values.out,
+    workDir: values["work-dir"],
   };
 }
 

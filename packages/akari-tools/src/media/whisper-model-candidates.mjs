@@ -37,9 +37,13 @@ export function findWhisperBin({ env = process.env, homeDir = os.homedir(), repo
 
 /** Ordered search locations shared by the CLI and shell. The override is a file. */
 export function whisperModelLocations({ env, homeDir, repoRoot, bin }) {
+  const modelsDir = whisperModelsDir(homeDir, env);
+  // The desktop installer still writes to the default location.
+  const legacyModelsDir = whisperModelsDir(homeDir, {});
+  const userDirs = modelsDir === legacyModelsDir ? [modelsDir] : [modelsDir, legacyModelsDir];
   return [
     { path: env.WHISPER_CPP_MODEL, recursive: false },
-    { path: whisperModelsDir(homeDir, env), recursive: true },
+    ...userDirs.map(path => ({ path, recursive: true })),
     { path: path.join(repoRoot, "models"), recursive: true },
     { path: path.join(repoRoot, "whisper.cpp", "models"), recursive: true },
     { path: path.join(homeDir, ".cache", "whisper.cpp"), recursive: true },

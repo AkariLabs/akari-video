@@ -143,10 +143,8 @@ test("unpinned Linux whisper archives are not downloaded and the source build is
   for (const target of ["linux-x64", "linux-arm64"]) {
     await mkdir(path.join(vendorRoot, target));
     for (const name of ["ffmpeg", "ffprobe"]) await writeFile(path.join(vendorRoot, target, name), "");
-    const { ffmpeg, ffprobe } = BINARY_MANIFEST[target].entries;
-    const manifest = { [target]: { entries: { ffmpeg, ffprobe } } };
     const log = [];
-    const result = await fetchVendorBinaries({ target, vendorRoot, manifest, log: line => log.push(line),
+    const result = await fetchVendorBinaries({ target, vendorRoot, manifest: BINARY_MANIFEST, log: line => log.push(line),
       downloadFile: url => assert.fail(`unexpected download: ${url}`) });
     assert.equal(result.supported, true);
     assert.equal(result["whisper-cli"], undefined);

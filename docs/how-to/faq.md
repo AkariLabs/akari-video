@@ -105,11 +105,13 @@ the project does not qualify, and `--engine osr` always works.
 
 ### Linux CLI transcription
 
-On Linux x64 or arm64, make sure CMake, make and a C/C++ compiler are available
+These steps are for Linux x64 or arm64 with the CLI installed via `install.sh` or run from a repository checkout.
+Make sure CMake, make and a C/C++ compiler are available
 (the Debian and Ubuntu packages are `cmake` and `build-essential`).
 Run `akari tools install whisper` once to build whisper-cli if needed and download the model.
 The command works in headless containers and uses `~/.akari/tools/{bin,models}` by default.
 If your home is read-only, export `AKARI_HOME` pointing to a writable directory before setup and transcription.
+To put temporary build files on a different filesystem, set `AKARI_WHISPER_WORK_DIR` or `TMPDIR`.
 Retry with `akari media transcribe <media-file> --backend whisper-cpp`.
 
 ## Editing & data
