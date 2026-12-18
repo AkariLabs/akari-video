@@ -190,19 +190,26 @@ function findItemEntry(doc, itemId) {
 
 const OVERLAY_SOURCE_KINDS = new Set(['html', 'shape', 'group']);
 
+function hasLockedItem(items) {
+  return Array.isArray(items) && items.some(item => item?.locked === true
+    || hasLockedItem(item?.items) || hasLockedItem(item?.children));
+}
+
 /**
  * 対象（またはそれを含むグループ・部品袋）が edit.json で locked なら、変更・削除を拒否する。
  * 画面は「選べるが変えられない」を守るが、ここでも止める（画面の検査だけに頼らない）。
  * ロックを外す書き込み口はこの API に無い（PATCH_KEYS に locked は無い）。
  */
-function isLockedInDocument(doc, itemId) {
+function isLockedInDocument(doc, itemId, includeChildren = true) {
   if (typeof itemId !== 'string' || !itemId) return false;
   const visit = (items, ancestorLocked) => {
     if (!Array.isArray(items)) return undefined;
     for (const item of items) {
       if (!isRecord(item)) continue;
       const locked = ancestorLocked || item.locked === true;
-      if (item.id != null && String(item.id) === itemId) return locked;
+      if (item.id != null && String(item.id) === itemId) {
+        return locked || (includeChildren && (hasLockedItem(item.items) || hasLockedItem(item.children)));
+      }
       const nested = visit(item.items, locked) ?? visit(item.children, locked);
       if (nested !== undefined) return nested;
     }
@@ -215,7 +222,7 @@ function isLockedInDocument(doc, itemId) {
       if (found !== undefined) return found;
     }
     // 部品袋の分離前の子（"bag#part"）は袋のロックに従う
-    if (itemId.includes('#')) return isLockedInDocument(doc, itemId.slice(0, itemId.lastIndexOf('#')));
+    if (itemId.includes('#')) return isLockedInDocument(doc, itemId.slice(0, itemId.lastIndexOf('#')), false);
     return false;
   }
   if (isRecord(doc)) {
@@ -227,7 +234,7 @@ function isLockedInDocument(doc, itemId) {
   return false;
 }
 
-function assertNotLocked(doc, itemId) {
+export function assertNotLocked(doc, itemId) {
   if (isLockedInDocument(doc, itemId)) {
     throw failure(`ロック中のため変更できません: ${itemId}`);
   }

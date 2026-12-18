@@ -55,6 +55,7 @@ import {
   prepareOverlayFragmentWrite,
 } from './fragment-write.mjs';
 import {
+  assertNotLocked,
   normalizeItemWriteBatchRequest,
   normalizeItemWriteCommand,
   planPreviewItemWrite,
@@ -693,9 +694,9 @@ function readJson(filePath) {
 // preview / render が異なる edit.json を読む状態を作らない。版判定と v2 tracks-first の
 // 正規化は edit-store、既存プレーヤー向け互換ビューへの射影は render-cut の純関数をそのまま使う。
 // raw JSON が必要な編集 UI には /api/raw-edit.json があるため、この入口では返さない。
-function readPreviewEdit(filePath) {
+function readPreviewEdit(filePath, providedEditBytes) {
   try {
-    const editBytes = fs.readFileSync(filePath);
+    const editBytes = providedEditBytes ?? fs.readFileSync(filePath);
     const text = editBytes.toString('utf-8');
     const captionsPath = path.join(projectRoot, 'captions.json');
     let captions;
@@ -1348,9 +1349,9 @@ async function commitPlannedWrite(plan) {
   const files = {};
   const expectedHashes = {};
   for (const [name, entry] of Object.entries(plan.json ?? {})) {
+    expectedHashes[name] = projectFileHash(entry.current);
     if (entry.next === undefined || entry.next === entry.current) continue;
     files[name] = entry.next;
-    expectedHashes[name] = projectFileHash(entry.current);
   }
   // 履歴が退避するのは edit.json と captions.json だけ。断片 HTML だけの変更では退避しない
   // （中身の同じ世代が積まれ、元に戻すが「何も起きない 1 手」になるのを防ぐ）。
@@ -1717,7 +1718,9 @@ const router = {
     let result;
     try {
       result = await runTargetedWrite(() => {
-        const edit = readPreviewEdit(path.join(projectRoot, 'edit.json'));
+        const editFile = path.join(projectRoot, 'edit.json');
+        const originalEdit = readProjectTextForWrite('edit.json');
+        const edit = readPreviewEdit(editFile, Buffer.from(originalEdit));
         if (edit.error) {
           const failure = previewReadError(edit.error);
           const error = new Error(failure.body?.error ?? 'edit.json を読めません');
@@ -1738,7 +1741,7 @@ const router = {
           error.status = 422;
           throw error;
         }
-        const originalEdit = readProjectTextForWrite('edit.json');
+        assertNotLocked(JSON.parse(originalEdit), id);
         const fragment = prepareOverlayFragmentWrite({ projectRoot, overlayId: id, htmlPath, html });
         const editCandidate = fragment.changed && fragment.materialized
           ? replaceFragmentReference(originalEdit, id, htmlPath, fragment.materialized.targetPath, serializeEdit)

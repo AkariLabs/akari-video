@@ -701,3 +701,36 @@ test('録音終了で manifest の保存失敗を返し、再送しても end �
   assert.deepEqual(events.filter(event => event.type === 'end'), [{ recT: 1, type: 'end', timelineT: 2 }]);
   assert.equal(JSON.parse(await readFile(path.join(session, 'session.json'), 'utf8')).endedAt, request.endedAt);
 });
+
+test('旧断片 API とロックした子を含むグループの変更・削除を拒否し、複製を許す', async (t) => {
+  const env = await makeServer(t, {
+    lint: false,
+    mutateEdit: edit => {
+      const track = edit.tracks.find(entry => entry.items.some(item => item.id === 'overlay-edit'));
+      const child = track.items[0];
+      child.locked = true;
+      child.hidden = true;
+      track.items = [
+        { ...child, id: 'locked-overlay', hidden: false },
+        { id: 'locked-parent', at: 0, duration: 90, source: { kind: 'group' }, items: [child] },
+      ];
+    },
+  });
+  if (!env) return;
+  const fragmentPath = path.join(env.project, 'overlays', 'plain.html');
+  const before = await readFile(fragmentPath, 'utf8');
+  const move = { kind: 'overlay', itemId: 'locked-parent', patch: { transform: { x: 23, y: 5 } } };
+  for (const [route, method, body] of [
+    ['/api/overlay-html', 'PUT', { id: 'locked-overlay', html: '<div class="plain">書き換え</div>' }],
+    ['/api/item-write', 'POST', move],
+    ['/api/item-write', 'POST', { kind: move.kind, itemId: move.itemId, delete: true }],
+    ['/api/item-write-batch', 'POST', { writes: [move] }],
+  ]) {
+    const res = await post(env.base, route, body, { method });
+    assert.equal(res.status, 422, await res.text());
+  }
+  assert.equal(await readFile(fragmentPath, 'utf8'), before);
+  const duplicate = await post(env.base, '/api/item-write', { ...move, patch: { ...move.patch, duplicate: true } });
+  assert.equal(duplicate.status, 200, await duplicate.text());
+  assert.ok(findItem(await readEdit(env.project), 'locked-parent-copy-1'));
+});
