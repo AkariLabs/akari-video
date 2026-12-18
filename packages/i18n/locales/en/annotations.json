@@ -551,6 +551,7 @@
   "annotations.timeline.clipboard.pasted_other": "Pasted {count} items.",
   "annotations.timeline.error.unknown": "Unknown error",
   "annotations.timeline.history.quotedAction": "“{action}”",
+  "annotations.timeline.history.skippedEntry": "Skipped “{action}” after it failed again. {reason}",
   "annotations.timeline.list.separator": ", ",
   "annotations.timeline.myStyleSave.cancel": "Cancel",
   "annotations.timeline.myStyleSave.decor": "Decoration",

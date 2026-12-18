@@ -19,6 +19,7 @@ export interface HistoryExecution {
     readonly kind: 'undo' | 'redo';
     readonly entry: HistoryEntry;
     readonly error?: unknown;
+    readonly skipped?: true;
 }
 
 export interface PreviewCaptionHistoryIO {
@@ -50,6 +51,7 @@ export class AkariEditHistoryService {
     protected future: HistoryEntry[] = [];
     protected executionTail = Promise.resolve();
     protected historyGeneration = 0;
+    protected failedExecution?: Pick<HistoryExecution, 'kind' | 'entry'>;
 
     protected readonly onDidChangeEmitter = new Emitter<void>();
     readonly onDidChange: Event<void> = this.onDidChangeEmitter.event;
@@ -85,6 +87,7 @@ export class AkariEditHistoryService {
     push(entry: HistoryEntry): HistoryEntry {
         this.past = [...this.past, entry].slice(-HISTORY_LIMIT);
         this.future = [];
+        this.failedExecution = undefined;
         this.onDidChangeEmitter.fire();
         this.onDidPushEmitter.fire(entry);
         return entry;
@@ -111,6 +114,7 @@ export class AkariEditHistoryService {
         this.historyGeneration++;
         this.past = [];
         this.future = [];
+        this.failedExecution = undefined;
         this.onDidChangeEmitter.fire();
     }
 
@@ -136,6 +140,7 @@ export class AkariEditHistoryService {
             const future = this.future;
             try {
                 await entry[kind]();
+                this.failedExecution = undefined;
                 if (kind === 'undo') {
                     const index = this.past.lastIndexOf(entry);
                     if (index >= 0) this.past.splice(index, 1);
@@ -146,7 +151,12 @@ export class AkariEditHistoryService {
                 }
                 this.onDidExecuteEmitter.fire({ kind, entry });
             } catch (error) {
-                this.onDidExecuteEmitter.fire({ kind, entry, error });
+                const current = kind === 'undo' ? this.past : this.future;
+                const stillTop = generation === this.historyGeneration && current[current.length - 1] === entry;
+                const skipped = stillTop && this.failedExecution?.kind === kind && this.failedExecution.entry === entry;
+                if (skipped) current.pop();
+                this.failedExecution = stillTop && !skipped ? { kind, entry } : undefined;
+                this.onDidExecuteEmitter.fire({ kind, entry, error, ...(skipped ? { skipped: true } : {}) });
                 throw error;
             } finally {
                 this.onDidChangeEmitter.fire();

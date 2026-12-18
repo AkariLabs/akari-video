@@ -135,11 +135,25 @@ test('ライブラリのフォントだけ履歴・足元をフォントの言�
 });
 
 test('太さは font_weight と weight を同値で書き、undo で両方戻す', async () => {
-  const { calls, history } = await invoke('caption-style-font-weight', 700,
-    [caption('one', { fontWeight: 500, weight: 400 })]);
+  const captions = [caption('one', { fontWeight: 500, weight: 400 })];
+  const { calls, history, writes } = await invoke('caption-style-font-weight', 700, captions);
   assert.deepEqual(calls[0].textStyle, { fontWeight: 700, weight: 700 });
   await history[0].undo();
-  assert.deepEqual(calls[1].textStyle, { fontWeight: 500, weight: 400 });
+  assert.equal(writes[1].captionsSource, sourceFor(captions));
+  assert.equal(writes[1].captionsBaseSource, writes[0].captionsSource);
+});
+
+test('通常の影の Undo と Redo は複数行の元の書式と保存後のバイト列を復元する', async () => {
+  const source = '[\r\n  {"id":"one", "start":0, "end":1, "text":"字幕", "text_style": {\r\n'
+    + '    "shadow": {\r\n      "color": "#111111",\r\n      "opacity": 0.8\r\n    }\r\n  }}\r\n]\r\n';
+  const { history, writes } = await invoke('caption-style-shadow', { color: '#eeeeee' },
+    [caption('one')], undefined, source);
+  const after = writes[0].captionsSource;
+  assert.equal(JSON.parse(after)[0].text_style.shadow.color, '#eeeeee');
+  await history[0].undo();
+  assert.equal(writes[1].captionsSource, source);
+  await history[0].redo();
+  assert.equal(writes[2].captionsSource, after);
 });
 
 test('新 kind と効果は複数字幕の元の値を個別に保持し、undo は一回', async () => {
@@ -148,17 +162,17 @@ test('新 kind と効果は複数字幕の元の値を個別に保持し、undo 
   const targets = captions.map(item => ({ kind: 'caption', id: item.id }));
   const patch = { shadow: null, glow: { color: '#39D5FF', spread: 12 },
     stroke: { color: '#000000', widthPx: 1.5 } };
-  const { calls, history } = await invoke('caption-style-effect', patch, captions, targets);
+  const { calls, history, writes } = await invoke('caption-style-effect', patch, captions, targets);
   assert.equal(calls.length, 2);
   calls.forEach(call => assert.deepEqual(call.textStyle, patch));
   await history[0].undo();
-  assert.deepEqual(calls.slice(2).map(call => call.textStyle), [
-    { shadow: { color: '#111111' }, glow: null,
-      stroke: { color: '#222222', widthPx: 5 } },
-    { shadow: null, glow: null, stroke: { color: null, widthPx: null } }
-  ]);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].captionsSource, sourceFor(captions));
+  assert.equal(writes[1].captionsBaseSource, writes[0].captionsSource);
   await history[0].redo();
-  assert.equal(calls.length, 6);
+  assert.equal(writes.length, 3);
+  assert.equal(writes[2].captionsSource, writes[0].captionsSource);
+  assert.equal(writes[2].captionsBaseSource, writes[1].captionsSource);
   for (const [kind, value, style] of [
     ['caption-style-line-height', 1.5, { lineHeight: 1.5 }],
     ['caption-style-letter-spacing', 0.05, { letterSpacingEm: 0.05 }],
@@ -295,14 +309,14 @@ test('プリセット付き字幕の太さは合成後も選択値になり、un
   const input = sourceFor([caption('one', {}, 'subtitle-variety', {})]);
   const effective = parseCaptions(input).captions[0];
   assert.equal(effective.textStyle.weight, 700);
-  const { calls, history } = await invoke('caption-style-font-weight', 400,
+  const { calls, history, writes } = await invoke('caption-style-font-weight', 400,
     [caption('one', effective.textStyle, 'subtitle-variety', {})], undefined, input);
   assert.deepEqual(calls[0].textStyle, { fontWeight: 400, weight: 400 });
-  const written = updateCaptionTextStyleInSource(input, 'one', calls[0].textStyle);
+  const written = writes[0].captionsSource;
   assert.equal(parseCaptions(written).captions[0].textStyle.weight, 400);
   await history[0].undo();
-  assert.deepEqual(calls[1].textStyle, { fontWeight: null, weight: null });
-  const restored = updateCaptionTextStyleInSource(written, 'one', calls[1].textStyle);
+  const restored = writes[1].captionsSource;
+  assert.equal(restored, input);
   assert.equal(parseCaptions(restored).captions[0].textStyle.weight, 700);
   assert.equal(Object.hasOwn(JSON.parse(restored)[0], 'text_style'), false);
 });
@@ -311,15 +325,14 @@ test('プリセット影の「なし」は透明化し、undo で cue 側から�
   const input = sourceFor([caption('one', {}, 'subtitle-variety', {})]);
   const effective = parseCaptions(input).captions[0];
   const none = captionStyleEffects.captionEffectPatch('none', '#FFFFFF');
-  const { calls, history } = await invoke('caption-style-effect', none,
+  const { calls, history, writes } = await invoke('caption-style-effect', none,
     [caption('one', effective.textStyle, 'subtitle-variety', {})], undefined, input);
   assert.deepEqual(calls[0].textStyle.shadow, { color: '#000000', opacity: 0 });
-  const written = updateCaptionTextStyleInSource(input, 'one', calls[0].textStyle);
+  const written = writes[0].captionsSource;
   assert.equal(captionStyleEffects.captionEffectFromStyle(parseCaptions(written).captions[0].textStyle), 'none');
   await history[0].undo();
-  assert.deepEqual(calls[1].textStyle, { shadow: null, glow: null,
-    stroke: { color: null, widthPx: null } });
-  const restored = updateCaptionTextStyleInSource(written, 'one', calls[1].textStyle);
+  const restored = writes[1].captionsSource;
+  assert.equal(restored, input);
   assert.equal(captionStyleEffects.captionEffectFromStyle(parseCaptions(restored).captions[0].textStyle),
     'sh-soft');
   assert.equal(Object.hasOwn(JSON.parse(restored)[0], 'text_style'), false);
@@ -335,22 +348,20 @@ test('プリセット影→なし→undo と混在複数選択は字幕ごとの
   const targets = snapshots.map(item => ({ kind: 'caption', id: item.id }));
   const shadow = captionStyleEffects.captionEffectPatch('shadow', '#FFFFFF');
   const first = await invoke('caption-style-effect', shadow, snapshots, targets, input);
-  const shadowSource = first.calls.reduce((source, call) =>
-    updateCaptionTextStyleInSource(source, call.captionId, call.textStyle), input);
+  const shadowSource = first.writes[0].captionsSource;
   const afterShadow = parseCaptions(shadowSource).captions.map(item =>
     caption(item.id, item.textStyle, item.stylePreset, {}));
   const none = captionStyleEffects.captionEffectPatch('none', '#FFFFFF');
   const second = await invoke('caption-style-effect', none, afterShadow, targets, shadowSource);
   assert.deepEqual(second.calls.map(call => call.textStyle.shadow),
     [{ color: '#000000', opacity: 0 }, null]);
-  let noneSource = second.calls.reduce((source, call) =>
-    updateCaptionTextStyleInSource(source, call.captionId, call.textStyle), shadowSource);
+  const noneSource = second.writes[0].captionsSource;
   assert.ok(parseCaptions(noneSource).captions.every(item =>
     captionStyleEffects.captionEffectFromStyle(item.textStyle) === 'none'));
   await second.history[0].undo();
-  noneSource = second.calls.slice(2).reduce((source, call) =>
-    updateCaptionTextStyleInSource(source, call.captionId, call.textStyle), noneSource);
-  assert.ok(parseCaptions(noneSource).captions.every(item =>
+  const restored = second.writes[1].captionsSource;
+  assert.equal(restored, shadowSource);
+  assert.ok(parseCaptions(restored).captions.every(item =>
     captionStyleEffects.captionEffectFromStyle(item.textStyle) === 'sh-soft'));
 });
 
@@ -399,15 +410,14 @@ test('書き込み直前の字幕ファイルを一度読み、古いタイム�
   ]);
   const snapshots = [caption('preset'), caption('plain')];
   const targets = snapshots.map(item => ({ kind: 'caption', id: item.id }));
-  const { calls, history, reads } = await invoke('caption-style-effect',
+  const { calls, history, reads, writes } = await invoke('caption-style-effect',
     captionStyleEffects.captionEffectPatch('none', '#FFFFFF'), snapshots, targets, current, stale);
   assert.equal(reads, 1);
   assert.deepEqual(calls.map(call => call.textStyle.shadow),
     [{ color: '#000000', opacity: 0 }, null]);
   await history[0].undo();
-  assert.deepEqual(calls.slice(2).map(call => call.textStyle.shadow), [
-    { color: '#222222', opacity: 0.5 }, { color: '#333333' }
-  ]);
+  assert.equal(writes[1].captionsSource, current);
+  assert.equal(writes[1].captionsBaseSource, writes[0].captionsSource);
 });
 
 test('字幕色は候補を作った原文のハッシュを渡し、競合を表示する', async () => {

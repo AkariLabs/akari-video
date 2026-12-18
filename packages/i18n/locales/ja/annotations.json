@@ -551,6 +551,7 @@
   "annotations.timeline.clipboard.pasted_other": "{count} 件を貼り付けしました。",
   "annotations.timeline.error.unknown": "不明なエラー",
   "annotations.timeline.history.quotedAction": "「{action}」",
+  "annotations.timeline.history.skippedEntry": "再試行しても失敗したため、「{action}」を履歴から外しました。{reason}",
   "annotations.timeline.list.separator": "、",
   "annotations.timeline.myStyleSave.cancel": "キャンセル",
   "annotations.timeline.myStyleSave.decor": "装飾",
