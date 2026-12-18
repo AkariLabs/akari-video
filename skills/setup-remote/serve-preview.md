@@ -9,10 +9,11 @@ the page still displays, but every save and live update is refused (HTTP 403).
 
 - Read `tailscale.dnsName` from doctor (for example `box.example-tailnet.ts.net`; drop a trailing `.`).
   The allowed origin is `https://<dnsName>`. If `dnsName` is null, finish login first (doctor-and-install.md).
-- Start the server with that origin (default port: 4567). Pick the form that matches how it is launched:
+- Start the server with that origin (default port: 4567). Set `dns_name` to the value from doctor and run the command that matches your launcher.
   ```
-  AKARI_PREVIEW_ALLOWED_ORIGINS=https://<dnsName> ./akari.sh --preview
-  akari preview --port 4567 --allow-origin https://<dnsName>
+  dns_name=box.example-tailnet.ts.net
+  AKARI_PREVIEW_ALLOWED_ORIGINS="https://$dns_name" ./akari.sh --preview
+  akari preview --port 4567 --allow-origin "https://$dns_name"
   ```
   `AKARI_PREVIEW_ALLOWED_ORIGINS` takes a comma-separated list and works with every launcher.
   `--allow-origin` can be repeated. Give `scheme://host[:port]` only: no path, no `*`.
@@ -27,7 +28,7 @@ What the server accepts with the origin allowed (both `tailscale serve` behaviou
 - Host: the loopback names, plus the host name of each allowed origin (when the relay keeps the original
   `Host: <dnsName>`)
 - Origin on writes and WebSocket: no Origin (CLI, agents), an allowed origin (also when the relay rewrites
-  `Host` to `localhost`), or the same origin as `Host` with the scheme from `X-Forwarded-Proto`
+  `Host` to `localhost`), or the same HTTP origin as a directly accessed preview
 - Anything else gets 403, as before
 
 ## 2. Configure serve (approval required — hard rule 4)

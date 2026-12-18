@@ -515,16 +515,13 @@ function hostnameOfHostHeader(hostHeader) {
 function parseAllowedOrigins(values) {
   const origins = new Set();
   for (const value of values) {
-    for (const part of String(value ?? '').split(',')) {
+    for (const part of String(value).split(',')) {
       const raw = part.trim();
-      if (!raw) continue;
-      let url = null;
-      try { url = new URL(raw); } catch { /* 下で形式違いとして止める */ }
-      if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || raw.includes('*')
-        || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+      const origin = originOf(raw);
+      if (!origin) {
         throw new Error(`許可する origin の形式が違います（scheme://host[:port] で指定してください）: ${raw}`);
       }
-      origins.add(url.origin.toLowerCase());
+      origins.add(origin);
     }
   }
   return origins;
@@ -543,8 +540,9 @@ function allowedHostPolicy(bindHost, allowedOrigins = new Set()) {
   }
   // 中継が元の Host（例: machine.tailnet.ts.net）をそのまま渡す構成でも通るよう、
   // 明示した origin のホスト名も Host として受ける。
+  const direct = { names: new Set(names), wildcard };
   for (const origin of allowedOrigins) names.add(normalizeHostname(new URL(origin).hostname));
-  return { names, wildcard, origins: allowedOrigins };
+  return { names, wildcard, origins: allowedOrigins, direct };
 }
 
 function isAllowedHostHeader(hostHeader, policy) {
@@ -556,37 +554,25 @@ function isAllowedHostHeader(hostHeader, policy) {
 }
 
 function originOf(value) {
+  if (!/^https?:\/\/(?:\[[0-9a-f:.]+\]|[^\s/:?#@*\\]+)(?::[0-9]+)?\/?$/iu.test(value)) return null;
   try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin.toLowerCase() : null;
+    return new URL(value).origin;
   } catch {
     return null;
   }
 }
 
-/**
- * 書き込みと WebSocket の Origin 検査。通すのは次のどれか:
- * - Origin が無い（CLI・テスト・エージェント）
- * - 起動時に明示した origin のどれかと一致（中継が Host を localhost に書き換える構成）
- * - 同じ origin: Origin の scheme://host:port が、Host ヘッダと接続の scheme から組んだ origin と一致。
- *   scheme は http に決め打ちせず、中継が付けた X-Forwarded-Proto（http / https）も見る
- *   （別サイトのページは独自ヘッダを付けると preflight で止まるので、この値を偽れない）
- */
-function isAllowedOrigin(headers, policy = hostPolicy) {
+/** 明示した外部 origin と、HTTP で直接開くプレビュー自身の origin を通す。 */
+function isAllowedOrigin(headers, policy) {
   const origin = headers.origin;
   if (origin === undefined) return true;
   if (typeof origin !== 'string') return false;
   const requested = originOf(origin.trim());
   if (!requested) return false;
-  if (policy?.origins?.has(requested)) return true;
-  if (typeof headers.host !== 'string' || !headers.host.trim()) return false;
-  const schemes = new Set(['http']);
-  const forwarded = String(headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase();
-  if (forwarded === 'http' || forwarded === 'https') schemes.add(forwarded);
-  for (const scheme of schemes) {
-    if (originOf(`${scheme}://${headers.host.trim()}`) === requested) return true;
-  }
-  return false;
+  if (policy.origins.has(requested)) return true;
+  const host = headers.host;
+  return typeof host === 'string' && isAllowedHostHeader(host, policy.direct)
+    && originOf(`http://${host.trim()}`) === requested;
 }
 
 function requestMediaType(headers) {

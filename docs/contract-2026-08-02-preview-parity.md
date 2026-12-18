@@ -420,12 +420,11 @@ Web UI のプレビューサーバー（`packages/preview-server`）の書き込
   指定した名前）に限る。`--host` がワイルドカード（`0.0.0.0` / `::`）のときは IP アドレスの直書きと
   このマシンのホスト名も通す（DNS rebinding はドメイン名を使うため）。書き込み（PUT・POST・PATCH・DELETE）と
   WebSocket の接続は、Origin ヘッダが無い（CLI・テスト・エージェント）か、Host と同じ origin（Web UI 自身）の
-  ときだけ通し、それ以外は 403。同じ origin の判定は scheme を http に決め打ちせず、中継が付けた
-  `X-Forwarded-Proto`（http / https）の scheme でも比べる。中継（`tailscale serve` の HTTPS → localhost）越しに
+  ときだけ通し、それ以外は 403。直接接続にはサーバーの HTTP origin を用いる。中継（`tailscale serve` の HTTPS → localhost）越しに
   開くときは、起動時に外部 origin を明示する（`--allow-origin <origin>`・繰り返し可、または環境変数
   `AKARI_PREVIEW_ALLOWED_ORIGINS` にカンマ区切り。`akari preview --allow-origin` からも渡せる）。明示した origin は
   Origin として通し、そのホスト名を Host としても受ける（中継が Host を保つ構成・localhost へ書き換える構成の両方）。
-  形は `scheme://host[:port]` だけで、パス・`*` は起動時に拒否する。明示しなければ外部 origin は通さない（2026-12-18 追記）JSON を受ける API は `Content-Type: application/json` 必須（415）。
+  指定できるのは `scheme://host[:port]` の形式。JSON を受ける API は `Content-Type: application/json` 必須（415）。
   録音音声は音声の Content-Type 必須。API の応答とプロジェクトの中身に `Access-Control-Allow-Origin` は
   付けない（付けるのはリポ所有の固定ルート＝字幕フォント・3D ランタイムなどだけ）
 - **保存先はサーバーが決める**: 注釈・録音の API は本文から許可した項目だけを取り出し、
@@ -434,11 +433,22 @@ Web UI のプレビューサーバー（`packages/preview-server`）の書き込
   読み取り → 解決 → lint → 確定をプロセス内で 1 本ずつ通し、確定時は読み取った時点のハッシュを
   `writeProjectFilesGuarded` の `expectedHashes` へ渡す。ほかのプロセスが間に書いていれば何も書かず、
   最新に対して解決と lint をやり直す（3 回で 409）
+- **正本のハッシュ**: `GET /api/summary` は `x-akari-edit-hash` と `x-akari-captions-hash` を返す。
+  `GET /api/raw-edit.json` と `GET /api/captions.json` でも該当するヘッダーを返す。本文の形は同じで、
+  値は `sha256:<64 桁の16進>`、ファイルが存在しない場合は `none`。
+  全体・射影の PUT と履歴の復元は `x-akari-expected-edit-hash` と `x-akari-expected-captions-hash` を受け取る。
+  復元では本文の `expectedHashes` に `edit.json`・`captions.json` をキーとして指定できる（未作成は `null` または `none`）。
+  断片本文の保存（`overlay-html` と `item-write` の `patch.html`）には、正本 HTML の期待値を
+  `x-akari-expected-fragment-hash` に指定できる。期待値と違う場合は `409` と `{ error, conflict: true, files }` を返す。
+  期待値つきの断片の保存では自動で再試行しない。既存の呼び出し元は期待値を省略できる。
+- **回復と履歴**: 中断した書き込みは監視・listen の前に回復する。回復できないときは書き込みを止める。
+  履歴の復元もジャーナルを使う。保存候補の検査と正本の照合を通ってから直前の世代を読み取り、保存成功後に公開する。
+  履歴ディレクトリがリンクの場合は使わない。整理の対象は正規の世代に限り、一覧取得では削除しない。
 - **断片 HTML と edit.json**: 候補一式（断片 + edit.json）で保存前に lint し、通ってからジャーナルつきの
   1 トランザクションで書く。断片 HTML だけの変更も lint を通す。断片の候補は本番と同じディレクトリの
   一時ファイルに置き、edit.json 候補の参照をそこへ向けて検査する（相対参照の素材が同じ場所で解決されるように）
 - **書き込み先の実体**: 断片・ライブラリ断片の実体化先・録音セッションの置き場とファイル・履歴の置き場
-  （`.akari/history`）は、各要素を `lstat` で辿り、リンクなら実体がプロジェクトの実体の内側にあることを
+  （`.akari/history`）、保存ロック・ジャーナル・退避・保存者情報は、各要素を `lstat` で辿り、リンクなら実体がプロジェクトの実体の内側にあることを
   確かめてから読み書きする。プロジェクト自体がリンク配下にある場合は実体どうしで比べるので拒否しない
 
 本編 cut の `crop` 書き戻し（選択枠の辺バー）は **edit.json version 2 の文書だけ**が対象で、legacy の

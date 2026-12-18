@@ -212,6 +212,7 @@ test('起動時に許可した HTTPS の origin からは、中継が Host を�
     { host: `127.0.0.1:${env.port}`, origin: 'https://other.example-tailnet.ts.net' },
     { host: 'other.example-tailnet.ts.net', origin: 'https://other.example-tailnet.ts.net', 'x-forwarded-proto': 'https' },
     { host: 'box.example-tailnet.ts.net', origin: 'http://box.example-tailnet.ts.net:8080' },
+    { host: 'box.example-tailnet.ts.net', origin: 'http://box.example-tailnet.ts.net' },
   ]) {
     const denied = await rawRequest(env.port, {
       method: 'POST', route: '/api/item-write', body: moveBody(99), headers: jsonHeaders(headers),
@@ -234,17 +235,20 @@ test('既定では外部の origin を通さず、環境変数でも許可する
     });
     assert.equal(denied.status, 403, denied.text);
   }
-  // 同じ origin の判定は scheme を http に決め打ちしない（中継が付けた X-Forwarded-Proto を見る）。
+  // 中継の申告だけでは外部 origin を許可しない。
   const forwarded = await rawRequest(strict.port, {
     method: 'POST', route: '/api/item-write', body: moveBody(42),
     headers: jsonHeaders({ host: `localhost:${strict.port}`, origin: `https://localhost:${strict.port}`, 'x-forwarded-proto': 'https' }),
   });
-  assert.equal(forwarded.status, 200, forwarded.text);
+  assert.equal(forwarded.status, 403, forwarded.text);
   const unforwarded = await rawRequest(strict.port, {
     method: 'POST', route: '/api/item-write', body: moveBody(43),
     headers: jsonHeaders({ host: 'localhost', origin: 'https://localhost' }),
   });
   assert.equal(unforwarded.status, 403, unforwarded.text);
+  assert.equal(await wsUpgrade(strict.port, {
+    host: 'localhost', origin: 'https://localhost', 'x-forwarded-proto': 'https',
+  }), 403);
 
   const viaEnv = await makeServer(t, { lint: false, env: { AKARI_PREVIEW_ALLOWED_ORIGINS: `http://192.0.2.1:9, ${TAILNET_ORIGIN}/` } });
   if (!viaEnv) return;
@@ -254,7 +258,7 @@ test('既定では外部の origin を通さず、環境変数でも許可する
   });
   assert.equal(allowed.status, 200, allowed.text);
 
-  for (const bad of ['https://box.example-tailnet.ts.net/path', '*', 'ftp://box.example', 'box.example-tailnet.ts.net']) {
+  for (const bad of ['https://box.example-tailnet.ts.net/path', 'https://box.example-tailnet.ts.net/path/..', 'https:box.example', '*', 'ftp://box.example', 'box.example-tailnet.ts.net']) {
     const child = spawn(process.execPath, [path.join(packageRoot, 'src', 'server.mjs'), viaEnv.project,
       '--port', '0', '--allow-origin', bad], { stdio: ['ignore', 'pipe', 'pipe'] });
     let stderr = '';
