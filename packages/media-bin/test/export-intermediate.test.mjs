@@ -14,10 +14,10 @@ const hevc = {
 const h264 = { ...hevc, codec_name: "h264", pix_fmt: "yuvj420p" };
 const linux = { platform: "linux", env: {}, proxyPolicy: "never", exportIntermediate: true };
 
-function fixture(t) {
+function fixture(t, extension = "mov") {
   const root = mkdtempSync(join(tmpdir(), "akari-export-intake-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const input = join(root, "source.mov");
+  const input = join(root, `source.${extension}`);
   writeFileSync(input, "original");
   return { input, projectRoot: root, ffmpeg: "ffmpeg", ffprobe: "ffprobe" };
 }
@@ -60,7 +60,7 @@ for (const [platform, mode, video, convert] of [
       assert.equal(args[args.indexOf("-pix_fmt") + 1], "yuv420p");
       assert.equal(args.includes("-c:a"), false);
       assert.equal(result.conversion.audio, "none");
-      assert.match(result.outputPath, /\.export-intermediate\.mp4$/u);
+      assert.match(result.outputPath, /\.export-intermediate\.mov$/u);
       assert.equal(readFileSync(result.outputPath, "utf8"), "derivative");
     } else {
       assert.equal(result.outputPath, input);
@@ -193,7 +193,7 @@ for (const omitted of [[3, 14, 15], [3, 15, 16]]) {
   test(`real VFR HEVC + AAC with frames ${omitted.join(", ")} omitted is generated and reused`, mediaOnly, async t => {
     const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 10_000 });
     if (!/\blibx265\b/u.test(encoders.stdout ?? "")) return t.skip("ffmpeg has no libx265 HEVC encoder");
-    const { input, ...options } = fixture(t);
+    const { input, ...options } = fixture(t, "mp4");
     makeVfrHevc(input, omitted);
     const before = inspect(input);
     const [video, audio] = before.streams;
@@ -231,7 +231,7 @@ for (const omitted of [[3, 14, 15], [3, 15, 16]]) {
 test("real 30 fps HEVC intermediate tolerates 8.931667 to 8.935 seconds without a duration warning", mediaOnly, async t => {
   const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 10_000 });
   if (!/\blibx265\b/u.test(encoders.stdout ?? "")) return t.skip("ffmpeg has no libx265 HEVC encoder");
-  const { input, ...options } = fixture(t);
+  const { input, ...options } = fixture(t, "mp4");
   // Set the final PTS to 8.901667 s and the final packet duration to 30 ms.
   command("ffmpeg", [
     "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=30:d=9",
@@ -423,6 +423,40 @@ test("rebuilds an export intermediate whose cache metadata predates the source f
   assert.equal((await run()).reason, "cached");
 });
 
+test("intermediate cache separates MOV and MP4 for the same resolved source", async t => {
+  const { input, projectRoot, ...options } = fixture(t);
+  const edit = { sources: [
+    { id: "mov", path: "clip.MOV" },
+    { id: "webm", path: "clip.webm" },
+    { id: "mp4", path: "clip.mp4" },
+  ] };
+  const commands = [];
+  const intake = await applyColorIntakeToEdit(edit, {
+    ...linux, ...options, projectRoot,
+    resolveInput: () => ({ absolute: input }),
+    ensure: (file, intakeOptions) => ensureColorIntake(file, {
+      ...intakeOptions,
+      probeVideo: file => file === input ? hevc : h264,
+      runFfmpegImpl: args => {
+        commands.push(args);
+        writeFileSync(args.at(-1), "derivative");
+      },
+    }),
+  });
+  const [mov, webm, mp4] = intake.results;
+  assert.ok(intake.results.every(entry => entry.ok && entry.action === "intermediate"));
+  assert.match(mov.outputPath, /\.export-intermediate\.mov$/u);
+  assert.equal(webm.outputPath, mov.outputPath);
+  assert.equal(webm.reason, "cached");
+  assert.match(mp4.outputPath, /\.export-intermediate\.mp4$/u);
+  assert.notEqual(basename(mp4.outputPath).split(".")[0], basename(mov.outputPath).split(".")[0]);
+  assert.equal(commands.length, 2);
+  assert.equal(commands[0][commands[0].indexOf("-f") + 1], "mov");
+  assert.match(commands[0].at(-1), /\.mov$/u);
+  assert.match(commands[1].at(-1), /\.mp4$/u);
+  assert.equal(commands[1].includes("-f"), false);
+});
+
 test("Linux export never transcodes a source used only in an audio lane", async t => {
   const { input, projectRoot } = fixture(t);
   const edit = {
@@ -508,7 +542,7 @@ test("cache retains the applied ALAC fallback and rotation remux settings", asyn
   const rotated = { ...h264, tags: { rotate: "90" }, audioStreams: 1 };
   const run = () => ensureColorIntake(input, {
     ...linux, ...options,
-    probeVideo: file => file === input ? source : basename(file) === "intermediate.mp4"
+    probeVideo: file => file === input ? source : basename(file) === "intermediate.mov"
       ? { ...h264, audioStreams: 1 } : rotated,
     runFfmpegImpl: args => {
       commands.push(args);
@@ -523,6 +557,8 @@ test("cache retains the applied ALAC fallback and rotation remux settings", asyn
   assert.equal(converted.conversion.audio, "alac");
   assert.deepEqual(converted.conversion.outputArgs.slice(-2), ["-c:a", "alac"]);
   assert.deepEqual(converted.conversion.rotationRemuxArgs.slice(0, 3), ["-copyts", "-display_rotation:v:0", "90"]);
+  assert.deepEqual(converted.conversion.rotationRemuxArgs.slice(-2), ["-f", "mov"]);
+  assert.match(commands.at(-1).at(-1), /\.mov$/u);
   const cached = await run();
   assert.equal(cached.ok, true, cached.reason);
   assert.equal(cached.reason, "cached");

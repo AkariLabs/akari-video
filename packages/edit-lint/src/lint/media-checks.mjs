@@ -829,10 +829,13 @@ function addColorIntakeFindings(sourceId, source, declarationPath, probe, findin
   if (classification.reason === "no-video-stream") return;
   const label = isNonEmptyString(source?.id) ? source.id : sourceId;
   if (classification.reason === "untagged" && classification.codec === "h264") {
+    const messageKey = exportIntermediateReason(probe.video, options)
+      ? "lint-messages.media.color.untaggedPreview"
+      : "lint-messages.media.color.untagged";
     addFinding(findings, {
       severity: "warning",
       check: "media.color-untagged",
-      message: lintText("lint-messages.media.color.untagged", {
+      message: lintText(messageKey, {
         sourceId: label,
         codec: classification.codec,
         pixFmt: classification.pixFmt ?? "unknown",
