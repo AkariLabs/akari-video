@@ -1073,7 +1073,7 @@ if [[ "$NO_AGENT" != "1" ]]; then
     preview_step=$((preview_step + 1))
 fi
 echo -e "    ${preview_step}. 別の端末でプレビューサーバーを起動"
-echo -e "       ${MUTED}akari preview${NC}"
+echo -e "       ${MUTED}akari --preview${NC}"
 echo ""
 echo -e "${MUTED}Docs: https://github.com/$REPO/blob/main/docs/getting-started.ja.md${NC}"
 echo ""

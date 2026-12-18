@@ -194,6 +194,23 @@ process.exitCode = exitCode;
   });
 }
 
+test('Linux doctor recommends the logical installer entry when its bin directory is a symlink', { skip: process.platform === 'win32' }, async (t) => {
+  const { root, options } = await fixture(t, { managed: true });
+  const physicalBin = join(root, 'shared', 'bin');
+  const installerBin = join(options.env.AKARI_HOME, 'bin');
+  const shim = join(installerBin, 'akari');
+  await put(join(physicalBin, 'akari'), '#!/bin/sh\n', 0o755);
+  await symlink(physicalBin, installerBin);
+  const report = await resolveDoctorReport({
+    ...options,
+    env: { ...options.env, AKARI_INSTALLER_SHIM: `${process.pid}:${shim}` },
+  });
+  assert.equal(report.verdict, 'ok');
+  assert.deepEqual(report.path, { cli_shim_dir: installerBin, on_path: false, entry_exists: true });
+  assert.equal(report.next_steps.length, 1);
+  assert.ok(report.next_steps[0].includes(`\`${shim}\``), report.next_steps[0]);
+});
+
 test('Linux doctor requires a handoff from the reported, executable installer entry', async (t) => {
   const { root, options } = await fixture(t, { managed: true });
   const installerBin = join(options.env.AKARI_HOME, 'bin');

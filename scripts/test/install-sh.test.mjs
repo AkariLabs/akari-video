@@ -418,9 +418,6 @@ for (const [mode, env, args, expected] of [
     const quickStart = result.stdout.split('Quick start:')[1];
     assert.ok(quickStart);
     assert.deepEqual([...quickStart.matchAll(/^    (\d+)\. /gm)].map((match) => Number(match[1])), expected);
-    const commands = quickStart.replace(/\x1b\[[0-9;]*m/g, '').split('\n').map(line => line.trim());
-    assert.ok(commands.includes('akari preview'));
-    assert.ok(!commands.includes('akari --preview'));
   });
 }
 
@@ -451,7 +448,10 @@ test('the reported entry point uses the installed Node and keeps all arguments w
   });
   assert.equal(fromPath.status, 0, fromPath.stderr);
   assert.equal(fromPath.stdout.trim(), installed.akari);
-  const preview = spawnSync('/bin/bash', ['-c', '. "$HOME/.bashrc"; akari --preview --help'], {
+  const previewHint = result.stdout.replace(/\x1b\[[0-9;]*m/g, '').split('\n')
+    .map(line => line.trim()).find(line => line === 'akari --preview');
+  assert.ok(previewHint, 'Quick start should use the preview command supported by the old release');
+  const preview = spawnSync('/bin/bash', ['-c', '. "$HOME/.bashrc"; ' + previewHint + ' --help'], {
     env, encoding: 'utf8', timeout: 20_000,
   });
   assert.equal(preview.status, 0, preview.stderr);

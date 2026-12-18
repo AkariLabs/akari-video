@@ -587,7 +587,7 @@ function invokedInstallerShim(cliPath, akariHome, platform, env) {
   const entry = invocation.slice(prefix.length);
   const directory = realPathOrNull(dirname(entry));
   if (path.basename(entry) !== 'akari' || !directory || directory !== realPathOrNull(installerBin)) return null;
-  return join(directory, 'akari');
+  return join(installerBin, 'akari');
 }
 
 export function determineDoctorVerdict(report, invokedFromShim = false) {
