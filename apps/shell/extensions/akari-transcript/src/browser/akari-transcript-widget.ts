@@ -1,3 +1,5 @@
+import { writeCaptionSnapshot } from 'akari-annotations/lib/browser/caption-snapshot-write';
+import { projectFileContentHash } from '@akari-video/edit-store/lib/caption-hash';
 import URI from '@theia/core/lib/common/uri';
 import { BinaryBuffer } from '@theia/core/lib/common/buffer';
 import { CommandService, MessageService } from '@theia/core/lib/common';
@@ -394,7 +396,7 @@ export class AkariTranscriptWidget extends BaseWidget {
                 : undefined;
             const generated = regenerateCaptions(this.analysisSource, existing);
             await this.fileService.createFolder(this.captionsUri.parent, { fromUserGesture: false });
-            await this.writeCaptionsGuarded(generated.source);
+            await this.writeCaptionsGuarded(generated.source, existing);
             await this.reloadCaptions();
             this.showWarnings(generated.warnings);
             this.footer.textContent = t('transcript.editor.captions.updated');
@@ -448,8 +450,8 @@ export class AkariTranscriptWidget extends BaseWidget {
                 this.showWarnings(result.notices);
                 return;
             }
-            await this.writeCaptionsGuarded(result.source);
-            this.rebuildFromSource(result.source);
+            await this.writeCaptionsGuarded(result.source, source, true);
+            this.rebuildFromSource(await this.readText(this.captionsUri));
             this.footer.textContent = this.savedFooterText(result);
             this.showWarnings(result.notices);
         } catch (error) {
@@ -661,18 +663,20 @@ export class AkariTranscriptWidget extends BaseWidget {
      * 通す。edit.json の無い作業場（root 直下 captions.json 等）は edit-lint が実行できない
      * （edit.json 必須で実行エラー = fail-closed になってしまう）ため従来どおり直書き。
      */
-    protected async writeCaptionsGuarded(source: string): Promise<void> {
+    protected async writeCaptionsGuarded(source: string, before?: string, reapply = false): Promise<void> {
         if (!this.captionsUri) {
             return;
         }
         if (this.editUri && await this.fileService.exists(this.editUri)) {
             const root = await this.workspaceRootFor(this.captionsUri);
             if (root) {
-                await this.annotationsService.writeEditSnapshot({
+                await writeCaptionSnapshot(this.annotationsService, {
                     editUri: this.editUri.toString(),
                     projectRootUri: root.toString(),
                     captionsUri: this.captionsUri.toString(),
-                    captionsSource: source
+                    captionsSource: source,
+                    expectedHashes: { captions: before === undefined ? null : projectFileContentHash(before) },
+                    ...(reapply ? { captionsBaseSource: before } : {})
                 });
                 return;
             }

@@ -27,8 +27,8 @@ test('mixed move uses the combined edit and captions history path', () => {
     assert.match(widget, /command\.kind === 'mixed-move'/);
     assert.match(widget, /resolvePreviewItemWriteBatch\(JSON\.stringify\(doc\), command\.writes\)/);
     assert.match(widget, /\{ captions: command\.captions \}/);
-    assert.match(widget, /await this\.writeEditSnapshotGuarded\(before, options\?\.captions\?\.before\)/);
-    assert.match(widget, /await this\.writeEditSnapshotGuarded\(after, options\?\.captions\?\.after\)/);
+    assert.match(widget, /await this\.writeEditSnapshotGuarded\(before, options\?\.captions\?\.before,\s*options\?\.captions && \{ captions: options\.captions\.after, edit: after \}\)/);
+    assert.match(widget, /await this\.writeEditSnapshotGuarded\(after, options\?\.captions\?\.after,\s*options\?\.captions && \{ captions: options\.captions\.before, edit: before \}\)/);
 });
 
 test('all six Shift selection orders keep caption, layer and overlay together', () => {
