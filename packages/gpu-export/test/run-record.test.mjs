@@ -304,3 +304,19 @@ test("GPU は指定された raw フレームと宣言済み入力の衝突を�
   })), /frame-0\.rgba.*input file/u);
   assert.equal(await readFile(rawPath, "utf8"), "declared material");
 });
+
+test("GPU は .akari に失敗記録を保存できなくても、元の失敗と出力先の隣の記録を残す", async (t) => {
+  const root = await makeProject(t);
+  const out = join(root, "exports", "composite.mp4");
+  const failure = new Error("renderer failed");
+  const run = { status: "failed", error: "fixture failure", reasonCode: "caption-measure-unstable" };
+  await writeFile(join(root, ".akari"), "occupies directory");
+  await assert.rejects(exportWithGpu(baseOptions(root, out, {
+    launcherRunner: async (_launcher, options) => {
+      await writeChildRun(options, run);
+      throw failure;
+    },
+  })), (error) => error === failure && error.reasonCode === run.reasonCode);
+  assert.deepEqual(JSON.parse(await readFile(join(dirname(out), "run.json"), "utf8")), run);
+  assert.deepEqual(await readdir(dirname(out)), ["run.json"]);
+});

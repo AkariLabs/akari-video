@@ -8,7 +8,7 @@ import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
 import { summarizeGpuAdapters } from "../../osr-export/src/gpu-adapters.mjs";
 import { normalizeGpuPreferenceRecord } from "../../osr-export/src/gpu-preference.mjs";
 import { MEMORY_HARD_STOP_REASON } from "../../osr-export/src/memory.mjs";
-import { exportPcmAudio, muxSourceAudio, publishRunArtifacts } from "../../osr-export/src/index.mjs";
+import { exportPcmAudio, muxSourceAudio, publishRunArtifacts, removeExportWorkDirectory, warnExport } from "../../osr-export/src/index.mjs";
 import { verifyPngSequence } from "../../osr-export/src/ffprobe.mjs";
 import { COLOR_ARGS, H264_COLOR_TAG_BSF, HEVC_COLOR_TAG_BSF } from "../../render-cut/src/encode-preset.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
@@ -318,12 +318,14 @@ export async function exportWithGpu({
       receipt,
     };
   } catch (error) {
-    await attachGpuFailureContext(error, runPath, projectRoot);
+    await attachGpuFailureContext(error, runPath, projectRoot, io);
     // 失敗の記録も出力先の隣に残す。移せなくても元の失敗を隠さない。
-    await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts).catch(() => {});
+    await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts).catch((publishError) => {
+      warnExport(io, `Could not publish GPU run artifacts: ${publishError.message}`);
+    });
     throw error;
   } finally {
-    await rm(workDirectory, { recursive: true, force: true }).catch(() => {});
+    await removeExportWorkDirectory(workDirectory, io);
   }
 }
 
@@ -502,7 +504,7 @@ export async function captureFramesWithGpu({
       onStderr: (text) => io.error?.(text.trimEnd()),
     });
   } catch (error) {
-    await attachGpuFailureContext(error, runPath, projectRoot);
+    await attachGpuFailureContext(error, runPath, projectRoot, io);
     throw error;
   }
   const run = JSON.parse(await readFile(runPath, "utf8"));
@@ -685,17 +687,24 @@ function runFfprobeWithStderr(command, args, timeoutMs, spawnImpl) {
   });
 }
 
-export async function attachGpuFailureContext(error, runPath, projectRoot) {
+export async function attachGpuFailureContext(error, runPath, projectRoot, io = console) {
   const run = await readFile(runPath, "utf8").then(JSON.parse).catch(() => null);
   if (run?.status !== "failed") return;
   const persistentRunPath = join(projectRoot, ".akari", "gpu-run-failed.json");
-  await mkdir(dirname(persistentRunPath), { recursive: true });
-  await copyFile(runPath, persistentRunPath);
+  let persisted = false;
+  try {
+    await mkdir(dirname(persistentRunPath), { recursive: true });
+    await copyFile(runPath, persistentRunPath);
+    persisted = true;
+  } catch (persistError) {
+    warnExport(io, `Could not save GPU failure record ${persistentRunPath}: ${persistError.message}`);
+  }
+  if (!(error instanceof Error)) return;
   const runFallback = typeof run.error === "string"
     ? gpuRuntimeFallbackReason({ message: run.error }, FALLBACK_REASONS)
     : null;
   error.reasonCode = run.reasonCode ?? runFallback ?? gpuRuntimeFallbackReason(error);
-  error.gpuFailureRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
+  if (persisted) error.gpuFailureRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
   error.gpuFailureRun = run;
   // 3D 初期化エラーの本文は run.json の追加フィールド threeError に残る。CLI の最終エラーにも
   // 同じ本文を出し、run.json を開かなくても原因が読めるようにする。

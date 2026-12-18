@@ -44,11 +44,14 @@ export async function exportWithOsr({
   launcher: suppliedLauncher = null,
   declaredInputs,
 } = {}) {
-  const out = resolveOutputDestination(requestedOutput);
   const baked = bake !== null && bake !== undefined;
+  if (codec === "prores4444" && !baked) {
+    throw new Error("OSR --codec prores4444 requires --bake-overlay");
+  }
   if (baked && (!bake.overlayId || String(bake.overlayId) === "")) {
     throw new Error("OSR bake requires bake.overlayId");
   }
+  const out = resolveOutputDestination(requestedOutput);
   const effectiveCodec = baked ? "prores4444" : codec;
   // ベイクも stamp 検証を使う（透明ページでも stamp 行は出力前に落とす）。
   const runtime = resolveOsrRuntimeOptions({ env, soft, verify });
@@ -166,11 +169,26 @@ export async function exportWithOsr({
     };
   } catch (error) {
     // 失敗の記録（子の run.json）も以前と同じ出力先の隣に残す。元の失敗を隠さない。
-    await publishRunArtifacts(workDirectory, destinationDirectory, checkRunArtifacts).catch(() => {});
+    await publishRunArtifacts(workDirectory, destinationDirectory, checkRunArtifacts).catch((publishError) => {
+      warnExport(io, `Could not publish OSR run artifacts: ${publishError.message}`);
+    });
     throw error;
   } finally {
-    await rm(workDirectory, { recursive: true, force: true }).catch(() => {});
+    await removeExportWorkDirectory(workDirectory, io);
   }
+}
+
+export function warnExport(io, message) {
+  try {
+    if (io.warn) io.warn(message);
+    else io.error?.(message);
+  } catch { /* Diagnostics must not replace the export result. */ }
+}
+
+export async function removeExportWorkDirectory(directory, io) {
+  await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch((error) => {
+    warnExport(io, `Could not remove export temporary directory ${directory}: ${error.message}`);
+  });
 }
 
 // 子（electron-main）は実行の記録 run.json と --dump-frames の生フレーム（raw/）を

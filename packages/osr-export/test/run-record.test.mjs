@@ -3,6 +3,8 @@
 // （`dirname(out)/run.json`・`dirname(out)/raw/`）に残る。一時置き場は残らない。
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import fsPromises from "node:fs/promises";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -210,3 +212,53 @@ for (const [extension, codec] of [["mp4", "h264"], ["mov", "prores422"], ["png",
     });
   });
 }
+
+test("OSR は専用一時置き場の削除を再試行し、消せなければ元の失敗を維持して片付けの警告を出す", async (t) => {
+  const project = await makeProject(t);
+  const failure = new Error("renderer failed");
+  const warnings = [];
+  let workDirectory;
+  let cleanupOptions;
+  const originalRm = fsPromises.rm;
+  t.mock.method(fsPromises, "rm", async (path, options) => {
+    if (path !== workDirectory) return originalRm(path, options);
+    cleanupOptions = options;
+    throw Object.assign(new Error("busy fixture"), { code: "EBUSY" });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(exportWithOsr(pngOptions(project, join(project.root, "exports", "composite.png"), {
+      io: { warn: (message) => warnings.push(message) },
+      launcherRunner: async (_launcher, options) => {
+        workDirectory = dirname(options.out);
+        throw failure;
+      },
+    })), (error) => error === failure);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.ok(cleanupOptions.maxRetries > 0 && cleanupOptions.retryDelay > 0);
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes(workDirectory));
+  assert.match(warnings[0], /busy fixture/u);
+});
+
+test("単体 OSR CLI は --codec prores4444 の単独指定を起動前に拒否する", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const project = await makeProject(t);
+  const launcher = await makeCliLauncher(project);
+  const directory = join(project.root, "exports");
+  const run = spawnSync(process.execPath, [cli, project.root, "--out", join(directory, "composite.mov"),
+    "--codec", "prores4444", "--duration", "1"], {
+    encoding: "utf8",
+    env: {
+      ...process.env, AKARI_EXPORT_ALLOW_DESKTOP: "1", AKARI_EXPORT_SKIP_GUI_SESSION_CHECK: "1",
+      AKARI_OSR_ELECTRON: launcher, AKARI_FFPROBE_BIN: project.ffprobe,
+    },
+  });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /prores4444 requires --bake-overlay/u);
+  await assert.rejects(readdir(directory), { code: "ENOENT" });
+});
