@@ -1746,7 +1746,6 @@ const router = {
       result = await runTargetedWrite(() => {
         const editFile = path.join(projectRoot, 'edit.json');
         const originalEdit = readProjectTextForWrite('edit.json');
-        assertNotLocked(JSON.parse(originalEdit), id);
         const edit = readPreviewEdit(editFile, Buffer.from(originalEdit));
         if (edit.error) {
           const failure = previewReadError(edit.error);
@@ -1755,6 +1754,7 @@ const router = {
           error.body = failure.body;
           throw error;
         }
+        assertNotLocked(JSON.parse(originalEdit), id);
         const overlay = (edit.data.overlays || []).find(o => String(o?.id) === id);
         if (!overlay) {
           const error = new Error(`オーバーレイが見つかりません: ${id}`);
