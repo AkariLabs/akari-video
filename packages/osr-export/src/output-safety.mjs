@@ -16,7 +16,15 @@ export async function writePngOutputReceipt(directory) {
 
 // Preserve the OS's traversal of symlinks before "..". Resolve only the parent
 // so the PNG leaf can still be checked for an existing or dangling symlink.
-export function resolveOutputDestination(path, base = process.cwd()) {
+export function resolveOutputDestination(path, base = process.cwd(), { lexicalBase = false } = {}) {
+  if (lexicalBase && !parse(path).root) {
+    // Leading dot segments belong to the requested project path. Preserve
+    // traversal through symlinks in the remaining output path.
+    const dotSegments = sep === "\\" ? /^(?:\.{1,2}(?:[/\\]+|$))+/u : /^(?:\.{1,2}(?:\/+|$))+/u;
+    const prefix = path.match(dotSegments)?.[0] ?? "";
+    base = resolve(base, prefix);
+    path = path.slice(prefix.length) || base;
+  }
   const absolute = isAbsolute(path) ? path
     : parse(path).root ? resolve(base, path) : `${base}${sep}${path}`;
   return join(resolveOutputParent(dirname(absolute)), basename(absolute));
