@@ -15,6 +15,16 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import {
+  addIntakeProtectedPath,
+  canonicalIntakePath,
+  inspectIntakeTarget,
+  inspectTerminalFile,
+  intakeMetaPath,
+  normalizeIntakeProtectedPaths,
+  resolveIntakeProtectedPaths,
+  versionedIntakePath,
+} from "./intake-target.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "./index.mjs";
 import { parseFrameRate, previewProxyVideoArgs } from "./proxy-recipe.mjs";
 
@@ -64,7 +74,7 @@ function normalizeProxyPolicy(value) {
   return PROXY_POLICIES.includes(value) ? value : "always";
 }
 
-const inFlight = new Map();
+const intakeQueues = new Map();
 
 function summarize(value, fallback) {
   const text = String(value ?? "").replace(/\s+/gu, " ").trim();
@@ -180,42 +190,6 @@ export function browserProxyPathFor(input, cacheDir) {
 
 function defaultCacheDir(input) {
   return path.join(path.dirname(input), ".akari", "cache", "media");
-}
-
-function metaPathFor(output) {
-  return `${output}.json`;
-}
-
-// 派生物・メタデータの末端を lstat で見る。シンボリックリンクや通常ファイル以外
-// （FIFO・ディレクトリ・デバイス等）は開かず、待たずに拒否する。
-function inspectTerminalFile(filePath) {
-  try {
-    const info = fs.lstatSync(filePath);
-    if (info.isSymbolicLink()) {
-      return { state: "unsafe", info, reason: `シンボリックリンクです: ${filePath}` };
-    }
-    if (!info.isFile()) {
-      return { state: "unsafe", info, reason: `通常ファイルではありません: ${filePath}` };
-    }
-    return { state: "file", info, reason: null };
-  } catch (error) {
-    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
-      return { state: "missing", info: null, reason: null };
-    }
-    return { state: "unsafe", info: null, reason: `末端を確認できません: ${filePath}: ${error?.message ?? error}` };
-  }
-}
-
-function inspectDerivativeTerminals(output, metaPath = metaPathFor(output)) {
-  const outputStatus = inspectTerminalFile(output);
-  if (outputStatus.state === "unsafe") {
-    return { safe: false, reason: `派生物の末端が安全ではありません（${outputStatus.reason}）` };
-  }
-  const metaStatus = inspectTerminalFile(metaPath);
-  if (metaStatus.state === "unsafe") {
-    return { safe: false, reason: `メタデータの末端が安全ではありません（${metaStatus.reason}）` };
-  }
-  return { safe: true, reason: null };
 }
 
 function releaseFileLock(lockPath) {
@@ -615,57 +589,105 @@ function acquireFileLock(lockPath) {
   }
 }
 
-function readMeta(metaPath) {
-  const status = inspectTerminalFile(metaPath);
-  if (status.state !== "file") return null;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    return parsed !== null && typeof parsed === "object" ? parsed : null;
-  } catch {
-    return null;
-  }
+const COLOR_KINDS = new Set(["tagged", "browser-proxy"]);
+
+function inspectColorTarget(input, output, { protectedPaths = new Set(), kind, metaPath } = {}) {
+  return inspectIntakeTarget(output, {
+    protectedPaths,
+    metaPath,
+    ownsMeta: (meta) => meta?.cache_version === CACHE_VERSION
+      && COLOR_KINDS.has(meta.kind) && (kind === undefined || meta.kind === kind)
+      && typeof meta.input === "string" && canonicalIntakePath(meta.input) === canonicalIntakePath(input)
+      && typeof meta.output === "string" && canonicalIntakePath(meta.output) === canonicalIntakePath(output)
+      && /^[0-9a-f]{64}$/u.test(meta.input_sha256) && Number.isFinite(meta.input_size)
+      && Number.isFinite(meta.input_mtime_ms),
+  });
 }
 
-/**
- * 派生物が最新かどうか。mtime + size が一致すれば入力全体を読み直さずに済ませ、
- * 変わっていれば入力 sha256 を計算して内容一致を確かめる（mtime だけの判定にしない）。
- */
-export function isColorDerivativeFresh({ input, output, metaPath = metaPathFor(output) }) {
-  const outputStatus = inspectTerminalFile(output);
-  if (outputStatus.state !== "file" || outputStatus.info.size === 0) return false;
-  const outputStat = outputStatus.info;
-  if (inspectTerminalFile(metaPath).state !== "file") return false;
-  const meta = readMeta(metaPath);
-  if (meta === null) return false;
-  if (meta.cache_version !== CACHE_VERSION) return false;
+function freshColorTarget(candidate, input, inputStat) {
+  if (candidate.state !== "owned" || candidate.info.size === 0 || candidate.meta.pending === true
+    || candidate.info.mtimeMs < inputStat.mtimeMs) return false;
+  const { meta } = candidate;
+  if (meta.input_size === inputStat.size && meta.input_mtime_ms === inputStat.mtimeMs) return true;
+  return meta.input_sha256 === sha256FileSync(input);
+}
+
+export function isColorDerivativeFresh({ input, output, metaPath = intakeMetaPath(output) }) {
+  const candidate = inspectColorTarget(input, output, { metaPath });
+  if (candidate.state !== "owned") return false;
   let inputStat;
   try {
     inputStat = fs.statSync(input);
-    if (!inputStat.isFile()) return false;
   } catch {
     return false;
   }
-  if (meta.input_size === inputStat.size
-    && meta.input_mtime_ms === inputStat.mtimeMs
-    && outputStat.mtimeMs >= inputStat.mtimeMs) {
-    return true;
-  }
-  const digest = sha256FileSync(input);
-  return meta.input_sha256 === digest && outputStat.mtimeMs >= inputStat.mtimeMs;
+  return inputStat.isFile() && freshColorTarget(candidate, input, inputStat);
 }
 
-function writeMeta(metaPath, payload) {
-  const terminal = inspectTerminalFile(metaPath);
-  if (terminal.state === "unsafe") {
-    throw new Error(`メタデータの末端が安全ではありません（${terminal.reason}）`);
+// Serialize local writers while the tagged route awaits the two NAL hashes.
+// The on-disk locks also cover callers in other processes.
+function queueColorIntake(output, work) {
+  const directory = canonicalIntakePath(path.dirname(output));
+  const previous = intakeQueues.get(directory) ?? Promise.resolve();
+  const pending = previous.then(work);
+  const tail = pending.catch(() => {});
+  intakeQueues.set(directory, tail);
+  void tail.then(() => {
+    if (intakeQueues.get(directory) === tail) intakeQueues.delete(directory);
+  });
+  return pending;
+}
+
+function lockColorTarget(input, baseOutput, kind, options) {
+  const projectRoot = options.projectRoot ?? inferProjectRootFromPath(baseOutput);
+  const protectedPaths = normalizeIntakeProtectedPaths(options, projectRoot);
+  addIntakeProtectedPath(protectedPaths, input, projectRoot);
+  const available = ({ state }) => state === "missing" || state === "owned";
+  for (let attempt = 1; attempt <= 16; attempt += 1) {
+    const output = versionedIntakePath(baseOutput, attempt);
+    const inspect = () => {
+      const candidate = inspectColorTarget(input, output, { kind, protectedPaths });
+      if (candidate.state === "unsafe") throw new Error(`派生物の末端が安全ではありません（${candidate.reason}）`);
+      return candidate;
+    };
+    if (!available(inspect())) continue;
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+    const lockPath = `${canonicalIntakePath(output)}.intake.lock`;
+    acquireFileLock(lockPath);
+    let locked = false;
+    try {
+      const candidate = inspect();
+      if (!available(candidate)) continue;
+      locked = true;
+      return { output, lockPath, candidate, inspect };
+    } finally {
+      if (!locked) releaseFileLock(lockPath);
+    }
   }
+  throw new Error("色の取り込みの代替キャッシュ先を確保できません");
+}
+
+function writeMeta(metaPath, payload, replace) {
   const temporary = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
   try {
-    fs.writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-    fs.renameSync(temporary, metaPath);
+    fs.writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+    if (replace) fs.renameSync(temporary, metaPath);
+    else fs.linkSync(temporary, metaPath);
   } finally {
     fs.rmSync(temporary, { force: true });
   }
+}
+
+function publishColorDerivative(temporary, output, inspect, meta) {
+  const candidate = inspect();
+  if (candidate.state !== "owned" && candidate.state !== "missing") {
+    throw new Error(`色の取り込みの出力先が変更されました: ${output}`);
+  }
+  const metaPath = intakeMetaPath(output);
+  if (!candidate.meta) writeMeta(metaPath, { ...meta, pending: true }, false);
+  if (candidate.state === "owned") fs.renameSync(temporary, output);
+  else fs.linkSync(temporary, output);
+  writeMeta(metaPath, meta, true);
 }
 
 function assertCompatibleTimeline(source, output, label) {
@@ -702,12 +724,7 @@ export async function ensureTaggedSidecar(inputPath, options = {}) {
   const input = path.resolve(inputPath);
   const cacheDir = options.cacheDir;
   const output = path.resolve(options.out ?? taggedSidecarPathFor(input, cacheDir));
-  const key = `tagged\0${output}\0force=${options.force === true}`;
-  if (inFlight.has(key)) return inFlight.get(key);
-  const pending = Promise.resolve().then(() => ensureTaggedSidecarSync(input, output, options));
-  inFlight.set(key, pending);
-  void pending.finally(() => inFlight.delete(key));
-  return pending;
+  return queueColorIntake(output, () => ensureTaggedSidecarSync(input, output, options));
 }
 
 async function ensureTaggedSidecarSync(input, output, options) {
@@ -774,56 +791,19 @@ async function ensureTaggedSidecarSync(input, output, options) {
         elapsedMs: performance.now() - startedAt,
       };
     }
-    const terminalInspection = inspectDerivativeTerminals(output);
-    if (!terminalInspection.safe) {
-      return {
-        ...base,
-        ok: false,
-        applied: false,
-        skipped: false,
-        reason: terminalInspection.reason,
-        elapsedMs: performance.now() - startedAt,
-      };
-    }
-    fs.mkdirSync(path.dirname(output), { recursive: true });
-    const metaPath = metaPathFor(output);
-    const inputStat = fs.statSync(input);
-    if (options.force !== true && isColorDerivativeFresh({ input, output, metaPath })) {
-      const meta = readMeta(metaPath);
-      return {
-        ...base,
-        ok: true,
-        applied: false,
-        skipped: true,
-        reason: "cached",
-        inputSha256: meta?.input_sha256 ?? null,
-        classification,
-        elapsedMs: performance.now() - startedAt,
-      };
-    }
-    const lockPath = `${output}.intake.lock`;
-    acquireFileLock(lockPath);
+    const target = lockColorTarget(input, output, "tagged", options);
+    output = target.output;
+    Object.assign(base, { outputPath: output, sidecar: output });
     try {
-      const lockedTerminalInspection = inspectDerivativeTerminals(output, metaPath);
-      if (!lockedTerminalInspection.safe) {
-        return {
-          ...base,
-          ok: false,
-          applied: false,
-          skipped: false,
-          reason: lockedTerminalInspection.reason,
-          elapsedMs: performance.now() - startedAt,
-        };
-      }
-      if (options.force !== true && isColorDerivativeFresh({ input, output, metaPath })) {
-        const meta = readMeta(metaPath);
+      const inputStat = fs.statSync(input);
+      if (options.force !== true && freshColorTarget(target.candidate, input, inputStat)) {
         return {
           ...base,
           ok: true,
           applied: false,
           skipped: true,
           reason: "cached",
-          inputSha256: meta?.input_sha256 ?? null,
+          inputSha256: target.candidate.meta.input_sha256,
           classification,
           elapsedMs: performance.now() - startedAt,
         };
@@ -852,21 +832,20 @@ async function ensureTaggedSidecarSync(input, output, options) {
         if (inputNal !== outputNal) {
           throw new Error("タグ付きサイドカーの画の NAL が入力と一致しません");
         }
-        fs.renameSync(temporary, output);
+        publishColorDerivative(temporary, output, target.inspect, {
+          cache_version: CACHE_VERSION,
+          kind: "tagged",
+          input,
+          output,
+          input_sha256: inputSha256,
+          input_size: inputStat.size,
+          input_mtime_ms: inputStat.mtimeMs,
+          bsf: H264_BT709_LIMITED_BSF,
+          created_at: new Date().toISOString(),
+        });
       } finally {
         fs.rmSync(temporary, { force: true });
       }
-      writeMeta(metaPath, {
-        cache_version: CACHE_VERSION,
-        kind: "tagged",
-        input,
-        output,
-        input_sha256: inputSha256,
-        input_size: inputStat.size,
-        input_mtime_ms: inputStat.mtimeMs,
-        bsf: H264_BT709_LIMITED_BSF,
-        created_at: new Date().toISOString(),
-      });
       return {
         ...base,
         ok: true,
@@ -879,7 +858,7 @@ async function ensureTaggedSidecarSync(input, output, options) {
         elapsedMs: performance.now() - startedAt,
       };
     } finally {
-      releaseFileLock(lockPath);
+      releaseFileLock(target.lockPath);
     }
   } catch (error) {
     return {
@@ -904,12 +883,7 @@ export async function ensureBrowserProxy(inputPath, options = {}) {
   const input = path.resolve(inputPath);
   const cacheDir = options.cacheDir;
   const output = path.resolve(options.out ?? browserProxyPathFor(input, cacheDir));
-  const key = `proxy\0${output}\0force=${options.force === true}`;
-  if (inFlight.has(key)) return inFlight.get(key);
-  const pending = Promise.resolve().then(() => ensureBrowserProxySync(input, output, options));
-  inFlight.set(key, pending);
-  void pending.finally(() => inFlight.delete(key));
-  return pending;
+  return queueColorIntake(output, () => ensureBrowserProxySync(input, output, options));
 }
 
 function ensureBrowserProxySync(input, output, options) {
@@ -944,56 +918,19 @@ function ensureBrowserProxySync(input, output, options) {
     if (classification.browserDecodable) {
       return { ...base, ok: true, applied: false, skipped: true, reason: "browser-decodable", classification, elapsedMs: performance.now() - startedAt };
     }
-    const terminalInspection = inspectDerivativeTerminals(output);
-    if (!terminalInspection.safe) {
-      return {
-        ...base,
-        ok: false,
-        applied: false,
-        skipped: false,
-        reason: terminalInspection.reason,
-        elapsedMs: performance.now() - startedAt,
-      };
-    }
-    fs.mkdirSync(path.dirname(output), { recursive: true });
-    const metaPath = metaPathFor(output);
-    const inputStat = fs.statSync(input);
-    if (options.force !== true && isColorDerivativeFresh({ input, output, metaPath })) {
-      const meta = readMeta(metaPath);
-      return {
-        ...base,
-        ok: true,
-        applied: false,
-        skipped: true,
-        reason: "cached",
-        inputSha256: meta?.input_sha256 ?? null,
-        classification,
-        elapsedMs: performance.now() - startedAt,
-      };
-    }
-    const lockPath = `${output}.intake.lock`;
-    acquireFileLock(lockPath);
+    const target = lockColorTarget(input, output, "browser-proxy", options);
+    output = target.output;
+    Object.assign(base, { outputPath: output, sidecar: output });
     try {
-      const lockedTerminalInspection = inspectDerivativeTerminals(output, metaPath);
-      if (!lockedTerminalInspection.safe) {
-        return {
-          ...base,
-          ok: false,
-          applied: false,
-          skipped: false,
-          reason: lockedTerminalInspection.reason,
-          elapsedMs: performance.now() - startedAt,
-        };
-      }
-      if (options.force !== true && isColorDerivativeFresh({ input, output, metaPath })) {
-        const meta = readMeta(metaPath);
+      const inputStat = fs.statSync(input);
+      if (options.force !== true && freshColorTarget(target.candidate, input, inputStat)) {
         return {
           ...base,
           ok: true,
           applied: false,
           skipped: true,
           reason: "cached",
-          inputSha256: meta?.input_sha256 ?? null,
+          inputSha256: target.candidate.meta.input_sha256,
           classification,
           elapsedMs: performance.now() - startedAt,
         };
@@ -1031,20 +968,19 @@ function ensureBrowserProxySync(input, output, options) {
         }
         assertColorTags(outputProbe, "ブラウザ用 proxy");
         assertCompatibleTimeline(source, outputProbe, "ブラウザ用 proxy");
-        fs.renameSync(temporary, output);
+        publishColorDerivative(temporary, output, target.inspect, {
+          cache_version: CACHE_VERSION,
+          kind: "browser-proxy",
+          input,
+          output,
+          input_sha256: inputSha256,
+          input_size: inputStat.size,
+          input_mtime_ms: inputStat.mtimeMs,
+          created_at: new Date().toISOString(),
+        });
       } finally {
         fs.rmSync(temporary, { force: true });
       }
-      writeMeta(metaPath, {
-        cache_version: CACHE_VERSION,
-        kind: "browser-proxy",
-        input,
-        output,
-        input_sha256: inputSha256,
-        input_size: inputStat.size,
-        input_mtime_ms: inputStat.mtimeMs,
-        created_at: new Date().toISOString(),
-      });
       return {
         ...base,
         ok: true,
@@ -1057,7 +993,7 @@ function ensureBrowserProxySync(input, output, options) {
         elapsedMs: performance.now() - startedAt,
       };
     } finally {
-      releaseFileLock(lockPath);
+      releaseFileLock(target.lockPath);
     }
   } catch (error) {
     return {
@@ -1233,6 +1169,9 @@ export async function applyColorIntakeToEdit(edit, {
   target = "path",
   resolveInput = null,
   proxyPolicy = "always",
+  declaredInputs = null,
+  editPath = null,
+  env = process.env,
 } = {}) {
   const copy = structuredClone(edit);
   const root = path.resolve(projectRoot);
@@ -1251,6 +1190,10 @@ export async function applyColorIntakeToEdit(edit, {
     : (copy?.source && typeof copy.source === "object" ? [{ id: "default", ...copy.source }] : []);
   const legacy = !Array.isArray(copy?.sources) && sources.length === 1;
   const usedSourceIds = collectUsedSourceIds(copy);
+  const protectedPaths = sources.length > 0
+    ? await resolveIntakeProtectedPaths({ projectRoot: root, edit, declaredInputs, env })
+    : new Set();
+  addIntakeProtectedPath(protectedPaths, editPath, root, env);
 
   for (const source of sources) {
     if (!source || typeof source.path !== "string" || source.path === "") continue;
@@ -1313,6 +1256,7 @@ export async function applyColorIntakeToEdit(edit, {
     const result = await ensure(input, {
       cacheDir: resolvedCacheDir,
       projectRoot: root,
+      protectedPaths,
       ...(ffmpeg ? { ffmpeg } : {}),
       ...(ffprobe ? { ffprobe } : {}),
       force,

@@ -4,19 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { extractFragmentAssetReferences } from "../../render-cut/src/fragment-assets.mjs";
-import {
-  createDeclaredMediaResolver,
-  enumerateDeclaredRenderInputs,
-  extractRuntimeAssetReferences,
-  resolveDeclaredMediaEntity,
-} from "../../render-cut/src/render-inputs.mjs";
+import { createDeclaredMediaResolver } from "../../render-cut/src/render-inputs.mjs";
 
 import { ensureMask, probeAlphaSource } from "../../../skills/analyze-footage/bin/person-matte/mask-from-alpha.mjs";
 import { MASK_CRF, MASK_FORMAT } from "../../../skills/analyze-footage/bin/person-matte/mask-format.mjs";
 import { hasProjectAkariDirectory } from "../../asset-resolver/src/project-root.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "./index.mjs";
-import { canonicalIntakePath, inspectIntakeTarget, inspectTerminalFile, intakeMetaPath, versionedIntakePath } from "./intake-target.mjs";
+import { addIntakeProtectedPath, normalizeIntakeProtectedPaths, resolveIntakeProtectedPaths, canonicalIntakePath, inspectIntakeTarget, inspectTerminalFile, intakeMetaPath, versionedIntakePath } from "./intake-target.mjs";
 import { inspectColorIntakeCacheDirectory } from "./color-intake.mjs";
 
 // ベイク部品（telop.baked など、ベイク由来のレイヤー）のアルファ取り込み失敗の理由コード。
@@ -353,191 +347,6 @@ function resolveAlphaProjectRoot(options, input, outputs) {
   }
 }
 
-function addAlphaProtectedPath(set, value, projectRoot, env = process.env) {
-  if (typeof value !== "string" || value === "") return;
-  const resolved = projectRoot !== null && !path.isAbsolute(value)
-    ? path.resolve(projectRoot, value)
-    : path.resolve(value);
-  set.add(resolved);
-  set.add(canonicalIntakePath(resolved));
-  try {
-    const real = fs.realpathSync(resolved);
-    if (real !== resolved) set.add(real);
-    return;
-  } catch {
-    // 実体がまだ無い / 解決できない宣言パスはライブラリ fallback も確認する。
-  }
-  if (projectRoot !== null && !path.isAbsolute(value)) {
-    try {
-      const entity = resolveDeclaredMediaEntity(projectRoot, value, { env });
-      if (entity && !entity.rejected && typeof entity.absolute === "string" && entity.absolute !== "") {
-        set.add(path.resolve(entity.absolute));
-      }
-    } catch {
-      // 解決できない宣言パスは字句パスだけを守る。
-    }
-  }
-}
-
-function collectDeclaredEditPaths(edit, projectRoot = null) {
-  const values = [];
-  const add = (value) => { if (typeof value === "string" && value !== "") values.push(value); };
-  if (!edit || typeof edit !== "object") return values;
-  add(edit?.source?.path);
-  const sourcePathById = new Map();
-  for (const source of Array.isArray(edit?.sources) ? edit.sources : []) {
-    add(source?.path);
-    add(source?.proxy);
-    if (typeof source?.id === "string" && typeof source?.path === "string") {
-      sourcePathById.set(source.id, source.path);
-    }
-    if (typeof source?.chroma_key?.background === "string" && source.chroma_key.background !== "") {
-      add(source.chroma_key.background);
-    }
-  }
-  for (const layer of Array.isArray(edit?.layers) ? edit.layers : []) {
-    add(layer?.src);
-    add(layer?.mask);
-    for (const region of Array.isArray(layer?.regions) ? layer.regions : []) {
-      add(region?.maskRef);
-    }
-  }
-  const visitItems = (items) => {
-    if (!Array.isArray(items)) return;
-    for (const item of items) {
-      if (!item || typeof item !== "object") continue;
-      if (typeof item.source?.path === "string") add(item.source.path);
-      if (typeof item.source?.baked === "string") add(item.source.baked);
-      if (typeof item.source?.html === "string" && !item.source.html.trimStart().startsWith("<")) {
-        add(item.source.html);
-      }
-      if (typeof item.source?.src === "string" && sourcePathById.has(item.source.src)) {
-        add(sourcePathById.get(item.source.src));
-      }
-      if (typeof item.mask === "string") {
-        add(sourcePathById.get(item.mask) ?? item.mask);
-      }
-      for (const region of Array.isArray(item.regions) ? item.regions : []) {
-        if (typeof region?.maskRef === "string") {
-          add(sourcePathById.get(region.maskRef) ?? region.maskRef);
-        }
-      }
-      if (item.keyframes && !Array.isArray(item.keyframes) && typeof item.keyframes.path === "string") {
-        add(item.keyframes.path);
-      }
-      if (Array.isArray(item.items)) visitItems(item.items);
-    }
-  };
-  for (const track of Array.isArray(edit?.tracks) ? edit.tracks : []) {
-    visitItems(track?.items);
-  }
-  for (const [index, overlay] of (Array.isArray(edit?.overlays) ? edit.overlays : []).entries()) {
-    const html = overlay?.html;
-    const inline = typeof html === "string" && html.trimStart().startsWith("<");
-    const htmlPath = inline
-      ? (typeof overlay?.htmlPath === "string" && overlay.htmlPath !== "" ? overlay.htmlPath : null)
-      : (typeof html === "string" && html !== "" ? html : null);
-    if (htmlPath !== null) add(htmlPath);
-    let htmlText = inline ? html : null;
-    if (htmlText === null && htmlPath !== null && projectRoot !== null) {
-      const candidate = path.isAbsolute(htmlPath) ? path.resolve(htmlPath) : path.resolve(projectRoot, htmlPath);
-      if (inspectTerminalFile(candidate).state === "file") {
-        try { htmlText = fs.readFileSync(candidate, "utf8"); } catch { htmlText = null; }
-      }
-    }
-    if (htmlText !== null && htmlPath !== null) {
-      const role = `overlay:${overlay?.id ?? index}`;
-      try {
-        for (const ref of extractRuntimeAssetReferences(htmlText, htmlPath, role)) {
-          add(ref?.path);
-          add(ref?.fallbackPath);
-        }
-      } catch {
-        // 個別の断片エラーで他の宣言済み入力の保護を止めない。
-      }
-      try {
-        for (const ref of extractFragmentAssetReferences(htmlText, htmlPath, role)) {
-          add(ref?.path);
-        }
-      } catch {
-        // 同上。
-      }
-    }
-  }
-  const audioItemPath = (item) => (typeof item === "string" ? item : item?.path);
-  add(audioItemPath(edit?.audio?.bgm));
-  for (const role of ["sfx", "narration", "speech"]) {
-    for (const item of Array.isArray(edit?.audio?.[role]) ? edit.audio[role] : []) {
-      add(audioItemPath(item));
-    }
-  }
-  if (edit?.thumbnail?.path) add(edit.thumbnail.path);
-  return values;
-}
-
-function addAlphaDeclaredEntry(set, entry, projectRoot, env = process.env) {
-  if (typeof entry === "string") {
-    addAlphaProtectedPath(set, entry, projectRoot, env);
-    return;
-  }
-  if (!entry || typeof entry !== "object") return;
-  if (typeof entry.absolute_path === "string") addAlphaProtectedPath(set, entry.absolute_path, projectRoot, env);
-  if (typeof entry.lexical_path === "string") addAlphaProtectedPath(set, entry.lexical_path, projectRoot, env);
-  if (typeof entry.path === "string") addAlphaProtectedPath(set, entry.path, projectRoot, env);
-}
-
-async function resolveAlphaProtectedPaths({ projectRoot, edit, declaredInputs, env }) {
-  const resolvedRoot = typeof projectRoot === "string" && projectRoot !== ""
-    ? path.resolve(projectRoot)
-    : null;
-  const set = new Set();
-  if (Array.isArray(declaredInputs)) {
-    for (const entry of declaredInputs) addAlphaDeclaredEntry(set, entry, resolvedRoot, env);
-  } else if (edit && typeof edit === "object" && resolvedRoot !== null) {
-    let enumerated = null;
-    try {
-      enumerated = await enumerateDeclaredRenderInputs({ projectRoot: resolvedRoot, edit, env });
-    } catch {
-      enumerated = null;
-    }
-    if (Array.isArray(enumerated)) {
-      for (const entry of enumerated) addAlphaDeclaredEntry(set, entry, resolvedRoot, env);
-    }
-  }
-  for (const value of collectDeclaredEditPaths(edit, resolvedRoot)) {
-    addAlphaProtectedPath(set, value, resolvedRoot, env);
-  }
-  if (resolvedRoot !== null) {
-    const editJsonPath = path.join(resolvedRoot, "edit.json");
-    if (inspectTerminalFile(editJsonPath).state === "file") {
-      set.add(editJsonPath);
-      try {
-        const rawEdit = JSON.parse(fs.readFileSync(editJsonPath, "utf8"));
-        for (const value of collectDeclaredEditPaths(rawEdit, resolvedRoot)) {
-          addAlphaProtectedPath(set, value, resolvedRoot, env);
-        }
-      } catch {
-        // 読み取り途中の不正 JSON 等では渡された edit の宣言集合を使う。
-      }
-    }
-  }
-  return set;
-}
-
-function normalizeAlphaProtectedPaths(options, projectRoot) {
-  const set = new Set();
-  const source = options.protectedPaths;
-  if (source instanceof Set) {
-    for (const value of source) addAlphaProtectedPath(set, value, projectRoot);
-  } else if (Array.isArray(source)) {
-    for (const entry of source) addAlphaDeclaredEntry(set, entry, projectRoot);
-  }
-  if (Array.isArray(options.declaredInputs)) {
-    for (const entry of options.declaredInputs) addAlphaDeclaredEntry(set, entry, projectRoot);
-  }
-  return set;
-}
-
 function inspectAlphaCandidate(output, kind, input, protectedPaths) {
   const candidate = inspectIntakeTarget(output, {
     protectedPaths,
@@ -590,8 +399,8 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
     input,
     skipMask ? [defaultColorPath] : [defaultColorPath, defaultMaskPath],
   );
-  const protectedPaths = normalizeAlphaProtectedPaths(options, projectRoot);
-  addAlphaProtectedPath(protectedPaths, input, projectRoot);
+  const protectedPaths = normalizeIntakeProtectedPaths(options, projectRoot);
+  addIntakeProtectedPath(protectedPaths, input, projectRoot);
   const forceRequested = options.force === true;
   try {
     const inputStat = fs.statSync(input);
@@ -786,7 +595,7 @@ function alphaInFlightKey(inputPath, options) {
   const colorOut = typeof options.colorOut === "string" && options.colorOut !== "" ? path.resolve(options.colorOut) : "";
   const maskOut = !skipMask && typeof options.maskOut === "string" && options.maskOut !== "" ? path.resolve(options.maskOut) : "";
   const projectRoot = typeof options.projectRoot === "string" && options.projectRoot !== "" ? path.resolve(options.projectRoot) : "";
-  const protectedKey = [...normalizeAlphaProtectedPaths(options, projectRoot || null)].sort().join("\0");
+  const protectedKey = [...normalizeIntakeProtectedPaths(options, projectRoot || null)].sort().join("\0");
   return [
     input,
     `force=${options.force === true}`,
@@ -857,7 +666,7 @@ export async function prepareAlphaLayers(edit, {
     ? resolveInput
     : createDeclaredMediaResolver(projectRoot, { env });
   const protectedPaths = hasCandidate
-    ? await resolveAlphaProtectedPaths({ projectRoot, edit, declaredInputs, env })
+    ? await resolveIntakeProtectedPaths({ projectRoot, edit, declaredInputs, env })
     : new Set();
   const layerResults = await Promise.all(layers.map(async (layer, index) => {
     if (!layer || typeof layer.src !== "string" || !ALPHA_CONTAINER_PATTERN.test(layer.src)) {

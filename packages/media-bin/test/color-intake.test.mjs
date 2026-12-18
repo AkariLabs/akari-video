@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { lstat, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 
 import {
@@ -924,3 +924,47 @@ test("別プロセスが保持する正当なロックを待って完了する",
   assert.equal(result.applied, true);
   assert.ok((await stat(output)).isFile());
 });
+
+for (const [codec, extension, pathFor] of [
+  ["untagged", "mp4", taggedSidecarPathFor],
+  ["prores", "mov", browserProxyPathFor],
+]) {
+  for (const collision of ["declared MP4", "undeclared JSON"]) {
+    test(`color intake preserves a ${collision} in the ${codec} destination pair`, {
+      skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+    }, async (t) => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "akari-color-owned-target-")));
+      t.after(() => rm(root, { recursive: true, force: true }));
+      const input = await makeFixture(root, `source.${extension}`, codec);
+      const cacheDir = join(root, ".akari", "cache", "media");
+      const footage = join(root, "footage");
+      await mkdir(footage);
+      await mkdir(join(root, ".akari", "cache"), { recursive: true });
+      await symlink(footage, cacheDir, "dir");
+      const output = pathFor(input, cacheDir);
+      const realOutput = pathFor(input, footage);
+      const isMedia = collision === "declared MP4";
+      const occupied = isMedia ? realOutput : `${realOutput}.json`;
+      if (isMedia) {
+        await makeFixture(footage, basename(realOutput), "tagged");
+      } else {
+        await writeFile(occupied, '{"keyframes":[]}\n');
+      }
+      const before = sha256File(occupied);
+      const edit = {
+        sources: [{ id: "source", path: `source.${extension}` },
+          ...(isMedia ? [{ id: "original", path: `footage/${basename(realOutput)}` }] : [])],
+      };
+      const first = await applyColorIntakeToEdit(edit, { projectRoot: root });
+      assert.deepEqual(first.warnings, []);
+      assert.equal(sha256File(occupied), before);
+      assert.notEqual(first.results[0].outputPath, output);
+      assert.match(first.results[0].outputPath, /\.v2\.mp4$/u);
+      const marker = JSON.parse(await readFile(`${first.results[0].outputPath}.json`, "utf8"));
+      assert.equal(marker.input, input);
+      const second = await applyColorIntakeToEdit(edit, { projectRoot: root });
+      assert.deepEqual(second.edit, first.edit);
+      assert.equal(second.results[0].reason, "cached");
+    });
+  }
+}
