@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { copyFile, mkdtemp, mkdir, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { copyFile, link, lstat, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, normalize } from "node:path";
@@ -294,6 +294,32 @@ test("Linux export records an actionable ffmpeg error in place of the previous s
   assert.equal(state.provenance?.color_intake, undefined);
   const report = await readFile(join(root, ".akari", "reports", "render-report.html"), "utf8");
   assert.match(report, expectedError);
+
+  for (const [destination, makeLink] of [[statePath, symlink],
+    [join(root, ".akari", "reports", "render-report.html"), link]]) {
+    await t.test(`preserves the input linked from ${basename(destination)}`, async () => {
+      const editPath = join(root, "edit.json");
+      const editBytes = await readFile(editPath);
+      await rm(destination);
+      await makeLink(editPath, destination);
+      const before = await lstat(destination);
+      try {
+        await assert.rejects(renderProject(root, options, io), expectedError);
+        assert.deepEqual(await readFile(editPath), editBytes);
+        assert.equal((await lstat(destination)).ino, before.ino);
+      } finally {
+        await rm(destination);
+        await writeFile(editPath, editBytes);
+      }
+    });
+  }
+  await t.test("preserves the original error when the report destination is a directory", async () => {
+    const destination = join(root, ".akari", "reports", "render-report.html");
+    await mkdir(destination);
+    await assert.rejects(renderProject(root, options, io), expectedError);
+    assert.ok((await lstat(destination)).isDirectory());
+    await rm(destination, { recursive: true });
+  });
 
   // Capture supplies this callback and asks us to leave the last export state intact.
   await writeFile(statePath, JSON.stringify(previous));

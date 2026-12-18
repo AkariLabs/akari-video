@@ -61,7 +61,7 @@ import {
 } from "../../media-bin/src/color-intake.mjs";
 import { canonicalIntakePath, resolveIntakeProtectedPaths } from "../../media-bin/src/intake-target.mjs";
 import { resolveCanonicalCaptionFontAsset } from "./caption-font.mjs";
-import { exportWithOsr, resolveOsrLauncher } from "../../osr-export/src/index.mjs";
+import { exportWithOsr, resolveOsrLauncher, warnExport } from "../../osr-export/src/index.mjs";
 import { launchElectronExport } from "../../osr-export/src/runner.mjs";
 import { renderMediaReferencesPath } from "../../osr-export/src/static-server.mjs";
 import { FALLBACK_REASONS, exportWithGpu, gpuRuntimeFallbackReason, launchGpuExportWithOutputSize } from "../../gpu-export/src/index.mjs";
@@ -78,6 +78,7 @@ import {
   ensureOutputDoesNotReplaceInput,
   resolveOutputDestination,
   writePngOutputReceipt,
+  writeProjectDiagnostic,
 } from "../../osr-export/src/output-safety.mjs";
 import { RETIRED_ENGINE, applyOutputScaleToPlan, assertCodecEngine, assertGpuEligibility, assertHevcPresetSupported, assertOsrLauncherAvailable, formatGpuEligibilityFailures, parseArguments, readForceGpu, resolveEngineChoice, sinkForCodec } from "./cli-arguments.mjs";
 import { cleanupFailedRunTemporaryDirectory, createRunTemporaryDirectory } from "./run-directory.mjs";
@@ -681,6 +682,12 @@ export async function renderProject(input, options = {}, io = console) {
   const platform = options.platform ?? process.platform;
   const captureMedia = options.planOnly === true && typeof options.onCaptureMediaPrepared === "function"
     && exportIntermediatePolicy({ platform, env }) !== "never";
+  let originals = [];
+
+  const saveState = (state, inputs) => writeState(state, statePath, reportPath, projectRoot, inputs);
+  const saveFailureState = (state, inputs) => saveState(state, inputs).catch(error => {
+    warnExport(io, `Could not save render diagnostics: ${messageOf(error)}`);
+  });
 
   async function writePreparationFailure(error) {
     if (error instanceof RefusalError || options.writeState === false) return;
@@ -698,14 +705,14 @@ export async function renderProject(input, options = {}, io = console) {
       },
       ...renderExecutionFailure(error),
     };
-    await writeState(state, statePath, reportPath, projectRoot);
+    await saveFailureState(state, originals);
   }
 
   let colorIntake = { edit: normalizedEdit, results: [], warnings: [] };
   // --plan-only は観察だけ。capture は同じ門と衝突検査を通して中間ファイルだけを準備する。
   if (options.planOnly !== true || captureMedia) {
     for (const source of usedSources(original.edit)) resolveRenderSource(projectRoot, source, env);
-    const originals = await collectDeclaredRenderInputs({
+    originals = await collectDeclaredRenderInputs({
       projectRoot, edit: original.edit, editPath: explicitEditPath, editText, internalEdit: original.internal, env,
     });
     try {
@@ -974,7 +981,7 @@ export async function renderProject(input, options = {}, io = console) {
     }));
   }
 
-  if (options.writeState !== false) await writeState(state, statePath, reportPath, projectRoot);
+  if (options.writeState !== false) await saveState(state, declaredInputs);
   if (options.planOnly) {
     if (captureMedia) {
       let runtimeEditPath = editPath;
@@ -1200,7 +1207,7 @@ export async function renderProject(input, options = {}, io = console) {
     if (state.audio_qc?.verdict === "MEASUREMENT_ERROR") {
       throw new RefusalError("audio QC decoded artifact measurement failed");
     }
-    await writeState(state, statePath, reportPath, projectRoot);
+    if (options.writeState !== false) await saveState(state, declaredInputs);
     if (verification.verdict === "pass") {
       await rm(temporaryDirectory, { recursive: true, force: true });
     }
@@ -1208,11 +1215,8 @@ export async function renderProject(input, options = {}, io = console) {
     return state;
   } catch (error) {
     Object.assign(state, renderExecutionFailure(error));
-    try {
-      await writeState(state, statePath, reportPath, projectRoot);
-    } finally {
-      await cleanupFailedRunTemporaryDirectory(temporaryDirectory);
-    }
+    if (options.writeState !== false) await saveFailureState(state, declaredInputs);
+    await cleanupFailedRunTemporaryDirectory(temporaryDirectory);
     throw error;
   }
 }
@@ -1649,40 +1653,9 @@ function bakeReceiptRecords(bakes) {
   }));
 }
 
-async function writeState(state, statePath, reportPath, projectRoot) {
-  const root = await realpath(projectRoot);
-  const akariDirectory = dirname(statePath);
-  try {
-    await mkdir(akariDirectory);
-  } catch (error) {
-    if (error?.code !== "EEXIST") throw error;
-  }
-  await assertContainedDirectory(root, akariDirectory, ".akari");
-  const reportsDirectory = dirname(reportPath);
-  try {
-    await mkdir(reportsDirectory);
-  } catch (error) {
-    if (error?.code !== "EEXIST") throw error;
-  }
-  await assertContainedDirectory(root, reportsDirectory, ".akari/reports");
-  await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
-  await writeFile(reportPath, renderReport(state, reportPath, projectRoot), "utf8");
-}
-
-async function assertContainedDirectory(root, directory, label) {
-  let info;
-  let actual;
-  try {
-    info = await lstat(directory);
-    actual = await realpath(directory);
-  } catch (error) {
-    throw new ExecutionError(`${label} is not a regular project directory: ${messageOf(error)}`);
-  }
-  const value = relative(root, actual);
-  if (!info.isDirectory() || info.isSymbolicLink()
-    || !(value === "" || (!value.startsWith("..") && !isAbsolute(value)))) {
-    throw new ExecutionError(`${label} is not a regular contained project directory`);
-  }
+async function writeState(state, statePath, reportPath, projectRoot, declaredInputs) {
+  await writeProjectDiagnostic(projectRoot, statePath, `${JSON.stringify(state, null, 2)}\n`, declaredInputs);
+  await writeProjectDiagnostic(projectRoot, reportPath, renderReport(state, reportPath, projectRoot), declaredInputs);
 }
 
 function validateEditShape(edit, internalEdit) {

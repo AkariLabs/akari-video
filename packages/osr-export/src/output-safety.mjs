@@ -1,5 +1,5 @@
-import { accessSync, constants, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 import { RefusalError } from "../../render-cut/src/errors.mjs";
@@ -12,6 +12,43 @@ const PNG_OUTPUT_RECEIPT_BYTES = `${JSON.stringify({ schema: PNG_OUTPUT_RECEIPT_
 
 export async function writePngOutputReceipt(directory) {
   await writeFile(join(directory, PNG_OUTPUT_RECEIPT_FILE), PNG_OUTPUT_RECEIPT_BYTES, "utf8");
+}
+
+export async function writeProjectDiagnostic(projectRoot, path, contents, declaredInputs = [], extraPaths = []) {
+  const root = realpathSync(projectRoot);
+  const destination = join(root, relative(resolve(projectRoot), resolve(path)));
+  const directory = dirname(destination);
+  const parts = relative(root, directory).split(sep);
+  if (parts[0] !== ".akari") throw new RefusalError(`diagnostic must be inside .akari: ${path}`);
+  const inputs = [...collectOutputInputPaths(root, null, declaredInputs), ...extraPaths];
+  function checkDestination(createDirectories = false) {
+    let current = root;
+    for (const part of parts) {
+      current = join(current, part);
+      if (createDirectories) {
+        try {
+          mkdirSync(current);
+        } catch (error) {
+          if (error?.code !== "EEXIST") throw error;
+        }
+      }
+      if (!lstatSync(current).isDirectory()) {
+        throw new RefusalError(`${current} is not a regular contained project directory`);
+      }
+    }
+    assertWritableArtifact(destination);
+    assertFilesDoNotReplaceInputs([destination], inputs, "diagnostic");
+  }
+  checkDestination(true);
+  const temporaryDirectory = await mkdtemp(join(directory, ".akari-diagnostic-"));
+  try {
+    const temporary = join(temporaryDirectory, basename(destination));
+    await writeFile(temporary, contents, { flag: "wx" });
+    checkDestination();
+    await rename(temporary, destination);
+  } finally {
+    await rm(temporaryDirectory, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 // Preserve the OS's traversal of symlinks before "..". Resolve only the parent
