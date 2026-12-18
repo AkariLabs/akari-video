@@ -3,7 +3,7 @@
 // CI（engine-v2 の gpu-export-soft など）は `--out <dir>/composite.mp4` のあと `<dir>/run.json` を読む。
 // 中間物（映像のみのファイル・連番）は実行専用の一時置き場に置き、その置き場だけを片付ける。
 import assert from "node:assert/strict";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -327,3 +327,36 @@ test("GPU は .akari に失敗記録を保存できなくても、元の失敗�
   assert.deepEqual(JSON.parse(await readFile(join(dirname(out), "run.json"), "utf8")), run);
   assert.deepEqual(await readdir(dirname(out)), ["run.json"]);
 });
+
+for (const status of ["completed", "unsupported", "failed"]) {
+  test(`GPU preserves an input linked from the persistent ${status} record`, async (t) => {
+    const root = await makeProject(t);
+    const original = join(root, "edit.json");
+    const bytes = await readFile(original, "utf8");
+    const out = join(root, "exports", "composite.mp4");
+    const failed = status === "failed";
+    const destination = join(root, ".akari", failed ? "gpu-run-failed.json" : "gpu-run.json");
+    await mkdir(dirname(destination));
+    if (status === "unsupported") await symlink(original, destination);
+    else await link(original, destination);
+    const failure = new Error("renderer failed");
+    const run = { status, error: "fixture failure", gpu: {}, memory: {} };
+    const result = await exportWithGpu(baseOptions(root, out, {
+      verifyFrames: true,
+      launcherRunner: async (_launcher, options) => {
+        if (status === "completed") await writeFile(options.out, "encoded-video");
+        await writeChildRun(options, run);
+        if (failed) throw failure;
+      },
+    })).then(() => null, error => error);
+    assert.equal(await readFile(original, "utf8"), bytes);
+    if (failed) {
+      assert.equal(result, failure);
+      assert.equal(result.gpuFailureRunPath, undefined);
+    } else {
+      assert.match(result?.message ?? "", /must not replace an input file|must be a regular file/u);
+    }
+    assert.equal(JSON.parse(await readFile(join(dirname(out), "run.json"), "utf8")).status, status);
+    assert.deepEqual(await readdir(dirname(destination)), [status === "failed" ? "gpu-run-failed.json" : "gpu-run.json"]);
+  });
+}

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import fsPromises from "node:fs/promises";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
@@ -99,6 +99,32 @@ test("OSR PNG 失敗時: 子が残した失敗の記録が出力先の隣に残�
   assert.deepEqual((await readdir(directory)).sort(), ["run.json"]);
   await assertNoWorkDirectory(directory);
 });
+
+for (const failed of [false, true]) {
+  test(`OSR preserves an input linked from the persistent record (verification ${failed ? "fails" : "passes"})`, async (t) => {
+    const project = await makeProject(t);
+    const original = join(project.root, "edit.json");
+    const bytes = await readFile(original, "utf8");
+    const destination = join(project.root, ".akari", "osr-run.json");
+    await mkdir(dirname(destination));
+    await link(original, destination);
+    const directory = join(project.root, "exports");
+    const out = join(directory, "frames");
+    const result = await exportWithOsr(pngOptions(project, out, {
+      ...(failed ? { width: 2 } : {}),
+      launcherRunner: async (_launcher, options) => {
+        await mkdir(options.out, { recursive: true });
+        await writeFile(join(options.out, "frame-00001.png"), "frame");
+        await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({ status: "completed" }));
+      },
+    })).then(() => null, error => error);
+    assert.equal(await readFile(original, "utf8"), bytes);
+    assert.match(result?.message ?? "", failed ? /final ffprobe verification failed/u : /must not replace an input file/u);
+    const record = JSON.parse(await readFile(join(directory, "run.json"), "utf8"));
+    assert.equal(record.finalVerify.matched, !failed);
+    await assertNoWorkDirectory(directory);
+  });
+}
 
 test("OSR PNG の AKARI_OSR_DUMP_FRAMES の生フレームは出力先の隣の raw/ に残る", async (t) => {
   const project = await makeProject(t);

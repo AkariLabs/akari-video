@@ -23,6 +23,7 @@ import {
   prepareOutputSafety,
   resolveOutputDestination,
   writePngOutputReceipt,
+  writeProjectDiagnostic,
 } from "../../osr-export/src/output-safety.mjs";
 
 export const HEVC_UNSUPPORTED_REASON = "hevc-unsupported";
@@ -136,7 +137,7 @@ export async function exportWithGpu({
   const launcher = suppliedLauncher ?? await launcherResolver({ env });
   if (launcher?.tier === 3) throw new Error(`GPU export unavailable: ${launcher.reason ?? "Electron unavailable"}`);
   const out = resolveOutputDestination(requestedOutput);
-  const { checkOutput, checkRunArtifacts } = await prepareOutputSafety({
+  const { checkOutput, checkRunArtifacts, writeDiagnostic } = await prepareOutputSafety({
     projectRoot, declaredInputs, env, out, pngOutput: codec === "png", audioSourcePath,
     rawNames: (dumpFrames ?? []).filter((frame) => Number.isInteger(frame) && frame >= 0 && frame < frames)
       .map((frame) => `frame-${frame}.rgba`),
@@ -181,11 +182,11 @@ export async function exportWithGpu({
       onStderr: (text) => io.error?.(text.trimEnd()),
     });
     const gpuPreferenceRecord = launched?.gpuPreference ?? null;
-    const run = JSON.parse(await readFile(runPath, "utf8"));
+    const runBytes = await readFile(runPath);
+    const run = JSON.parse(runBytes.toString("utf8"));
     if (run.status === "unsupported" && verifyFrames) {
       const persistentRunPath = join(projectRoot, ".akari", "gpu-run.json");
-      await mkdir(dirname(persistentRunPath), { recursive: true });
-      await copyFile(runPath, persistentRunPath);
+      await writeDiagnostic(persistentRunPath, runBytes);
       run.persistentPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
       const receipt = buildGpuReceipt({ tier: launcher.tier, launcher, run, eligibility, forced: force ? eligibility : null, finalVerify: null, profile: soft ? "soft" : "gpu", gpuPreference: gpuPreferenceRecord, codec, inlinedScripts });
       await persistCapabilities({ projectRoot, launcher, receipt, io }).catch(() => {});
@@ -287,12 +288,12 @@ export async function exportWithGpu({
       throw new Error(`final A/V termination differs by ${finalVerify.avTermination.deltaSeconds}s (limit ${finalVerify.avTermination.toleranceSeconds}s)`);
     }
     const persistentRunPath = join(projectRoot, ".akari", "gpu-run.json");
-    await mkdir(dirname(persistentRunPath), { recursive: true });
     const persistentRun = { ...run, audio, finalVerify, timing };
     persistentRun.persistentPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
     const runJsonStarted = performance.now();
-    await writeFile(runPath, `${JSON.stringify(persistentRun, null, 2)}\n`);
-    await copyFile(runPath, persistentRunPath);
+    const persistentRunBytes = `${JSON.stringify(persistentRun, null, 2)}\n`;
+    await writeFile(runPath, persistentRunBytes);
+    await writeDiagnostic(persistentRunPath, persistentRunBytes);
     recordTiming("run_json", runJsonStarted);
     const receiptStarted = performance.now();
     const receipt = buildGpuReceipt({
@@ -319,7 +320,7 @@ export async function exportWithGpu({
       receipt,
     };
   } catch (error) {
-    await attachGpuFailureContext(error, runPath, projectRoot, { io });
+    await attachGpuFailureContext(error, runPath, projectRoot, { io, writeDiagnostic });
     // 失敗の記録も出力先の隣に残す。移せなくても元の失敗を隠さない。
     await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts).catch((publishError) => {
       warnExport(io, `Could not publish GPU run artifacts: ${publishError.message}`);
@@ -506,7 +507,7 @@ export async function captureFramesWithGpu({
       onStderr: (text) => io.error?.(text.trimEnd()),
     });
   } catch (error) {
-    await attachGpuFailureContext(error, runPath, projectRoot, { io });
+    await attachGpuFailureContext(error, runPath, projectRoot, { io, editPath: editPath ?? undefined, env });
     throw error;
   }
   const run = JSON.parse(await readFile(runPath, "utf8"));
@@ -689,14 +690,22 @@ function runFfprobeWithStderr(command, args, timeoutMs, spawnImpl) {
   });
 }
 
-export async function attachGpuFailureContext(error, runPath, projectRoot, { platform = process.platform, io = console } = {}) {
-  const run = await readFile(runPath, "utf8").then(JSON.parse).catch(() => null);
+export async function attachGpuFailureContext(error, runPath, projectRoot, {
+  platform = process.platform, io = console, editPath, env,
+  writeDiagnostic = (path, contents) => writeProjectDiagnostic(projectRoot, path, contents, { editPath, env }),
+} = {}) {
+  const contents = await readFile(runPath).catch(() => null);
+  let run;
+  try {
+    run = contents === null ? null : JSON.parse(contents.toString("utf8"));
+  } catch {
+    return;
+  }
   if (run?.status !== "failed") return;
   const persistentRunPath = join(projectRoot, ".akari", "gpu-run-failed.json");
   let persisted = false;
   try {
-    await mkdir(dirname(persistentRunPath), { recursive: true });
-    await copyFile(runPath, persistentRunPath);
+    await writeDiagnostic(persistentRunPath, contents);
     persisted = true;
   } catch (persistError) {
     warnExport(io, `Could not save GPU failure record ${persistentRunPath}: ${persistError.message}`);

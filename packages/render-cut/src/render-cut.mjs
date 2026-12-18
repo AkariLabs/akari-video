@@ -1646,8 +1646,8 @@ function bakeReceiptRecords(bakes) {
 }
 
 async function writeState(state, statePath, reportPath, projectRoot, declaredInputs) {
-  await writeProjectDiagnostic(projectRoot, statePath, `${JSON.stringify(state, null, 2)}\n`, declaredInputs);
-  await writeProjectDiagnostic(projectRoot, reportPath, renderReport(state, reportPath, projectRoot), declaredInputs);
+  await writeProjectDiagnostic(projectRoot, statePath, `${JSON.stringify(state, null, 2)}\n`, { declaredInputs });
+  await writeProjectDiagnostic(projectRoot, reportPath, renderReport(state, reportPath, projectRoot), { declaredInputs });
 }
 
 function validateEditShape(edit, internalEdit) {

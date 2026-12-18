@@ -58,7 +58,7 @@ export async function exportWithOsr({
   const effectiveVerify = runtime.verify;
   const pngOutput = effectiveCodec === "png";
   const resolvedEditPath = editPath === null ? resolve(projectRoot, "edit.json") : resolve(editPath);
-  const { checkOutput, checkRunArtifacts } = await prepareOutputSafety({
+  const { checkOutput, checkRunArtifacts, writeDiagnostic } = await prepareOutputSafety({
     projectRoot, editPath: resolvedEditPath, declaredInputs, env, out, pngOutput, audioSourcePath,
     rawNames: runtime.dumpFrames.map((frame) => `frame-${frame}.bgra`),
   });
@@ -145,13 +145,18 @@ export async function exportWithOsr({
           }), codec);
     const runPath = join(workDirectory, "run.json");
     const run = { ...JSON.parse(await readFile(runPath, "utf8")), codec: effectiveCodec, finalVerify };
-    await writeFile(runPath, `${JSON.stringify(run, null, 2)}\n`);
+    const runBytes = `${JSON.stringify(run, null, 2)}\n`;
     const persistentRunPath = join(projectRoot, ".akari", "osr-run.json");
-    await mkdir(dirname(persistentRunPath), { recursive: true });
-    await copyFile(runPath, persistentRunPath);
-    if (!finalVerify.matched) {
-      throw new Error(`final ffprobe verification failed: ${JSON.stringify(finalVerify.checks)}`);
+    const verificationFailure = finalVerify.matched ? null
+      : new Error(`final ffprobe verification failed: ${JSON.stringify(finalVerify.checks)}`);
+    try {
+      await writeFile(runPath, runBytes);
+      await writeDiagnostic(persistentRunPath, runBytes);
+    } catch (error) {
+      if (!verificationFailure) throw error;
+      warnExport(io, `Could not save OSR run record: ${error.message}`);
     }
+    if (verificationFailure) throw verificationFailure;
     const receiptRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
     await publishRunArtifacts(workDirectory, destinationDirectory, checkRunArtifacts);
     return {

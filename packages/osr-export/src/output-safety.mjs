@@ -14,13 +14,19 @@ export async function writePngOutputReceipt(directory) {
   await writeFile(join(directory, PNG_OUTPUT_RECEIPT_FILE), PNG_OUTPUT_RECEIPT_BYTES, "utf8");
 }
 
-export async function writeProjectDiagnostic(projectRoot, path, contents, declaredInputs = [], extraPaths = []) {
+export async function writeProjectDiagnostic(projectRoot, path, contents, { declaredInputs, editPath, env } = {}) {
+  const inputs = declaredInputs === undefined
+    ? (await collectExportInputPaths({ projectRoot, editPath, env })).inputs
+    : collectOutputInputPaths(projectRoot, null, declaredInputs);
+  await publishProjectDiagnostic(projectRoot, path, contents, inputs);
+}
+
+async function publishProjectDiagnostic(projectRoot, path, contents, inputs) {
   const root = realpathSync(projectRoot);
   const destination = join(root, relative(resolve(projectRoot), resolve(path)));
   const directory = dirname(destination);
   const parts = relative(root, directory).split(sep);
   if (parts[0] !== ".akari") throw new RefusalError(`diagnostic must be inside .akari: ${path}`);
-  const inputs = [...collectOutputInputPaths(root, null, declaredInputs), ...extraPaths];
   function checkDestination(createDirectories = false) {
     let current = root;
     for (const part of parts) {
@@ -76,10 +82,7 @@ function resolveOutputParent(path) {
   }
 }
 
-export async function prepareOutputSafety({
-  projectRoot, editPath = resolve(projectRoot, "edit.json"), declaredInputs, env, out, pngOutput,
-  audioSourcePath, rawNames,
-}) {
+async function collectExportInputPaths({ projectRoot, editPath = resolve(projectRoot, "edit.json"), declaredInputs, env }) {
   const edit = await readFile(editPath, "utf8").then(JSON.parse).catch(() => null);
   let enumerationError = null;
   if (declaredInputs === undefined) {
@@ -91,6 +94,13 @@ export async function prepareOutputSafety({
   }
   const inputs = collectOutputInputPaths(projectRoot, edit, declaredInputs ?? []);
   inputs.push(editPath);
+  return { inputs, enumerationError };
+}
+
+export async function prepareOutputSafety({
+  projectRoot, editPath, declaredInputs, env, out, pngOutput, audioSourcePath, rawNames,
+}) {
+  const { inputs, enumerationError } = await collectExportInputPaths({ projectRoot, editPath, declaredInputs, env });
   if (audioSourcePath) inputs.push(audioSourcePath);
   const checkOutput = () => {
     if (pngOutput) assertDirectoryOutputDoesNotReplaceInput(projectRoot, out, inputs, enumerationError);
@@ -119,7 +129,8 @@ export async function prepareOutputSafety({
   };
   checkOutput();
   checkRunArtifacts(rawNames);
-  return { checkOutput, checkRunArtifacts };
+  const writeDiagnostic = (path, contents) => publishProjectDiagnostic(projectRoot, path, contents, [...inputs, out]);
+  return { checkOutput, checkRunArtifacts, writeDiagnostic };
 }
 
 export function ensureOutputDoesNotReplaceInput(
