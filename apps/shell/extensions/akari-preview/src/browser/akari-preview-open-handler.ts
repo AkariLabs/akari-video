@@ -12,9 +12,9 @@ import { ChatAttachment, ChatReviewMark, parseReviewPending, serializeReviewPend
     REVIEW_PENDING_PATH, updateReviewPending, reviewAnnotationRequest, ReviewAnnotationFailureGate } from '../common/chat-review-attachments';
 import { previewShapeRoles } from '../common/preview-shape-roles';
 import { assertPreviewElementAddress } from '../common/preview-element-address';
-import { assertNoElementWriteConflict, isElementSelectionFileReference } from '../common/preview-element-write';
+import { assertNoElementWriteConflict } from '../common/preview-element-write';
 import { previewLiveValues } from '../common/preview-live-values';
-import { composePreviewTransforms, previewTransformAxes } from '../common/preview-transform';
+import { previewTransformAxes } from '../common/preview-transform';
 import { canvasDropTargets } from '../common/canvas-drop-target';
 import { runPreviewFrameCaptureAttempts } from '../common/preview-frame-check';
 import { PreviewFrameCapturePending } from '../common/preview-frame-controller';
@@ -144,7 +144,8 @@ import { PreviewCaptionWrite, previewCaptionWrite } from '../common/preview-capt
 import { collectItems, hasInlineCaptions, projectPreviewCaptionRows, readPreviewInternalEdit } from '../common/preview-items';
 import { parseRenderScaleMode, RenderScaleMode } from '../common/frame-engine-render-scale';
 import { isAlphaIntakeSource } from '../common/alpha-intake-routing';
-import { expandBagOverlays, projectBagChildren, scanHtmlParts } from '../common/preview-parts';
+import { buildPreviewSelectionTree, expandBagOverlays, isPreviewElementSelectionSource,
+    projectBagChildren, scanHtmlParts } from '../common/preview-parts';
 import { buildItemKeyframeSummaryFields, resolvePreviewItemKeyframes } from '../common/item-keyframes-summary';
 import {
     CAPTION_FONT_FAMILY,
@@ -6336,71 +6337,21 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                     overlayElementSources.set(item.id, { elements: item.source.elements,
                         sourcePath: typeof item.source.html === 'string' && !item.source.html.trimStart().startsWith('<')
                             ? item.source.html : undefined,
-                        plain: isElementSelectionFileReference(item.source.html)
-                            && !item.source.part && scanHtmlParts(html).length === 0 });
+                        plain: isPreviewElementSelectionSource(item.source, html) });
                 }
             };
             await Promise.all(internal.tracks.flatMap(track => track.items.map(item => loadOverlayTree(item, track.id))));
             // BEGIN preview selection tree (overlays only, before flattening loses ancestry)
-            type TreeItem = typeof internal.tracks[number]['items'][number];
             // Preserve the shared renderer's single mount for all-scanned bags.
             // Their selectable parts exist in the tree before any DOM clones do.
             const projectedOverlays = expandBagOverlays(internal,
                 reference => overlayHtml.get(reference) ?? reference);
-            const tree: PreviewSelectionNode[] = [];
-            if (rawVersion === 2) {
-                const rendered = new Map<string, { transform?: OverlayTransform }>(projectedOverlays.map(overlay => [overlay.id, overlay]));
-                const compose = composePreviewTransforms;
-                const visit = (item: TreeItem, parentId: string | null, parentTransform: OverlayTransform): PreviewSelectionNode[] => {
-                    const world = compose(parentTransform, item.declaration?.transform as OverlayTransform | undefined);
-                    const kind = item.source.kind;
-                    if (kind === 'group') {
-                        const children = item.children.flatMap(child => visit(child, item.id, world));
-                        return [{ id: item.id, parentId, kind: 'group',
-                            label: typeof item.declaration.name === 'string' && item.declaration.name.trim()
-                                ? item.declaration.name : t('preview.previewWindow.placeholder.defaultCanvasNameEmptyState'), transform: world,
-                            at: item.at, duration: item.duration,
-                            localTransform: item.declaration.transform as OverlayTransform | undefined,
-                            motion: item.declaration.motion, keyframes: item.declaration.keyframes as any[],
-                            opacity: item.declaration.opacity as number | undefined,
-                            ...(item.children.length === 0 ? { emptyCanvas: {
-                                at: item.at, duration: item.duration,
-                                ...(item.source.canvas?.intent ? { intent: item.source.canvas.intent } : {})
-                            } } : {}) }, ...children];
-                    }
-                    if (kind !== 'html') return [];
-                    const reference = String(item.source.html ?? '');
-                    const parts = scanHtmlParts(overlayHtml.get(reference) ?? reference);
-                    const lazy = !item.source.part && item.children.length === 0
-                        && !item.source.exclude?.length && parts.length > 0;
-                    if (lazy && rendered.has(item.id)) {
-                        const transform = { ...rendered.get(item.id)?.transform };
-                        return [{ id: item.id, parentId, kind: 'bag', lazy: true,
-                            label: String(item.declaration.name ?? item.id), transform },
-                        ...projectBagChildren(item, parts).map(child => ({
-                            id: String(child.id), parentId: item.id, kind: 'leaf' as const, lazy: true,
-                            label: String(child.source.part), transform
-                        }))] as (PreviewSelectionNode & { lazy: boolean })[];
-                    }
-                    const bagParts = projectedOverlays.filter(overlay => overlay.parentId === item.id);
-                    if (!item.source.part && bagParts.length) {
-                        const projected = projectBagChildren(item, parts);
-                        const children = projected.flatMap(child => visit(child as TreeItem, item.id, parentTransform));
-                        return children.length ? [{ id: item.id, parentId, kind: 'bag',
-                            label: String(item.declaration.name ?? item.id), transform: world }, ...children] : [];
-                    }
-                    const overlay = rendered.get(item.id);
-                    if (!overlay) return [];
-                    // The renderer is the geometry oracle: group composition and
-                    // bag per-key overrides must remain identical in all outputs.
-                    return [{ id: item.id, parentId, kind: 'leaf',
-                        label: String(item.declaration?.name ?? item.id), transform: { ...overlay.transform } }];
-                };
-                for (const track of internal.tracks) {
-                    tree.push(...track.items.flatMap(item => visit(item, null, {})));
-                }
-                if (!tree.some(node => node.kind !== 'leaf')) tree.length = 0;
-            }
+            const tree: PreviewSelectionNode[] = buildPreviewSelectionTree(internal, {
+                readHtml: reference => overlayHtml.get(reference) ?? reference,
+                projectedOverlays,
+                rawVersion,
+                defaultGroupLabel: t('preview.previewWindow.placeholder.defaultCanvasNameEmptyState')
+            });
             // END preview selection tree
             const shapeRoles = previewShapeRoles(rawEdit);
             // 断片ごとの 3D 資産解決（モデル・環境マップ・フォントのストリーム化 + GLB ヘッダ検査）は

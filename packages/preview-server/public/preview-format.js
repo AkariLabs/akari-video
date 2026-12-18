@@ -24,7 +24,13 @@ export function resolveMediaUrl(pathOrSrc) {
 
 // 断片の「顔ぶれ」— これが変わらない限り DOM は作り直さない（位置や見た目の変更は貼り直しで足りる）
 export function overlaySignature(s) {
-  return JSON.stringify((s?.overlays || []).map(o => [String(o.id), o.html, o.start, o.duration]));
+  return JSON.stringify((s?.overlays || []).map(o => {
+    const id = String(o.id);
+    const hash = s.fragmentHashes?.[id];
+    const content = [id, o.html, o.start, o.duration];
+    if (o.htmlPath || typeof hash === 'string') content.push(o.htmlPath, hash);
+    return content;
+  }));
 }
 
 export function fmtRange(sec) {

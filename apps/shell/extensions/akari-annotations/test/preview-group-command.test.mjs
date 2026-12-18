@@ -56,7 +56,7 @@ test('multi Delete applies tree mutations in order and skips descendants removed
     widget.indexOf('    protected async ', widget.indexOf('    protected async performDeleteMultiSelected(') + 10));
   assert.match(body, /for \(const id of itemIds\)[\s\S]*indexEditV2Items\(value\)\.has\(id\)[\s\S]*removeTreeV2Item\(value, id\)\.document/u);
   assert.doesNotMatch(body, /removeNested/u);
-  assert.match(body, /await this\.writeTimelineSnapshots\(editAfter, captionsAfter\)/u);
+  assert.match(body, /await this\.writeTimelineSnapshots\(editAfter, captionsAfter,\s*\{ edit: editBefore, captions: captionsBefore \}\)/u);
   assert.match(body, /this\.pushHistory\(\{/u);
   assert.match(body, /if \(JSON\.stringify\(value\) === serializedBefore && captionsAfter === captionsBefore\) \{[\s\S]*return;[\s\S]*\}[\s\S]*await this\.writeTimelineSnapshots/u);
 });

@@ -193,7 +193,7 @@ test('(a) three rapid overlay writes finish in order and persist the final move'
         } } },
         console: { error() {} }
     });
-    vm.runInContext(`let writeTail = Promise.resolve(); let writeGeneration = 0;
+    vm.runInContext(`let writeTail = Promise.resolve(); let writeGeneration = 0; let interactionReadOnly = false;
         ${section(interaction, '  function errorText(', '  function captureWriteContext()')}
         ${section(interaction, '  function captureWriteContext()', '  function enqueueWrite(')}
         ${enqueue}

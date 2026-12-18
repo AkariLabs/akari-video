@@ -1152,6 +1152,20 @@ async function main() {
         ? ok('Click selects the layer (outline class applied)')
         : ng('Layer click select', `selected=${selected}`);
 
+      // 編集 OFF のあいだは選択のみでドラッグ書き込みは起きない
+      await lp.mouse.move(geom.cx, geom.cy);
+      await lp.mouse.down();
+      await lp.mouse.move(geom.cx + 50, geom.cy + 30, { steps: 6 });
+      await lp.mouse.up();
+      await lp.waitForTimeout(600);
+      const summaryWhileOff = await fetch(`${BASE}/api/summary`).then(r => r.json());
+      !summaryWhileOff.layers?.[0]?.transform
+        ? ok('Layer drag does not write while edit mode is off')
+        : ng('Layer dragged while edit mode off', JSON.stringify(summaryWhileOff.layers?.[0]?.transform));
+
+      // 編集 ON にすると従来どおりドラッグ移動して書き戻せる
+      await lp.click('#edit-toggle');
+      await lp.waitForTimeout(200);
       await lp.mouse.move(geom.cx, geom.cy);
       await lp.mouse.down();
       await lp.mouse.move(geom.cx + 50, geom.cy + 30, { steps: 6 });

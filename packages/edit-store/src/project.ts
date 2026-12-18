@@ -71,6 +71,15 @@ export interface ProjectSaveResult {
 export interface ProjectSaveOptions {
     /** false は呼び出し元が明示した lint bypass。正規化と atomic 保存は常に行う。 */
     lint?: boolean;
+    /**
+     * 呼び出し元が前提にした各ファイルのハッシュ（projectFileHash。無かったファイルは null）。
+     * 確定時（ロックの中）に現在値と照合し、違えば ConflictError で何も書かない。
+     * 未指定なら従来どおり照合しない。
+     */
+    expectedHashes?: Record<string, string | null>;
+    requireRecovery?: boolean;
+    validatePath?: import('./write-gate').GuardedWriteOptions['validatePath'];
+    prepareCommit?: import('./write-gate').GuardedWriteOptions['prepareCommit'];
 }
 
 export interface Project {
@@ -182,7 +191,12 @@ export async function openProject(dir: string, opts: OpenProjectOptions = {}): P
                 }
                 findings = lint.findings;
             }
-            await writeProjectFilesGuarded(dir, candidates);
+            await writeProjectFilesGuarded(dir, candidates, {
+                expectedHashes: options.expectedHashes,
+                requireRecovery: options.requireRecovery,
+                validatePath: options.validatePath,
+                prepareCommit: options.prepareCommit
+            });
             for (const key of written) {
                 if (key === editName) editText = candidates[key] as string;
                 else if (key === 'captions.json') captionsText = candidates[key] as string;

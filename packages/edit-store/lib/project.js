@@ -102,7 +102,12 @@ async function openProject(dir, opts = {}) {
                 }
                 findings = lint.findings;
             }
-            await (0, write_gate_1.writeProjectFilesGuarded)(dir, candidates);
+            await (0, write_gate_1.writeProjectFilesGuarded)(dir, candidates, {
+                expectedHashes: options.expectedHashes,
+                requireRecovery: options.requireRecovery,
+                validatePath: options.validatePath,
+                prepareCommit: options.prepareCommit
+            });
             for (const key of written) {
                 if (key === editName)
                     editText = candidates[key];

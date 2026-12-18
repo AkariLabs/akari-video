@@ -71,8 +71,15 @@ import { isImageLayer, layerPlaybackPath, getVideoSource, isStillImageCutSegment
 import { outputSizePx, cropOf, layerIntrinsicSize, perspectiveOf, layerRectForVideoRect, CROP_MIN, clampCrop, layerTransformOf, layerPerspectiveNow, perspectivePresetCorners } from '/layer-geometry.js';
 import { collectExcludedCaptionIds, filterCaptionRootByExcludedIds, normalizeWords, findMatchingEmphasis, resolveEmphasisStyle, renderRevealGroupsMarkup, getActiveCaptions } from '/caption-markup.js';
 import { editSaveErrorMessage, resolveMediaUrl, overlaySignature, fmtRange, apiReadError, normalizeVgpuPreviewScale } from '/preview-format.js';
+import {
+  annotationFrameAt,
+  createAnnotationTranslator,
+} from '/annotations.js';
+import { createAnnotationController } from '/annotation-ui.js';
 import { clipLookForCut, sourceEffectsForCut, layerChromaEffects } from '/video-fx-source.js';
 import { engineRenderTime, transitionAudioBoundaries, snapToCut } from '/timeline-read.js';
+import { applySelectionPayload, selectionLockedIds } from '/selection-data.js';
+import { createCaptionSelectController } from '/caption-select.js';
 
 captionOutlineRuntime().install(document);
 
@@ -93,6 +100,7 @@ const frameEngineEnabled = new URLSearchParams(location.search).get('frameEngine
 const api = {
   timeline: isOutputMode ? '/api/output/timeline' : '/api/timeline',
   summary: isOutputMode ? '/api/output/summary' : '/api/summary',
+  selection: isOutputMode ? '/api/output/selection' : '/api/selection',
   edit: '/api/edit.json',
   audioPriority: '/api/preview-audio/priority',
   captions: isOutputMode ? '/api/output/captions.json' : '/api/captions.json',
@@ -149,6 +157,16 @@ const indicatorBtn = document.getElementById('indicator-toggle');
 const indicatorPopup = document.getElementById('indicator-popup');
 const reviewRecordBtn = document.getElementById('review-record-btn');
 const reviewTimer = document.getElementById('review-timer');
+const reviewRecordingBadge = document.getElementById('review-recording-badge');
+const reviewRecordingBadgeTime = document.getElementById('review-recording-badge-time');
+const writeErrorBanner = document.getElementById('write-error-banner');
+const writeErrorMessage = document.getElementById('write-error-message');
+const writeErrorDismiss = document.getElementById('write-error-dismiss');
+const annotationPanel = document.getElementById('annotation-panel');
+const annotationPanelTitle = document.getElementById('annotation-panel-title');
+const annotationPinToggle = document.getElementById('annotation-pin-toggle');
+const annotationRangeToggle = document.getElementById('annotation-range-toggle');
+const annotationMemo = document.getElementById('annotation-memo');
 
 const transitionApplicator = createTransitionVisualApplicator({
   stage: previewStage,
@@ -166,6 +184,8 @@ const fullscreenIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 
 const restoreIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4V7h3V4zm6 0h2v3h3v2h-5zM4 15h5v5H7v-3H4zm16 0v2h-3v3h-2v-5z"/></svg>';
 
 let summary = null;
+const summaryHashes = new WeakMap();
+let selectionData = { overlays: [], tree: [], lockedIds: [] };
 let timelineData = null;
 let isPlaying = false;
 let outputTime = 0;
@@ -204,14 +224,30 @@ let reviewStream = null;
 let reviewRecStart = 0;
 let reviewTimerRAF = 0;
 let reviewEvents = [];
+let reviewStartEditHash = null;
+let reviewStopState = null;
+let historyUndoStack = [];
+let historyRedoStack = [];
+let historyHashes = null;
+let historyEpoch = 0;
+let historyTail = Promise.resolve();
+// この画面が送った書き込み・復元の操作 ID。サーバーは保存・復元の通知に同じ ID を載せて返すので、
+// 自分の操作の通知と、ほかのタブ・外部の変更の通知を ID で区別する（時間の窓では区別しない）。
+const historyOwnOps = new Set();
+let historyOpSerial = 0;
 let trackWaveforms = { bgm: null, narration: null, sfx: null };
 let captionsData = null;
+let captionSelect = null;
 let frameEnginePreview = null;
 let audioRefreshTimer = null;
 let audioRefreshInFlight = false;
 let audioRefreshNeeded = false;
 let frameEngineRequestedTime = 0;
-const cutFx = createCutFxController(() => ({ summary, segment: getActiveSegment(outputTime), outputTime }));
+const cutFx = createCutFxController(() => ({ summary, segment: getActiveSegment(outputTime), outputTime }), {
+  writeFetch: (url, init) => historyTrackedFetch(url, init),
+  onConflict: error => showWriteError(error),
+  canModify: () => canModifyPreviewItems(),
+});
 let captionsResolvedTimeline = false;
 let captionStylesInjected = false;
 // 字幕時計: 表示判定に使う cue は全件「出力秒」。shell と同じ共有カーネル normalizeCaptionClock
@@ -241,7 +277,9 @@ function applyCaptionApiPayload(body) {
   // summary へ同居させる。display_policy 経路は解決済み style_vars を持つので対象外。
   if (!captionsResolvedTimeline && body && typeof body === 'object'
     && Object.prototype.hasOwnProperty.call(body, 'default_text_style')) {
+    const hashes = summaryHashes.get(summary);
     summary = { ...summary, default_text_style: body.default_text_style };
+    if (hashes) summaryHashes.set(summary, hashes);
   }
   refreshCaptionClock();
 }
@@ -271,6 +309,25 @@ async function loadCaptionApiPayload() {
   }
   lastCaptionDisplayFallbackCode = code;
   return body;
+}
+
+async function fetchSelectionPayload() {
+  try {
+    const response = await fetch(api.selection);
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+function applySelectionState(payload, target = summary) {
+  selectionData = payload && typeof payload === 'object'
+    ? payload : { overlays: [], tree: [], lockedIds: [] };
+  if (target) applySelectionPayload(target, selectionData);
+  window.akari = window.akari || {};
+  window.akari.lockedIds = new Set(selectionLockedIds(selectionData));
+  window.akari.capabilities = { ...(window.akari.capabilities || {}), elementSelection: true };
 }
 
 // All geometry/capture paths await the exact repository-owned variable font.
@@ -305,6 +362,74 @@ const videoFxFailedIndicators = new Set();
 // Pen annotation
 let penPoints = [];
 let penActive = false;
+let penStrokeFrame = null;
+let annotationController = null;
+
+function setupAnnotationUi() {
+  const messages = window.__AKARI_PREVIEW_MESSAGES__;
+  const t = createAnnotationTranslator(messages?.annotationCatalog, messages?.language || 'ja');
+  annotationController = createAnnotationController({
+    elements: {
+      note: document.getElementById('annotation-note'),
+      noteMeta: document.getElementById('annotation-note-meta'),
+      memo: annotationMemo,
+      confirmButton: document.getElementById('annotation-confirm'),
+      cancelButton: document.getElementById('annotation-cancel'),
+      list: document.getElementById('annotation-list'),
+      listEmpty: document.getElementById('annotation-list-empty'),
+      openCopyButton: document.getElementById('annotation-copy-open'),
+      rangeControls: document.getElementById('annotation-range-controls'),
+      rangeStartButton: document.getElementById('annotation-range-start'),
+      rangeEndButton: document.getElementById('annotation-range-end'),
+      rangeHint: document.getElementById('annotation-range-hint'),
+      hint: document.getElementById('annotation-hint'),
+      marks: document.getElementById('annotation-marks'),
+      badges: document.getElementById('annotation-badges'),
+      seekMarks: document.getElementById('annotation-seek-marks'),
+    },
+    documentImpl: document,
+    isOutputMode,
+    apiReadError,
+    t,
+    isTextEditingTarget,
+    showWriteError,
+    clearWriteError,
+    showHint,
+    getSegments: () => segments,
+    getOutputTime: () => outputTime,
+    getDuration: () => totalDuration,
+    getSource: () => 'edit.json',
+    getSourceLabel: () => t('preview.chatReview.ui.editingPreviewLabel'),
+    seekTo,
+    pause,
+    onSelectAnnotation: () => {
+      window.akari?.interaction?.clearSelection?.();
+      if (selectedLayerId !== null) setLayerSelected(null);
+    },
+    requestToolMode: mode => applyToolMode(mode),
+    writeClipboard: async text => {
+      if (!navigator.clipboard?.writeText) throw new Error(t('preview.previewAnnotations.ui.clipboardUnavailable'));
+      await navigator.clipboard.writeText(text);
+    },
+  });
+  annotationController.init();
+  if (annotationPanel) annotationPanel.setAttribute('aria-label', t('preview.previewAnnotations.ui.panelTitle'));
+  if (annotationPanelTitle) annotationPanelTitle.textContent = t('preview.previewAnnotations.ui.panelTitle');
+  for (const [toggle, key] of [
+    [annotationPinToggle, 'preview.previewAnnotations.tool.pin'],
+    [annotationRangeToggle, 'preview.previewAnnotations.tool.range'],
+    [penToggle, 'preview.previewAnnotations.tool.pen'],
+  ]) {
+    if (!toggle) continue;
+    const label = t(key);
+    toggle.title = label;
+    toggle.setAttribute('aria-label', label);
+  }
+  window.akari = window.akari || {};
+  window.akari.annotationController = annotationController;
+  document.addEventListener('keydown', event => annotationController?.handleKeydown(event), true);
+  void annotationController.loadAnnotations();
+}
 
 // WebSocket for timeline sync
 let ws = null;
@@ -317,15 +442,17 @@ async function init() {
     // Observe early failures while fetches run; awaiting the original promise still reports them.
     frameEngineModule?.catch(() => {});
     window.__akariCaptionFontReady?.catch(() => {});
-    const [timelineRes, editRes, captionsBody] = await Promise.all([
+    const [timelineRes, editRes, captionsBody, selectionPayload] = await Promise.all([
       fetch(api.timeline),
       fetch(api.summary),
       loadCaptionApiPayload(),
+      fetchSelectionPayload(),
     ]);
     if (!timelineRes.ok) throw new Error(await apiReadError(timelineRes, 'timeline'));
     if (!editRes.ok) throw new Error(await apiReadError(editRes, 'summary'));
     timelineData = await timelineRes.json();
-    summary = await editRes.json();
+    summary = await readPreviewSummary(editRes);
+    applySelectionState(selectionPayload, summary);
     if (captionsBody !== null) applyCaptionApiPayload(captionsBody);
     else captionsData = [];
     fps = timelineData.fps || 30;
@@ -368,11 +495,18 @@ async function init() {
     const os = summary?.output || {};
     window.akari.outputSize = () => ({ width: os.width || 1280, height: os.height || 720 });
     // overlay-interaction.bundle.js（packages/overlay-runtime 正本）はスクリプト読込時に
-    // 自己初期化する。書き込みブリッジ（engine.overlayWrite）と出力サイズ参照
+    // 自己初期化する。書き込みブリッジ（engine.overlayWrite / overlayWriteBatch）と出力サイズ参照
     // （state.summary.output）だけこちらが供給する。editPath はサーバ側 projectRoot 直下
-    // 固定のため名目値でよい（PUT /api/edit.json に届く）。
+    // 固定のため名目値でよい（項目書き込み API に届く）。
     window.akari.state = { editPath: 'edit.json', summary };
-    window.akari.engine = { overlayWrite: overlayWriteViaPut };
+    window.akari.showWriteError = showWriteError;
+window.akari.fragmentHashFor = container => container.dataset.akariFragmentHash;
+window.akari.reportFragmentConflict = () => showWriteError(previewConflictError());
+window.akari.onFragmentEditFinished = finishFragmentReload;
+window.akari.showMovementBlocker = blocker => showHint(movementBlockerMessage(blocker), 2600);
+    window.akari.engine = {
+      overlayWrite: overlayWriteViaPut, overlayWriteBatch: overlayWriteBatchViaApi, queueWrite: queueHistoryOperation,
+    };
     if (!frameEngineEnabled) setupVideoFx();
 
     if (frameEngineEnabled) {
@@ -412,6 +546,44 @@ async function init() {
     // （データが揃っておらず空振りしている）も、ここで拾い直す。
     if (waveformVisible) setupWaveform();
 
+    setupAnnotationUi();
+    captionSelect = createCaptionSelectController({
+      document,
+      window,
+      layer: captionPlate,
+      wrapper,
+      stage: previewStage,
+      getOutputSize: () => outputSizePx(summary),
+      getPlates: () => [...captionRows.values()].flatMap(row => {
+        if (!row.caption) return [];
+        const id = row.caption.source_cue_id || row.caption.sourceCueId || row.caption.id;
+        if (!id) return [];
+        return [{
+          plate: row.plate,
+          caption: row.caption,
+          sourceId: id,
+          index: captionIndexForCue(row.caption),
+        }];
+      }),
+      getCaptionStyle: captionStyleForEdit,
+      canModify: () => canModifyPreviewItems(),
+      isOutputMode: () => isOutputMode,
+      isDrawingTool: () => Boolean(window.akari?.annotationTool),
+      onSelect: () => {
+        if (selectedLayerId !== null) setLayerSelected(null);
+        window.akari?.interaction?.clearSelection?.();
+      },
+      onSelectionChange: () => updateSelectionHint(),
+      showHint,
+      showWriteError,
+      clearWriteError,
+      isForeignControlAt: (x, y) => Boolean(layerControlAt(x, y)),
+      fetch: (url, init) => (url === '/api/caption-write' ? historyTrackedFetch(url, init) : fetch(url, init)),
+      refreshCaptions: refreshCaptionsFromServer,
+      pauseForEdit: () => { if (isPlaying) pause(); },
+    });
+    window.akari = window.akari || {};
+    window.akari.captionSelect = captionSelect;
     // 起動時点で編集モードは OFF。素材の選択・ドラッグを止めた状態から始める
     // （ここで呼ぶのは interaction バンドルの初期化後を保証するため）。
     setEditMode(false);
@@ -426,7 +598,10 @@ function applyFrameEngineSnapshot() {
   const snapshot = frameEnginePreview?.snapshot();
   if (!snapshot) return;
   totalDuration = snapshot.totalDuration;
-  segments = snapshot.segments;
+  segments = snapshot.segments.map(segment => ({
+    ...segment,
+    ...(summary?.cuts?.[segment.index]?.src ? { src: summary.cuts[segment.index].src } : {}),
+  }));
   seek.max = totalDuration;
   outputTime = engineRenderTime(totalDuration, fps, outputTime);
   frameEngineRequestedTime = outputTime;
@@ -484,12 +659,13 @@ async function refreshAudioSummary() {
   try {
     const response = await fetch(api.summary);
     if (!response.ok) throw new Error(await apiReadError(response, 'summary'));
-    const next = await response.json();
+    const next = await readPreviewSummary(response);
     if (summary !== previous) {
       audioRefreshNeeded = true;
       return;
     }
     summary = next;
+    applySelectionState(selectionData, summary);
     window.akari.state.summary = summary;
     frameEnginePreview?.updateAudio(summary);
   } catch (error) {
@@ -560,6 +736,7 @@ function updateStageScale() {
   // どこまでが書き出される範囲なのかを常に示す。線は transform で縮むぶんを打ち消しておく。
   stage.style.outline = `${(1 / (frameScale || 1)).toFixed(3)}px solid rgba(255,255,255,0.16)`;
   stage.style.outlineOffset = '0';
+  globalThis.window?.akari?.captionSelect?.refresh?.();
 }
 updateStageScale();
 new ResizeObserver(() => {
@@ -622,6 +799,7 @@ function buildSegments() {
     ? { index: -1, isGap: true, durationSec: s.outEnd - s.outStart, outStart: s.outStart, outEnd: s.outEnd }
     : {
         index: s.cutIndex, isGap: false, inSec: s.in, outSec: s.out, speed: s.speed || 1,
+        ...(summary.cuts[s.cutIndex]?.src ? { src: summary.cuts[s.cutIndex].src } : {}),
         durationSec: s.outEnd - s.outStart, outStart: s.outStart, outEnd: s.outEnd, track: s.track ?? 0,
         // framing / freeze は再生時の見た目情報で写像には関与しないため、共有カーネルの
         // segment には無い。元 cuts から補う（contract-2026-08-02-preview-parity.md §2.4.2/2.4.3）。
@@ -1195,12 +1373,23 @@ function updateLayerSelectBox() {
   layerSelectRect.style.top = `${r.y}px`;
   layerSelectRect.style.width = `${r.w}px`;
   layerSelectRect.style.height = `${r.h}px`;
-  positionLayerCropToggle(el);
-  positionLayerPerspectiveToggle(el);
-  layerPerspectiveToggle.style.borderColor = layerPerspectiveNow(el) ? '#ffb84d' : '#4da3ff';
+  const layerModifiable = canModifyLayer(el.dataset.layerId);
+  layerSelectRect.style.borderStyle = layerModifiable ? 'solid' : 'dashed';
+  if (layerModifiable) {
+    positionLayerCropToggle(el);
+    positionLayerPerspectiveToggle(el);
+    layerPerspectiveToggle.style.borderColor = layerPerspectiveNow(el) ? '#ffb84d' : '#4da3ff';
+  } else {
+    positionLayerCropToggle(null);
+    positionLayerPerspectiveToggle(null);
+  }
 }
 
 function setLayerSelected(id) {
+  if (id !== null) {
+    globalThis.window?.akari?.captionSelect?.clearSelection?.();
+    window.akari?.interaction?.clearSelection?.();
+  }
   if (cropModeActive) setCropMode(false);
   if (perspectivePanelOpen) setPerspectivePanelOpen(false);
   activePerspectivePreset = null;
@@ -1215,6 +1404,7 @@ function setLayerSelected(id) {
     if (on) lv.opaqueBox = undefined; // 選択時点のフレームで測り直す（updateLayerSelectBox が遅延計測）
   }
   updateLayerSelectBox();
+  updateSelectionHint();
 }
 
 // --- ㉔ クロップモード（2026-08-06 オーナー裁定: shell/Web 両面）---
@@ -1353,7 +1543,7 @@ function applyLayerCropAndTransformDataset(el, crop, transform) {
 }
 
 function setCropMode(active) {
-  cropModeActive = !!(active && selectedLayerId !== null);
+  cropModeActive = !!(active && selectedLayerId !== null && canModifyLayer(selectedLayerId));
   // ㉖ クロップモードとパースパネルは排他（ハンドル/操作の衝突を避ける — shell と同じ設計判断）。
   if (cropModeActive && perspectivePanelOpen) setPerspectivePanelOpen(false);
   layerCropToggle.classList.toggle('is-crop-mode', cropModeActive);
@@ -1380,6 +1570,35 @@ layerCropToggle.addEventListener('pointerup', (e) => {
   e.stopPropagation();
   setCropMode(!cropModeActive);
 });
+// 編集 ON では #overlay-stage（全面・pointer-events:auto）が追加映像の操作 UI より上にあり、
+// さらに字幕の選択は window の capture で座標だけを見て押下を取る。そのため字幕と重なる
+// クロップのハンドルや切り替え・パースのボタンへ押下が届かず、字幕が選ばれて動いていた。
+// 操作 UI の上の押下は、字幕の選択より先（モジュールの読み込み時に登録する window の capture）に
+// 座標で拾って操作 UI へ渡す（操作 UI の上では字幕の当たり判定をしない）。
+const LAYER_CONTROL_SELECTOR = '[data-akari-crop-handle], #layer-crop-toggle, #layer-perspective-toggle, [data-akari-perspective-preset], #layer-perspective-angle, #layer-perspective-clear';
+function layerControlAt(x, y) {
+  for (const el of document.elementsFromPoint(x, y)) {
+    const control = el.closest?.(LAYER_CONTROL_SELECTOR);
+    if (control) return control;
+  }
+  return null;
+}
+window.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || penActive || !canModifyPreviewItems()) return;
+  if (e.target?.closest?.(LAYER_CONTROL_SELECTOR)) return; // 操作 UI へ直接届いている
+  const control = layerControlAt(e.clientX, e.clientY);
+  if (!control || control.id === 'layer-perspective-angle') return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  control.dispatchEvent(new PointerEvent('pointerdown', {
+    bubbles: true, cancelable: true, composed: true,
+    clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY,
+    pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: e.isPrimary,
+    button: e.button, buttons: e.buttons,
+    shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey,
+  }));
+}, true);
+
 // Escape でのクロップモード終了は、既存のグローバル Escape ハンドラ（setLayerSelected(null) を
 // 呼ぶ）が setLayerSelected 内の cropModeActive ガード経由で兼ねる（専用リスナーは不要）。
 
@@ -1470,7 +1689,7 @@ for (const handle of layerCropHandleElements) {
       } catch (err) {
         applyLayerCropAndTransformDataset(el, original, startTransform);
         updateLayerCropBox();
-        showMessage(String(err?.message || err));
+        showWriteError(err);
       }
     };
     const onUp = (upEvent) => {
@@ -1504,7 +1723,7 @@ layerPerspectiveToggle.style.cssText = 'position:absolute;display:none;width:22p
 const layerPerspectivePanel = document.createElement('div');
 layerPerspectivePanel.id = 'layer-perspective-panel';
 layerPerspectivePanel.setAttribute('data-akari-interaction', '1');
-layerPerspectivePanel.style.cssText = 'position:absolute;display:none;flex-direction:column;gap:6px;padding:8px;width:168px;box-sizing:border-box;border-radius:6px;border:1px solid #4da3ff;background:rgba(20,20,20,0.92);color:#cfe6ff;font-size:11px;pointer-events:auto;user-select:none;z-index:1003;';
+layerPerspectivePanel.style.cssText = 'position:absolute;display:none;flex-direction:column;gap:6px;padding:8px;width:168px;max-width:calc(100% - 8px);box-sizing:border-box;border-radius:6px;border:1px solid #4da3ff;background:rgba(20,20,20,0.92);color:#cfe6ff;font-size:11px;pointer-events:auto;user-select:none;z-index:1003;';
 const perspectivePresetsRow = document.createElement('div');
 perspectivePresetsRow.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:4px;';
 const PERSPECTIVE_PRESETS = [['right', '右奥'], ['left', '左奥'], ['top', '上奥'], ['bottom', '下奥']];
@@ -1523,23 +1742,26 @@ const perspectiveAngleLabel = document.createElement('span');
 perspectiveAngleLabel.textContent = '角度';
 const layerPerspectiveAngleInput = document.createElement('input');
 layerPerspectiveAngleInput.type = 'range';
+layerPerspectiveAngleInput.id = 'layer-perspective-angle';
 layerPerspectiveAngleInput.min = '0';
 layerPerspectiveAngleInput.max = '75';
 layerPerspectiveAngleInput.step = '1';
 layerPerspectiveAngleInput.value = '30';
 layerPerspectiveAngleInput.style.flex = '1';
+layerPerspectiveAngleInput.style.minWidth = '0';
 const layerPerspectiveAngleValueEl = document.createElement('span');
 layerPerspectiveAngleValueEl.textContent = '30°';
 perspectiveAngleRow.append(perspectiveAngleLabel, layerPerspectiveAngleInput, layerPerspectiveAngleValueEl);
 const layerPerspectiveClearButton = document.createElement('button');
 layerPerspectiveClearButton.type = 'button';
+layerPerspectiveClearButton.id = 'layer-perspective-clear';
 layerPerspectiveClearButton.textContent = 'パースを解除';
 layerPerspectiveClearButton.style.cssText = 'align-self:flex-end;border:none;background:none;color:#ff8a8a;font-size:11px;cursor:pointer;padding:2px 4px;';
 layerPerspectivePanel.append(perspectivePresetsRow, perspectiveAngleRow, layerPerspectiveClearButton);
 
 function positionLayerPerspectiveToggle(el) {
   if (!layerPerspectiveToggle.parentElement) layerContainer.appendChild(layerPerspectiveToggle);
-  if (!layerPerspectivePanel.parentElement) layerContainer.appendChild(layerPerspectivePanel);
+  if (!layerPerspectivePanel.parentElement) previewStage.appendChild(layerPerspectivePanel);
   if (!el) {
     layerPerspectiveToggle.style.display = 'none';
     if (perspectivePanelOpen) setPerspectivePanelOpen(false);
@@ -1552,8 +1774,12 @@ function positionLayerPerspectiveToggle(el) {
   layerPerspectiveToggle.style.left = `${box.offsetLeft + box.offsetWidth + 4}px`;
   layerPerspectiveToggle.style.top = `${Math.max(4, box.offsetTop - 26) + 26 + 4}px`;
   if (perspectivePanelOpen) {
-    layerPerspectivePanel.style.left = layerPerspectiveToggle.style.left;
-    layerPerspectivePanel.style.top = `${parseFloat(layerPerspectiveToggle.style.top) + 26 + 4}px`;
+    const left = Math.min(parseFloat(layerPerspectiveToggle.style.left),
+      previewStage.clientWidth - layerPerspectivePanel.offsetWidth - 4);
+    const top = Math.min(parseFloat(layerPerspectiveToggle.style.top) + 30,
+      previewStage.clientHeight - layerPerspectivePanel.offsetHeight - 4);
+    layerPerspectivePanel.style.left = `${Math.max(0, left)}px`;
+    layerPerspectivePanel.style.top = `${Math.max(0, top)}px`;
   }
 }
 
@@ -1572,12 +1798,12 @@ async function commitLayerPerspective(el, corners) {
     await layerWriteViaPut(el.dataset.layerId, { perspective: corners ? { corners } : null });
   } catch (err) {
     applyLayerPerspectiveNow(el, original);
-    showMessage(String(err?.message || err));
+    showWriteError(err);
   }
 }
 
 function setPerspectivePanelOpen(open) {
-  perspectivePanelOpen = !!(open && selectedLayerId !== null);
+  perspectivePanelOpen = !!(open && selectedLayerId !== null && canModifyLayer(selectedLayerId));
   layerPerspectiveToggle.style.background = perspectivePanelOpen ? '#4da3ff' : 'rgba(20,20,20,0.85)';
   layerPerspectiveToggle.style.color = perspectivePanelOpen ? '#0b1a2a' : '#cfe6ff';
   layerPerspectivePanel.style.display = perspectivePanelOpen ? 'flex' : 'none';
@@ -1657,31 +1883,49 @@ function layerEffectiveScale() {
   return rect.width > 0 ? rect.width / os.width : 1;
 }
 
-async function layerWriteViaPut(layerId, patch) {
-  const res = await fetch('/api/summary');
-  if (!res.ok) throw new Error(`edit.json を読めません: HTTP ${res.status}`);
-  const edit = await res.json();
-  const layer = (edit.layers || []).find(l => String(l.id) === String(layerId));
-  if (!layer) throw new Error(`素材が見つかりません: ${layerId}`);
-  if (patch.transform) layer.transform = { ...layer.transform, ...patch.transform };
-  if (patch.crop) layer.crop = { ...patch.crop };
-  if (patch.perspective !== undefined) {
-    // null = 明示的な解除（layer.perspective を削除。schema の「未指定=パース無し・
-    // バイト等価」既定と揃える）。
-    if (patch.perspective === null) delete layer.perspective;
-    else layer.perspective = { corners: patch.perspective.corners.map(([x, y]) => [x, y]) };
-  }
-  const put = await fetch('/api/edit.json', {
-    method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-    body: JSON.stringify(editForPut(edit)),
+function assertPreviewWritable() {
+  if (isOutputMode) throw new Error('出力プレビューは閲覧専用のため保存できません');
+}
+function currentItemWritePlayhead() {
+  return typeof outputTime === 'number' && Number.isFinite(outputTime) ? outputTime : undefined;
+}
+async function postItemWrite(path, payload, fragmentHash, queued = false) {
+  const write = queued ? historyWriteFetch : historyTrackedFetch;
+  const res = await write(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json',
+      ...(fragmentHash ? { 'x-akari-expected-fragment-hash': fragmentHash } : {}) },
+    body: JSON.stringify(payload),
   });
-  if (!put.ok) {
-    let detail = `HTTP ${put.status}`;
-    try {
-      const body = await put.json();
-      if (body?.findings?.length) detail = body.findings[0].message || detail;
-    } catch {}
-    throw new Error(`書き戻しに失敗しました: ${detail}`);
+  if (!res.ok) {
+    const error = new Error(await editSaveErrorMessage(res));
+    error.status = res.status;
+    throw error;
+  }
+  try { return await res.json(); } catch { return { ok: true }; }
+}
+function translateItemWriteError(err, { label, id, action = '保存' }) {
+  if (err?.conflict) return err;
+  if (err?.status === 404) return new Error(`${label}が見つかりません: ${id}`);
+  const detail = err instanceof Error ? err.message : String(err ?? '');
+  return new Error(`${label}の${action}に失敗しました: ${detail}`);
+}
+async function layerWriteViaPut(layerId, patch) {
+  try {
+    assertPreviewWritable();
+    if (isLockedPreviewId(layerId)) throw new Error('ロック中のため変更できません');
+    const playhead = currentItemWritePlayhead();
+    await postItemWrite('/api/item-write', {
+      kind: 'layer',
+      itemId: String(layerId),
+      patch: patch && typeof patch === 'object' ? { ...patch } : {},
+      ...(playhead !== undefined ? { playheadSeconds: playhead } : {}),
+    });
+    clearWriteError();
+  } catch (err) {
+    const translated = translateItemWriteError(err, { label: '追加映像', id: String(layerId), action: '保存' });
+    showWriteError(translated);
+    throw translated;
   }
 }
 
@@ -1731,6 +1975,14 @@ wrapper.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   setLayerSelected(el.dataset.layerId);
+  if (!canModifyPreviewItems()) return;
+  const blocker = window.akari?.interaction?.lockBlocker?.(el.dataset.layerId);
+  if (blocker) {
+    showHint(movementBlockerMessage(blocker));
+    layerSelectBox.animate([{ outline: '2px solid #ffb45d' }, { outline: '2px solid transparent' }], 650);
+    return;
+  }
+  if (isLockedPreviewId(el.dataset.layerId)) return;
   const scale = layerEffectiveScale();
   const startX = e.clientX;
   const startY = e.clientY;
@@ -1768,7 +2020,7 @@ wrapper.addEventListener('pointerdown', (e) => {
       el.dataset.layerY = String(baseY);
       apply(baseX, baseY);
       updateLayerSelectBox();
-      showMessage(String(err?.message || err));
+      showWriteError(err);
     }
   };
   const onCancel = () => {
@@ -1894,25 +2146,67 @@ function getPenPoint(e) {
   const rect = stage.getBoundingClientRect();
   return { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height };
 }
+function currentAnnotationFrame() {
+  const frame = annotationFrameAt(segments, outputTime);
+  if (frame.sourceT === null) return { ...frame, sourceT: frame.timelineT };
+  return frame;
+}
+function clearPenCanvas() {
+  penSparkles = [];
+  penFadingStrokes = [];
+  if (penCtx) penCtx.clearRect(0, 0, penCanvas.width, penCanvas.height);
+}
 function onPenPointerDown(e) {
-  if (!penActive) return;
-  penCurrentStroke = { points: [getPenPoint(e)], drawnIndex: 0 };
+  if (!penActive || e.button !== 0) return;
+  const pt = getPenPoint(e);
+  if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y) || pt.x < 0 || pt.x > 1 || pt.y < 0 || pt.y > 1) return;
+  const tool = window.akari?.annotationTool || 'pen';
+  if (tool === 'pin') {
+    if (isPlaying) pause();
+    annotationController?.beginPinDraft(pt, currentAnnotationFrame());
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  if (tool === 'range') {
+    const state = annotationController?.getState?.();
+    if (state?.rangeStartFrame) annotationController.completeRangeAtCurrent();
+    else annotationController?.setRangeStart();
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  if (isPlaying) pause();
+  penStrokeFrame = currentAnnotationFrame();
+  penCurrentStroke = { points: [pt], drawnIndex: 0 };
   e.preventDefault();
+  e.stopPropagation();
 }
 function onPenPointerMove(e) {
   if (!penActive || !penCurrentStroke) return;
   penCurrentStroke.points.push(getPenPoint(e));
   ensurePenLoop();
   e.preventDefault();
+  e.stopPropagation();
 }
 function onPenPointerUp(e) {
   if (!penCurrentStroke) return;
-  spawnPendingPenSparkles(penCurrentStroke);
-  penCurrentStroke.fadeStartedAt = performance.now();
-  penFadingStrokes.push(penCurrentStroke);
+  const stroke = penCurrentStroke;
   penCurrentStroke = null;
-  ensurePenLoop();
+  if (e?.type === 'pointerup') {
+    const end = getPenPoint(e);
+    const last = stroke.points[stroke.points.length - 1];
+    if (Number.isFinite(end.x) && Number.isFinite(end.y)
+      && (!last || end.x !== last.x || end.y !== last.y)) {
+      stroke.points.push(end);
+    }
+  }
+  const frame = penStrokeFrame || currentAnnotationFrame();
+  penStrokeFrame = null;
+  clearPenCanvas();
+  annotationController?.beginPenDraft(stroke.points.map(point => [point.x, point.y]), frame);
   e.preventDefault();
+  e.stopPropagation();
 }
 
 function penEnable(enabled) {
@@ -2908,12 +3202,38 @@ function updateSeekVisual() {
 }
 
 let selectedCutIndex = -1;
+let cutDraftAfterConflict = null;
 let selectedCutAcc = 0;
+
+async function readPreviewSummary(response) {
+  const value = await response.json();
+  summaryHashes.set(value, {
+    edit: response.headers.get('x-akari-edit-hash'),
+    captions: response.headers.get('x-akari-captions-hash'),
+  });
+  return value;
+}
+
+function putPreviewProjection(value, baseline) {
+  const hashes = summaryHashes.get(baseline);
+  if (!hashes?.edit || !hashes.captions) throw previewConflictError();
+  return historyTrackedFetch('/api/edit.json', {
+    method: 'PUT',
+    headers: {
+      'content-type': 'application/json',
+      'x-akari-preview-projection': '1',
+      'x-akari-expected-edit-hash': hashes.edit,
+      'x-akari-expected-captions-hash': hashes.captions,
+    },
+    body: JSON.stringify(editForPut(value)),
+  });
+}
 
 async function reloadSummary() {
   const res = await fetch(api.summary);
   if (!res.ok) throw new Error(await apiReadError(res, 'summary'));
-  summary = await res.json();
+  summary = await readPreviewSummary(res);
+  applySelectionState(selectionData, summary);
   updateStageScale();
   return summary;
 }
@@ -2924,6 +3244,20 @@ async function reloadSummary() {
 // （timeline / summary / captions）だけ再取得して組み直す。オーバーレイ選択だけは
 // DOM が入れ替わるため解除する。失敗時は従来どおり全リロードへフォールバック
 let softReloadTail = Promise.resolve();
+let deferredFragmentReload = null;
+function deferReloadWhileEditing(changedPaths, overlayIds) {
+  if (!window.akari?.interaction?.editingFragment) return false;
+  deferredFragmentReload = {
+    changedPaths: [...new Set([...(deferredFragmentReload?.changedPaths ?? []), ...changedPaths])],
+    overlayIds: [...new Set([...(deferredFragmentReload?.overlayIds ?? []), ...overlayIds])],
+  };
+  return true;
+}
+function finishFragmentReload() {
+  const pending = deferredFragmentReload;
+  deferredFragmentReload = null;
+  if (pending) requestSoftReload(pending.changedPaths, pending.overlayIds);
+}
 function requestSoftReload(changedPaths = [], overlayIds = []) {
   softReloadTail = softReloadTail.then(() => applySoftReload(changedPaths, overlayIds)).catch((err) => {
     console.warn('[preview] soft reload failed; falling back to full reload', err);
@@ -2932,20 +3266,29 @@ function requestSoftReload(changedPaths = [], overlayIds = []) {
 }
 
 async function applySoftReload(changedPaths = [], overlayIds = []) {
+  if (deferReloadWhileEditing(changedPaths, overlayIds)) return;
   const keep = { t: outputTime, playing: isPlaying };
   const signatureBefore = overlaySignature(summary);
   if (isPlaying) pause();
 
-  const [timelineRes, editRes, captionsBody] = await Promise.all([
+  const [timelineRes, editRes, captionsBody, selectionPayload] = await Promise.all([
     fetch(api.timeline),
     fetch(api.summary),
     loadCaptionApiPayload(),
+    fetchSelectionPayload(),
   ]);
   if (!timelineRes.ok || !editRes.ok) {
     throw new Error(`reload fetch failed (timeline=${timelineRes.status}, summary=${editRes.status})`);
   }
-  timelineData = await timelineRes.json();
-  summary = await editRes.json();
+  const nextTimeline = await timelineRes.json();
+  const nextSummary = await readPreviewSummary(editRes);
+  if (deferReloadWhileEditing(changedPaths, overlayIds)) {
+    if (keep.playing) play();
+    return;
+  }
+  timelineData = nextTimeline;
+  summary = nextSummary;
+  applySelectionState(selectionPayload ?? selectionData, summary);
   window.akari?.threeRuntime?.invalidateAssets?.(changedPaths);
   if (captionsBody !== null) {
     applyCaptionApiPayload(captionsBody);
@@ -2954,6 +3297,8 @@ async function applySoftReload(changedPaths = [], overlayIds = []) {
     captionsResolvedTimeline = false;
     refreshCaptionClock();
   }
+  globalThis.window?.akari?.captionSelect?.invalidateSourceCache?.();
+  globalThis.window?.akari?.captionSelect?.refresh?.();
   fps = timelineData.fps || 30;
   if (summary?.overlays?.some(o => Array.isArray(o?.keyframes))) {
     await ensureItemKeyframesRuntime();
@@ -2977,10 +3322,12 @@ async function applySoftReload(changedPaths = [], overlayIds = []) {
       window.akari.runtime?.mount?.(summary);
     }
     window.akari.state = { editPath: 'edit.json', summary };
+    restoreCutConflictDraft();
     for (const lv of layerVideos) lv.el.remove();
     layerVideos = [];
     setupLayers();
     seekTo(Math.min(keep.t, totalDuration));
+    annotationController?.renderMarks();
     if (keep.playing) play();
     return;
   }
@@ -3012,10 +3359,12 @@ async function applySoftReload(changedPaths = [], overlayIds = []) {
   window.akari.state = { editPath: 'edit.json', summary };
 
   cutInfoPopup.hidden = true;
+  restoreCutConflictDraft();
   for (const row of captionRows.values()) row.caption = null;
 
   // 再生位置と状態を復元（新しい総尺にクランプ）
   seekTo(Math.min(keep.t, totalDuration));
+  annotationController?.renderMarks();
   if (keep.playing) play();
 }
 
@@ -3049,6 +3398,64 @@ document.addEventListener('pointerdown', (e) => {
   if (cutInfoPopup.contains(e.target) || e.target === seek) return;
   closeCutInfo();
 }, true);
+
+// 編集 OFF は「選べるだけ」。カットの情報は見られるが、値の入力・適用・追加・移動・削除はできない
+// （canModifyPreviewItems と同じ規則）。編集を切り替えたら開いているポップアップにも反映する。
+const CUT_EDIT_CONTROL_IDS = [
+  'cut-inp-in', 'cut-inp-out', 'cut-inp-speed', 'cut-inp-at', 'cut-inp-to-type', 'cut-inp-to-dur',
+  'cut-apply-btn', 'cut-add-before-btn', 'cut-add-after-btn', 'cut-move-up-btn', 'cut-move-down-btn', 'cut-delete-btn',
+];
+function keepCutConflictDraft() {
+  if (cutInfoPopup.hidden) return;
+  const id = summary?.cuts?.[selectedCutIndex]?.id;
+  if (id == null) return;
+  const values = Object.fromEntries(CUT_EDIT_CONTROL_IDS.map(key => [key, document.getElementById(key)?.value])
+    .filter(([key, value]) => key.startsWith('cut-inp-') && value !== undefined));
+  cutDraftAfterConflict = { id, values };
+}
+function restoreCutConflictDraft() {
+  const draft = cutDraftAfterConflict;
+  cutDraftAfterConflict = null;
+  if (!draft) return;
+  const index = summary?.cuts?.findIndex(cut => cut.id === draft.id);
+  const segment = segments.find(seg => !seg.isGap && seg.index === index);
+  if (!segment) return;
+  selectedCutIndex = index;
+  renderCutInfoContent(segment);
+  for (const [key, value] of Object.entries(draft.values)) {
+    const control = document.getElementById(key);
+    if (control) control.value = value;
+  }
+  cutInfoPopup.hidden = false;
+}
+
+function syncCutInfoEditable() {
+  const editable = canModifyPreviewItems();
+  for (const id of CUT_EDIT_CONTROL_IDS) {
+    const control = document.getElementById(id);
+    if (!control) continue;
+    // 数値欄は読み取り専用（フォーカスと選択はできる）、選択肢とボタンは押せなくする
+    if (control.tagName === 'INPUT') control.readOnly = !editable;
+    else control.disabled = !editable;
+    control.style.opacity = editable ? '' : '0.45';
+    control.style.cursor = editable ? '' : 'not-allowed';
+  }
+  let note = document.getElementById('cut-readonly-note');
+  if (!editable && !note && cutInfoContent) {
+    note = document.createElement('div');
+    note.id = 'cut-readonly-note';
+    note.style.cssText = 'color:#aaa;font-size:11px;margin-top:6px';
+    note.textContent = isOutputMode ? '出力プレビューは閲覧専用です' : '変更するには編集ボタンを ON にしてください';
+    cutInfoContent.appendChild(note);
+  } else if (editable && note) {
+    note.remove();
+  }
+}
+function canModifyCuts() {
+  if (canModifyPreviewItems()) return true;
+  showHint(isOutputMode ? '出力プレビューは閲覧専用です' : 'カットを変えるには編集ボタンを ON にしてください');
+  return false;
+}
 
 function renderCutInfoContent(seg) {
   if (seg.isGap) {
@@ -3094,6 +3501,7 @@ function renderCutInfoContent(seg) {
       <button id="cut-move-down-btn" style="flex:0;background:#303030;color:#aaa;border:1px solid #505050;border-radius:3px;padding:3px 6px;cursor:pointer;font-size:11px">▼</button>
       <button id="cut-delete-btn" style="flex:0;background:#6b2020;color:#fff;border:1px solid #8b3030;border-radius:3px;padding:3px 6px;cursor:pointer;font-size:11px">✕</button>
     </div>`;
+  syncCutInfoEditable();
   document.getElementById('cut-close-btn').addEventListener('click', () => { cutInfoPopup.hidden = true; });
   document.getElementById('cut-add-before-btn').addEventListener('click', () => addCutAt(selectedCutIndex, 'before'));
   document.getElementById('cut-add-after-btn').addEventListener('click', () => addCutAt(selectedCutIndex, 'after'));
@@ -3102,6 +3510,8 @@ function renderCutInfoContent(seg) {
   document.getElementById('cut-delete-btn').addEventListener('click', () => deleteCut(selectedCutIndex));
   document.getElementById('cut-apply-btn').addEventListener('click', async () => {
     if (selectedCutIndex < 0) return;
+    if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
+    if (!canModifyCuts()) return;
     const inVal = Number(document.getElementById('cut-inp-in').value);
     const outVal = Number(document.getElementById('cut-inp-out').value);
     const speedVal = Number(document.getElementById('cut-inp-speed').value);
@@ -3109,30 +3519,31 @@ function renderCutInfoContent(seg) {
     const toType = document.getElementById('cut-inp-to-type').value;
     const toDur = Number(document.getElementById('cut-inp-to-dur').value);
     if (!Number.isFinite(inVal) || !Number.isFinite(outVal) || !Number.isFinite(speedVal) || speedVal <= 0) return;
-    let cutIndex;
-    try { cutIndex = await refreshedCutIndex(selectedCutIndex); }
-    catch (e) { showMessage(e?.message || String(e)); return; }
-    if (cutIndex < 0) return;
-    const newCuts = [...(summary?.cuts || [])];
+    let target;
+    try { target = await refreshedCutTarget(selectedCutIndex); }
+    catch (e) { showWriteError(e); return; }
+    if (!target) return;
+    const { baseline, index: cutIndex } = target;
+    const newCuts = [...(baseline?.cuts || [])];
     const cut = newCuts[cutIndex];
     if (!cut) return;
-    const old = { in: cut.in, out: cut.out, speed: cut.speed, at: cut.at, transition_out: cut.transition_out };
-    cut.in = inVal; cut.out = outVal; cut.speed = speedVal;
-    cut.at = atVal ? Number(atVal) : undefined;
-    cut.transition_out = toType ? { ...cut.transition_out, type: toType, duration: Number.isFinite(toDur) && toDur > 0 ? toDur : 0.3 } : undefined;
+    newCuts[cutIndex] = {
+      ...cut,
+      in: inVal, out: outVal, speed: speedVal,
+      at: atVal ? Number(atVal) : undefined,
+      transition_out: toType ? { ...cut.transition_out, type: toType,
+        duration: Number.isFinite(toDur) && toDur > 0 ? toDur : 0.3 } : undefined,
+    };
     try {
-      const res = await fetch('/api/edit.json', {
-        method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-        body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
-      });
+      const res = await putPreviewProjection({ ...baseline, cuts: newCuts }, baseline);
       if (res.ok) {
+        clearWriteError();
         buildSegments();
         seekTo(outputTime);
       } else {
-        Object.assign(cut, old);
-        showMessage(await editSaveErrorMessage(res));
+        showWriteError(await editSaveErrorMessage(res));
       }
-    } catch (e) { Object.assign(cut, old); showMessage(e?.message || String(e)); }
+    } catch (e) { showWriteError(e); }
   });
 }
 
@@ -3146,14 +3557,18 @@ function renderCutInfoContent(seg) {
  * 取り直した cuts[] では対象の位置が変わりうるので、id があれば id で、無ければ
  * 件数が一致することを条件に index で指し直す。指し直せないときは中断して表示を作り直す。
  */
-async function refreshedCutIndex(index) {
+async function refreshedCutTarget(index) {
   const previousCuts = summary?.cuts;
-  await reloadSummary();
-  const relocated = relocateCutIndex(previousCuts, index, summary?.cuts);
-  if (relocated >= 0) return relocated;
-  showMessage('他の場所で編集されたため中断しました。表示を更新したので、やり直してください。');
-  requestSoftReload();
-  return -1;
+  const baseline = await reloadSummary();
+  const relocated = relocateCutIndex(previousCuts, index, baseline.cuts);
+  const formValues = cut => [cut.src, cut.in, cut.out, cut.speed ?? 1, cut.at,
+    cut.transition_out?.type, cut.transition_out?.duration];
+  if (relocated >= 0
+      && JSON.stringify(formValues(previousCuts[index])) === JSON.stringify(formValues(baseline.cuts[relocated]))) {
+    return { index: relocated, baseline };
+  }
+  showWriteError(previewConflictError());
+  return null;
 }
 
 // lint 契約（cuts.overlap / 最小尺 0.15s / 実尺内）を満たす空き source 区間を探す（P2-6:
@@ -3184,13 +3599,16 @@ function findFreeSourceRange(cuts, fromSec, direction) {
 }
 
 async function addCutAt(index, where) {
+  if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
+  if (!canModifyCuts()) return;
   if (!Array.isArray(summary?.cuts) || index < 0) return;
-  let cutIndex;
-  try { cutIndex = await refreshedCutIndex(index); }
-  catch (e) { showMessage(e?.message || String(e)); return; }
-  if (cutIndex < 0) return;
-  index = cutIndex;
-  const cuts = summary?.cuts;
+  let refreshed;
+  try { refreshed = await refreshedCutTarget(index); }
+  catch (e) { showWriteError(e); return; }
+  if (!refreshed) return;
+  const { baseline } = refreshed;
+  index = refreshed.index;
+  const cuts = baseline.cuts;
   if (!Array.isArray(cuts)) return;
   const ref = cuts[index];
   if (!ref) return;
@@ -3198,67 +3616,73 @@ async function addCutAt(index, where) {
     ? findFreeSourceRange(cuts, ref.in, -1)
     : findFreeSourceRange(cuts, ref.out, 1);
   if (!newCut) {
-    showMessage('追加できる空き区間が素材内にありません。');
+    showWriteError('追加できる空き区間が素材内にありません。');
     return;
   }
   const idx = where === 'before' ? index : index + 1;
   const newCuts = [...cuts.slice(0, idx), newCut, ...cuts.slice(idx)];
-  const res = await fetch('/api/edit.json', {
-    method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-    body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
-  });
+  const res = await putPreviewProjection({ ...baseline, cuts: newCuts }, baseline)
+    .catch(error => { showWriteError(error); return null; });
+  if (!res) return;
   if (res.ok) {
+    clearWriteError();
     buildSegments();
     seekTo(outputTime);
   } else {
-    showMessage(await editSaveErrorMessage(res));
+    showWriteError(await editSaveErrorMessage(res));
   }
 }
 
 async function moveCut(index, dir) {
+  if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
+  if (!canModifyCuts()) return;
   if (!Array.isArray(summary?.cuts) || index < 0) return;
-  let cutIndex;
-  try { cutIndex = await refreshedCutIndex(index); }
-  catch (e) { showMessage(e?.message || String(e)); return; }
-  if (cutIndex < 0) return;
-  index = cutIndex;
-  const cuts = summary?.cuts;
+  let refreshed;
+  try { refreshed = await refreshedCutTarget(index); }
+  catch (e) { showWriteError(e); return; }
+  if (!refreshed) return;
+  const { baseline } = refreshed;
+  index = refreshed.index;
+  const cuts = baseline.cuts;
   if (!Array.isArray(cuts)) return;
   const target = index + dir;
   if (target < 0 || target >= cuts.length) return;
   const newCuts = [...cuts];
   [newCuts[index], newCuts[target]] = [newCuts[target], newCuts[index]];
-  const res = await fetch('/api/edit.json', {
-    method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-    body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
-  });
+  const res = await putPreviewProjection({ ...baseline, cuts: newCuts }, baseline)
+    .catch(error => { showWriteError(error); return null; });
+  if (!res) return;
   if (res.ok) {
+    clearWriteError();
     buildSegments();
     seekTo(outputTime);
   } else {
-    showMessage(await editSaveErrorMessage(res));
+    showWriteError(await editSaveErrorMessage(res));
   }
 }
 
 async function deleteCut(index) {
+  if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
+  if (!canModifyCuts()) return;
   if (!Array.isArray(summary?.cuts) || index < 0) return;
-  let cutIndex;
-  try { cutIndex = await refreshedCutIndex(index); }
-  catch (e) { showMessage(e?.message || String(e)); return; }
-  if (cutIndex < 0) return;
-  index = cutIndex;
-  const cuts = summary?.cuts;
+  let refreshed;
+  try { refreshed = await refreshedCutTarget(index); }
+  catch (e) { showWriteError(e); return; }
+  if (!refreshed) return;
+  const { baseline } = refreshed;
+  index = refreshed.index;
+  const cuts = baseline.cuts;
   if (!Array.isArray(cuts) || cuts.length <= 1) return;
   const newCuts = [...cuts.slice(0, index), ...cuts.slice(index + 1)];
-  const res = await fetch('/api/edit.json', {
-    method: 'PUT', headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-    body: JSON.stringify(editForPut({ ...summary, cuts: newCuts }))
-  });
+  const res = await putPreviewProjection({ ...baseline, cuts: newCuts }, baseline)
+    .catch(error => { showWriteError(error); return null; });
+  if (!res) return;
   if (res.ok) {
+    clearWriteError();
     buildSegments();
     seekTo(outputTime);
   } else {
-    showMessage(await editSaveErrorMessage(res));
+    showWriteError(await editSaveErrorMessage(res));
   }
 }
 
@@ -3286,12 +3710,11 @@ seek.addEventListener('dblclick', () => { showCutInfoAt(Number(seek.value)); });
 // そこに残り、Space の再生トグルが飲まれる（実機報告: 効かない時がある）
 const NON_TEXT_INPUT_TYPES = ['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image'];
 document.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
-  if (e.target.tagName === 'INPUT' && !NON_TEXT_INPUT_TYPES.includes(e.target.type)) return;
+  if (e.target?.tagName === 'SELECT' || isTextEditingTarget(e.target)) return;
   // 断片のダブルクリック編集中（contenteditable）は文字入力とカーソル操作が優先。
   // ここを抜けないと ← → が「1 コマ戻す/送る」に取られてキャレットが動かず、
   // Space も再生トグルになって空白が打てない
-  if (e.target.isContentEditable || (e.target.closest && e.target.closest('[contenteditable="true"]'))) return;
+  if (e.target?.isContentEditable || (e.target?.closest && e.target.closest('[contenteditable="true"]'))) return;
   switch (e.code) {
     case 'Space': e.preventDefault(); isPlaying ? pause() : play(); break;
     case 'ArrowLeft': e.preventDefault(); pause(); seekTo(outputTime - 1 / fps); break;
@@ -3307,7 +3730,7 @@ document.addEventListener('keydown', (e) => {
     case 'Digit0': e.preventDefault(); resetSelectedOverlayTransform(); break;
     case 'Delete':
     case 'Backspace': e.preventDefault(); deleteSelectedOverlay(); break;
-    case 'KeyZ': if (e.ctrlKey || e.metaKey) { e.preventDefault(); } break;
+    case 'KeyZ': handlePreviewHistoryShortcut(e); break;
   }
 });
 // スピナーは「本当に待たされている時」だけ出す。waiting はカット跨ぎやシークで日常的に
@@ -3338,11 +3761,13 @@ video.addEventListener('error', hideLoading);
 // --- Pen mode ---
 const penToggle = document.getElementById('pen-toggle');
 penToggle.addEventListener('click', () => {
-  const next = !penActive;
-  if (next) { setEditMode(false); }
-  penToggle.setAttribute('aria-pressed', String(next));
-  penEnable(next);
-  if (next) zoomLayer.style.cursor = 'crosshair';
+  applyToolMode(window.akari?.annotationTool === 'pen' ? 'none' : 'pen');
+});
+annotationPinToggle?.addEventListener('click', () => {
+  applyToolMode(window.akari?.annotationTool === 'pin' ? 'none' : 'pin');
+});
+annotationRangeToggle?.addEventListener('click', () => {
+  applyToolMode(window.akari?.annotationTool === 'range' ? 'none' : 'range');
 });
 // Pointer events for pen drawing on zoomLayer
 zoomLayer.addEventListener('pointerdown', onPenPointerDown);
@@ -3351,42 +3776,103 @@ zoomLayer.addEventListener('pointerup', onPenPointerUp);
 zoomLayer.addEventListener('pointerleave', onPenPointerUp);
 
 // --- Edit mode（オーバーレイのドラッグ編集のみ。レイヤー/字幕スタイルの編集は shell 側の担当） ---
-function setEditMode(next) {
-  editMode = next;
+function computePreviewToolModeState(mode, options = {}) {
+  const requested = mode === 'edit' || mode === 'pen' || mode === 'pin' || mode === 'range' ? mode : 'none';
+  const activeMode = options.readOnly ? 'none' : requested;
+  const nextEdit = activeMode === 'edit';
+  const nextDrawing = activeMode === 'pen' || activeMode === 'pin' || activeMode === 'range';
+  return {
+    mode: activeMode,
+    editMode: nextEdit,
+    penActive: nextDrawing,
+    editPressed: String(nextEdit),
+    penPressed: String(activeMode === 'pen'),
+    cursor: nextDrawing ? 'crosshair' : '',
+    penPointerEvents: nextDrawing ? 'auto' : 'none',
+  };
+}
+
+function canModifyPreviewItems() {
+  return Boolean(editMode && !isOutputMode);
+}
+// edit.json の locked（とロックしたグループの中）は「選べるが変えられない」。
+function isLockedPreviewId(id) {
+  if (id === null || id === undefined) return false;
+  if (window.akari?.interaction?.lockBlocker) return Boolean(window.akari.interaction.lockBlocker(id));
+  const locked = window.akari?.lockedIds;
+  if (!locked?.has) return false;
+  const tree = Array.isArray(selectionData?.tree) ? selectionData.tree : [];
+  const seen = new Set();
+  for (let current = String(id); current && !seen.has(current);) {
+    if (locked.has(current)) return true;
+    seen.add(current);
+    current = tree.find(node => node?.id === current)?.parentId ?? null;
+  }
+  return false;
+}
+function canModifyLayer(id) {
+  return canModifyPreviewItems() && !isLockedPreviewId(id);
+}
+
+function applyToolMode(mode) {
+  const next = computePreviewToolModeState(mode, { readOnly: isOutputMode });
+  editMode = next.editMode;
   window.akari = window.akari || {};
   window.akari.editMode = editMode;
-  editToggle.setAttribute('aria-pressed', String(editMode));
-  stage.style.pointerEvents = editMode ? 'auto' : 'none';
-  // 素材の選択・ドラッグは編集モードでだけ生かす。
-  // interaction のリスナは document の捕捉フェーズに付いていて、当たり判定も断片の
-  // 実測境界（ステージのクリップ外へはみ出す）で決まる。つまり pointer-events:none だけでは
-  // 止まらず、プレビュー枠の外を押しただけで背景断片を掴めてしまい、
-  //   (a) 選択枠の追従 rAF が回り続けて毎フレーム強制レイアウトが走る
-  //   (b) body 直下・z-index 最大の枠がトランスポートのクリックを奪う（✕ が押せない件）
-  //   (c) 気づかないうちにドラッグされて edit.json に書き込まれる
-  // が起きていた（実機 2026-08-07。誤ドラッグ 4 件が混入）。入口ごと閉じる。
-  window.akari?.interaction?.setEnabled?.(editMode);
-  lastSelectionShown = null;
-  updateSelectionHint();
-  // 当たり判定は編集中だけ毎フレーム測る（tick 参照）。ON にした瞬間は、今見えている
-  // 断片ぶんをここで 1 回そろえておく
-  if (editMode) {
+  const annotationTool = next.mode === 'pen' || next.mode === 'pin' || next.mode === 'range' ? next.mode : null;
+  window.akari.annotationTool = annotationTool;
+  editToggle.setAttribute('aria-pressed', next.editPressed);
+  penToggle.setAttribute('aria-pressed', next.penPressed);
+  const pinToggle = document.getElementById('annotation-pin-toggle');
+  const rangeToggle = document.getElementById('annotation-range-toggle');
+  if (pinToggle) pinToggle.setAttribute('aria-pressed', String(next.mode === 'pin'));
+  if (rangeToggle) rangeToggle.setAttribute('aria-pressed', String(next.mode === 'range'));
+  penEnable(next.penActive);
+  zoomLayer.style.cursor = next.cursor;
+  document.body.style.cursor = next.cursor;
+  window.akari.annotationController?.setToolMode?.(annotationTool);
+  globalThis.window?.akari?.captionSelect?.setDrawingToolActive?.(next.penActive);
+  // ペン中以外はクリック選択で対象の情報を見られるようにする。編集 OFF のあいだは
+  // interaction 側を readOnly: true にし、誤ドラッグや意図しない書き込みは従来どおり防ぐ。
+  stage.style.pointerEvents = 'auto';
+  if (next.penActive) {
+    window.akari?.interaction?.setEnabled?.(false);
+    if (selectedLayerId !== null) setLayerSelected(null);
+  } else {
+    const editable = canModifyPreviewItems();
+    window.akari?.interaction?.setEnabled?.(true, { readOnly: !editable });
     for (const el of stage.querySelectorAll('[data-overlay-id][data-akari-active]')) {
       window.akari.interaction?.applyOverlayHitPolicy?.(el);
       window.akari.interaction?.syncOverlayHitRegion?.(el);
     }
+    if (!editable) {
+      if (cropModeActive) setCropMode(false);
+      if (perspectivePanelOpen) setPerspectivePanelOpen(false);
+    }
+    updateLayerSelectBox();
   }
-  if (!editMode) window.akari.interaction?.clearSelection?.();
+  if (!cutInfoPopup.hidden) syncCutInfoEditable();
+  cutFx.update?.();
+  updateSelectionHint();
+}
+
+function setEditMode(next) {
+  applyToolMode(next ? 'edit' : 'none');
 }
 editToggle.addEventListener('click', () => {
-  const next = !editMode;
-  if (next) { penEnable(false); }
-  setEditMode(next);
+  applyToolMode(editMode ? 'none' : 'edit');
 });
 // 選択は interaction 側で変わるので、ポインタ操作のたびに見に行く（差分があるときだけ描く）
 for (const type of ['pointerup', 'click']) {
-  document.addEventListener(type, () => { updateSelectionHint(); });
+  document.addEventListener(type, () => {
+    if (selectedLayerId !== null && document.querySelector('[data-akari-interaction-selected]')) {
+      setLayerSelected(null);
+      return;
+    }
+    updateSelectionHint();
+  });
 }
+window.addEventListener('akari-preview-scope-selection', () => updateSelectionHint());
 // --- Indicator popup ---
 indicatorBtn.addEventListener('click', () => {
   const h = indicatorPopup.hidden;
@@ -3455,6 +3941,7 @@ function updateZoom() {
   previewPane.classList.toggle('is-draggable', zoom > 1);
   if (zoom <= 1) previewPane.classList.remove('is-dragging');
   updateMinimap();
+  globalThis.window?.akari?.captionSelect?.refresh?.();
 }
 zoomToggle.addEventListener('click', () => { const o = !zoomPopup.hidden; zoomPopup.hidden = o; zoomToggle.setAttribute('aria-expanded', String(!o)); });
 zoomSlider.addEventListener('input', () => { zoom = ZOOM_MIN * Math.pow(ZOOM_MAX / ZOOM_MIN, Number(zoomSlider.value)); pan = { x: 0, y: 0 }; updateZoom(); saveSettings({ zoom }); });
@@ -3691,6 +4178,8 @@ function createOverlayRuntime() {
         const scopedHtml = scoped[index]?.html ?? sourceHtml;
         const c = document.createElement('div');
         c.dataset.overlayId = String(o.id);
+        const fragmentHash = s.fragmentHashes?.[c.dataset.overlayId];
+        if (typeof fragmentHash === 'string') c.dataset.akariFragmentHash = fragmentHash;
         c.dataset.start = String(o.start);
         c.dataset.duration = String(o.duration);
         if (o.role !== undefined && o.role !== null) c.dataset.role = String(o.role);
@@ -3983,12 +4472,11 @@ function createOverlayRuntime() {
 
   return { mount, tick, unmount, applyProps, refreshChanged };
 }
-function updateOverlays() { window.akari?.runtime?.tick(outputTime); }
+function updateOverlays() { window.akari?.runtime?.tick(outputTime); annotationController?.onTimeUpdate(outputTime); }
 
-// interaction（overlay-runtime 正本）の書き込みブリッジ。shell では engine.overlayWrite が
-// RPC（lint ゲート付き）に相当し、Web UI では PUT /api/edit.json（サーバ側で同じ lint ゲート）に
-// 落ちる。patch は { transform } / { html } /（将来 { vars }）— 旧フォークの applyPatch と同じ
-// 「最新 summary を取得 → 対象 overlay へマージ → 全文 PUT」方式。
+// interaction（overlay-runtime 正本）の書き込みブリッジ。shell では engine.overlayWrite /
+// engine.overlayWriteBatch が RPC（lint ゲート付き）に相当し、Web UI では対象を指定する
+// POST /api/item-write / /api/item-write-batch に落ちる。summary 全体は往復しない。
 // プレビューを潰さない通知。showMessage は .message-card = プレビュー全面を覆う板なので、
 // 一過性の結果表示に使うと画面が消えたように見える（実機報告 2026-08-07「0 を押したらバグった」）。
 // 要素は都度引く（呼ばれるのは選択が変わったときだけなので安い）。
@@ -3996,6 +4484,7 @@ function showHint(text, holdMs = 2600) {
   const editHint = document.getElementById('edit-hint');
   if (!editHint) return;
   if (editHintTimer) { clearTimeout(editHintTimer); editHintTimer = 0; }
+  if (holdMs > 0) lastSelectionShown = undefined;
   if (!text) { editHint.hidden = true; editHint.style.opacity = '0'; return; }
   editHint.hidden = false;
   editHint.textContent = text;
@@ -4008,36 +4497,199 @@ function showHint(text, holdMs = 2600) {
 // 部品を掴んだつもりで「動画全体に敷いてある背景」を掴んでいることがある
 // （bg-live は 0〜123.6 秒 = 全編。実機報告 2026-08-07「次の背景も同じ量だけ動く」の正体）。
 // 選択は可視である限り持ち越されるので、スクラブしても掴んだままになる点も見えるようにする。
+function computeSelectionHintText({
+  editMode: isEdit,
+  isOutputMode: outputOnly = false,
+  overlayId,
+  overlay,
+  layerId = null,
+  layer = null,
+  totalDuration: total,
+  elementFocus = null,
+  node = null,
+  parent = null,
+  locked = false,
+  movementBlocker = null,
+  caption = null,
+}) {
+  if (caption) {
+    if (caption.editing) {
+      const mac = /Mac|iPhone|iPad|iPod/.test(globalThis.navigator?.platform ?? '');
+      return captionMessage('preview.captionSelect.hint.editing', { key: mac ? '⌘Enter' : 'Ctrl+Enter' });
+    }
+    const index = Number.isFinite(caption.index) && caption.index > 0 ? caption.index : 1;
+    const range = Number.isFinite(caption.start) && Number.isFinite(caption.end)
+      ? `${fmtRange(caption.start)}〜${fmtRange(caption.end)}` : '範囲不明';
+    let trailerKey = 'preview.captionSelect.hint.editOn';
+    if (outputOnly) trailerKey = 'preview.captionSelect.hint.output';
+    else if (caption.editBlocked) trailerKey = caption.editBlockMessageKey === 'preview.captionSelect.error.sourceUnavailable'
+      ? caption.editBlockMessageKey : 'preview.captionSelect.hint.markup';
+    else if (!isEdit) trailerKey = 'preview.captionSelect.hint.editOff';
+    return captionMessage('preview.captionSelect.hint.selected', {
+      index, range, text: caption.text ?? '', trailer: captionMessage(trailerKey),
+    });
+  }
+  const lockedTrailer = movementBlocker
+    ? `（${movementBlockerMessage(movementBlocker)}）` : '（ロック中・移動不可）';
+  if (elementFocus && overlayId) {
+    const label = elementFocus.label || elementFocus.ref || '要素';
+    const ref = elementFocus.ref ? `（${elementFocus.ref}）` : '';
+    const trailer = outputOnly
+      ? '（出力プレビュー・閲覧専用）'
+      : locked
+        ? lockedTrailer
+        : !isEdit
+          ? '（編集ボタンを ON にすると移動できます）'
+          : '（ドラッグで移動 ・ Esc で部品へ戻る）';
+    return `選択中: ${overlayId} の要素 ${label}${ref} ・ 親: ${overlayId}${trailer}`;
+  }
+  if (node && node.kind !== 'leaf') {
+    const kindLabel = node.kind === 'group' ? 'グループ' : '部品袋';
+    const parentLabel = parent ? `${parent.label ?? parent.id}（${parent.id}）` : 'なし';
+    const trailer = outputOnly
+      ? '（出力プレビュー・閲覧専用）'
+      : locked
+        ? lockedTrailer
+        : !isEdit
+          ? '（編集ボタンを ON にすると移動できます）'
+          : '（ドラッグで移動 ・ Enter で中へ）';
+    return `選択中: ${kindLabel} ${node.label ?? node.id}（${node.id}） ・ 親: ${parentLabel}${trailer}`;
+  }
+  if (overlayId) {
+    const range = overlay ? `${fmtRange(overlay.start)}〜${fmtRange(overlay.start + overlay.duration)}` : '範囲不明';
+    const whole = overlay && total > 0 && overlay.duration >= total * 0.9 ? '（動画ほぼ全編に敷かれています）' : '';
+    const parentText = parent ? ` ・ 親: ${parent.label ?? parent.id}（${parent.id}）` : '';
+    // 背景（role==="background"）は動かせないので「0 キーで位置を戻す」は意味を持たない。
+    // 代わりに「動かせない」ことと Delete での差し替え動線を伝える。
+    const trailer = outputOnly
+      ? '（出力プレビュー・閲覧専用）'
+      : locked
+        ? lockedTrailer
+        : !isEdit
+          ? (overlay?.role === 'background' ? '（背景・移動不可 ・ 編集ボタンで削除可）' : '（編集ボタンを ON にすると移動・削除できます）')
+          : (overlay?.role === 'background' ? '（背景・移動不可）・ Delete キーで削除' : '・ 0 キーで位置を戻す ・ Delete キーで削除');
+    return `選択中: ${overlayId} ・ ${range}${whole}${parentText}${trailer}`;
+  }
+  if (layerId) {
+    const start = Number(layer?.t ?? layer?.start ?? 0);
+    const dur = Number(layer?.duration ?? 0);
+    const range = Number.isFinite(start) && dur > 0 ? `${fmtRange(start)}〜${fmtRange(start + dur)}` : '範囲不明';
+    const trailer = outputOnly
+      ? '（追加映像・閲覧専用）'
+      : locked ? lockedTrailer
+        : !isEdit
+          ? '（追加映像 ・ 編集ボタンを ON にすると移動できます）'
+          : '（追加映像・ドラッグで移動）';
+    return `選択中: ${layerId} ・ ${range}${trailer}`;
+  }
+  return isEdit && !outputOnly ? '編集モード: 素材をクリックで選択' : null;
+}
+function captionMessage(key, params = {}) {
+  const catalog = window.__AKARI_PREVIEW_MESSAGES__?.captionCatalog;
+  const value = catalog && typeof catalog[key] === 'string' ? catalog[key] : key;
+  return value.replace(/\{([a-zA-Z][a-zA-Z0-9]*)\}/g, (match, name) =>
+    params[name] === undefined ? match : String(params[name]));
+}
+
+function movementBlockerMessage(blocker) {
+  return captionMessage(`preview.webUi.lock.${blocker.kind}`, { name: blocker.name });
+}
+
+function captionIndexForCue(caption) {
+  const id = caption?.source_cue_id || caption?.sourceCueId || caption?.id;
+  if (!id) return 0;
+  const list = Array.isArray(captionsOutputClock) ? captionsOutputClock : [];
+  const index = list.findIndex(item =>
+    (item?.source_cue_id || item?.sourceCueId || item?.id) === id);
+  return index >= 0 ? index + 1 : 0;
+}
+
+function captionStyleForEdit(caption) {
+  if (!caption) return {};
+  if (captionsResolvedTimeline) {
+    return caption.text_style && typeof caption.text_style === 'object' ? caption.text_style : {};
+  }
+  return mergeCaptionLineTextStyles(summary?.default_text_style, caption.text_style) || {};
+}
+
+async function refreshCaptionsFromServer() {
+  const [summaryResponse, captionsBody] = await Promise.all([
+    fetch(api.summary),
+    loadCaptionApiPayload(),
+  ]);
+  if (summaryResponse.ok) {
+    summary = await readPreviewSummary(summaryResponse);
+    applySelectionState(selectionData, summary);
+    window.akari.state = { editPath: 'edit.json', summary };
+  }
+  if (captionsBody !== null) {
+    applyCaptionApiPayload(captionsBody);
+    for (const row of captionRows.values()) row.caption = null;
+    updateCaption();
+  }
+  globalThis.window?.akari?.captionSelect?.invalidateSourceCache?.();
+  globalThis.window?.akari?.captionSelect?.refresh?.();
+}
+
 function updateSelectionHint() {
-  if (!editMode) { if (lastSelectionShown !== null) { lastSelectionShown = null; showHint(null); } return; }
+  const interaction = window.akari?.interaction;
   const el = document.querySelector('[data-akari-interaction-selected]');
-  const id = el?.dataset?.overlayId ?? null;
-  if (id === lastSelectionShown) return;
-  lastSelectionShown = id;
-  if (!id) { showHint('編集モード: 素材をクリックで選択', 0); return; }
-  const ov = (summary?.overlays || []).find(o => String(o.id) === String(id));
-  const range = ov ? `${fmtRange(ov.start)}〜${fmtRange(ov.start + ov.duration)}` : '範囲不明';
-  const whole = ov && ov.duration >= totalDuration * 0.9 ? '（動画ほぼ全編に敷かれています）' : '';
-  // 背景（role==="background"）は動かせないので「0 キーで位置を戻す」は意味を持たない。
-  // 代わりに「動かせない」ことと Delete での差し替え動線を伝える。
-  const trailer = ov?.role === 'background'
-    ? '（背景・移動不可）・ Delete キーで削除'
-    : '・ 0 キーで位置を戻す ・ Delete キーで削除';
-  showHint(`選択中: ${id} ・ ${range}${whole}${trailer}`, 0);
+  const interactionId = interaction?.selectedId ?? null;
+  const elementFocus = interaction?.elementFocus ?? null;
+  const id = interactionId ?? elementFocus?.overlayId ?? el?.dataset?.overlayId ?? null;
+  const ov = id ? (summary?.overlays || []).find(o => String(o.id) === String(id)) : null;
+  const tree = Array.isArray(summary?.tree) ? summary.tree : [];
+  const node = id ? tree.find(candidate => String(candidate.id) === String(id)) ?? null : null;
+  const parent = node?.parentId
+    ? tree.find(candidate => String(candidate.id) === String(node.parentId)) ?? null : null;
+  const blockerId = id ?? selectedLayerId;
+  const movementBlocker = interaction?.lockBlocker?.(blockerId)
+    ?? (ov?.role === 'background' ? { kind: 'background' } : null);
+  const locked = Boolean(movementBlocker && movementBlocker.kind !== 'background')
+    || (blockerId != null && isLockedPreviewId(blockerId));
+  const layer = !id && selectedLayerId !== null
+    ? (summary?.layers || []).find(l => String(l.id) === String(selectedLayerId)) : null;
+  const captionInfo = globalThis.window?.akari?.captionSelect?.getSelectionInfo?.() ?? null;
+  const nextText = computeSelectionHintText({
+    editMode,
+    isOutputMode,
+    overlayId: id,
+    overlay: ov,
+    layerId: !id ? selectedLayerId : null,
+    layer,
+    totalDuration,
+    elementFocus,
+    node,
+    parent,
+    locked,
+    movementBlocker,
+    caption: captionInfo,
+  });
+  if (nextText === lastSelectionShown) return;
+  lastSelectionShown = nextText;
+  showHint(nextText, 0);
 }
 
 // 選択中の素材を「作者が書いた位置」へ厳密に戻す。
 // 作者の位置 = transform を持たない状態なので、目分量で合わせ直す必要はなくキーを消すだけ。
 // 動いている断片は目視で元位置を復元できない、という実機の詰みへの答え（2026-08-07）。
 async function resetSelectedOverlayTransform() {
+  if (!canModifyPreviewItems()) {
+    if (!isOutputMode) showHint('位置を戻すには編集ボタンを ON にしてください');
+    return;
+  }
   const el = document.querySelector('[data-akari-interaction-selected]');
-  const id = el?.dataset?.overlayId;
+  const id = window.akari?.interaction?.selectedId ?? el?.dataset?.overlayId;
   if (!id) { showHint('位置を戻す素材が選択されていません（編集モードで選んでください）'); return; }
+  if (isLockedPreviewId(id)) {
+    showHint(`${id} はロック中のため位置を戻せません`);
+    return;
+  }
   try {
     await overlayWriteViaPut('edit.json', id, { transform: null });
     showHint(`${id} の位置を作者の位置へ戻しました`);
   } catch (e) {
-    showHint(`位置を戻せませんでした: ${e.message}`, 6000);
+    showWriteError(e);
   }
 }
 
@@ -4047,84 +4699,81 @@ async function resetSelectedOverlayTransform() {
 // 消した後は下にあるものがそのまま見える（beat-pv ならベース動画）。lint 警告も出さない
 // （2026-08-07 オーナー裁定「消したら黒でよい」）。
 async function deleteSelectedOverlay() {
+  if (!canModifyPreviewItems()) {
+    if (!isOutputMode) showHint('削除するには編集ボタンを ON にしてください');
+    return;
+  }
   const el = document.querySelector('[data-akari-interaction-selected]');
-  const id = el?.dataset?.overlayId;
+  const id = window.akari?.interaction?.selectedId ?? el?.dataset?.overlayId;
   if (!id) { showHint('削除する素材が選択されていません（編集モードで選んでください）'); return; }
+  if (isLockedPreviewId(id)) {
+    showHint(`${id} はロック中のため削除できません`);
+    return;
+  }
   try {
     await deleteOverlayViaPut(id);
     showHint(`${id} を削除しました`);
   } catch (e) {
-    showHint(`削除できませんでした: ${e.message}`, 6000);
+    showWriteError(e);
   }
 }
 
 async function deleteOverlayViaPut(overlayId) {
-  const res = await fetch('/api/summary');
-  if (!res.ok) throw new Error(`edit.json を読めません: HTTP ${res.status}`);
-  const edit = await res.json();
-  const before = (edit.overlays || []).length;
-  edit.overlays = (edit.overlays || []).filter(o => String(o.id) !== String(overlayId));
-  if (edit.overlays.length === before) throw new Error(`オーバーレイが見つかりません: ${overlayId}`);
-  const put = await fetch('/api/edit.json', {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-    body: JSON.stringify(editForPut(edit)),
-  });
-  if (!put.ok) {
-    let detail = `HTTP ${put.status}`;
-    try {
-      const body = await put.json();
-      if (body?.findings?.length) detail = body.findings[0].message || detail;
-    } catch {}
-    throw new Error(`削除の書き戻しに失敗しました: ${detail}`);
+  try {
+    assertPreviewWritable();
+    await postItemWrite('/api/item-write', { kind: 'overlay', itemId: String(overlayId), delete: true });
+    clearWriteError();
+  } catch (err) {
+    const translated = translateItemWriteError(err, { label: '動く部品', id: String(overlayId), action: '削除' });
+    showWriteError(translated);
+    throw translated;
   }
 }
 
-async function overlayWriteViaPut(editPath, overlayId, patch) {
-  // html は edit.json ではなく overlays[].html が指す断片ファイルへ書く（契約上ファイル参照。
-  // edit.json へマージすると lint「html does not resolve to a regular file」で 422 になる）
-  const { html, ...rest } = patch || {};
-  if (typeof html === 'string') {
-    const put = await fetch('/api/overlay-html', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: String(overlayId), html }),
+async function overlayWriteViaPut(editPath, overlayId, patch, fragmentHash, queued = false) {
+  try {
+    assertPreviewWritable();
+    const playhead = currentItemWritePlayhead();
+    const normalizedPatch = patch && typeof patch === 'object' ? { ...patch } : {};
+    if (normalizedPatch.html !== undefined && !fragmentHash) throw previewConflictError();
+    await postItemWrite('/api/item-write', {
+      kind: 'overlay',
+      itemId: String(overlayId),
+      patch: normalizedPatch,
+      ...(playhead !== undefined ? { playheadSeconds: playhead } : {}),
+    }, fragmentHash, queued);
+    clearWriteError();
+  } catch (err) {
+    const translated = translateItemWriteError(err, { label: '動く部品', id: String(overlayId), action: '保存' });
+    showWriteError(translated);
+    throw translated;
+  }
+}
+
+async function overlayWriteBatchViaApi(writes, queued = false) {
+  try {
+    assertPreviewWritable();
+    const list = Array.isArray(writes) ? writes : [];
+    if (!list.length) throw new Error('保存する変更がありません');
+    const playhead = currentItemWritePlayhead();
+    const commands = list.map((write) => {
+      const itemId = write?.overlayId ?? write?.itemId;
+      if (typeof itemId !== 'string' || !itemId) throw new Error('動く部品の対象がありません');
+      const patch = write?.patch && typeof write.patch === 'object' ? { ...write.patch } : {};
+      return {
+        kind: 'overlay',
+        itemId,
+        patch,
+        ...(playhead !== undefined ? { playheadSeconds: playhead } : {}),
+      };
     });
-    if (!put.ok) {
-      let detail = `HTTP ${put.status}`;
-      try {
-        const body = await put.json();
-        if (body?.error) detail = body.error;
-      } catch {}
-      throw new Error(`断片の書き戻しに失敗しました: ${detail}`);
-    }
-  }
-  if (Object.keys(rest).length === 0) return;
-  const res = await fetch('/api/summary');
-  if (!res.ok) throw new Error(`edit.json を読めません: HTTP ${res.status}`);
-  const edit = await res.json();
-  const ov = (edit.overlays || []).find(o => String(o.id) === String(overlayId));
-  if (!ov) throw new Error(`オーバーレイが見つかりません: ${overlayId}`);
-  for (const [key, value] of Object.entries(rest)) {
-    // null は「そのキーごと消す」。作者が書いた位置は「transform が無い状態」なので、
-    // 消すことが目分量ではない厳密な復元になる（「位置を戻す」の土台）
-    if (value === null) { delete ov[key]; continue; }
-    if (key === 'transform') ov.transform = { ...ov.transform, ...value };
-    else if (key === 'vars') ov.vars = { ...ov.vars, ...value };
-    else ov[key] = value;
-  }
-  const put = await fetch('/api/edit.json', {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
-    body: JSON.stringify(editForPut(edit)),
-  });
-  if (!put.ok) {
-    let detail = `HTTP ${put.status}`;
-    try {
-      const body = await put.json();
-      if (body?.findings?.length) detail = body.findings[0].message || detail;
-    } catch {}
-    throw new Error(`書き戻しに失敗しました: ${detail}`);
+    await postItemWrite('/api/item-write-batch', { writes: commands }, undefined, queued);
+    clearWriteError();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err ?? '');
+    const translated = err?.status === 404 ? err : new Error(`動く部品の保存に失敗しました: ${message}`);
+    showWriteError(translated);
+    throw translated;
   }
 }
 
@@ -4140,7 +4789,8 @@ const CAPTION_STYLE_VARS = [
   '--plate-block-pad-x', '--plate-block-pad-y',
   '--plate-ext-bg', '--plate-ext-radius', '--plate-ext-width', '--plate-ext-height',
   '--plate-offset-x', '--plate-offset-y', '--plate-block-bg', '--plate-block-radius',
-  '--caption-plate-fit',
+  '--caption-plate-fit', '--caption-wrap-width', '--caption-width', '--caption-plate-margin',
+  '--caption-vertical-wrap-height', '--caption-vertical-max-height',
   '--caption-top', '--caption-bottom', '--caption-left', '--caption-right',
   '--caption-translate', '--caption-scale', '--caption-rotate',
   '--caption-justify-content', '--caption-align-items',
@@ -4354,6 +5004,7 @@ function updateCaption() {
       renderCaptionRow(caption, row.plate);
     }
   }
+  globalThis.window?.akari?.captionSelect?.refresh?.();
 }
 function renderCaptionRow(active, captionPlate) {
   applyCaptionStyle(active, captionPlate);
@@ -4462,6 +5113,168 @@ function syncCaptionAnimations() {
 }
 function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
 
+// --- 編集履歴の元に戻す / やり直し（Ctrl/Cmd+Z・Shift+Ctrl/Cmd+Z） ---
+// Undo only uses snapshots returned for this tab's own operations.
+function resolveHistoryShortcut(event) {
+  if (!event || event.code !== 'KeyZ' || !(event.ctrlKey || event.metaKey) || event.altKey) return null;
+  return event.shiftKey ? 'redo' : 'undo';
+}
+function isTextEditingTarget(target) {
+  if (!target || typeof target !== 'object') return false;
+  if (target.tagName === 'TEXTAREA') return true;
+  if (target.tagName === 'INPUT' && !NON_TEXT_INPUT_TYPES.includes(target.type)) return true;
+  if (target.isContentEditable) return true;
+  return Boolean(typeof target.closest === 'function' && target.closest('[contenteditable="true"]'));
+}
+function resetHistoryStacks() {
+  historyUndoStack = [];
+  historyRedoStack = [];
+  historyHashes = null;
+  historyEpoch += 1;
+}
+function newHistoryOpId() {
+  historyOpSerial += 1;
+  const id = `op-${Date.now().toString(36)}-${historyOpSerial}-${Math.random().toString(36).slice(2, 8)}`;
+  historyOwnOps.add(id);
+  if (historyOwnOps.size > 256) historyOwnOps.delete(historyOwnOps.values().next().value);
+  return id;
+}
+function isOwnHistoryBroadcast(message) {
+  return typeof message?.opId === 'string' && historyOwnOps.has(message.opId);
+}
+// 保存・復元の通知を受けたとき: 自分の操作なら応答の側で積むので何もしない。
+// ほかのタブや外部（エージェント・アプリ）の変更なら、手元のスタックはもう正しくないので捨てる。
+function noteHistoryBroadcast(message) {
+  if (isOwnHistoryBroadcast(message)) return;
+  resetHistoryStacks();
+}
+const HISTORY_UNTRACKED_HINT = '部品の中の文字の変更は編集履歴に残らないため、元に戻す（Ctrl/Cmd+Z）では戻りません';
+const HISTORY_PARTIAL_HINT = '位置などは元に戻せますが、部品の中の文字の変更は元に戻す（Ctrl/Cmd+Z）では戻りません';
+const HISTORY_UNDO_HINT = '編集履歴を 1 つ戻しました（注釈と部品の中の文字の変更は元に戻すの対象外です）';
+const HISTORY_REDO_HINT = '編集履歴を 1 つ進めました';
+const HISTORY_FAILED_HINT = 'この変更は編集履歴に退避できなかったため、元に戻す（Ctrl/Cmd+Z）ではこれより前へ戻れません';
+// 保存の応答（snapshot・history）を基準に履歴を積む。
+function snapshotMatchesHashes(snapshot, hashes) {
+  return snapshot?.sha256 && Object.entries(hashes).every(([name, hash]) =>
+    hash === (snapshot.sha256[name] ? `sha256:${snapshot.sha256[name]}` : 'none'));
+}
+function validHistoryHashes(hashes) {
+  return ['edit.json', 'captions.json'].every(name => typeof hashes?.[name] === 'string'
+    && /^(?:none|sha256:[a-f0-9]{64})$/u.test(hashes[name]));
+}
+function recordHistorySave(result) {
+  if (!result || typeof result !== 'object' || result.changed === false) return;
+  historyRedoStack = [];
+  if (result.history === 'untracked') {
+    showHint(HISTORY_UNTRACKED_HINT, 4000);
+    return;
+  }
+  const id = result.snapshot?.id;
+  if ((result.history === 'recorded' || result.history === 'partial') && id && validHistoryHashes(result.historyHashes)) {
+    if (historyHashes && !snapshotMatchesHashes(result.snapshot, historyHashes)) resetHistoryStacks();
+    historyHashes = result.historyHashes;
+    historyUndoStack.push(id);
+    if (result.history === 'partial') showHint(HISTORY_PARTIAL_HINT, 4000);
+    return;
+  }
+  resetHistoryStacks();
+  showHint(HISTORY_FAILED_HINT, 5000);
+}
+function withHistoryOp(init = {}) {
+  return { ...init, headers: { ...(init.headers ?? {}), 'x-akari-op-id': newHistoryOpId() } };
+}
+function queueHistoryOperation(operation) {
+  const result = historyTail.then(operation);
+  historyTail = result.catch(() => {});
+  return result;
+}
+function previewConflictError() {
+  keepCutConflictDraft();
+  resetHistoryStacks();
+  requestSoftReload();
+  return Object.assign(new Error(captionMessage('preview.webUi.write.conflict')), { conflict: true, status: 409 });
+}
+async function verifyWriteConflict(response) {
+  if (response.status !== 409) return;
+  const body = await response.clone().json().catch(() => null);
+  if (body?.conflict) throw previewConflictError();
+}
+async function recordHistoryResponse(response, epoch = historyEpoch) {
+  if (!response?.ok) return;
+  let body;
+  try { body = await response.clone().json(); }
+  catch { body = { changed: true }; }
+  if (epoch === historyEpoch) recordHistorySave(body);
+}
+async function historyWriteFetch(url, init = {}) {
+  const epoch = historyEpoch;
+  const response = await fetch(url, withHistoryOp(init));
+  await verifyWriteConflict(response);
+  await recordHistoryResponse(response, epoch);
+  return response;
+}
+function historyTrackedFetch(url, init = {}) {
+  return queueHistoryOperation(() => historyWriteFetch(url, init));
+}
+async function restoreHistoryEntry(id, expectedHashes) {
+  const res = await fetch('/api/edit-history/restore', withHistoryOp({
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id, expectedHashes }),
+  }));
+  await verifyWriteConflict(res);
+  if (!res.ok) throw new Error(await apiReadError(res, '編集履歴の復元'));
+  return res.json();
+}
+function performHistoryRestore(direction) {
+  return queueHistoryOperation(async () => {
+    if (isOutputMode || !canModifyPreviewItems() || !historyHashes) return false;
+    const undo = direction === 'undo';
+    const from = undo ? historyUndoStack : historyRedoStack;
+    const to = undo ? historyRedoStack : historyUndoStack;
+    const target = from.at(-1);
+    if (!target) return false;
+    const epoch = historyEpoch;
+    try {
+      const result = await restoreHistoryEntry(target, historyHashes);
+      if (epoch !== historyEpoch) return true;
+      if (result.snapshot?.id && validHistoryHashes(result.historyHashes)) {
+        from.pop();
+        to.push(result.snapshot.id);
+        historyHashes = result.historyHashes;
+      } else {
+        resetHistoryStacks();
+        showHint(HISTORY_FAILED_HINT, 5000);
+        return true;
+      }
+      showHint(undo ? HISTORY_UNDO_HINT : HISTORY_REDO_HINT, undo ? 3500 : 2500);
+      return true;
+    } catch (error) {
+      showWriteError(error);
+      return false;
+    }
+  });
+}
+function performHistoryUndo() { return performHistoryRestore('undo'); }
+function performHistoryRedo() { return performHistoryRestore('redo'); }
+
+function handlePreviewHistoryShortcut(event) {
+  const direction = resolveHistoryShortcut(event);
+  if (!direction) return false;
+  if (isTextEditingTarget(event?.target)) return false;
+  if (isOutputMode) return false;
+  // 編集 OFF は「選べるだけ」。元に戻す・やり直しも編集 ON のときだけ（ブラウザ既定の動作も止める）
+  if (!canModifyPreviewItems()) {
+    event.preventDefault?.();
+    showHint('元に戻す・やり直しは編集ボタンを ON にしたときだけ使えます');
+    return true;
+  }
+  event.preventDefault?.();
+  if (direction === 'undo') void performHistoryUndo();
+  else void performHistoryRedo();
+  return true;
+}
+
 // メッセージカードはクリックか Escape で閉じられる（P2-4: 以前は次の正常保存かリロードまで居座った）
 function showMessage(text) {
   if (text) {
@@ -4477,6 +5290,39 @@ previewMessage.addEventListener('click', () => showMessage(null));
 document.addEventListener('keydown', (e) => {
   if (e.code === 'Escape' && !previewMessage.hidden) showMessage(null);
 });
+
+// 映像を覆わずに残すエラー通知帯（保存失敗・録音通信失敗）。ユーザーが × で閉じるか、
+// 次の正常保存・録音開始まで残す。
+function formatPreviewSavePrefix() {
+  const raw = window.__AKARI_PREVIEW_MESSAGES__?.couldNotSaveError;
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.replace(/:\s*\{0\}\s*$/u, '').trim();
+  }
+  return '書き込みに失敗しました';
+}
+function showWriteError(err, prefix = '') {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const detail = raw.trim() || formatPreviewSavePrefix();
+  const text = prefix && !detail.startsWith(prefix) ? `${prefix}: ${detail}` : detail;
+  if (writeErrorBanner && writeErrorMessage) {
+    writeErrorMessage.textContent = text;
+    writeErrorBanner.hidden = false;
+  } else {
+    showHint(text, 6000);
+  }
+}
+function clearWriteError() {
+  if (!writeErrorBanner) return;
+  writeErrorBanner.hidden = true;
+  if (writeErrorMessage) writeErrorMessage.textContent = '';
+}
+writeErrorDismiss?.addEventListener('click', () => clearWriteError());
+window.akari = window.akari || {};
+window.akari.showWriteError = showWriteError;
+window.akari.fragmentHashFor = container => container.dataset.akariFragmentHash;
+window.akari.reportFragmentConflict = () => showWriteError(previewConflictError());
+window.akari.onFragmentEditFinished = finishFragmentReload;
+window.akari.showMovementBlocker = blocker => showHint(movementBlockerMessage(blocker), 2600);
 
 let wsTickLast = 0;
 function connectWs() {
@@ -4495,16 +5341,16 @@ function connectWs() {
         requestAudioRefresh();
         return;
       }
-      if (m.type === 'reload') { requestSoftReload(m.changedPaths, m.overlayIds); return; }
+      if (m.type === 'reload') {
+        noteHistoryBroadcast(m);
+        requestSoftReload(m.changedPaths, m.overlayIds);
+        return;
+      }
+      if (m.type === 'annotations-reload') { void annotationController?.refreshAnnotations(); return; }
       if (m.type === 'captions-reload') {
-        Promise.all([fetch(api.summary), loadCaptionApiPayload()]).then(async ([summaryResponse, captionsBody]) => {
-          if (summaryResponse.ok) summary = await summaryResponse.json();
-          if (captionsBody !== null) {
-            applyCaptionApiPayload(captionsBody);
-            for (const row of captionRows.values()) row.caption = null;
-            updateCaption();
-          }
-        }).catch(() => {});
+        noteHistoryBroadcast(m);
+        globalThis.window?.akari?.captionSelect?.invalidateSourceCache?.();
+        void refreshCaptionsFromServer().catch(() => {});
         return;
       }
       if (m.type === 'seek') { pause(); seekTo(m.time); }
@@ -4525,103 +5371,156 @@ function sendWsTick() {
 }
 
 // --- Review recording ---
-reviewRecordBtn.addEventListener('click', async () => {
+function setReviewRecordingUiActive(active) {
+  reviewRecordBtn.classList.toggle('is-recording', active);
+  reviewRecordBtn.setAttribute('aria-pressed', String(active));
+  reviewTimer.classList.toggle('is-active', active);
+  if (reviewRecordingBadge) reviewRecordingBadge.hidden = !active;
+  if (active) {
+    reviewTimer.textContent = '0:00';
+    if (reviewRecordingBadgeTime) reviewRecordingBadgeTime.textContent = '0:00';
+  }
+}
+
+async function toggleReviewRecording() {
   if (reviewSession) { await stopReviewRecording(); return; }
+  clearWriteError();
   try {
     reviewStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     reviewRecorder = new MediaRecorder(reviewStream, { mimeType: 'audio/webm;codecs=opus' });
   } catch {
     reviewStream = null; reviewRecorder = null;
-    showMessage('マイクへのアクセスを許可してください');
+    showWriteError('マイクへのアクセスを許可してください');
     return;
   }
-  showMessage('レビュー録音中…');
   const startedAt = new Date().toISOString();
   try {
     const r = await fetch('/api/review/start', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ startedAt }),
+      body: JSON.stringify({
+        startedAt,
+        timelineT: +outputTime.toFixed(3),
+        playing: Boolean(isPlaying),
+      }),
     });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) throw new Error(await apiReadError(r, 'レビュー録音開始'));
     const data = await r.json();
     reviewSession = data.id;
+    const snapRes = await fetch('/api/review/' + reviewSession + '/snapshot', { method: 'POST' });
+    if (!snapRes.ok) throw new Error(await apiReadError(snapRes, 'スナップショット保存'));
+    const snapData = await snapRes.json();
+    reviewStartEditHash = snapData?.editHash ?? null;
   } catch (e) {
     reviewStream.getTracks().forEach(t => t.stop());
     reviewStream = null; reviewRecorder = null;
-    showMessage('セッション開始に失敗: ' + e.message);
+    reviewSession = null; reviewStartEditHash = null;
+    showWriteError('レビュー録音の開始に失敗しました: ' + (e?.message || String(e)));
     return;
   }
   reviewRecStart = performance.now();
-  reviewRecordBtn.classList.add('is-recording');
-  reviewRecordBtn.setAttribute('aria-pressed', 'true');
-  reviewTimer.classList.add('is-active');
-  reviewTimer.textContent = '0:00';
+  setReviewRecordingUiActive(true);
   reviewTimerRAF = requestAnimationFrame(updateReviewTimer);
-  // Snapshot edit.json at start
-  fetch('/api/review/' + reviewSession + '/snapshot', { method: 'POST' }).catch(() => {});
-  // Start MediaRecorder
   const audioChunks = [];
   reviewRecorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunks.push(e.data); };
   reviewRecorder.onstop = async () => {
     cancelAnimationFrame(reviewTimerRAF);
-    reviewTimer.classList.remove('is-active');
-    reviewRecordBtn.classList.remove('is-recording');
-    reviewRecordBtn.setAttribute('aria-pressed', 'false');
+    setReviewRecordingUiActive(false);
+    // 停止を押した時点の時刻とイベント列で閉じる（音声の送信・変換の時間や、その間の再生操作を混ぜない）。
+    // マイクが切れるなど停止ボタン以外で止まったときは、ここが停止の時点になる。
+    const stopped = reviewStopState ?? captureReviewStopState();
+    const failures = [];
     try {
-      await sendReviewAudio(audioChunks);
-      await sendReviewEvents();
-      await sendReviewEnd();
-    } catch (e) {
-      showMessage('録音の保存に失敗: ' + e.message);
+      try { await sendReviewAudio(audioChunks, stopped.session); }
+      catch (e) { failures.push(e); }
+      // 音声の成否と関係なく、イベントと終了は必ず送る（ffmpeg が無い環境でもセッションを閉じる）
+      try { await sendReviewEvents(stopped.events, stopped.session); }
+      catch (e) { failures.push(e); }
+      try { await sendReviewEnd(stopped); }
+      catch (e) { failures.push(e); }
+      if (failures.length) {
+        showWriteError('録音の保存に失敗しました: ' + failures.map(e => e?.message || String(e)).join(' ・ '));
+      }
+    } finally {
+      reviewStream?.getTracks().forEach(t => t.stop());
+      reviewStream = null; reviewRecorder = null;
+      reviewSession = null;
+      reviewEvents = [];
+      reviewStartEditHash = null;
+      reviewStopState = null;
     }
-    reviewStream.getTracks().forEach(t => t.stop());
-    reviewStream = null; reviewRecorder = null;
-    reviewSession = null;
-    reviewEvents = [];
-    showMessage(null);
   };
   reviewRecorder.start();
-});
+}
+reviewRecordBtn.addEventListener('click', () => { void toggleReviewRecording(); });
 reviewRecordBtn.addEventListener('dblclick', async () => {
   if (!reviewSession) return;
   await stopReviewRecording();
 });
-async function stopReviewRecording() {
-  if (reviewRecorder && reviewRecorder.state === 'recording') reviewRecorder.stop();
+function captureReviewStopState() {
+  reviewStopState = {
+    session: reviewSession,
+    endedAt: new Date().toISOString(),
+    recT: +Math.max(0, (performance.now() - reviewRecStart) / 1000).toFixed(3),
+    timelineT: +outputTime.toFixed(3),
+    editHash: reviewStartEditHash,
+    events: [...reviewEvents],
+  };
+  return reviewStopState;
 }
-async function sendReviewAudio(chunks) {
+async function stopReviewRecording() {
+  if (reviewRecorder && reviewRecorder.state === 'recording') {
+    if (!reviewStopState) captureReviewStopState();
+    reviewRecorder.stop();
+  }
+}
+async function sendReviewAudio(chunks, session = reviewSession) {
   if (!chunks.length) return;
   const blob = new Blob(chunks, { type: 'audio/webm' });
-  // Convert to WAV-ish blob or just send raw
-  await fetch('/api/review/' + reviewSession + '/audio', {
+  const res = await fetch('/api/review/' + session + '/audio', {
     method: 'POST',
     body: blob,
   });
+  if (!res.ok) throw new Error(await apiReadError(res, '録音音声の送信'));
 }
-async function sendReviewEvents() {
-  if (!reviewEvents.length) return;
-  await fetch('/api/review/' + reviewSession + '/events', {
+async function sendReviewEvents(events = reviewEvents, session = reviewSession) {
+  if (!events.length) return;
+  const res = await fetch('/api/review/' + session + '/events', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(reviewEvents),
+    body: JSON.stringify(events),
   });
+  if (!res.ok) throw new Error(await apiReadError(res, '録音イベントの送信'));
 }
-async function sendReviewEnd() {
-  const editRes = await fetch('/api/review/' + reviewSession + '/snapshot', { method: 'POST' });
-  const { editHash } = editRes.ok ? await editRes.json() : {};
-  await fetch('/api/review/' + reviewSession + '/end', {
+async function sendReviewEnd(stopped = null) {
+  const end = stopped ?? {
+    session: reviewSession,
+    endedAt: new Date().toISOString(),
+    editHash: reviewStartEditHash,
+    recT: +Math.max(0, (performance.now() - reviewRecStart) / 1000).toFixed(3),
+    timelineT: +outputTime.toFixed(3),
+  };
+  const res = await fetch('/api/review/' + end.session + '/end', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ endedAt: new Date().toISOString(), editHash }),
+    body: JSON.stringify({
+      endedAt: end.endedAt,
+      editHash: end.editHash,
+      recT: end.recT,
+      timelineT: end.timelineT,
+    }),
   });
+  if (!res.ok) throw new Error(await apiReadError(res, '録音セッションの終了'));
 }
 function updateReviewTimer() {
   const elapsed = (performance.now() - reviewRecStart) / 1000;
   const m = Math.floor(elapsed / 60);
   const s = Math.floor(elapsed % 60);
-  reviewTimer.textContent = m + ':' + String(s).padStart(2, '0');
+  const label = m + ':' + String(s).padStart(2, '0');
+  reviewTimer.textContent = label;
+  if (reviewRecordingBadgeTime) reviewRecordingBadgeTime.textContent = label;
   reviewTimerRAF = requestAnimationFrame(updateReviewTimer);
 }
 function logReviewEvent(type, extra) {
-  if (!reviewSession) return;
+  // 停止を押した後（音声の送信・変換中）の操作は録音に入れない
+  if (!reviewSession || reviewStopState) return;
   const recT = (performance.now() - reviewRecStart) / 1000;
   reviewEvents.push({ recT: +recT.toFixed(3), type, timelineT: +outputTime.toFixed(3), playing: isPlaying, ...extra });
 }
@@ -4632,6 +5531,18 @@ if (isOutputMode) {
   document.title = 'AKARI Video Preview (出力)';
   outputBtn.hidden = true;
   reviewRecordBtn.hidden = true;
+  editToggle.hidden = true;
+  editToggle.disabled = true;
+  penToggle.hidden = true;
+  penToggle.disabled = true;
+  if (annotationPanel) annotationPanel.hidden = true;
+  for (const toggle of [annotationPinToggle, annotationRangeToggle]) {
+    if (!toggle) continue;
+    toggle.hidden = true;
+    toggle.disabled = true;
+  }
+  const annotationLayer = document.getElementById('annotation-layer');
+  if (annotationLayer) annotationLayer.hidden = true;
 } else {
   outputBtn.hidden = false;
   outputBtn.addEventListener('click', () => {

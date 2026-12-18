@@ -3,9 +3,10 @@ import crypto from 'node:crypto';
 const MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 export class MiniWSServer {
-  constructor(server) {
+  constructor(server, { verifyUpgrade } = {}) {
     this.clients = new Set();
     this.handlers = {};
+    this.verifyUpgrade = typeof verifyUpgrade === 'function' ? verifyUpgrade : null;
     server.on('upgrade', (req, socket, head) => {
       this._handleUpgrade(req, socket, head);
     });
@@ -34,6 +35,11 @@ export class MiniWSServer {
   }
 
   _handleUpgrade(req, socket) {
+    // 別サイトのページからの接続（WebSocket は同一 origin 制限を受けない）を受け付けない。
+    if (this.verifyUpgrade && !this.verifyUpgrade(req)) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
     const key = req.headers['sec-websocket-key'];
     if (!key) { socket.destroy(); return; }
     const accept = crypto.createHash('sha1').update(key + MAGIC).digest('base64');
