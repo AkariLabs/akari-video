@@ -63,15 +63,11 @@ export async function exportWithOsr({
   if (launcher.tier === 3) {
     throw new Error(`OSR export unavailable: ${launcher.reason ?? "Electron unavailable"}`);
   }
-  let workDirectory = null;
-  let videoOnlyPath;
-  if (pngOutput) {
-    await mkdir(dirname(out), { recursive: true });
-    workDirectory = await mkdtemp(join(dirname(out), ".akari-osr-png-"));
-    videoOnlyPath = join(workDirectory, "frames");
-  } else {
-    videoOnlyPath = `${out}.osr-video.${effectiveCodec === "prores422" || effectiveCodec === "prores4444" ? "mov" : "mp4"}`;
-  }
+  const destinationDirectory = dirname(out);
+  await mkdir(destinationDirectory, { recursive: true });
+  const workDirectory = await mkdtemp(join(destinationDirectory, pngOutput ? ".akari-osr-png-" : ".akari-osr-export-"));
+  const videoExtension = effectiveCodec === "prores422" || effectiveCodec === "prores4444" ? "mov" : "mp4";
+  const videoOnlyPath = join(workDirectory, pngOutput ? "frames" : `video.${videoExtension}`);
   try {
     const launched = await launcherRunner(launcher, {
       projectRoot, out: videoOnlyPath, fps, width, height, outputWidth, outputHeight, duration, frames, quality, encoder, codec: effectiveCodec,
@@ -93,11 +89,11 @@ export async function exportWithOsr({
     });
     const ffprobeCommandResolved = ffprobeCommand ?? resolveFfprobe({ env });
     let sourceHasAudio = false;
+    checkOutput();
     if (baked) {
       // ベイク mov は音声を持たない（断片内の音声は捨てる・契約 §14）。
       await copyFile(videoOnlyPath, out);
     } else if (pngOutput) {
-      checkOutput();
       await writePngOutputReceipt(videoOnlyPath);
       await rm(out, { recursive: true, force: true });
       await rename(videoOnlyPath, out);
@@ -144,7 +140,7 @@ export async function exportWithOsr({
             codec: codec === "prores422" ? "prores" : codec,
             requireAudio: sourceHasAudio,
           }), codec);
-    const runPath = join(dirname(videoOnlyPath), "run.json");
+    const runPath = join(workDirectory, "run.json");
     const run = { ...JSON.parse(await readFile(runPath, "utf8")), codec: effectiveCodec, finalVerify };
     await writeFile(runPath, `${JSON.stringify(run, null, 2)}\n`);
     const persistentRunPath = join(projectRoot, ".akari", "osr-run.json");
@@ -154,7 +150,7 @@ export async function exportWithOsr({
       throw new Error(`final ffprobe verification failed: ${JSON.stringify(finalVerify.checks)}`);
     }
     const receiptRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
-    if (workDirectory !== null) await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts);
+    await publishRunArtifacts(workDirectory, destinationDirectory, checkRunArtifacts);
     return {
       launcher,
       run,
@@ -170,14 +166,10 @@ export async function exportWithOsr({
     };
   } catch (error) {
     // 失敗の記録（子の run.json）も以前と同じ出力先の隣に残す。元の失敗を隠さない。
-    if (workDirectory !== null) await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts).catch(() => {});
+    await publishRunArtifacts(workDirectory, destinationDirectory, checkRunArtifacts).catch(() => {});
     throw error;
   } finally {
-    if (workDirectory !== null) {
-      await rm(workDirectory, { recursive: true, force: true }).catch(() => {});
-    } else {
-      await rm(videoOnlyPath, { force: true }).catch(() => {});
-    }
+    await rm(workDirectory, { recursive: true, force: true }).catch(() => {});
   }
 }
 

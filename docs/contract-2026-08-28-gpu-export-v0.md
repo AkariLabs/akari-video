@@ -924,7 +924,7 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
     GPU / OSR 実行記録の形式に合うときに限る。シンボリックリンクの `run.json` はリンク先に書かず、
     入力と重ならない場合にリンク自体を置き換える。生フレームは実ディレクトリ内の書き込み可能な
     通常ファイルだけを更新できる。実際に生成された記録と生フレームは移動前にも検査する。
-    osr-export の PNG 出力（一時ディレクトリで連番を作る経路）も同じ規則で `run.json` と `raw/` を出力先の隣に残す。
+    osr-export の PNG・MP4・MOV 出力も同じ規則で `run.json` と `raw/` を出力先の隣に残す。
 - **後処理**（`osr-export` と同じ作法）: prores422 は `muxSourceAudio(..., "prores422")` で
   `pcm_s16le` 48 kHz を mux し、`verifyFinalVideoWithDecode`（`normalizeCodecVerification` が
   `prores` を照合）。png は出力先の検査（`render-cut` と同じ規則。宣言済み入力・プロジェクト root・
