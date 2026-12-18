@@ -3,10 +3,10 @@
 // 失敗した保存の履歴・項目 API の検査・録音の manifest・ロック・字幕の装飾・入れ子の断片の実体化・
 // 断片の期待ハッシュを、実際のサーバーを起動して固定する。
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import {
-  copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile,
+  copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile,
 } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -605,4 +605,28 @@ test('履歴一覧では整理せず、保存後も履歴の形式と目印を�
   assert.equal(existsSync(path.join(history, ids[0])), false);
   assert.ok(existsSync(unrelated));
   assert.ok(existsSync(incomplete));
+});
+
+test('古くても回収できない注釈ロックは期限内に 409 になる', async (t) => {
+  const { project, cleanupRoot } = await makeProject();
+  t.after(() => rm(cleanupRoot, { recursive: true, force: true }));
+  const reviewPath = path.join(project, 'review.json');
+  const lock = `${reviewPath}.lock`;
+  await mkdir(lock);
+  await writeFile(path.join(lock, 'keep'), 'keep');
+  await utimes(lock, new Date(0), new Date(0));
+
+  const moduleUrl = new URL('../src/annotations.mjs', import.meta.url).href;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { withReviewLock } from ${JSON.stringify(moduleUrl)};
+    try {
+      await withReviewLock(process.argv[1], () => { throw new Error('lock acquired'); }, { waitMs: 75 });
+    } catch (error) {
+      console.log(error.status);
+    }
+  `, reviewPath], { timeout: 1500, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), '409');
+  assert.equal(await readFile(path.join(lock, 'keep'), 'utf8'), 'keep');
 });

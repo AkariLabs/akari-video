@@ -471,28 +471,28 @@ export async function maximumRecordedAnnotationNumber(root) {
   return maximum;
 }
 
-export async function withReviewLock(reviewPath, operation) {
+export async function withReviewLock(reviewPath, operation, { waitMs = 30_000 } = {}) {
   const lockPath = `${reviewPath}.lock`;
   await fs.mkdir(path.dirname(reviewPath), { recursive: true });
-  for (let attempt = 0; ; attempt += 1) {
+  const deadline = performance.now() + waitMs;
+  while (true) {
     try {
       await fs.mkdir(lockPath);
       break;
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
-      try {
-        const lock = await fs.stat(lockPath);
-        if (Date.now() - lock.mtimeMs > 60_000) {
-          await fs.rmdir(lockPath).catch(() => {});
-          continue;
-        }
-      } catch (inspectError) {
-        if (inspectError?.code !== 'ENOENT') throw inspectError;
-        continue;
-      }
-      if (attempt >= 1200) throw annotationError('review.json は別の処理が書き込み中です', 409);
-      await new Promise(resolve => setTimeout(resolve, 25));
     }
+    try {
+      const lock = await fs.stat(lockPath);
+      if (Date.now() - lock.mtimeMs > 60_000) {
+        await fs.rmdir(lockPath).catch(() => {});
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw annotationError('review.json は別の処理が書き込み中です', 409);
+    await new Promise(resolve => setTimeout(resolve, Math.min(25, remaining)));
   }
   try {
     return await operation();
