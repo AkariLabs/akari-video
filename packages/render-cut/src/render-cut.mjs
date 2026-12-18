@@ -64,7 +64,6 @@ import { exportWithOsr, resolveOsrLauncher } from "../../osr-export/src/index.mj
 import { launchElectronExport } from "../../osr-export/src/runner.mjs";
 import { renderMediaReferencesPath } from "../../osr-export/src/static-server.mjs";
 import { FALLBACK_REASONS, exportWithGpu, gpuRuntimeFallbackReason, launchGpuExportWithOutputSize } from "../../gpu-export/src/index.mjs";
-import { H264_ENCODER_UNSUPPORTED_REASON } from "../../gpu-export/src/gpu-diagnostics.mjs";
 import { preparePartBake } from "./part-bake.mjs";
 import { resolveGpuLauncher, isVgpuFailure } from "../../gpu-export/src/runner.mjs";
 import { buildGpuElectronArguments, buildGpuOutputArguments, launchGpuExport } from "../../gpu-export/src/runner.mjs";
@@ -151,9 +150,9 @@ function h264FallbackDiagnostic(message) {
   return message;
 }
 
-export function shortGpuFallbackMessage(error, reason) {
+export function shortGpuFallbackMessage(error) {
   const message = messageOf(error);
-  const diagnostic = reason === H264_ENCODER_UNSUPPORTED_REASON ? h264FallbackDiagnostic(message) : message;
+  const diagnostic = h264FallbackDiagnostic(message);
   const text = diagnostic.replace(/\s+/gu, " ").trim();
   if (text === "") return null;
   return text.length <= GPU_FALLBACK_MESSAGE_MAX
@@ -174,7 +173,7 @@ export async function runGpuWithRuntimeFallback({ engineRequested, runGpu, runOs
       error.message += "\nOn headless Linux, retry with --engine osr or --engine auto.";
     }
     if (engineRequested !== "auto" || reason === null) throw error;
-    const message = shortGpuFallbackMessage(error, reason);
+    const message = shortGpuFallbackMessage(error);
     return {
       engine: "osr",
       result: await runOsr(reason),

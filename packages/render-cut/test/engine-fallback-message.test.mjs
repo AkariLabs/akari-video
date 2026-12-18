@@ -38,6 +38,34 @@ for (const language of ["en", "ja"]) {
       setLanguage(undefined);
     }
   });
+
+  for (const [reason, gpuFailure] of [
+    ["dom-fragment-runtime", { reasonCode: "dom-fragment-runtime" }],
+    ["linux-gpu-startup-failed", {
+      reasonCode: H264_ENCODER_UNSUPPORTED_REASON,
+      electronExit: { linuxGpuStartupReason: "linux-gpu-startup-failed" },
+    }],
+  ]) {
+    test(`successful OSR fallback drops ${language} H.264 retry advice for ${reason}`, async () => {
+      setLanguage(language);
+      try {
+        const diagnostic = describeHardwareEncoderFailure({
+          adapters: { hybrid: false }, renderer: "Fixture GPU", cause: "GPU init failed",
+        });
+        assert.match(diagnostic, /--engine osr/u);
+        const error = Object.assign(new Error(diagnostic), gpuFailure);
+        const runGpu = async () => { throw error; };
+        const runOsr = async () => ({ receipt: { engine: "osr" } });
+        await assert.rejects(runGpuWithRuntimeFallback({ engineRequested: "gpu", runGpu, runOsr }), { message: diagnostic });
+        const result = await runGpuWithRuntimeFallback({ engineRequested: "auto", runGpu, runOsr });
+        assert.equal(result.engine, "osr");
+        assert.equal(result.fallback.reason, reason);
+        assert.equal(result.fallback.message, expectedMessages[language][1]);
+      } finally {
+        setLanguage(undefined);
+      }
+    });
+  }
 }
 
 test("OSR fallback preserves other diagnostic sentences mentioning --engine osr", async () => {
