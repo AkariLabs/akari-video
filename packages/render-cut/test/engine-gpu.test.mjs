@@ -13,10 +13,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { attachGpuFailureContext, exportWithGpu, FALLBACK_REASONS } from "../../gpu-export/src/index.mjs";
+import { attachGpuFailureContext, captureFramesWithGpu, exportWithGpu, FALLBACK_REASONS } from "../../gpu-export/src/index.mjs";
 import { launchGpuExport } from "../../gpu-export/src/runner.mjs";
 import { resolveFfmpeg } from "../../media-bin/src/index.mjs";
-import { exportWithOsr } from "../../osr-export/src/index.mjs";
+import { captureFramesWithOsr, exportWithOsr } from "../../osr-export/src/index.mjs";
 import { parseElectronArguments } from "../../osr-export/src/electron-main.mjs";
 import { resolveMemoryBudget } from "../../osr-export/src/memory.mjs";
 import { launchElectronExport, SOFT_CHROMIUM_SWITCHES } from "../../osr-export/src/runner.mjs";
@@ -155,7 +155,7 @@ test("headless Linux CLI plans OSR and never spawns GPU in auto mode", async (t)
   assert.deepEqual((await readCalls()).map(({ gpu }) => gpu), [false, true]);
 });
 
-test("OSR and GPU export APIs pass env to their default Electron runner", async (t) => {
+test("OSR and GPU export and capture APIs pass env to their default Electron runner", async (t) => {
   const projectRoot = await mkdtemp(join(tmpdir(), "export-launch-env-"));
   t.after(() => rm(projectRoot, { recursive: true, force: true }));
   const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
@@ -184,11 +184,15 @@ test("OSR and GPU export APIs pass env to their default Electron runner", async 
     for (const key of ["DISPLAY", "WAYLAND_DISPLAY", "AKARI_EXPORT_LINUX_DISPLAY"]) delete process.env[key];
     Object.assign(process.env, parentDisplay);
     const env = { ...process.env, AKARI_EXPORT_LINUX_DISPLAY: mode };
-    for (const [exit, exportVideo] of [["osr", exportWithOsr], ["gpu", exportWithGpu]]) {
-      await t.test(`${exit}: API display mode ${mode}`, async () => {
+    for (const [api, invoke] of [
+      ["OSR export", exportWithOsr], ["GPU export", exportWithGpu],
+      ["OSR capture", captureFramesWithOsr], ["GPU capture", captureFramesWithGpu],
+    ]) {
+      await t.test(`${api}: API display mode ${mode}`, async () => {
         launches.length = 0;
-        await assert.rejects(exportVideo({
+        await assert.rejects(invoke({
           projectRoot, out: join(projectRoot, "out.mp4"), width: 64, height: 64, fps: 1, duration: 1,
+          outputDirectory: join(projectRoot, "capture"), frameNumbers: [0],
           launcher: { tier: 2, executable: "/electron" }, eligibility: { eligible: true }, env, io: {},
         }), /stop at Electron launch/u);
         assert.equal(launches.length, 1);

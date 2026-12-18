@@ -443,7 +443,7 @@ export async function captureFramesWithGpu({
   io = console,
   launcher: suppliedLauncher = null,
   launcherResolver = resolveGpuLauncher,
-  launcherRunner = launchGpuExport,
+  launcherRunner = (launcher, options) => launchGpuExport(launcher, options, { env }),
 } = {}) {
   if (eligibility?.eligible !== true && !(force && eligibility?.summary?.unsupported === 0)) {
     throw new Error(`GPU eligibility failed: ${formatEligibilityFailures(eligibility)}`);

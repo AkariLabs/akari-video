@@ -186,7 +186,7 @@ export async function captureFramesWithOsr({
   env = process.env,
   io = console,
   launcherResolver = resolveElectronLauncher,
-  launcherRunner = launchElectronExport,
+  launcherRunner = (launcher, options) => launchElectronExport(launcher, options, { env }),
   launcher: suppliedLauncher = null,
 } = {}) {
   const requestedFrames = normalizeCaptureFrames(frameNumbers, frames);

@@ -41,7 +41,8 @@ export const SOFT_CHROMIUM_SWITCHES = Object.freeze([
 // パートナー CLI サーバーが「同梱 Electron を node として使う」ために親側で 1 を立てるが、そのまま継承すると
 // 子の AKARI Video / npm Electron も Node モードで起動する（tier 1 は Chromium スイッチを bad option で拒否して exit 9、
 // tier 2 は electron-main.mjs が素の Node で走り app が undefined）。名前の比較は Windows の大文字小文字非区別に合わせる。
-export const ELECTRON_CHILD_ENV_BLOCKLIST = Object.freeze(["ELECTRON_RUN_AS_NODE"]);
+// 素材参照表の PID は呼び出し元の環境から除き、xvfb-run を使うときだけ現在の PID を設定する。
+export const ELECTRON_CHILD_ENV_BLOCKLIST = Object.freeze(["ELECTRON_RUN_AS_NODE", "AKARI_RENDER_MEDIA_REFERENCES_PID"]);
 // 開発用の脱出口: allowDesktop が未指定のとき AKARI_EXPORT_ALLOW_DESKTOP=0 で desktop 全体を候補から外す。
 // 1 は dev レイアウトの自動判定を無効化し、インストール済みアプリを従来どおり許可する。
 // インストール済みアプリは --akari-main を resourcesPath 優先で解決するため、リポジトリ側の変更が実機に乗らない。
@@ -293,8 +294,14 @@ export async function launchElectronExport(launcher, options, {
       progressLines = 0;
       pendingStdout = "";
       frameProcessingStarted = false;
+      const childEnv = electronChildEnvironment(env);
+      if (xvfbRun) {
+        childEnv.PATH = absoluteLinuxPathEntries(env.PATH).join(":");
+        // Electron の親が xvfb-run になるので、素材参照表を書いた CLI の PID を伝える。
+        childEnv.AKARI_RENDER_MEDIA_REFERENCES_PID = String(process.pid);
+      }
       return spawnAndWait(xvfbRun ?? launcher.executable, launchArgs, {
-        spawnImpl, env: xvfbRun ? { ...env, PATH: absoluteLinuxPathEntries(env.PATH).join(":") } : env,
+        spawnImpl, env: childEnv,
         onStdout, onStderr: options.onStderr, exit: options.exit, platform,
         stopXvfb: xvfbRun ? (child) => stopXvfbTree(child, listDescendantPids, killProcess) : null,
         detectLinuxDisplayFailure: displayMode !== "none",
@@ -579,9 +586,7 @@ function spawnAndWait(command, args, {
     };
     let child;
     try {
-      child = spawnImpl(command, args, {
-        env: electronChildEnvironment(env), stdio: ["ignore", "pipe", "pipe"],
-      });
+      child = spawnImpl(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) { finish(null, null, error); return; }
     // 子は結果を報告したあとも Chromium の終了処理で待つことがあり、親も close を待つので、
     // ユーザーには「mp4 はできているのに書き出しが終わらない」状態に見える。
