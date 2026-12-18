@@ -88,6 +88,27 @@ export function captionCatalog(language = getLanguage()) {
   return Object.fromEntries(CAPTION_CATALOG_KEYS.map(key => [key, t(key, {}, language)]));
 }
 
+const TOOLBAR_CATALOG_KEYS = {
+  timeline: 'preview.webUi.toolbar.timeline',
+  edit: 'preview.webUi.toolbar.edit',
+  output: 'preview.outputPreview.window.outputPreviewLabel',
+  skipBack: 'preview.previewWindow.transport.skipBackLabel',
+  frameBack: 'preview.previewWindow.transport.frameBackLabel',
+  play: 'preview.previewWindow.transport.playAction',
+  pause: 'preview.previewWindow.status.pauseAction',
+  frameForward: 'preview.previewWindow.transport.frameForwardLabel',
+  skipForward: 'preview.previewWindow.transport.skipForwardLabel',
+  zoom: 'preview.previewWindow.transport.zoomAction',
+  zoomLevel: 'preview.previewWindow.transport.zoomLevelAction',
+  fullscreen: 'preview.previewWindow.transport.fullscreenLabel',
+  pin: 'preview.previewAnnotations.tool.pin',
+  pen: 'preview.previewAnnotations.tool.pen',
+  range: 'preview.previewAnnotations.tool.range',
+  record: 'preview.webUi.toolbar.record',
+  indicator: 'preview.webUi.toolbar.indicator',
+  more: 'preview.webUi.toolbar.more',
+};
+
 export function renderPreviewIndex(html) {
   const language = getLanguage();
   const messages = {
@@ -97,6 +118,8 @@ export function renderPreviewIndex(html) {
     language,
     annotationCatalog: annotationCatalog(language),
     captionCatalog: captionCatalog(language),
+    toolbarCatalog: Object.fromEntries(Object.entries(TOOLBAR_CATALOG_KEYS)
+      .map(([name, key]) => [name, t(key, {}, language)])),
   };
   const serialized = JSON.stringify(messages).replaceAll('<', '\\u003c');
   return html.replace('<!-- AKARI_PREVIEW_MESSAGES -->',

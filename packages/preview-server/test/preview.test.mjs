@@ -1125,14 +1125,14 @@ async function main() {
 
     const lp = await context.newPage();
     await lp.goto(BASE, { waitUntil: 'load', timeout: 15000 });
-    await lp.waitForTimeout(2500);
+    await lp.waitForFunction(() => window.akari?.captionSelect && window.akari.editMode === false);
     await lp.evaluate(() => {
       const el = document.getElementById('seek');
       el.value = '1';
       el.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await lp.waitForTimeout(1200);
-    const geom = await lp.evaluate(() => {
+    const measureLayer = () => lp.evaluate(() => {
       const v = document.querySelector('#layer-container video[data-layer-id="l-test"]');
       if (!v) return null;
       const r = v.getBoundingClientRect();
@@ -1141,6 +1141,7 @@ async function main() {
       const cy = Math.max(w.top + 8, Math.min(w.bottom - 8, r.top + r.height / 2));
       return { cx, cy, display: v.style.display, ready: v.readyState };
     });
+    const geom = await measureLayer();
     if (!geom || geom.display === 'none') {
       ng('Layer visible for interaction', `geom=${JSON.stringify(geom)}`);
     } else {
@@ -1165,12 +1166,18 @@ async function main() {
 
       // 編集 ON にすると従来どおりドラッグ移動して書き戻せる
       await lp.click('#edit-toggle');
-      await lp.waitForTimeout(200);
-      await lp.mouse.move(geom.cx, geom.cy);
+      await lp.waitForFunction(() => window.akari?.editMode === true);
+      const editGeom = await measureLayer();
+      if (!editGeom || editGeom.display === 'none') throw new Error('Layer is not visible in edit mode');
+      await lp.mouse.move(editGeom.cx, editGeom.cy);
       await lp.mouse.down();
-      await lp.mouse.move(geom.cx + 50, geom.cy + 30, { steps: 6 });
-      await lp.mouse.up();
-      await lp.waitForTimeout(1200);
+      await lp.mouse.move(editGeom.cx + 50, editGeom.cy + 30, { steps: 6 });
+      await Promise.all([
+        lp.waitForResponse(response => response.url().endsWith('/api/item-write')
+          && response.request().method() === 'POST'
+          && response.request().postDataJSON()?.itemId === 'l-test'),
+        lp.mouse.up(),
+      ]);
       const summaryAfter = await fetch(`${BASE}/api/summary`).then(r => r.json());
       const t = summaryAfter.layers?.[0]?.transform;
       (t && t.x > 10 && t.y > 5)
@@ -1287,7 +1294,7 @@ async function main() {
 
     // Delete: 選択中の背景を消す（消したら黒でよい = 2026-08-07 裁定。lint 警告も出ない）
     await bp.keyboard.press('Delete');
-    await bp.waitForTimeout(800);
+    await bp.waitForSelector('[data-overlay-id="bg-test"]', { state: 'detached' });
     const afterDelete = await bp.evaluate(() => !!document.querySelector('[data-overlay-id="bg-test"]'));
     const summaryAfterDelete = await fetch(`${BASE}/api/summary`).then(r => r.json());
     (!afterDelete && !(summaryAfterDelete.overlays || []).some(o => o.id === 'bg-test'))
