@@ -79,6 +79,7 @@ export interface ProjectSaveOptions {
     expectedHashes?: Record<string, string | null>;
     requireRecovery?: boolean;
     validatePath?: import('./write-gate').GuardedWriteOptions['validatePath'];
+    prepareCommit?: import('./write-gate').GuardedWriteOptions['prepareCommit'];
 }
 
 export interface Project {
@@ -193,7 +194,8 @@ export async function openProject(dir: string, opts: OpenProjectOptions = {}): P
             await writeProjectFilesGuarded(dir, candidates, {
                 expectedHashes: options.expectedHashes,
                 requireRecovery: options.requireRecovery,
-                validatePath: options.validatePath
+                validatePath: options.validatePath,
+                prepareCommit: options.prepareCommit
             });
             for (const key of written) {
                 if (key === editName) editText = candidates[key] as string;

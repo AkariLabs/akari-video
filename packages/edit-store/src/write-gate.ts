@@ -341,6 +341,8 @@ export type TransactionOptions = {
     writeUnchanged?: boolean;
     requireRecovery?: boolean;
     validatePath?: WritePathValidator;
+    /** 競合確認の後で退避を読み取り、書き込み成功後に公開する。 */
+    prepareCommit?: () => Promise<(() => Promise<void>) | undefined>;
     onRecovered?: (notice: string) => void;
     onWillWrite?: (destination: string, name: string) => void;
     onDidWrite?: (path: string, content: string, name: string) => void | Promise<void>;
@@ -852,6 +854,7 @@ export async function writeProjectFilesTransactional(projectRoot: string,
             || !options.writeUnchanged && originals[index]?.equals(Buffer.from(candidate.next, 'utf8'))
             ? [] : [{ name, next: candidate.next!, original: originals[index] }]);
         if (!writes.length) return { written: [], ...(recovered ? { recovered } : {}) };
+        const publish = await options.prepareCommit?.();
         if (!compared) {
             // 従来の保存は順に atomic rename する。失敗時も前のファイルを戻さない。
             for (let index = 0; index < writes.length; index++) {
@@ -865,6 +868,7 @@ export async function writeProjectFilesTransactional(projectRoot: string,
                 try { await options.onDidWrite?.(safeRelative(projectRoot, item.name), item.next, item.name); }
                 catch { /* rename 後の通知は保存を失敗にしない。 */ }
             }
+            await publish?.();
             return { written: writes.map(item => item.name), ...(recovered ? { recovered } : {}) };
         }
         const id = randomUUID();
@@ -935,6 +939,7 @@ export async function writeProjectFilesTransactional(projectRoot: string,
             }
         } catch { /* 片付けは次回へ持ち越す。 */ }
         await cleanupJournal(projectRoot, id, options, !workExisted);
+        await publish?.();
         return { written: writes.map(item => item.name), ...(recovered ? { recovered } : {}) };
     } finally {
         try { if (release) await release(); }
@@ -956,6 +961,8 @@ export interface GuardedWriteOptions extends DeferredLintOptions {
     expectedHashes?: Record<string, string | null>;
     requireRecovery?: boolean;
     validatePath?: WritePathValidator;
+    /** 競合確認の後で退避を読み取り、書き込み成功後に公開する。 */
+    prepareCommit?: () => Promise<(() => Promise<void>) | undefined>;
 }
 
 export async function writeProjectFilesGuarded(
@@ -979,6 +986,7 @@ export async function writeProjectFilesGuarded(
         writeUnchanged: true,
         requireRecovery: options.requireRecovery,
         validatePath: options.validatePath,
+        prepareCommit: options.prepareCommit,
         onRecovered: options.onRecovered ?? (notice => console.warn(notice)),
         onDidWrite: async (_destination, text, name) => {
             if (name === 'edit.json') {

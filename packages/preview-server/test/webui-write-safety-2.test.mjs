@@ -86,7 +86,11 @@ async function startServer(t, projectArg, { cleanupRoot, env, lint = true, extra
     if (cleanupRoot) await rm(cleanupRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const base = `http://127.0.0.1:${port}`;
-  await waitForServer(`${base}/api/summary`);
+  try {
+    await waitForServer(`${base}/api/raw-edit.json`);
+  } catch (error) {
+    throw new Error(`${error.message}\n${stderr}`, { cause: error });
+  }
   return { base, port, stderr: () => stderr };
 }
 
@@ -514,10 +518,12 @@ test('履歴の復元は期待ハッシュを照合し、2 つ目のファイル
     const chflags = flag => new Promise(resolve => spawn('chflags', [flag, captionsPath]).once('exit', resolve));
     assert.equal(await chflags('uchg'), 0);
     t.after(() => chflags('nouchg'));
+    const beforeFailure = dirCount(path.join(env.project, '.akari', 'history'));
     const failed = await post(env.base, '/api/edit-history/restore', { id: restoreTo });
     assert.notEqual(failed.status, 200, await failed.text());
     assert.equal(await readFile(editPath, 'utf8'), editNow, '1 つ目（edit.json）も元へ戻す');
     assert.equal(await readFile(captionsPath, 'utf8'), lockedCaptions);
+    assert.equal(dirCount(path.join(env.project, '.akari', 'history')), beforeFailure);
     assert.equal(await chflags('nouchg'), 0);
     await writeFile(captionsPath, captionsNow);
   }
@@ -629,4 +635,22 @@ test('古くても回収できない注釈ロックは期限内に 409 になる
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), '409');
   assert.equal(await readFile(path.join(lock, 'keep'), 'utf8'), 'keep');
+});
+
+test('lint で拒否された全体 PUT は履歴を残さず、成功時は元の状態を 1 世代だけ残す', async (t) => {
+  const env = await makeServer(t);
+  if (!env) return;
+  const history = path.join(env.project, '.akari', 'history');
+  const editPath = path.join(env.project, 'edit.json');
+  const before = await readFile(editPath, 'utf8');
+  const bad = await post(env.base, '/api/edit.json', {}, { method: 'PUT' });
+  assert.equal(bad.status, 422, await bad.text());
+  assert.equal(dirCount(history), 0);
+  assert.equal(await readFile(editPath, 'utf8'), before);
+  const ok = await post(env.base, '/api/item-write', JSON.parse(moveBody(11)));
+  const saved = await ok.text();
+  assert.equal(ok.status, 200, saved);
+  const { snapshot } = JSON.parse(saved);
+  assert.equal(dirCount(history), 1);
+  assert.equal(await readFile(path.join(history, snapshot.id, 'edit.json'), 'utf8'), before);
 });

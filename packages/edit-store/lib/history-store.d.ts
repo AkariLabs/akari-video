@@ -19,12 +19,15 @@ export interface SnapshotOptions {
 export interface RestoreOptions {
     files?: readonly string[];
     write?: (files: Record<string, string>) => Promise<void>;
+    writeWithSnapshot?: (files: Record<string, string>, label: string) => Promise<HistoryMeta | null>;
 }
 export interface RestoreResult {
     restored: HistoryMeta;
     snapshot: HistoryMeta | null;
 }
 export declare function snapshot(options: SnapshotOptions): Promise<HistoryMeta | null>;
+/** 確定前に正本を読み取り、保存の成功後に世代を公開できるようにする。 */
+export declare function captureSnapshot(options: SnapshotOptions): Promise<(() => Promise<HistoryMeta>) | null>;
 export declare function list(projectDir: string): Promise<HistoryMeta[]>;
 export declare function renameRetryWarningLogged(error: unknown): boolean;
 /** 一時的な共有違反などで rename が拒まれたときだけ再試行する。 */

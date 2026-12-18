@@ -117,6 +117,8 @@ export type TransactionOptions = {
     writeUnchanged?: boolean;
     requireRecovery?: boolean;
     validatePath?: WritePathValidator;
+    /** 競合確認の後で退避を読み取り、書き込み成功後に公開する。 */
+    prepareCommit?: () => Promise<(() => Promise<void>) | undefined>;
     onRecovered?: (notice: string) => void;
     onWillWrite?: (destination: string, name: string) => void;
     onDidWrite?: (path: string, content: string, name: string) => void | Promise<void>;
@@ -150,6 +152,8 @@ export interface GuardedWriteOptions extends DeferredLintOptions {
     expectedHashes?: Record<string, string | null>;
     requireRecovery?: boolean;
     validatePath?: WritePathValidator;
+    /** 競合確認の後で退避を読み取り、書き込み成功後に公開する。 */
+    prepareCommit?: () => Promise<(() => Promise<void>) | undefined>;
 }
 export declare function writeProjectFilesGuarded(projectRoot: string, candidates: LintCandidates, options?: GuardedWriteOptions): Promise<void>;
 export declare function captureProjectLintBaseline(projectRoot: string): Promise<void>;

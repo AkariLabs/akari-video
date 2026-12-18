@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DEFAULT_HISTORY_KEEP = exports.DEFAULT_HISTORY_FILES = void 0;
 exports.snapshot = snapshot;
+exports.captureSnapshot = captureSnapshot;
 exports.list = list;
 exports.renameRetryWarningLogged = renameRetryWarningLogged;
 exports.renameWithRetry = renameWithRetry;
@@ -97,6 +98,12 @@ async function prune(directory, keep) {
     }
 }
 async function snapshot(options) {
+    const publish = await captureSnapshot(options);
+    return publish ? publish() : null;
+}
+/** 確定前に正本を読み取り、保存の成功後に世代を公開できるようにする。 */
+async function captureSnapshot(options) {
+    await assertHistoryDirectoryInsideProject(options.projectDir);
     const files = safeFiles(options.files ?? exports.DEFAULT_HISTORY_FILES);
     const contents = new Map();
     for (const file of files) {
@@ -110,31 +117,33 @@ async function snapshot(options) {
     }
     if (contents.size === 0)
         return null;
-    await assertHistoryDirectoryInsideProject(options.projectDir);
     const at = (options.now ?? new Date()).toISOString();
-    const directory = historyDir(options.projectDir);
-    await fs_1.promises.mkdir(directory, { recursive: true });
-    const stamp = at.replace(/[:.]/g, '-');
-    const id = await reserveId(directory, `${stamp}-${slug(options.label)}`);
-    const destination = (0, path_1.join)(directory, id);
-    const savedFiles = [...contents.keys()];
-    const meta = {
-        id,
-        label: options.label,
-        at,
-        files: savedFiles,
-        sha256: Object.fromEntries([...contents].map(([file, content]) => [file, hash(content)]))
+    return async () => {
+        await assertHistoryDirectoryInsideProject(options.projectDir);
+        const directory = historyDir(options.projectDir);
+        await fs_1.promises.mkdir(directory, { recursive: true });
+        const stamp = at.replace(/[:.]/g, '-');
+        const id = await reserveId(directory, `${stamp}-${slug(options.label)}`);
+        const destination = (0, path_1.join)(directory, id);
+        const savedFiles = [...contents.keys()];
+        const meta = {
+            id,
+            label: options.label,
+            at,
+            files: savedFiles,
+            sha256: Object.fromEntries([...contents].map(([file, content]) => [file, hash(content)]))
+        };
+        try {
+            await Promise.all([...contents].map(([file, content]) => fs_1.promises.writeFile((0, path_1.join)(destination, file), content)));
+            await fs_1.promises.writeFile((0, path_1.join)(destination, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
+        }
+        catch (error) {
+            await fs_1.promises.rm(destination, { recursive: true, force: true });
+            throw error;
+        }
+        await prune(directory, Math.max(1, options.keep ?? exports.DEFAULT_HISTORY_KEEP));
+        return meta;
     };
-    try {
-        await Promise.all([...contents].map(([file, content]) => fs_1.promises.writeFile((0, path_1.join)(destination, file), content)));
-        await fs_1.promises.writeFile((0, path_1.join)(destination, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
-    }
-    catch (error) {
-        await fs_1.promises.rm(destination, { recursive: true, force: true });
-        throw error;
-    }
-    await prune(directory, Math.max(1, options.keep ?? exports.DEFAULT_HISTORY_KEEP));
-    return meta;
 }
 async function readDirectoryEntry(directory, id) {
     try {
@@ -280,6 +289,10 @@ async function restore(projectDir, id, options = {}) {
     }
     if (Object.keys(candidates).length === 0)
         throw new Error('History entry contains no files');
+    if (options.writeWithSnapshot) {
+        const before = await options.writeWithSnapshot(candidates, `restore-from-${id}`);
+        return { restored: entry, snapshot: before };
+    }
     const before = await snapshot({
         projectDir,
         label: `restore-from-${id}`,

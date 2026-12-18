@@ -105,7 +105,8 @@ async function openProject(dir, opts = {}) {
             await (0, write_gate_1.writeProjectFilesGuarded)(dir, candidates, {
                 expectedHashes: options.expectedHashes,
                 requireRecovery: options.requireRecovery,
-                validatePath: options.validatePath
+                validatePath: options.validatePath,
+                prepareCommit: options.prepareCommit
             });
             for (const key of written) {
                 if (key === editName)

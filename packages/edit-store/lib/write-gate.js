@@ -847,6 +847,7 @@ async function writeProjectFilesTransactional(projectRoot, input, options = {}) 
             ? [] : [{ name, next: candidate.next, original: originals[index] }]);
         if (!writes.length)
             return { written: [], ...(recovered ? { recovered } : {}) };
+        const publish = await options.prepareCommit?.();
         if (!compared) {
             // 従来の保存は順に atomic rename する。失敗時も前のファイルを戻さない。
             for (let index = 0; index < writes.length; index++) {
@@ -866,6 +867,7 @@ async function writeProjectFilesTransactional(projectRoot, input, options = {}) 
                 }
                 catch { /* rename 後の通知は保存を失敗にしない。 */ }
             }
+            await publish?.();
             return { written: writes.map(item => item.name), ...(recovered ? { recovered } : {}) };
         }
         const id = (0, crypto_1.randomUUID)();
@@ -955,6 +957,7 @@ async function writeProjectFilesTransactional(projectRoot, input, options = {}) 
         }
         catch { /* 片付けは次回へ持ち越す。 */ }
         await cleanupJournal(projectRoot, id, options, !workExisted);
+        await publish?.();
         return { written: writes.map(item => item.name), ...(recovered ? { recovered } : {}) };
     }
     finally {
@@ -987,6 +990,7 @@ async function writeProjectFilesGuarded(projectRoot, candidates, options = {}) {
         writeUnchanged: true,
         requireRecovery: options.requireRecovery,
         validatePath: options.validatePath,
+        prepareCommit: options.prepareCommit,
         onRecovered: options.onRecovered ?? (notice => console.warn(notice)),
         onDidWrite: async (_destination, text, name) => {
             if (name === 'edit.json') {

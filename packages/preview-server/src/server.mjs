@@ -25,7 +25,7 @@ import {
 } from '../../edit-store/lib/write-gate.js';
 import { serializeCaptions, serializeEdit } from '../../edit-store/lib/canonical.js';
 import { openProject } from '../../edit-store/lib/project.js';
-import { list as listHistory, restore as restoreHistory, snapshot as snapshotHistory } from '../../edit-store/lib/history-store.js';
+import { list as listHistory, restore as restoreHistory, captureSnapshot } from '../../edit-store/lib/history-store.js';
 import {
   applyCaptionStylePresets,
   toAnchorCaptions,
@@ -1148,14 +1148,25 @@ function collectBody(req) {
   });
 }
 
-// 編集履歴の退避・lint ゲート・冗長な自書き込みの抑止を、既存 PUT と項目書き込みで共有する。
-async function snapshotEditBeforeWrite(label = 'Web プレビューで編集') {
-  try {
-    return await snapshotHistory({ projectDir: projectRoot, label });
-  } catch (historyError) {
-    console.error('[history] 退避に失敗しました', historyError.message);
-    return null;
-  }
+async function writeWithHistory(label, write) {
+  let snapshot = null;
+  await write(async () => {
+    let publish;
+    try {
+      publish = await captureSnapshot({ projectDir: projectRoot, label });
+    } catch (error) {
+      console.error('[history] 退避に失敗しました', error.message);
+    }
+    if (!publish) return undefined;
+    return async () => {
+      try {
+        snapshot = await publish();
+      } catch (error) {
+        console.error('[history] 退避に失敗しました', error.message);
+      }
+    };
+  });
+  return snapshot;
 }
 
 // 画面が書き込みごとに付ける操作 ID（x-akari-op-id）。保存・復元の通知（reload / captions-reload）に
@@ -1339,7 +1350,7 @@ async function commitPlannedWrite(plan) {
   // 履歴が退避するのは edit.json と captions.json だけ。断片 HTML だけの変更では退避しない
   // （中身の同じ世代が積まれ、元に戻すが「何も起きない 1 手」になるのを防ぐ）。
   const jsonChanged = Object.keys(files).length > 0;
-  const snapshot = plan.snapshot === false || !jsonChanged ? null : await snapshotEditBeforeWrite(plan.label);
+  let snapshot = null;
   const fragment = plan.fragment?.changed ? plan.fragment : null;
   let fragmentName;
   let materializedCreated = false;
@@ -1359,7 +1370,11 @@ async function commitPlannedWrite(plan) {
     if ('edit.json' in files) markSelfWrite();
     if ('captions.json' in files) markSelfWrite('captions.json');
     if (fragmentName) markSelfWrite(fragmentName);
-    await writeProjectFilesGuarded(projectRoot, files, { ...previewWriteOptions, expectedHashes });
+    const write = prepareCommit => writeProjectFilesGuarded(projectRoot, files, {
+      ...previewWriteOptions, expectedHashes, prepareCommit,
+    });
+    if (plan.snapshot === false || !jsonChanged) await write();
+    else snapshot = await writeWithHistory(plan.label, write);
   } catch (error) {
     if (materializedCreated) {
       try {
@@ -1407,6 +1422,7 @@ function runTargetedWrite(build) {
 
 
 function respondEditWriteFailure(res, error) {
+  if (isWriteConflict(error)) return respondConflict(res, error);
   if (Array.isArray(error?.findings)) {
     return respond(res, 422, { error: 'Lint failed', findings: error.findings });
   }
@@ -1499,7 +1515,6 @@ const router = {
         await prepareProjectWrite();
         // 画面が summary を取った時点の正本と違えば、古い射影との差分で他の変更を戻さないよう何もしない。
         assertExpectedHashes(expected);
-        const taken = await snapshotEditBeforeWrite('Web プレビューで編集');
         markSelfWrite();
         if (req.headers['x-akari-preview-projection'] === '1') {
           const project = await openProject(projectRoot);
@@ -1510,7 +1525,9 @@ const router = {
           );
           applyPreviewProjection(project, parsed, baseline);
           // 確定時（edit-store のロックの中）にも照合する。ほかのプロセスが間に書いていれば 409。
-          await project.save({ ...previewWriteOptions, lint: !noLint, expectedHashes: expected });
+          return writeWithHistory('Web プレビューで編集', prepareCommit => project.save({
+            ...previewWriteOptions, lint: !noLint, expectedHashes: expected, prepareCommit,
+          }));
         } else {
           const text = serializeEdit(parsed);
           if (!noLint) {
@@ -1518,9 +1535,10 @@ const router = {
             if (!lintResult.pass) makeLintWriteError(lintResult.findings);
           }
           markSelfWrite();
-          await writeProjectFilesGuarded(projectRoot, { 'edit.json': text }, { ...previewWriteOptions, expectedHashes: expected });
+          return writeWithHistory('Web プレビューで編集', prepareCommit => writeProjectFilesGuarded(
+            projectRoot, { 'edit.json': text }, { ...previewWriteOptions, expectedHashes: expected, prepareCommit },
+          ));
         }
-        return taken;
       });
       wss.broadcast(withOpId({ type: 'reload', ts: Date.now() }, req));
       respond(res, 200, { ok: true, snapshot, history: historyStatus({ jsonChanged: true, snapshot }) });
@@ -1558,9 +1576,9 @@ const router = {
         }
         markSelfWrite();
         return restoreHistory(projectRoot, id, {
-          write: candidates => writeProjectFilesGuarded(projectRoot, candidates, {
-            ...previewWriteOptions, expectedHashes: current,
-          }),
+          writeWithSnapshot: (candidates, label) => writeWithHistory(label, prepareCommit => writeProjectFilesGuarded(
+            projectRoot, candidates, { ...previewWriteOptions, expectedHashes: current, prepareCommit },
+          )),
         });
       });
       wss.broadcast(withOpId({ type: 'reload', ts: Date.now() }, req));
@@ -1622,7 +1640,6 @@ const router = {
       const snapshot = await withProjectWriteLock(async () => {
         await prepareProjectWrite();
         assertExpectedHashes(expected);
-        const taken = await snapshotEditBeforeWrite(i18nT('preview.outputPreview.window.changeCaptionPlacementAction'));
         if (!noLint) {
           const lintResult = await lintProjectCandidates(projectRoot, { 'captions.json': text });
           if (!lintResult.pass) {
@@ -1630,8 +1647,10 @@ const router = {
           }
         }
         markSelfWrite('captions.json');
-        await writeProjectFilesGuarded(projectRoot, { 'captions.json': text }, { ...previewWriteOptions, expectedHashes: expected });
-        return taken;
+        return writeWithHistory(i18nT('preview.outputPreview.window.changeCaptionPlacementAction'),
+          prepareCommit => writeProjectFilesGuarded(projectRoot, { 'captions.json': text }, {
+            ...previewWriteOptions, expectedHashes: expected, prepareCommit,
+          }));
       });
       wss.broadcast(withOpId({ type: 'captions-reload', ts: Date.now() }, req));
       respond(res, 200, { ok: true, snapshot, history: historyStatus({ jsonChanged: true, snapshot }) });
