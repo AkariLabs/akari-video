@@ -31,12 +31,12 @@ const Host = vm.runInNewContext('(class {' + compiled.slice(start, end) + '})', 
   caption_zone_write_1: captions
 });
 
-async function captionTextSession(t) {
+async function captionTextSession(t, fields = {}) {
   const directory = await fs.mkdtemp(join(tmpdir(), 'preview-caption-text-session-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'captions.json');
   const before = JSON.stringify({ captions: [
-    { id: 'c-0001', start: 0, end: 1, text: '東京', edited: false }
+    { id: 'c-0001', start: 0, end: 1, text: '東京', edited: false, ...fields }
   ] }, null, 2) + '\n';
   await fs.writeFile(path, before);
   const read = () => fs.readFile(path, 'utf8');
@@ -93,6 +93,21 @@ test('preview Esc restores the bytes before typing and formatting, including bef
   await f.save({ text: '東京' }, 'cancel');
   assert.equal(await f.read(), f.before);
   assert.deepEqual(f.history, []);
+});
+
+test('returning to the original text restores original runs and replays explicit styling', async t => {
+  const color = { from: 2, to: 3, style: { color: '#ff0000' } };
+  const f = await captionTextSession(t, { text: '東京駅', runs: [color] });
+  const bold = { ...f.bold, from: 0, to: 2 };
+  await f.save({ run: bold, draftText: { before: '東京駅', current: '東京駅' } }, 'draft');
+  await f.save({ text: '東京' }, 'draft');
+  assert.equal((await f.cue()).runs.some(run => run.style.color), false);
+  await f.save({ text: '東京駅' }, 'draft');
+  await f.save({ text: '東京駅' }, 'commit');
+
+  assert.equal((await f.cue()).text, '東京駅');
+  assert.deepEqual((await f.cue()).runs, [color, { from: 0, to: 2, style: { font_weight: 900 } }]);
+  assert.deepEqual(f.history, [{ before: f.before, after: await f.read() }]);
 });
 
 test('the first range style write rejects text changed since the preview editor opened', async t => {

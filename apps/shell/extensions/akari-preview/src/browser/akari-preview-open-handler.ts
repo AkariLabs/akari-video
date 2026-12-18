@@ -131,6 +131,9 @@ import {
     persistCaptionGroupPosition,
     persistCaptionGroupZone,
     persistCaptionText,
+    captionTextFields,
+    replayCaptionRangeOperations,
+    type CaptionRangeOperation,
     updateCaptionTextSource,
     persistCaptionZone,
     updateCaptionToolStyleSource,
@@ -488,7 +491,8 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
     protected lastCaptionRunNotice: string | undefined;
     readonly id = 'akari-preview-open-handler';
     protected readonly onDidWriteCaptionEmitter = new Emitter<PreviewCaptionWrite>();
-    protected readonly captionTextSessions = new Map<string, Pick<PreviewCaptionWrite, 'before' | 'after'>>();
+    protected readonly captionTextSessions = new Map<string, Pick<PreviewCaptionWrite, 'before' | 'after'>
+        & { rangeOperations: readonly CaptionRangeOperation[] }>();
     readonly onDidWriteCaption: TheiaEvent<PreviewCaptionWrite> = this.onDidWriteCaptionEmitter.event;
     // 「最近この URI へ書いた」台帳。URI 文字列キーと resourceSuffix キーの両方を入れる
     // （ワークスペース watcher は realpath 済みの URI で通知してくるため、シンボリックリンクを
@@ -7975,12 +7979,16 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                         const source = await this.readText(captionsUri);
                         const candidate = updateCaptionTextSource(source, request.captionId, request.patch.text);
                         const saved = await this.persistPreviewCaptionSnapshot(widget, captionsUri, source, candidate, { draft: true, session });
-                        this.captionTextSessions.set(key, saved);
+                        this.captionTextSessions.set(key, { ...saved, rangeOperations: session?.rangeOperations ?? [] });
                         this.refreshCaptionsAfterHistoryWrite(captionsUri.toString(), false);
                     }
                 } else {
-                    const source = await this.readText(captionsUri);
-                    const candidate = updateCaptionTextSource(source, request.captionId, request.patch.text);
+                    const replay = session?.rangeOperations.length && request.patch.text.normalize('NFC').trim()
+                        === captionTextFields(session.before, request.captionId).text;
+                    const source = replay ? session.after : await this.readText(captionsUri);
+                    const candidate = replay
+                        ? replayCaptionRangeOperations(session.before, request.captionId, session.rangeOperations)
+                        : updateCaptionTextSource(source, request.captionId, request.patch.text);
                     const lintResult = await this.previewService.lintEditCandidate({ editUri: captionsUri.toString(), candidateText: candidate });
                     if (!lintResult.pass) throw new Error(lintResult.errors[0] ?? renderT('preview.openHandler.ui.lintRejectedMessage'));
                     const saved = await this.persistPreviewCaptionSnapshot(widget, captionsUri, source, candidate, { session });
@@ -8117,8 +8125,14 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                     const result = await persistOptions.lint(candidate);
                     if (result.pass) {
                         if (sessionRun) {
+                            const edit = runPatch.run;
+                            if (edit.kind !== 'style' && edit.kind !== 'role') {
+                                throw new Error(t('preview.outputPreview.window.invalidCaptionWriteRequestError'));
+                            }
+                            const display = captionTextFields(textSource, request.captionId).display;
                             const updated = await this.persistPreviewCaptionSnapshot(widget, captionsUri, originalText, candidate, { session });
-                            this.captionTextSessions.set(key, updated);
+                            this.captionTextSessions.set(key, { ...updated,
+                                rangeOperations: [...(session?.rangeOperations ?? []), { edit, display }] });
                         } else {
                             await persistOptions.write(candidate);
                         }

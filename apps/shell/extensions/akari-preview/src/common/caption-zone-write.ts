@@ -1,6 +1,6 @@
 import { t } from './preview-text';
-import { applyCaptionTextEdit, captionStyleFitsFrame, TEXTSTYLE_CATALOG,
-    type CaptionTextEditRecord } from '@akari-video/edit-store';
+import { applyCaptionTextEdit, captionStyleFitsFrame, rebaseCaptionRuns, TEXTSTYLE_CATALOG, updateCaptionRunsInSource,
+    type CaptionRunEdit, type CaptionTextEditRecord } from '@akari-video/edit-store';
 
 export const PREVIEW_CAPTION_ZONES = [
     'top-left', 'top', 'top-right',
@@ -476,6 +476,31 @@ export function updateCaptionZoneSource(source: string, captionId: string, zone:
         && !Array.isArray(caption.text_style) ? caption.text_style as Record<string, unknown> : {};
     caption.text_style = { ...currentStyle, zone };
     return `${JSON.stringify(root, undefined, 2)}\n`;
+}
+
+export function captionTextFields(source: string, captionId: string): { text: string; display: string } {
+    const list = captionList(JSON.parse(source));
+    const caption = list[captionIndex(list, captionId)] as CaptionTextEditRecord;
+    return { text: caption.text, display: caption.display_text ?? caption.text };
+}
+
+export type CaptionRangeEdit = Extract<CaptionRunEdit, { kind: 'style' | 'role' }>;
+export type CaptionRangeOperation = { edit: CaptionRangeEdit; display: string };
+
+/** Replay the user's range operations on the original cue, including its existing runs. */
+export function replayCaptionRangeOperations(source: string, captionId: string,
+    operations: readonly CaptionRangeOperation[]): string {
+    const { display } = captionTextFields(source, captionId);
+    for (const operation of operations) {
+        const edit = operation.edit;
+        const range = operation.display === display ? edit
+            : rebaseCaptionRuns(operation.display, display, [{ from: edit.from, to: edit.to }]).runs[0];
+        // A range on text that was subsequently removed has no target in the original cue.
+        if (!range) continue;
+        if ('needs_review' in range && range.needs_review) throw new Error(t('preview.webUi.write.conflict'));
+        source = updateCaptionRunsInSource(source, captionId, { ...edit, from: range.from, to: range.to });
+    }
+    return source;
 }
 
 /** Update one cue's text. Blank text removes that cue because captions.schema forbids blank text. */
