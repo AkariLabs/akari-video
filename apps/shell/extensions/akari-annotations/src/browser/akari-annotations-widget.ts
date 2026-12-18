@@ -4107,20 +4107,16 @@ export class AkariAnnotationsWidget extends BaseWidget {
                         source?: string
                     ): Promise<string> => {
                         if (!location.editUri) throw new Error(t('annotations.annotationsWidget.ui.missingEditJsonError'));
-                        let afterSource = source;
-                        await commitCaptionStyleBatch(styles, source,
-                            async () => {
-                                const content = (await this.fileService.readFile(location.captionsUri)).value.toString();
-                                afterSource ??= content;
-                                return content;
-                            },
-                            async captionsSource => {
-                                afterSource = captionsSource;
-                                await this.annotationsService.writeEditSnapshot({
-                                    editUri: location.editUri!.toString(), captionsUri, projectRootUri, captionsSource
-                                });
+                        const before = source ?? (await this.fileService.readFile(location.captionsUri)).value.toString();
+                        let afterSource = before;
+                        await commitCaptionStyleBatch(styles, before, async () => before, async captionsSource => {
+                            await writeCaptionSnapshot(this.annotationsService, {
+                                editUri: location.editUri!.toString(), captionsUri, projectRootUri, captionsSource,
+                                expectedHashes: { captions: projectFileContentHash(before) }
                             });
-                        return afterSource ?? '';
+                            afterSource = captionsSource;
+                        });
+                        return afterSource;
                     };
                     const appliedSource = await applyStyles(nextStyles, captionsSource);
                     const feedback = request.kind === 'caption-style-font-family'

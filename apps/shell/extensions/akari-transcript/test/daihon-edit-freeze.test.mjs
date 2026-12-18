@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { promises as fs } from 'node:fs';
+import { projectFileHash, writeAtomic } from '@akari-video/edit-store/lib/write-gate';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const { CaptionWriteQueue, captionTemporaryPath } = require('../../akari-annotations/lib/node/caption-write-queue.js');
+const { CaptionWriteQueue } = require('../../akari-annotations/lib/node/caption-write-queue.js');
 const { DaihonCaptionEditQueue, DaihonCaptionInput, DaihonReloadQueue, decideDaihonCaptionEdit, shouldReloadDaihonChanges } =
     require('../lib/common/daihon-caption-edit-queue.js');
+const { mkdir, mkdtemp, readFile, readdir, rm, writeFile } = fs;
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function fakeClock() {
@@ -57,34 +59,37 @@ test('重なる字幕の読み書きはファイルごとに順序を守り、�
     assert.equal(text, '二');
 });
 
-test('字幕 RPC の読みと書きを重ねても最後の本文が実ファイルに残る', async () => {
+test('字幕 RPC の読みと書きを重ねても最後の本文が実ファイルに残る', { timeout: 10000 }, async t => {
     const { AkariAnnotationsServiceImpl } = require('../../akari-annotations/lib/node/akari-annotations-service.js');
     const root = await mkdtemp(join(tmpdir(), 'akari-caption-queue-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
     const captionsPath = join(root, 'captions.json');
-    try {
-        await writeFile(captionsPath, `${JSON.stringify([{ id: 'c', start: 0, end: 1, text: '元', edited: false }])}\n`);
-        const service = new AkariAnnotationsServiceImpl();
-        let release;
-        let entered;
-        const writing = new Promise(resolve => { entered = resolve; });
-        let calls = 0;
-        service.writeCaptionAtomic = async (path, content) => {
-            if (++calls === 1) {
-                await new Promise(resolve => { release = resolve; entered(); });
+    await writeFile(captionsPath, JSON.stringify([{ id: 'c', start: 0, end: 1, text: '元', edited: false }]));
+    const service = new AkariAnnotationsServiceImpl();
+    const enteringRename = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const rename = fs.rename.bind(fs);
+    const written = [];
+    t.mock.method(fs, 'rename', async (source, destination) => {
+        if (destination === captionsPath) {
+            written.push(JSON.parse(await readFile(source, 'utf8'))[0].text);
+            if (written.length === 1) {
+                enteringRename.resolve();
+                await release.promise;
             }
-            await writeFile(path, content);
-        };
-        const target = { captionsUri: pathToFileURL(captionsPath).toString(),
-            projectRootUri: pathToFileURL(root).toString(), captionId: 'c', draft: true };
-        const first = service.setCaptionFields({ ...target, text: '一' });
-        await writing;
-        const second = service.setCaptionFields({ ...target, text: '二' });
-        release();
-        await Promise.all([first, second]);
-        assert.equal(JSON.parse(await readFile(captionsPath, 'utf8'))[0].text, '二');
-    } finally {
-        await rm(root, { recursive: true, force: true });
-    }
+        }
+        return rename(source, destination);
+    });
+    const target = { captionsUri: pathToFileURL(captionsPath).toString(),
+        projectRootUri: pathToFileURL(root).toString(), captionId: 'c', draft: true };
+    const first = service.setCaptionFields({ ...target, text: '一' });
+    await Promise.race([enteringRename.promise, first.then(() => { throw new Error('captions were not atomically renamed'); })]);
+    const second = service.setCaptionFields({ ...target, text: '二' });
+    const third = service.setCaptionFields({ ...target, text: '三' });
+    release.resolve();
+    await Promise.all([first, second, third]);
+    assert.deepEqual(written, ['一', '三']);
+    assert.equal(JSON.parse(await readFile(captionsPath, 'utf8'))[0].text, '三');
 });
 
 test('待ち行列に溜まった同一字幕の draft は最新だけを書き、全呼び出しが結果を受ける', async () => {
@@ -346,27 +351,58 @@ test('ファイル監視と連続確定の再読込を一回にまとめ、実�
     assert.equal(runs, 2);
 });
 
-test('同じ pid と時刻でも一時ファイル名は重複せず、.akari の有無で置き場を変える', () => {
-    const paths = Array.from({ length: 300 }, () => captionTemporaryPath('/project/captions.json', true, 12, () => 0.5));
-    assert.equal(new Set(paths).size, 300);
-    assert.ok(paths.every(path => path.startsWith('/project/.akari/cache/write-tmp/')));
-    assert.match(captionTemporaryPath('/project/captions.json', false, 12, () => 0.5),
-        /^\/project\/captions\.json\.12\.[0-9]+\.[a-z0-9]+\.tmp$/u);
+test('同じ pid と時刻の連続保存でも同じ宛先の一時ファイル名は重複しない', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'akari-caption-temp-names-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const captionsPath = join(root, 'captions.json');
+    t.mock.method(Date, 'now', () => 12);
+    const staged = [];
+    await Promise.all(Array.from({ length: 300 }, (_, index) =>
+        writeAtomic(captionsPath, String(index), async (source, destination) => {
+            assert.equal(dirname(source), root);
+            assert.match(basename(source), /^captions\.json\.[0-9]+\.[0-9]+\.tmp$/u);
+            staged.push(source);
+            await fs.rename(source, destination);
+        })));
+    assert.equal(new Set(staged).size, 300);
+    assert.equal(await readFile(captionsPath, 'utf8'), '299');
+    assert.deepEqual(await readdir(root), ['captions.json']);
 });
 
-test('字幕の atomic 保存は .akari の中で一時ファイルを使い、rename 後は残さない', async () => {
+test('字幕の atomic 保存は共有の退避を先に作り、保存後に一時ファイルを残さない', async t => {
     const { AkariAnnotationsServiceImpl } = require('../../akari-annotations/lib/node/akari-annotations-service.js');
     const root = await mkdtemp(join(tmpdir(), 'akari-caption-temp-'));
-    try {
-        await mkdir(join(root, '.akari'));
-        const service = new AkariAnnotationsServiceImpl();
-        await service.writeCaptionAtomic(join(root, 'captions.json'), '本文');
-        assert.equal(await readFile(join(root, 'captions.json'), 'utf8'), '本文');
-        assert.deepEqual(await readdir(root), ['.akari', 'captions.json']);
-        assert.deepEqual(await readdir(join(root, '.akari', 'cache', 'write-tmp')), []);
-    } finally {
-        await rm(root, { recursive: true, force: true });
-    }
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const captionsPath = join(root, 'captions.json');
+    const akari = join(root, '.akari');
+    await mkdir(akari);
+    const original = JSON.stringify([{ id: 'c', start: 0, end: 1, text: '元', edited: false }]);
+    await writeFile(captionsPath, original);
+    const service = new AkariAnnotationsServiceImpl();
+    const rename = fs.rename.bind(fs);
+    let stagedPath;
+    t.mock.method(fs, 'rename', async (source, destination) => {
+        if (destination === captionsPath) {
+            stagedPath = source;
+            await fs.access(join(akari, 'write.lock'));
+            const journal = JSON.parse(await readFile(join(akari, 'write-journal.json'), 'utf8'));
+            const [entry] = journal.files;
+            assert.equal(entry.path, 'captions.json');
+            assert.match(entry.backup, /^\.akari\/work\/journal\//u);
+            assert.equal(await readFile(join(root, entry.backup), 'utf8'), original);
+            assert.equal(entry.original_hash, projectFileHash(original));
+            assert.equal(entry.next_hash, projectFileHash(await readFile(source, 'utf8')));
+            assert.equal(await readFile(destination, 'utf8'), original);
+        }
+        return rename(source, destination);
+    });
+    await service.setCaptionFields({ captionsUri: pathToFileURL(captionsPath).toString(),
+        projectRootUri: pathToFileURL(root).toString(), captionId: 'c', draft: true, text: '本文' });
+    assert.ok(stagedPath);
+    await assert.rejects(fs.access(stagedPath), { code: 'ENOENT' });
+    assert.equal(JSON.parse(await readFile(captionsPath, 'utf8'))[0].text, '本文');
+    assert.deepEqual((await readdir(root)).sort(), ['.akari', 'captions.json']);
+    assert.deepEqual(await readdir(akari), []);
 });
 
 test('編集中の字幕と一時ファイルだけならリロードせず、他ファイル混在なら行う', () => {

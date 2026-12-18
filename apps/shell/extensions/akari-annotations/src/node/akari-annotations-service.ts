@@ -4,7 +4,7 @@ import { ApplicationServer } from '@theia/core/lib/common/application-protocol';
 import URI from '@theia/core/lib/common/uri';
 import { writeAtomic, writeProjectFilesGuarded, writeProjectFilesTransactional, captureProjectLintBaseline,
     scheduleProjectLint, writeSavedByStamp, recoverInterruptedProjectWriteDetailed, assertNoCamelCaseTransitionOut,
-    ConflictError, projectFileHash, type EditLintGateResult } from '@akari-video/edit-store/lib/write-gate';
+    ConflictError, lintProjectCandidates, projectFileHash, type EditLintGateResult } from '@akari-video/edit-store/lib/write-gate';
 import { applyCaptionStyle as applyCaptionStyleWrite, clearCaptionStyle as clearCaptionStyleWrite,
     reapplyCaptionStyle as reapplyCaptionStyleWrite, setCaptionSize as setCaptionSizeWrite,
     applyCaptionLookMigration, type CaptionWriteOptions } from '@akari-video/edit-store/lib/caption-style-write';
@@ -3081,13 +3081,19 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         let hash = request.expectedHashes?.captions !== undefined ? request.expectedHashes.captions
             : snapshot === undefined ? writeHash(await readWriteSource(path)) : projectFileHash(snapshot);
         let next = candidates[captionsName];
+        let before = snapshot;
         for (let attempt = 1; ; attempt++) {
             const files: Record<string, CaptionFileWrite> = { [captionsName]: { expectedHash: hash, next } };
             if (editHash !== undefined) files[editName] = { expectedHash: editHash, next: candidates[editName] ?? null };
+            const captionSnapshot = request.captionSnapshot && before !== undefined
+                ? this.extendCaptionSnapshot(request.captionSnapshot, before, next, captionsName)
+                : undefined;
             try {
-                await this.writeCaptionTransaction(projectDir, 'caption-snapshot', files,
-                    { writeUnchanged: request.expectedHashes === undefined && snapshot === undefined });
-                return { committed: false };
+                await this.writeCaptionTransaction(projectDir, 'caption-snapshot', files, {
+                    draft: request.captionDraft && !(editName in candidates),
+                    writeUnchanged: request.expectedHashes === undefined && snapshot === undefined
+                });
+                return { committed: false, ...(captionSnapshot ? { captionSnapshot } : {}) };
             } catch (error) {
                 if (!(error instanceof ConflictError)) throw error;
                 if (attempt < CAPTION_WRITE_ATTEMPTS && snapshot !== undefined && !(editName in candidates)
@@ -3096,7 +3102,23 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
                     if (latest !== null) {
                         try {
                             next = rebaseCaptionSource(snapshot, candidates[captionsName], latest, captionsName);
+                            if (request.lintRebasedCaptions && next !== candidates[captionsName]) {
+                                // The preview already linted its candidate. Compare new errors only
+                                // when the merge produced different bytes.
+                                const lint = await lintProjectCandidates(projectDir, { [captionsName]: next });
+                                if (lint.errors.length) {
+                                    const { errors } = await lintProjectCandidates(projectDir, { [captionsName]: latest });
+                                    const remaining = new Map<string, number>();
+                                    for (const issue of errors) remaining.set(issue, (remaining.get(issue) ?? 0) + 1);
+                                    for (const issue of lint.errors) {
+                                        const count = remaining.get(issue) ?? 0;
+                                        if (!count) throw new Error(issue);
+                                        remaining.set(issue, count - 1);
+                                    }
+                                }
+                            }
                             hash = projectFileHash(latest);
+                            before = latest;
                             continue;
                         } catch (rebaseError) {
                             if (!(rebaseError instanceof ConflictError || rebaseError instanceof SyntaxError)) throw rebaseError;

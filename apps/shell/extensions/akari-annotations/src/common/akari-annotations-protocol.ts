@@ -832,6 +832,10 @@ export interface WriteEditSnapshotRequest {
     captionsSource?: string;
     captionsBaseSource?: string;
     editBaseSource?: string;
+    captionSnapshot?: true | CaptionWriteSnapshot;
+    captionDraft?: boolean;
+    /** For callers that linted the original candidate before sending it. */
+    lintRebasedCaptions?: boolean;
     expectedHashes?: { edit?: string | null; captions?: string | null };
 }
 
