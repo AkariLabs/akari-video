@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, normalize } from "node:path";
 import test from "node:test";
 
 import { applyColorIntakeToEdit } from "../../media-bin/src/color-intake.mjs";
+import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
+import { readRenderEdit } from "../src/internal-render.mjs";
 import {
   applyColorIntakeDeclaredInputs,
   ensureOutputDoesNotReplaceInput,
@@ -277,7 +279,6 @@ test("Linux prepares single-cut ProRes 4444 and records alpha loss", { skip: !ha
     "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
     join(root, edit.sources[0].path),
   ]);
-  const { readRenderEdit } = await import("../src/internal-render.mjs");
   assert.equal(readRenderEdit(edit, join(root, ".akari", "render-tmp")).edit.cuts.length, 1);
   const intake = await prepareRenderColorIntake(edit, {
     projectRoot: root, platform: "linux", env: {},
@@ -316,7 +317,6 @@ test("Linux always keeps overlapping transparent WebM in the alpha layer path", 
   edit.tracks.push({ id: "v2", lane: "visual", items: [{
     id: "top-layer", at: 0, duration: 30, source: { kind: "media", src: "top", in: 0, out: 1 },
   }] });
-  const { readRenderEdit } = await import("../src/internal-render.mjs");
   const tmp = join(root, ".akari", "render-tmp");
   assert.ok(readRenderEdit(edit, tmp).edit.layers.some(layer => layer.src === path));
   const options = {
@@ -329,7 +329,6 @@ test("Linux always keeps overlapping transparent WebM in the alpha layer path", 
   assert.equal(intake.edit.sources[1].path, path);
   const projected = readRenderEdit(intake.edit, tmp).edit;
   assert.ok(projected.layers.some(layer => layer.src === path));
-  const { prepareAlphaLayers } = await import("../../media-bin/src/alpha-intake.mjs");
   const alpha = await prepareAlphaLayers(projected, { projectRoot: root });
   const mask = alpha.layerResults.find(entry => entry.layer.id === "top-layer");
   assert.equal(mask?.intake?.ok, true, mask?.intake?.reason);
@@ -404,6 +403,49 @@ async function makeAlphaProject(t, suffix) {
 const alphaRenderOptions = {
   platform: "linux", engine: "osr", env: { AKARI_EXPORT_INTERMEDIATE: "always" },
 };
+
+test("export preparation keeps an opaque MOV layer and its declared mask on every platform", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+}, async t => {
+  const { root, edit } = await makeProject({ tagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const src = "assets/top.mov";
+  const mask = "assets/top.mask.mp4";
+  runFfmpeg(["-i", join(root, edit.sources[0].path), "-c", "copy", join(root, src)]);
+  await copyFile(join(root, edit.sources[0].path), join(root, mask));
+  edit.sources.push({ id: "top", path: src }, { id: "mask", path: mask });
+  edit.tracks.push({ id: "v2", lane: "visual", items: [{
+    id: "top-layer", at: 0, duration: 30, mask: "mask",
+    source: { kind: "media", src: "top", in: 0, out: 1 },
+  }] });
+  await writeFile(join(root, "edit.json"), JSON.stringify(edit));
+  const originalEdit = readRenderEdit(edit, join(root, ".akari", "render-tmp")).edit;
+  const declaredInputs = await enumerateDeclaredRenderInputs({ projectRoot: root, edit: originalEdit });
+  const originalMask = await readFile(join(root, mask));
+  const options = {
+    projectRoot: root, env: {}, originalEdit, declaredInputs, outputPath: join(root, "export.mp4"),
+  };
+  for (const platform of ["linux", "darwin", "win32"]) {
+    await t.test(platform, async () => {
+      const intake = await prepareRenderColorIntake(edit, { ...options, platform });
+      assert.deepEqual(intake.edit.sources, edit.sources);
+      assert.ok(intake.results.every(result => result.action === "none"), JSON.stringify(intake.results));
+      const alpha = await prepareAlphaLayers(originalEdit, { projectRoot: root });
+      assert.deepEqual(alpha.warnings, []);
+      assert.equal(alpha.layerResults.find(result => result.layer.id === "top-layer").intake.alpha, false);
+      const layer = alpha.edit.layers.find(value => value.id === "top-layer");
+      assert.deepEqual([normalize(layer.src), normalize(layer.mask)], [normalize(src), normalize(mask)]);
+      assert.deepEqual(await readFile(join(root, mask)), originalMask);
+      assert.deepEqual((await readdir(join(root, "assets"))).sort(), ["tagged.mp4", "top.mask.mp4", "top.mov"]);
+    });
+  }
+  await t.test("a failed alpha probe explains the potential mask collision", async () => {
+    await writeFile(join(root, src), "invalid MOV");
+    await assert.rejects(prepareRenderColorIntake(edit, options),
+      /alpha intake would replace a declared input: .*top\.mask\.mp4.*could not determine alpha for .*top\.mov/u);
+    assert.deepEqual(await readFile(join(root, mask)), originalMask);
+  });
+});
 
 for (const suffix of ["color", "mask"]) {
   test(`render refuses an alpha ${suffix} output that would overwrite an original before writing`, {

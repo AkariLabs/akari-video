@@ -57,6 +57,7 @@ import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
 import { alphaMaskPathFor, colorPathFor, prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
 import {
   applyColorIntakeToEdit, collectUsedSourceIds, ensureColorIntake, exportIntermediatePolicy, exportSourceLayerUsage,
+  hasVideoAlpha, probeVideoColor,
 } from "../../media-bin/src/color-intake.mjs";
 import { resolveCanonicalCaptionFontAsset } from "./caption-font.mjs";
 import { exportWithOsr, resolveOsrLauncher } from "../../osr-export/src/index.mjs";
@@ -476,16 +477,31 @@ export async function prepareRenderColorIntake(normalizedEdit, {
     for (const path of outputInputs) protectedPaths.add(path);
     const sourcePaths = withMediaBindings(original.sources.flatMap(source => [source.path, source.proxy]));
     for (const path of pathAliases(sourcePaths.map(path => resolve(projectRoot, path)))) protectedPaths.add(path);
-    // Use the alpha resolver with a read-only ensure to check the whole batch before any
-    // conversion, including the cache names it selects for library inputs.
+    // Use the alpha resolver to find the actual destinations, including library cache paths.
+    // Probe only metadata here so the batch can be checked before intake writes anything.
     await prepareAlphaLayers(original, {
       projectRoot, env, resolveInput,
       ensure(input, { colorOut = colorPathFor(input), maskOut = alphaMaskPathFor(input) }) {
+        let probeFailure;
+        try {
+          const video = probeVideoColor(input, { includeAlpha: true });
+          if (!hasVideoAlpha(video)) {
+            if (video?.pix_fmt && video.pix_fmt !== "unknown") return { ok: true, alpha: false };
+            probeFailure = "video pixel format unavailable";
+          }
+        } catch (error) {
+          probeFailure = messageOf(error);
+        }
+        // With an inconclusive probe, refuse only a potential overwrite. Otherwise let the
+        // existing alpha intake handle the probe failure as it normally would.
+        const detail = probeFailure ? ` (could not determine alpha for ${relative(projectRoot, input)}: ${probeFailure})` : "";
         for (const path of [colorOut, maskOut]) {
           if (pathOverlapsInputs(path, protectedPaths)) {
-            throw new RefusalError(`alpha intake would replace a declared input: ${relative(projectRoot, path)}`);
+            throw new RefusalError(`alpha intake would replace a declared input: ${relative(projectRoot, path)}${detail}`);
           }
-          if (outputAliases) assertOutputPathAvailable(path, outputAliases);
+          if (outputAliases && pathOverlapsInputs(path, outputAliases)) {
+            throw new RefusalError(`--out must not replace an input file${detail}`);
+          }
         }
         return { ok: true, alpha: false };
       },

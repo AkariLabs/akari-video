@@ -137,7 +137,8 @@ test("real HEVC conversion preserves VFR PTS, rotation, HDR color tags and two A
     "-itsoffset", "0.125", "-f", "lavfi", "-i", "sine=frequency=800:duration=0.75",
     "-map", "0:v", "-map", "1:a", "-map", "2:a",
     "-vf", "select=not(eq(n\\,2)+eq(n\\,5))", "-fps_mode:v", "vfr",
-    "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:pools=1:frame-threads=1",
+    "-c:v", "libx265", "-preset", "ultrafast",
+    "-x265-params", "log-level=error:pools=1:frame-threads=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
     "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-colorspace", "bt2020nc",
     "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-color_range", "pc", "-c:a", "aac",
     base,
@@ -145,6 +146,10 @@ test("real HEVC conversion preserves VFR PTS, rotation, HDR color tags and two A
   command("ffmpeg", ["-v", "error", "-y", "-display_rotation:v:0", "90", "-i", base, "-map", "0", "-c", "copy", input]);
   const original = readFileSync(input);
   const before = inspect(input);
+  assert.equal(before.streams[0].color_space, "bt2020nc");
+  assert.equal(before.streams[0].color_primaries, "bt2020");
+  assert.equal(before.streams[0].color_transfer, "smpte2084");
+  assert.equal(before.streams[0].color_range, "pc");
   const result = await ensureColorIntake(input, { ...linux, ...options });
   assert.equal(result.ok, true, result.reason);
   assert.equal(result.action, "intermediate");

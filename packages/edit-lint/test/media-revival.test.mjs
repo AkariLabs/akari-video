@@ -154,7 +154,7 @@ test("--media runs per referenced source, caches ffprobe, and reports three shor
     );
     assert.deepEqual(
       result.findings.filter(finding => finding.check === "media.volume").map(finding => finding.path),
-      ["assets/clip.mp4#source=clip", "assets/vo.m4a#source=vo"],
+      [join("assets", "clip.mp4#source=clip"), join("assets", "vo.m4a#source=vo")],
     );
     assert.equal(result.findings.filter((finding) => finding.check === "media.silence").length, 2);
     assert.ok(result.findings.some(
