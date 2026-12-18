@@ -42,7 +42,7 @@ test("install whisper selects HTTP_PROXY, honors lowercase precedence and NO_PRO
     response.end(payload);
   }));
   const proxy = await listen(t, createServer((request, response) => {
-    requests.push(["proxy", request.url]);
+    requests.push(["proxy", request.url, request.headers.host]);
     response.setHeader("Location", `${direct}/model`);
     if (new URL(request.url).pathname === "/redirect") response.writeHead(302).end();
     else response.end(payload);
@@ -65,9 +65,15 @@ test("install whisper selects HTTP_PROXY, honors lowercase precedence and NO_PRO
     model: modelAt(redirect),
   });
   assert.equal(redirected.outcome, "installed", redirected.message);
+  const defaultPortUrl = "http://model.test/model";
+  const defaultPort = await installWhisperModel({
+    homeDir: await tempHome(t), env: { HTTP_PROXY: proxy }, model: modelAt(defaultPortUrl),
+  });
+  assert.equal(defaultPort.outcome, "installed", defaultPort.message);
   assert.deepEqual(requests, [
-    ["proxy", url], ["proxy", url], ["direct", "/model"], ["direct", "/model"], ["direct", "/model"],
-    ["proxy", redirect], ["direct", "/model"],
+    ["proxy", url, new URL(url).host], ["proxy", url, new URL(url).host],
+    ["direct", "/model"], ["direct", "/model"], ["direct", "/model"],
+    ["proxy", redirect, "127.0.0.1:1"], ["direct", "/model"], ["proxy", defaultPortUrl, "model.test"],
   ]);
 });
 
@@ -130,6 +136,60 @@ async function tlsIdentity(name) {
   return { key, cert };
 }
 
+test("Whisper sends the origin Host through an HTTP CONNECT proxy", { timeout: 5000 }, async (t) => {
+  const identity = await tlsIdentity("model");
+  const tlsConnect = tls.connect;
+  t.mock.method(tls, "connect", (options) => tlsConnect({ ...options, ca: identity.cert }));
+  const requests = [];
+  const origin = new URL(await listen(t, createHttpsServer(identity, (request, response) => {
+    requests.push([request.url, request.headers.host]);
+    if (request.headers.host !== "model.test" || request.url === "/loop") {
+      response.writeHead(301, { location: request.url }).end();
+    } else if (request.url === "/release") {
+      response.writeHead(302, { location: "/asset" }).end();
+    } else {
+      response.end(payload);
+    }
+  })));
+  const connects = [];
+  const proxy = await listen(t, createServer().on("connect", (request, socket, head) => {
+    connects.push([request.url, request.headers.host]);
+    const upstream = connect(Number(origin.port), origin.hostname, () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) upstream.write(head);
+      socket.pipe(upstream).pipe(socket);
+    });
+    upstream.once("error", () => socket.destroy());
+    socket.once("close", () => upstream.destroy());
+  }));
+  const authority = ["model.test:443", "model.test:443"];
+  const env = { HTTPS_PROXY: proxy };
+
+  await t.test("default-port Host avoids a self-redirect and follows the release redirect", async (t) => {
+    const result = await installWhisperModel({
+      homeDir: await tempHome(t), env, model: modelAt("https://model.test/release"),
+    });
+    assert.equal(requests[0]?.[1], "model.test");
+    assert.equal(result.outcome, "installed", result.message);
+    assert.deepEqual(await readFile(result.path), payload);
+    assert.deepEqual(requests, [["/release", "model.test"], ["/asset", "model.test"]]);
+    assert.deepEqual(connects, [authority, authority]);
+  });
+
+  await t.test("a self-redirect fails after one request", async (t) => {
+    requests.length = 0;
+    connects.length = 0;
+    const result = await installWhisperModel({
+      homeDir: await tempHome(t), env, model: modelAt("https://model.test/loop"),
+    });
+    assert.equal(result.outcome, "failed");
+    assert.match(result.message, /HTTP 301/);
+    assert.equal(connects.length, 1);
+    assert.deepEqual(connects, [authority]);
+    assert.deepEqual(requests, [["/loop", "model.test"]]);
+  });
+});
+
 test("HTTPS proxy and redirected HTTPS model each use their own TLS identity", { timeout: 5000 }, async (t) => {
   const [proxyIdentity, modelIdentity] = await Promise.all(["proxy", "model"].map(tlsIdentity));
   const tlsConnect = tls.connect;
@@ -143,7 +203,7 @@ test("HTTPS proxy and redirected HTTPS model each use their own TLS identity", {
 
   const requests = [];
   const origin = new URL(await listen(t, createHttpsServer(modelIdentity, (request, response) => {
-    requests.push([request.url, request.socket.servername, request.headers["proxy-authorization"], request.headers.authorization]);
+    requests.push([request.url, request.socket.servername, request.headers.host, request.headers["proxy-authorization"], request.headers.authorization]);
     if (request.url === "/redirect") response.writeHead(302, { location: "/model" }).end();
     else response.end(payload);
   })));
@@ -171,8 +231,8 @@ test("HTTPS proxy and redirected HTTPS model each use their own TLS identity", {
   assert.deepEqual(await readFile(result.path), payload);
   assert.deepEqual(connects, Array(2).fill([modelAuthority, "proxy.test", proxyAuth]));
   assert.deepEqual(requests, [
-    ["/redirect", "model.test", undefined, undefined],
-    ["/model", "model.test", undefined, undefined],
+    ["/redirect", "model.test", modelAuthority, undefined, undefined],
+    ["/model", "model.test", modelAuthority, undefined, undefined],
   ]);
 
   const withIpProxy = await installWhisperModel({
