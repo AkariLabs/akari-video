@@ -541,7 +541,7 @@ cli_tar_exclusions() {
 }
 
 fetch_release_tarball() {
-    local ref="$1" dest="$2" path tar_version exclusion
+    local ref="$1" dest="$2" path tar_version exclusion url safe_url http_status
     local base="https://codeload.github.com/$REPO/tar.gz"
     local curl_log="${dest%/*}/curl.log" tar_log="${dest%/*}/tar.log"
     local curl_args=(-fsSL)
@@ -564,33 +564,31 @@ fetch_release_tarball() {
     while :; do
         # Keep the HTTP status off the archive stream. Diagnostics from a tag
         # miss are discarded when we retry with the generic ref URL.
+        url="$base/$path"
         if curl "${curl_args[@]}" --write-out '%{stderr}AKARI_CURL_HTTP_STATUS=%{http_code}\n' \
-            --globoff -- "$base/$path" 2>"$curl_log" |
+            --globoff -- "$url" 2>"$curl_log" |
             tar "${tar_args[@]}" 2>"$tar_log"; then
-            pipeline_status=(0 0)
+            cat "$tar_log" >&2
+            return 0
         else
             pipeline_status=("${PIPESTATUS[@]}")
         fi
+        http_status="$(sed -nE 's/^AKARI_CURL_HTTP_STATUS=([0-9]{3})$/\1/p' "$curl_log")"
         if [[ "${AKARI_REF+x}" && "$path" == "refs/tags/$ref" && "${pipeline_status[0]}" == 22 ]] &&
-            grep -Fxq 'AKARI_CURL_HTTP_STATUS=404' "$curl_log"; then
+            [[ "$http_status" == 404 ]]; then
             path="$ref"
             continue
         fi
-        sed '/^AKARI_CURL_HTTP_STATUS=[0-9][0-9][0-9]$/d' "$curl_log" >&2
         cat "$tar_log" >&2
-        if [[ "${pipeline_status[0]}" == 0 && "${pipeline_status[1]}" == 0 ]]; then
-            return 0
-        fi
-        err "  Archive transfer failed (curl exit ${pipeline_status[0]}, tar exit ${pipeline_status[1]})." >&2
+        # Raw curl diagnostics may also contain sensitive URLs.
+        safe_url="$(node -p 'const url = new URL(process.argv[1]); url.origin + url.pathname' "$url" 2>/dev/null)" ||
+            safe_url="(URL unavailable)"
+        err "  Archive transfer failed for $safe_url (HTTP ${http_status:-unknown}, curl exit ${pipeline_status[0]}, tar exit ${pipeline_status[1]})." >&2
         # Exit 2 signals a blocked HTTP request or a connection that never
         # reached HTTP. A 404 or a bad archive keeps the ordinary failure path.
-        if [[ "${pipeline_status[0]}" == 22 ]] &&
-            grep -Eq '^AKARI_CURL_HTTP_STATUS=(401|403|407|451)$' "$curl_log"; then
-            return 2
-        fi
-        case "${pipeline_status[0]}" in
-            5|6|7|28|35|52|55|56)
-                if grep -Fxq 'AKARI_CURL_HTTP_STATUS=000' "$curl_log"; then return 2; fi ;;
+        case "${pipeline_status[0]}:$http_status" in
+            22:401|22:403|22:407|22:451|5:000|6:000|7:000|28:000|35:000|52:000|55:000|56:000)
+                return 2 ;;
         esac
         return 1
     done
@@ -681,7 +679,12 @@ fetch_release_git() {
 
 fetch_release() {
     local ref="$1" dest="$2" status
-    if fetch_release_tarball "$ref" "$dest"; then return 0; else status=$?; fi
+    if fetch_release_tarball "$ref" "$dest"; then
+        install_source=tarball
+        return 0
+    else
+        status=$?
+    fi
     if [[ "$TARGET_OS" == macos ]]; then mac_checkout_hint; fi
     [[ "$TARGET_OS" == linux && "$status" == 2 ]] || return 1
     if ! has git; then
@@ -695,6 +698,7 @@ fetch_release() {
         err "  git could not fetch $REPO ($ref)." >&2
         return 1
     fi
+    install_source=git
 }
 
 check_app_files() {
@@ -722,8 +726,8 @@ check_app_files() {
 
 # Stage and validate on the destination filesystem. Keep the previous app
 # until the rename succeeds, reusing node_modules for the subsequent npm install.
-update_install() (
-    local ref="$1" stage next previous moved_modules=false
+stage_install() (
+    local ref="$1" stage next previous install_source moved_modules=false
     stage="$(mktemp -d "$INSTALL_PARENT/.akari-install.XXXXXX")" || return 1
     next="$stage/app"
     previous="$stage/previous"
@@ -758,8 +762,14 @@ update_install() (
         fi
     fi
     # renameSync replaces an empty destination and refuses a non-empty one.
-    node -e 'require("fs").renameSync(process.argv[1], process.argv[2])' "$next" "$INSTALL_DIR"
+    node -e 'require("fs").renameSync(process.argv[1], process.argv[2])' "$next" "$INSTALL_DIR" || return 1
+    printf '%s\n' "$install_source" >&3
 )
+
+update_install() {
+    # Capture the source on fd 3 while leaving progress on the caller's stdout.
+    INSTALL_SOURCE="$(stage_install "$1" 3>&1 >&4)"
+} 4>&1
 
 apply_cli_workspaces() {
     (cd "$1" && node -e "const fs = require('fs'); const p = 'package.json'; const pkg = JSON.parse(fs.readFileSync(p, 'utf8')); pkg.workspaces = ['packages/*']; fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + '\n');")
@@ -884,6 +894,7 @@ if [[ -z "$TARGET_REF" ]]; then
     warn "Directory exists but was not created by this installer: $INSTALL_DIR — skipping download."
     check_app_files "$INSTALL_DIR" || exit 1
     TARGET_REF="$(node -p 'require(process.argv[1]).version' "$INSTALL_DIR/packages/akari-launcher/package.json")"
+    INSTALL_SOURCE=existing
     if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
         apply_cli_workspaces "$INSTALL_DIR"
     fi
@@ -1051,20 +1062,22 @@ echo ""
 echo -e "    2. 作業用ディレクトリを作って移動"
 echo -e "       ${MUTED}mkdir ~/my-first-video && cd ~/my-first-video${NC}"
 echo ""
+preview_step=3
 if [[ "$NO_AGENT" != "1" ]]; then
-    echo -e "    3. ${AGENT_NAME} を起動（プロジェクトが自動生成される）"
+    echo -e "    ${preview_step}. ${AGENT_NAME} を起動（プロジェクトが自動生成される）"
     echo -e "       ${MUTED}akari${NC}"
     echo ""
+    preview_step=$((preview_step + 1))
 fi
-echo -e "    4. 別の端末でプレビューサーバーを起動"
+echo -e "    ${preview_step}. 別の端末でプレビューサーバーを起動"
 echo -e "       ${MUTED}akari --preview${NC}"
 echo ""
 echo -e "${MUTED}Docs: https://github.com/$REPO/blob/main/docs/getting-started.ja.md${NC}"
 echo ""
 
 "$NODE_BIN" -e '
-    const [app, akari, node, ref, akari_home, render_cut, ready] = process.argv.slice(1);
+    const [app, akari, node, ref, akari_home, render_cut, ready, source] = process.argv.slice(1);
     console.log("AKARI_INSTALL_RESULT " + JSON.stringify({
-        app, akari, node, ref, akari_home, render_cut, export_ready: ready === "true",
+        app, akari, node, ref, akari_home, render_cut, export_ready: ready === "true", source,
     }));
-' "$INSTALL_DIR" "$AKARI_ENTRYPOINT" "$NODE_BIN" "$TARGET_REF" "$AKARI_HOME" "$INSTALL_DIR/$RENDER_CUT" "$EXPORT_READY"
+' "$INSTALL_DIR" "$AKARI_ENTRYPOINT" "$NODE_BIN" "$TARGET_REF" "$AKARI_HOME" "$INSTALL_DIR/$RENDER_CUT" "$EXPORT_READY" "$INSTALL_SOURCE"

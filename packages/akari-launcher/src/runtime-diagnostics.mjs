@@ -178,7 +178,6 @@ export async function resolveDoctorReport(options = {}) {
   const gpuExport = await resolveGpuExportAvailability({ ...options, env, platform });
   const falKey = resolveFalKeySource({ env, homeDirectory: options.homeDirectory });
   const akariHome = resolveAkariHome(env);
-  const cliShimDir = join(akariHome, 'cli', 'bin');
   const report = {
     cli: {
       version: options.cliVersion ?? readOwnVersion(),
@@ -194,10 +193,7 @@ export async function resolveDoctorReport(options = {}) {
     ffprobe: mediaBin.ffprobe,
     gpu_export: gpuExport,
     fal_key: falKey,
-    path: {
-      cli_shim_dir: cliShimDir,
-      on_path: pathContains(pathEnv, cliShimDir, platform),
-    },
+    path: describeCliPath(akariHome, pathEnv, platform, options.launcherDirectory ?? THIS_DIRECTORY),
   };
   let exportLauncher;
   if (platform === 'linux') {
@@ -548,14 +544,35 @@ function describeMediaExecutable(executable) {
   return { path: executable, origin: normalized.includes('/media-bin/') ? 'media-bin' : 'path' };
 }
 
-function pathContains(pathEnv, directory, platform) {
-  const delimiter = platform === 'win32' ? ';' : path.delimiter;
-  const normalize = (value) => {
-    const normalized = resolve(value);
-    return platform === 'win32' ? normalized.toLowerCase() : normalized;
+function describeCliPath(akariHome, pathEnv, platform, launcherDirectory) {
+  const windows = platform === 'win32';
+  const desktopBin = join(akariHome, 'cli', 'bin');
+  const entryName = windows ? 'akari.cmd' : 'akari';
+  const candidates = windows ? [desktopBin] : [join(akariHome, 'bin'), desktopBin];
+  const checkout = windows ? launcherCheckout(launcherDirectory) : null;
+  if (checkout) candidates.push(checkout);
+  const installed = candidates.filter((directory) => isExecutableFile(join(directory, entryName)));
+  if (installed.length === 0) return { cli_shim_dir: desktopBin, on_path: false, entry_exists: false };
+
+  const canonicalDirectory = (directory) => {
+    try {
+      const physical = realpathSync.native(directory);
+      return windows ? physical.toLowerCase() : physical;
+    } catch {
+      return null;
+    }
   };
-  const expected = normalize(directory);
-  return pathEnv.split(delimiter).filter(Boolean).some((entry) => normalize(entry) === expected);
+  const installedPaths = installed.map(canonicalDirectory);
+  for (const entry of pathEnv.split(windows ? ';' : ':')) {
+    if (windows && !entry) continue;
+    const directory = entry || '.';
+    // Check the literal PATH entry before resolving any '..' segments.
+    if (!isExecutableFile(`${directory}${path.sep}${entryName}`)) continue;
+    const physical = canonicalDirectory(directory);
+    const match = physical && installed[installedPaths.indexOf(physical)];
+    if (match) return { cli_shim_dir: match, on_path: true, entry_exists: true };
+  }
+  return { cli_shim_dir: installed[0], on_path: false, entry_exists: true };
 }
 
 export function determineDoctorVerdict(report) {
@@ -594,8 +611,8 @@ function doctorNextSteps(report, exportLauncher) {
   if (missingLibraries?.length) {
     steps.push(cliText('cli.doctor.steps.electronMissingLibs', { names: missingLibraries.join(', ') }));
   }
-  if (!report.path.on_path && report.render_cut.origin !== 'monorepo') {
-    steps.push(cliText('cli.doctor.steps.pathMissing'));
+  if (report.path.entry_exists && !report.path.on_path) {
+    steps.push(cliText('cli.doctor.steps.pathMissing', { directory: report.path.cli_shim_dir }));
   }
   if (report.fal_key?.source === 'missing') {
     steps.push(cliText('cli.doctor.steps.falMissing'));

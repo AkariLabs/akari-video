@@ -102,6 +102,7 @@ CLI は既定で `~/.akari/app/` にインストールされます。インス�
 AI エージェントの設定を省くには、導入コマンドで `bash -s -- --no-agent` を使うか、`AKARI_INSTALL_NO_AGENT=1` を設定します。
 成功時の標準出力の最終行は `AKARI_INSTALL_RESULT ` で始まり、絶対パス、導入した版、`export_ready` が JSON で続きます。
 シェルの起動設定を読まない場合でも、結果の `akari` に表示された `$AKARI_HOME/bin/akari` の絶対パスをそのまま実行できます。
+`source` は取得方法を示します。値は `tarball`、`git`、既存のチェックアウトを使った場合は `existing` です。
 
 Linux でローカル文字起こしを使うには、[Whisper の導入手順](./how-to/faq.ja.md#linux-cli-で文字起こし)を参照してください。
 
