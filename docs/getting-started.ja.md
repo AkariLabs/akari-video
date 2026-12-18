@@ -86,7 +86,9 @@ curl -fsSL https://raw.githubusercontent.com/AkariLabs/akari-video/main/install.
 - ffmpeg（何もしなくて OK — `npm install` が同梱の GPL ビルドを自動で取得します。
   sha256 検証付き。PATH に ffmpeg があればそちらを優先）
 
-`install.sh` は git も不要です — リポジトリを tarball で取得します。
+`install.sh` は通常、リポジトリを tarball で取得するため git は不要です。
+Linux では tarball へのアクセスが遮断されるか到達できない場合、git があれば取得を試みます。更新フィードで導入する版が分からない場合も git でタグを調べます。
+macOS では、目的の版を手動で `git clone` したフォルダを、インストーラーに `bash -s -- -d /path/to/checkout` で渡せます。
 CLI は既定で `~/.akari/app/` にインストールされます。インストール先は
 `AKARI_INSTALL_DIR` で上書きできます。`~/.akari/app/` はアップデート時にディレクトリごと
 入れ替えてよい領域です。一方、`~/.akari/` 直下のその他の項目（`assets/`、`avatars/`、

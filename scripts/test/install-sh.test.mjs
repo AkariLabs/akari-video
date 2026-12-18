@@ -9,6 +9,8 @@ import test from 'node:test';
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const installer = join(repo, 'install.sh');
 const archiveBase = 'https://codeload.github.com/AkariLabs/akari-video/tar.gz';
+const gitUrl = 'https://github.com/AkariLabs/akari-video.git';
+const commitSha = '0123456789abcdef0123456789abcdef01234567';
 const launcher = 'packages/akari-launcher/bin/akari.mjs';
 const renderCut = 'packages/render-cut/bin/render-cut.mjs';
 const portable = 'node-v20.20.2-linux-x64';
@@ -41,6 +43,11 @@ const fakeTools = {
         printf '%s\n' '[{"name":"v1.7.9"},{"name":"v1.8.0-beta.5"}]' ;;
       https://nodejs.org/*) cp "$TEST_ROOT/portable.tgz" "$output" ;;
       https://codeload.github.com/*)
+        if [[ -n "$TEST_ARCHIVE_CURL_EXIT" ]]; then
+          printf 'curl: (%s) Could not reach codeload.github.com\n' "$TEST_ARCHIVE_CURL_EXIT" >&2
+          printf 'AKARI_CURL_HTTP_STATUS=000\n' >&2
+          exit "$TEST_ARCHIVE_CURL_EXIT"
+        fi
         [[ -z "$output" ]] || exec cp "$TEST_ROOT/release.tgz" "$output"
         case "$url" in
           */tar.gz/refs/tags/*) http="${'$'}{TEST_TAG_HTTP:-200}" ;;
@@ -61,6 +68,84 @@ const fakeTools = {
         fi
         [[ "$http" == 200 ]] || exit 22
         exit "$TEST_CURL_EXIT" ;;
+      *) exit 99 ;;
+    esac`,
+  git: String.raw`
+    printf '%s\n' "$*" >> "$TEST_ROOT/git"
+    [[ "$GIT_TERMINAL_PROMPT" == 0 && -z "$GIT_CONFIG_COUNT" ]] || exit 97
+    if [[ "$TEST_CHECK_GIT_ENV" == 1 ]]; then
+      if [[ "$HOME" != /dev/null || -e "${'$'}{XDG_CONFIG_HOME:-$HOME/.config}/git/config" ||
+            "$GIT_CONFIG_GLOBAL" != /dev/null || "$GIT_ASKPASS" != /bin/false ]]; then
+        echo 'fatal: fixture git inherited caller settings' >&2
+        exit 97
+      fi
+    fi
+    if [[ "$TEST_GIT" != available ]]; then
+      echo "fatal: fixture git transport unavailable" >&2
+      exit 128
+    fi
+    dest="$PWD"
+    while [[ "$1" == -C || "$1" == -c ]]; do
+      if [[ "$1" == -C ]]; then dest="$2"; fi
+      shift 2
+    done
+    command="$1"; shift
+    if [[ "$TEST_GIT_SPARSE" == unsupported && " $* " == *" --filter=blob:none "* ]]; then
+      exit 129
+    fi
+    case "$command" in
+      ls-remote)
+        [[ " $* " == *" $TEST_GIT_URL "* ]] || exit 98
+        last="${'$'}{!#}"
+        if [[ "$last" == "$TEST_GIT_URL" ]]; then
+          printf '%s\n' "$TEST_GIT_TAGS"
+        else
+          awk -v ref="$last" '$2 == ref { print; found=1 } END { if (!found) exit 2 }' <<< "$TEST_GIT_TAGS"
+        fi
+        ;;
+      clone)
+        [[ " $* " == *" --depth 1 "* && " $* " == *" $TEST_GIT_URL "* ]] || exit 98
+        while [[ "$1" != --branch ]]; do shift; done
+        ref="$2"; dest="${'$'}{!#}"
+        if grep -Fxq -- "$ref" <<< "$TEST_GIT_BRANCHES"; then selected="branch:$ref"
+        elif awk -v ref="refs/tags/$ref" '$2 == ref { found=1 } END { exit !found }' <<< "$TEST_GIT_TAGS"; then selected="tag:$ref"
+        else exit 128
+        fi
+        mkdir -p "$dest/.git"
+        printf '%s\n' "$selected" > "$dest/.git/HEAD" ;;
+      init) mkdir -p "$dest/.git" ;;
+      fetch)
+        [[ " $* " == *" --depth 1 "* && ( " $* " == *" $TEST_GIT_URL "* || " $* " == *" origin "* ) ]] || exit 98
+        ref="${'$'}{!#}"
+        case "$ref" in
+          refs/tags/*)
+            if ! awk -v ref="$ref" '$2 == ref { found=1 } END { exit !found }' <<< "$TEST_GIT_TAGS"; then
+              echo "fatal: couldn't find remote ref $ref" >&2
+              exit 128
+            fi
+            selected="tag:${'$'}{ref#refs/tags/}" ;;
+          "$TEST_SHA") selected="sha:$ref" ;;
+          *) exit 98 ;;
+        esac
+        printf '%s\n' "$selected" > "$dest/.git/FETCH_HEAD"
+        ;;
+      checkout)
+        [[ "$2" == --detach ]] || exit 98
+        cat "$dest/.git/$3" > "$dest/git-ref" || exit 98
+        for entry in "$TEST_ROOT/release/"*; do
+          if [[ -f "$dest/.git/sparse" && ( "$entry" == */apps || "$entry" == */evidence ) ]]; then continue; fi
+          cp -R "$entry" "$dest/" || exit 98
+        done
+        printf '%s\n' "$dest/"* > "$TEST_ROOT/git-worktree" ;;
+      config) [[ "$1" == remote.origin.url && "$2" == "$TEST_GIT_URL" ]] || exit 98 ;;
+      rev-parse) [[ "$1" == --verify && "$2" == FETCH_HEAD ]] || exit 98
+        selected="$(cat "$dest/.git/FETCH_HEAD")"
+        awk -v ref="refs/tags/${'$'}{selected#tag:}" '$2 == ref { print $1 }' <<< "$TEST_GIT_TAGS" ;;
+      sparse-checkout)
+        [[ "$TEST_GIT_SPARSE" != unsupported ]] || exit 1
+        [[ "$1" == set && "$2" == --no-cone && "$3" == '/*' && "$4" == '!/apps/' && "$5" == '!/evidence/' ]] || exit 98
+        touch "$dest/.git/sparse" ;;
+      symbolic-ref) grep -q '^branch:' "$dest/.git/HEAD" ;;
       *) exit 99 ;;
     esac`,
   tar: String.raw`
@@ -193,6 +278,11 @@ async function fixture(t, { missing = '', oldLauncher = false, archiveLink = '',
     TEST_BSD_TAR: hasBsdTar ? '1' : '0',
     TEST_TAR_KIND: 'gnu',
     TEST_FEED: 'available',
+    TEST_GIT: 'unavailable',
+    TEST_GIT_URL: gitUrl,
+    TEST_SHA: commitSha,
+    TEST_GIT_TAGS: tagList('v1.7.9'),
+    TEST_GIT_BRANCHES: 'main\nmaster\nfeature/x',
     TEST_STABLE_FEED: '{"schema":1,"product":"1.7.9"}',
     TEST_CURL_EXIT: '0',
     TEST_ELECTRON: 'complete',
@@ -505,6 +595,217 @@ test('uses the stable feed by default and the prerelease feed when beta is reque
   assert.equal(stable.node, join(f.bin, 'node'));
   assert.equal(resultLine(f.run({ AKARI_CHANNEL: 'beta' })).ref, 'v1.8.0-beta.5');
   assert.match(await readFile(join(f.root, 'curl'), 'utf8'), /\/updates\/latest\.json[\s\S]*\/updates\/prerelease\.json/);
+  await assert.rejects(readFile(join(f.root, 'git')), { code: 'ENOENT' });
+});
+
+const gitFallback = { TEST_GIT: 'available', TEST_TAG_HTTP: '403', GIT_CONFIG_COUNT: '1' };
+
+for (const blocked of [{ TEST_TAG_HTTP: '403' }, { TEST_TAG_HTTP: '401' }, { TEST_TAG_HTTP: '407' },
+  { TEST_TAG_HTTP: '451' }, { TEST_ARCHIVE_CURL_EXIT: '6' }, { TEST_ARCHIVE_CURL_EXIT: '7' }]) {
+  test(`Linux stages a shallow git checkout when the archive is blocked (${Object.values(blocked)[0]})`, async t => {
+    const f = await fixture(t);
+    const result = f.run({ ...gitFallback, ...blocked, AKARI_REF: 'v1.7.9' });
+    const installed = resultLine(result);
+    assert.equal(installed.ref, 'v1.7.9');
+    assert.equal(await readFile(join(installed.app, 'git-ref'), 'utf8'), 'tag:v1.7.9\n');
+    assert.match(result.stdout, /using git/i);
+    assert.match(await readFile(join(f.root, 'git'), 'utf8'), /clone .*--depth 1 .*v1\.7\.9/);
+    const entries = await readdir(installed.app);
+    for (const excluded of ['.git', 'apps', 'evidence']) assert.ok(!entries.includes(excluded), excluded);
+    for (const kept of ['apps', 'evidence']) {
+      assert.equal(await readFile(join(installed.app, 'packages/sample', kept, 'keep'), 'utf8'), '');
+    }
+  });
+}
+
+for (const ref of ['feature/x', commitSha]) {
+  test(`Linux honors explicit git ref ${ref}`, async t => {
+    const f = await fixture(t);
+    // The tag URL can be missing while access to the generic URL is blocked.
+    const result = f.run({
+      ...gitFallback, AKARI_REF: ref, TEST_TAG_HTTP: '404', TEST_REF_HTTP: '403',
+    });
+    const installed = resultLine(result);
+    assert.equal(installed.ref, ref);
+    assert.equal(await readFile(join(installed.app, 'git-ref'), 'utf8'), `${ref === commitSha ? 'sha' : 'branch'}:${ref}\n`);
+    assert.deepEqual(await requestedUrls(f), [`${archiveBase}/refs/tags/${ref}`, `${archiveBase}/${ref}`]);
+    assert.ok((await readFile(join(f.root, 'git'), 'utf8')).split(/\s+/).includes(ref));
+  });
+}
+
+test('git prefers the tag over a branch with the same name', async t => {
+  const f = await fixture(t);
+  const ref = 'v1.7.9';
+  const result = f.run({
+    ...gitFallback, AKARI_REF: ref, TEST_GIT_BRANCHES: ref,
+  });
+  const installed = resultLine(result);
+  assert.equal(installed.ref, ref);
+  assert.equal(await readFile(join(installed.app, 'git-ref'), 'utf8'), `tag:${ref}\n`);
+  assert.match(await readFile(join(f.root, 'git'), 'utf8'), /fetch .*refs\/tags\/v1\.7\.9/);
+});
+
+test('the full shell install keeps apps and evidence from git', async t => {
+  const f = await fixture(t);
+  const installed = resultLine(f.run({ ...gitFallback, AKARI_INSTALL_SHELL: '1' }));
+  assert.equal(await readFile(join(installed.app, 'apps/shell/keep-when-enabled'), 'utf8'), '');
+  assert.equal(await readFile(join(installed.app, 'evidence/sample'), 'utf8'), '');
+  assert.ok(!(await readdir(installed.app)).includes('.git'));
+  assert.doesNotMatch(await readFile(join(f.root, 'git'), 'utf8'), /--filter|sparse-checkout/);
+});
+
+test('an implicit release requires its tag even when a branch has the same name', async t => {
+  const f = await fixture(t);
+  const existing = resultLine(f.run({ AKARI_REF: 'v1.6.0' }));
+  await writeFile(join(existing.app, 'previous'), 'keep\n');
+  const result = f.run({ ...gitFallback, TEST_GIT_BRANCHES: 'v1.7.9', TEST_GIT_TAGS: tagList('v1.7.8') });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /403/);
+  assert.match(result.stderr, /git.*refs\/tags\/v1\.7\.9/i);
+  assert.equal(await readFile(join(existing.app, '.akari-install-ref'), 'utf8'), 'v1.6.0\n');
+  assert.equal(await readFile(join(existing.app, 'previous'), 'utf8'), 'keep\n');
+});
+
+test('public git ignores caller credentials and configuration', async t => {
+  const f = await fixture(t);
+  const xdgConfig = join(f.root, 'xdg');
+  await mkdir(join(xdgConfig, 'git'), { recursive: true });
+  await writeFile(join(xdgConfig, 'git/config'), '[http]\nextraHeader = Authorization: fixture\n');
+  await writeFile(join(f.home, '.gitconfig'), '[credential]\nhelper = fixture\n');
+  const result = f.run({
+    ...gitFallback, TEST_CHECK_GIT_ENV: '1', XDG_CONFIG_HOME: xdgConfig,
+    GIT_CONFIG_GLOBAL: join(f.home, '.gitconfig'), GIT_ASKPASS: '/fixture-askpass',
+    GIT_TERMINAL_PROMPT: '1', TEST_FEED: 'unavailable',
+  });
+  const installed = resultLine(result);
+  assert.equal(await readFile(join(installed.app, 'git-ref'), 'utf8'), 'tag:v1.7.9\n');
+});
+
+for (const sparse of ['supported', 'unsupported']) {
+  test(`CLI git checkout excludes root directories with sparse checkout ${sparse}`, async t => {
+    const f = await fixture(t);
+    const result = f.run({ ...gitFallback, AKARI_REF: 'v1.7.9', TEST_GIT_SPARSE: sparse });
+    const installed = resultLine(result);
+    const initialFiles = await readFile(join(f.root, 'git-worktree'), 'utf8');
+    const calls = await readFile(join(f.root, 'git'), 'utf8');
+    assert.match(calls, /clone .*--filter=blob:none/);
+    if (sparse === 'supported') {
+      assert.match(calls, /sparse-checkout set .*\n.*checkout --quiet --detach/);
+      assert.doesNotMatch(initialFiles, /\/(?:apps|evidence)\n/);
+    } else {
+      assert.match(initialFiles, /\/apps\n/);
+      assert.match(initialFiles, /\/evidence\n/);
+    }
+    for (const excluded of ['apps', 'evidence', '.git']) {
+      assert.ok(!(await readdir(installed.app)).includes(excluded), excluded);
+    }
+  });
+}
+
+test('a tarball connection timeout falls back to git without a total download deadline', async t => {
+  const f = await fixture(t);
+  const result = f.run({ ...gitFallback, AKARI_REF: 'v1.7.9', TEST_ARCHIVE_CURL_EXIT: '28' });
+  assert.equal(resultLine(result).ref, 'v1.7.9');
+  assert.match(result.stderr, /curl exit 28/);
+  const curlCall = (await readFile(join(f.root, 'curl'), 'utf8')).trimEnd();
+  assert.match(curlCall, /--connect-timeout 15 --speed-limit 1024 --speed-time 60/);
+  assert.doesNotMatch(curlCall, /--max-time/);
+});
+
+for (const git of ['missing', 'unavailable', 'incomplete checkout']) {
+  test(`archive 403 and git ${git} leave the existing app intact`, async t => {
+    const f = await fixture(t, { missing: git === 'incomplete checkout' ? renderCut : '' });
+    const app = join(f.akariHome, 'app');
+    await mkdir(app, { recursive: true });
+    await writeFile(join(app, '.akari-install-ref'), 'v1.6.0\n');
+    await writeFile(join(app, 'previous'), 'keep\n');
+    const env = { ...gitFallback, AKARI_HOME: f.akariHome, AKARI_REF: 'v1.7.9' };
+    if (git === 'missing') {
+      // /usr/bin/git is present even on Mac hosts without Command Line Tools.
+      await rm(join(f.bin, 'git'));
+      for (const name of ['awk', 'basename', 'cat', 'dirname', 'grep', 'head', 'mkdir', 'mktemp', 'rm', 'sed']) {
+        const path = await realpath(join('/usr/bin', name)).catch(() => join('/bin', name));
+        await symlink(path, join(f.bin, name));
+      }
+      env.PATH = f.bin;
+    } else if (git === 'unavailable') {
+      env.TEST_GIT = 'unavailable';
+    }
+    const result = f.run(env);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /403/);
+    const reason = git === 'missing' ? /git.*PATH/i : git === 'unavailable' ? /fixture git transport unavailable/ : /Missing .*render-cut/;
+    assert.match(result.stderr, reason);
+    assert.equal(await readFile(join(app, '.akari-install-ref'), 'utf8'), 'v1.6.0\n');
+    assert.equal(await readFile(join(app, 'previous'), 'utf8'), 'keep\n');
+    assert.ok(!(await readdir(f.akariHome)).some(name => name.startsWith('.akari-install.')));
+    await assert.rejects(readFile(join(f.root, 'npm')), { code: 'ENOENT' });
+  });
+}
+
+function tagList(...tags) {
+  return tags.map((tag, index) => `${String(index + 1).padStart(40, '0')}\trefs/tags/${tag}`).join('\n');
+}
+
+for (const [channel, expected] of [['stable', 'v1.10.0'], ['beta', 'v2.0.0-beta.10']]) {
+  test(`the ${channel} release uses exact git tags when both the feed and archive are blocked`, async t => {
+    const f = await fixture(t);
+    const result = f.run({
+      ...gitFallback, TEST_FEED: 'unavailable', AKARI_CHANNEL: channel,
+      TEST_GIT_TAGS: tagList('v1.9.0', 'v1.10.0', 'v2.0.0-beta.2', 'v2.0.0-beta.10'),
+      TEST_GIT_BRANCHES: expected,
+    });
+    const installed = resultLine(result);
+    assert.equal(installed.ref, expected);
+    assert.equal(await readFile(join(installed.app, 'git-ref'), 'utf8'), `tag:${expected}\n`);
+    assert.equal(await readFile(join(installed.app, '.akari-install-ref'), 'utf8'), `${expected}\n`);
+    assert.match(result.stderr, /Resolved .* using git[\s\S]*403/);
+    assert.match(result.stdout, /Downloading .* using git/);
+    assert.deepEqual(await requestedUrls(f), [
+      `https://github.com/AkariLabs/akari-video/releases/download/updates/${channel === 'beta' ? 'prerelease' : 'latest'}.json`,
+      `${archiveBase}/refs/tags/${expected}`,
+    ]);
+    const calls = await readFile(join(f.root, 'git'), 'utf8');
+    assert.match(calls, /^.*ls-remote .*--tags/);
+    assert.ok(calls.split('\n').some(call => call.includes(' fetch ') && call.endsWith(` refs/tags/${expected}`)), calls);
+    assert.doesNotMatch(calls, / clone /);
+  });
+}
+
+for (const [channel, tags, expected] of [
+  ['', ['v1.10.0', 'v1.9.10', 'v2.0.0-beta.10', 'v999.0.0^{}', 'nightly'], 'v1.10.0'],
+  ['beta', ['v2.0.0-beta.2', 'v1.10.0', 'v2.0.0-beta.10', 'v2.0.0-beta.10^{}'], 'v2.0.0-beta.10'],
+  ['beta', ['v2.0.0', 'v2.0.0-beta.10', 'v1.10.0'], 'v2.0.0'],
+]) {
+  test(`Linux selects ${expected} from git tags for the ${channel || 'stable'} channel when the feed fails`, async t => {
+    const f = await fixture(t);
+    const result = f.run({ TEST_FEED: 'unavailable', TEST_GIT: 'available', TEST_GIT_TAGS: tagList(...tags), AKARI_CHANNEL: channel });
+    assert.equal(resultLine(result).ref, expected);
+    assert.match(result.stderr, /using git/i);
+    const calls = (await readFile(join(f.root, 'git'), 'utf8')).trimEnd().split('\n');
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /ls-remote .*--tags/);
+    assert.deepEqual((await requestedUrls(f)).filter(url => url.startsWith(archiveBase)), [`${archiveBase}/refs/tags/${expected}`]);
+  });
+}
+
+test('Linux reports a missing stable tag and suggests AKARI_REF when the feed fails', async t => {
+  const f = await fixture(t);
+  const result = f.run({ TEST_FEED: 'unavailable', TEST_GIT: 'available', TEST_GIT_TAGS: tagList('v2.0.0-beta.10') });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /git.*no.*stable.*tags/i);
+  assert.match(result.stderr, /AKARI_REF=vX\.Y\.Z/);
+  assert.doesNotMatch(await readFile(join(f.root, 'curl'), 'utf8'), /codeload/);
+});
+
+test('macOS does not use git when the archive or feed is inaccessible', async t => {
+  const f = await fixture(t);
+  for (const env of [{ AKARI_REF: 'v1.7.9' }, { TEST_FEED: 'unavailable' }]) {
+    const result = f.run({ ...gitFallback, ...env, TEST_OS: 'Darwin' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /git clone.*-d/);
+    await assert.rejects(readFile(join(f.root, 'git')), { code: 'ENOENT' });
+  }
 });
 
 test('an unavailable feed gives explicit ref recovery and never downloads main', async t => {
@@ -610,6 +911,7 @@ test('explicit ref leaves the installed app intact when both archive URLs return
   assert.equal(await readFile(join(app, '.akari-install-ref'), 'utf8'), 'v1.6.0\n');
   assert.equal(await readFile(join(app, 'previous'), 'utf8'), 'keep\n');
   await assert.rejects(readFile(join(f.root, 'npm')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(f.root, 'git')), { code: 'ENOENT' });
   assert.deepEqual(await requestedUrls(f), [`${archiveBase}/refs/tags/${ref}`, `${archiveBase}/${ref}`]);
 });
 

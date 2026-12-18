@@ -8,7 +8,7 @@ set -euo pipefail
 # brew / git / sudo は一切要求しない（さらのマシンでも 1 行で完結させるため）。
 # Node.js は見つからなければ nodejs.org の公式 tarball を、入れ替え対象の
 # アプリ本体とは別のユーザー領域（$AKARI_HOME/runtime/）へ展開する。
-# リポジトリ取得は git ではなく GitHub の tarball（codeload.github.com）を使う。
+# リポジトリ取得は GitHub の tarball を優先し、Linux では遮断時に git も試す。
 
 MUTED='\033[0;2m'
 RED='\033[0;31m'
@@ -428,8 +428,7 @@ check_ffmpeg() {
 }
 
 # ═══════════════════════════════════════════════
-#  4. Repository fetch — git ではなく GitHub tarball（codeload）を使う。
-#     さらの Mac で git を叩くと Xcode CLT ダイアログが出るため。
+#  4. Repository fetch — GitHub tarball, with a Linux-only git fallback.
 # ═══════════════════════════════════════════════
 
 # Keep the feed and channel rules in sync with the launcher. A bootstrap
@@ -437,6 +436,58 @@ check_ffmpeg() {
 valid_ref() {
     local LC_ALL=C
     [[ "$1" =~ ^[a-zA-Z0-9._/-]{1,200}$ && "$1" != -* && "$1" != *..* ]]
+}
+
+git_public() (
+    # Ignore caller repositories, Git config and credentials for public reads.
+    unset "${!GIT_@}" XDG_CONFIG_HOME NETRC
+    export HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_ALLOW_PROTOCOL=https
+    git -C / -c http.followRedirects=false "$@" </dev/null
+)
+
+mac_checkout_hint() {
+    # Running git automatically on a fresh Mac can open the Xcode CLT dialog.
+    err "Or use git clone to prepare a checkout at the desired ref, then pass that folder to the installer with -d." >&2
+}
+
+resolve_git_tag() {
+    local channel="$1" tags ref
+    if ! has git; then
+        err "Cannot read release tags: git is not on PATH." >&2
+        return 1
+    fi
+    if ! tags="$(git_public ls-remote --refs --tags -- "https://github.com/$REPO.git")"; then
+        err "Could not read release tags using git." >&2
+        return 1
+    fi
+    # Match the tag format and numeric ordering used by the release feed generator.
+    if ref="$(node -e '
+        const prerelease = process.argv[1] === "prerelease";
+        const versions = [];
+        for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
+            const match = line.match(/^[0-9a-f]+\trefs\/tags\/(v(\d+)\.(\d+)\.(\d+)(?:-beta\.([1-9]\d*))?)$/);
+            if (!match) continue;
+            const [, tag, major, minor, patch, beta] = match;
+            if (tag.length > 200 || (!prerelease && beta)) continue;
+            const order = [major, minor, patch, beta ? "0" : "1", beta ?? "0"].map(BigInt);
+            versions.push({ tag, order });
+        }
+        versions.sort((a, b) => {
+            for (let i = 0; i < a.order.length; i++) {
+                if (a.order[i] !== b.order[i]) return a.order[i] < b.order[i] ? -1 : 1;
+            }
+            return 0;
+        });
+        if (versions.length) console.log(versions.at(-1).tag);
+        else process.exitCode = 1;
+    ' "$channel" <<< "$tags")" && valid_ref "$ref"; then
+        info "Resolved $channel release $ref using git." >&2
+        printf '%s\n' "$ref"
+        return 0
+    fi
+    err "git returned no $channel release tags." >&2
+    return 1
 }
 
 resolve_target_ref() {
@@ -471,7 +522,11 @@ resolve_target_ref() {
         printf '%s\n' "$ref"
         return 0
     fi
+    if [[ "$TARGET_OS" == linux ]] && resolve_git_tag "$channel"; then
+        return 0
+    fi
     err "Cannot resolve the $channel release from the update feed. Re-run with AKARI_REF=vX.Y.Z or AKARI_REF=main." >&2
+    if [[ "$TARGET_OS" == macos ]]; then mac_checkout_hint; fi
     return 1
 }
 
@@ -489,12 +544,17 @@ fetch_release_tarball() {
     local ref="$1" dest="$2" path tar_version exclusion
     local base="https://codeload.github.com/$REPO/tar.gz"
     local curl_log="${dest%/*}/curl.log" tar_log="${dest%/*}/tar.log"
+    local curl_args=(-fsSL)
     local tar_args=(-xzf - -C "$dest" --strip-components=1 --no-same-owner)
     local pipeline_status
     case "$ref" in
         main|master) path="refs/heads/$ref" ;;
         *)           path="refs/tags/$ref" ;;
     esac
+    if [[ "$TARGET_OS" == linux ]]; then
+        # Bound connection and stalled transfer time without a total download limit.
+        curl_args+=(--connect-timeout 15 --speed-limit 1024 --speed-time 60)
+    fi
     if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
         tar_version="$(tar --version 2>/dev/null)" || return 1
         while IFS= read -r exclusion; do
@@ -504,7 +564,8 @@ fetch_release_tarball() {
     while :; do
         # Keep the HTTP status off the archive stream. Diagnostics from a tag
         # miss are discarded when we retry with the generic ref URL.
-        if curl -fsSL --write-out '%{stderr}AKARI_CURL_HTTP_STATUS=%{http_code}\n' --globoff -- "$base/$path" 2>"$curl_log" |
+        if curl "${curl_args[@]}" --write-out '%{stderr}AKARI_CURL_HTTP_STATUS=%{http_code}\n' \
+            --globoff -- "$base/$path" 2>"$curl_log" |
             tar "${tar_args[@]}" 2>"$tar_log"; then
             pipeline_status=(0 0)
         else
@@ -521,8 +582,119 @@ fetch_release_tarball() {
             return 0
         fi
         err "  Archive transfer failed (curl exit ${pipeline_status[0]}, tar exit ${pipeline_status[1]})." >&2
+        # Exit 2 signals a blocked HTTP request or a connection that never
+        # reached HTTP. A 404 or a bad archive keeps the ordinary failure path.
+        if [[ "${pipeline_status[0]}" == 22 ]] &&
+            grep -Eq '^AKARI_CURL_HTTP_STATUS=(401|403|407|451)$' "$curl_log"; then
+            return 2
+        fi
+        case "${pipeline_status[0]}" in
+            5|6|7|28|35|52|55|56)
+                if grep -Fxq 'AKARI_CURL_HTTP_STATUS=000' "$curl_log"; then return 2; fi ;;
+        esac
         return 1
     done
+}
+
+git_shallow_transfer() {
+    local dest="$1" operation="$2" status log="${1%/*}/git.log"
+    shift 2
+    if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
+        # Defer blobs until checkout. Older Git may reject --filter as an unknown option.
+        if git_public -C "$dest" "$operation" --depth 1 --filter=blob:none "$@" 2>"$log"; then
+            cat "$log" >&2
+            return 0
+        else
+            status=$?
+        fi
+        if [[ "$status" != 129 ]]; then
+            cat "$log" >&2
+            return "$status"
+        fi
+    fi
+    git_public -C "$dest" "$operation" --depth 1 "$@"
+}
+
+git_tag_oid() {
+    local url="$1" ref="$2" tags
+    tags="$(git_public ls-remote --exit-code --refs --tags -- "$url" "$ref")" || return $?
+    # ls-remote patterns can also match a suffix of a nested tag name.
+    awk -v ref="$ref" '$2 == ref { print $1; found=1 } END { if (!found) exit 2 }' <<< "$tags"
+}
+
+fetch_release_git() {
+    local ref="$1" dest="$2" checkout=HEAD source="" tag_oid="" tag_status
+    local url="https://github.com/$REPO.git"
+    if [[ ! "${AKARI_REF+x}" ]]; then
+        source="refs/tags/$ref"
+        if ! tag_oid="$(git_tag_oid "$url" "$source")"; then
+            err "  git could not resolve the release tag $source." >&2
+            return 1
+        fi
+    elif [[ "$ref" =~ ^[0-9a-fA-F]{40}$ || "$ref" == refs/* ]]; then
+        # Older Git cannot clone directly at an object ID or a full ref name.
+        source="$ref"
+    else
+        git_shallow_transfer "$dest" clone --no-checkout --template= --branch "$ref" -- "$url" "$dest" || return 1
+        if git_public -C "$dest" symbolic-ref --quiet HEAD >/dev/null; then
+            # Git clone prefers branches; the codeload tag URL takes priority
+            # for refs other than main and master.
+            if [[ "$ref" != main && "$ref" != master ]]; then
+                if tag_oid="$(git_tag_oid "$url" "refs/tags/$ref")"; then
+                    source="refs/tags/$ref"
+                else
+                    tag_status=$?
+                    [[ "$tag_status" == 2 ]] || return 1
+                fi
+            fi
+        elif [[ "$ref" == main || "$ref" == master ]]; then
+            err "  git could not find the $ref branch." >&2
+            return 1
+        fi
+    fi
+    if [[ -n "$source" ]]; then
+        if [[ ! -d "$dest/.git" ]]; then
+            git_public -C "$dest" init --quiet --template= || return 1
+            # A named remote lets partial fetches retrieve missing blobs on demand.
+            git_public -C "$dest" config remote.origin.url "$url" || return 1
+        fi
+        git_shallow_transfer "$dest" fetch --no-tags -- origin "$source" || return 1
+        checkout=FETCH_HEAD
+        # Verify the advertised tag object before checking it out. Git fetch can
+        # otherwise match a shorthand ref if a tag disappears between requests.
+        if [[ -n "$tag_oid" && "$(git_public -C "$dest" rev-parse --verify FETCH_HEAD)" != "$tag_oid" ]]; then
+            err "  git fetched a different object than the advertised release tag $source." >&2
+            return 1
+        fi
+    fi
+    local checkout_args=(checkout --quiet --detach "$checkout")
+    if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]] &&
+        ! git_public -C "$dest" sparse-checkout set --no-cone '/*' '!/apps/' '!/evidence/' >/dev/null 2>&1; then
+        checkout_args=(-c core.sparseCheckout=false "${checkout_args[@]}")
+    fi
+    git_public -C "$dest" "${checkout_args[@]}" || return 1
+    if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
+        rm -rf -- "$dest/apps" "$dest/evidence" || return 1
+    fi
+    rm -rf -- "$dest/.git"
+}
+
+fetch_release() {
+    local ref="$1" dest="$2" status
+    if fetch_release_tarball "$ref" "$dest"; then return 0; else status=$?; fi
+    if [[ "$TARGET_OS" == macos ]]; then mac_checkout_hint; fi
+    [[ "$TARGET_OS" == linux && "$status" == 2 ]] || return 1
+    if ! has git; then
+        err "  Archive fallback unavailable: git is not on PATH." >&2
+        return 1
+    fi
+    # Start with an empty stage even if the archive failed partway through.
+    rm -rf -- "$dest" && mkdir -- "$dest" || return 1
+    info "  Downloading $REPO ($ref) using git."
+    if ! fetch_release_git "$ref" "$dest"; then
+        err "  git could not fetch $REPO ($ref)." >&2
+        return 1
+    fi
 }
 
 check_app_files() {
@@ -568,7 +740,7 @@ update_install() (
     }
     trap 'cleanup_stage || err "  Could not restore the previous installation. Recovery files: $stage" >&2' EXIT
     mkdir -- "$next" || return 1
-    fetch_release_tarball "$ref" "$next" || return 1
+    fetch_release "$ref" "$next" || return 1
     check_app_files "$next" --staged || return 1
     if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
         apply_cli_workspaces "$next" || return 1
