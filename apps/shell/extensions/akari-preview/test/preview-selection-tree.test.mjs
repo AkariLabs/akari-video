@@ -3,7 +3,12 @@ import { after } from 'node:test';
 setLanguage('ja');
 after(() => setLanguage(undefined));
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { readInternalEdit } from '@akari-video/edit-store';
+import { buildPreviewSelectionTree, isPreviewElementSelectionSource } from '../../../../../packages/overlay-runtime/src/selection-data.mjs';
 import { readAllSourceText } from '../../akari-annotations/test/helpers/widget-source.mjs';
 import { readHandlerSource } from './helpers/handler-source.mjs';
 
@@ -11,19 +16,55 @@ const handler = readHandlerSource();
 const start = handler.indexOf('// BEGIN preview selection tree');
 const end = handler.indexOf('// END preview selection tree', start);
 assert.ok(start > 0 && end > start);
-// Structural assertions only. Runtime behavior is covered by browser and L1
-// tests; never execute a substring extracted from the TypeScript source.
 const treeSource = handler.slice(start, end);
+const here = fileURLToPath(new URL('.', import.meta.url));
+const fixtureRoot = resolve(here, '../../../../../packages/render-cut/test/fixtures/object-tree-html-bag');
 
-test('summary tree retains group ancestors and bag identities only for overlay leaves', () => {
-  assert.match(treeSource, /kind === 'group'[\s\S]*visit\(child, item\.id, world\)/u);
-  assert.match(treeSource, /if \(kind !== 'html'\) return \[\]/u);
-  assert.match(treeSource, /projectBagChildren\(item, parts\)/u);
-  assert.match(treeSource, /visit\(child as TreeItem, item\.id, parentTransform\)/u);
+function fixtureInternal() {
+  const internal = readInternalEdit(readFileSync(join(fixtureRoot, 'edit.json'), 'utf8'));
+  const readHtml = reference => reference.trimStart().startsWith('<')
+    ? reference : readFileSync(join(fixtureRoot, reference), 'utf8');
+  return { internal, readHtml };
+}
+
+test('app summary delegates selection tree and element eligibility to the shared module', () => {
+  assert.match(treeSource, /buildPreviewSelectionTree\(internal,/u);
+  assert.match(treeSource, /readHtml: reference => overlayHtml\.get\(reference\) \?\? reference/u);
+  assert.match(handler, /isPreviewElementSelectionSource\(item\.source, html\)/u);
+  assert.doesNotMatch(handler, /isElementSelectionFileReference\(/u);
 });
+
+test('shared selection tree retains group ancestors, bag identities and composed transforms', () => {
+  const { internal, readHtml } = fixtureInternal();
+  const tree = buildPreviewSelectionTree(internal, { readHtml, rawVersion: 2, defaultGroupLabel: 'キャンバス' });
+  assert.deepEqual(tree.map(node => [node.id, node.parentId, node.kind]), [
+    ['s01', null, 'bag'], ['s01#A', 's01', 'leaf'], ['s01.B', 's01', 'leaf'],
+    ['g1', null, 'group'], ['g1.first', 'g1', 'leaf'], ['g1.second', 'g1', 'leaf'],
+    ['plain', null, 'leaf'], ['s01.C', null, 'leaf']
+  ]);
+  const group = tree.find(node => node.id === 'g1');
+  assert.equal(group.label, 'キャンバス');
+  assert.deepEqual(group.transform, { x: 100, y: 50, scale: 2, rotate: 90 });
+  assert.deepEqual(tree.find(node => node.id === 'g1.first').transform,
+    { x: 90, y: 70, scale: 1, rotate: 75 });
+});
+
 test('空のキャンバスも選択の木に残り、プレビューだけに意図を示す', () => {
-  assert.match(treeSource, /return \[\{ id: item\.id, parentId, kind: 'group'/u);
-  assert.match(treeSource, /item\.children\.length === 0 \? \{ emptyCanvas:/u);
+  const internal = readInternalEdit(JSON.stringify({
+    version: 2,
+    output: { width: 640, height: 360, fps: 30 },
+    sources: [],
+    tracks: [{ id: 'v1', lane: 'visual', items: [{
+      id: 'empty', at: 1, duration: 2, source: { kind: 'group', canvas: { intent: '見出しを置く', origin: 'user', durationMode: 'fixed' } }
+    }] }]
+  }));
+  const tree = buildPreviewSelectionTree(internal, { rawVersion: 2, defaultGroupLabel: 'キャンバス' });
+  assert.deepEqual(tree, [{
+    id: 'empty', parentId: null, kind: 'group', label: 'キャンバス',
+    transform: { x: 0, y: 0, scale: 1, rotate: 0 }, at: 1 / 30, duration: 2 / 30,
+    localTransform: undefined, motion: undefined, keyframes: undefined, opacity: undefined,
+    emptyCanvas: { at: 1 / 30, duration: 2 / 30, intent: '見出しを置く' }
+  }]);
   assert.match(handler, /dataSet|dataset\.akariUi = 'preview-empty-canvas'/u);
   assert.match(handler, /emptyCanvasHint\.textContent = active\.emptyCanvas\.intent \|\| active\.label/u);
   assert.match(handler, /value\?\.role === 'background' \? \{ role: 'background' as const \}/u);
@@ -35,18 +76,20 @@ test('空のキャンバスも選択の木に残り、プレビューだけに�
   assert.doesNotMatch(tick, /updateEmptyCanvasHint/u);
   assert.match(handler, /window\.akari\.updateEmptyCanvasHint\?\.\(time\)/u);
   assert.ok((handler.match(/window\.akari\.updateEmptyCanvasHint\?\.\(outputTime\)/gu) ?? []).length >= 4);
-  assert.match(handler, /label: typeof item\.declaration\.name === 'string' && item\.declaration\.name\.trim\(\)/u);
-  assert.match(handler, /: 'キャンバス', transform: world/u);
 });
-test('summary preserves shared bag override geometry and copies it to selection nodes', () => {
-  assert.match(treeSource, /const projectedOverlays = expandBagOverlays\(internal,/u);
-  assert.match(treeSource, /transform: \{ \.\.\.overlay\.transform \}/u);
-  assert.doesNotMatch(treeSource, /overlay\.transform\s*=/u);
-});
+
 test('legacy summaries and v2 without groups/bags have an empty selection tree', () => {
-  assert.match(treeSource, /const tree: PreviewSelectionNode\[\] = \[\];\s*if \(rawVersion === 2\)/u);
-  assert.match(treeSource, /if \(!tree\.some\(node => node\.kind !== 'leaf'\)\) tree\.length = 0/u);
+  const { internal, readHtml } = fixtureInternal();
+  assert.deepEqual(buildPreviewSelectionTree(internal, { readHtml, rawVersion: 1 }), []);
+  const simple = readInternalEdit(JSON.stringify({
+    version: 2, output: { width: 640, height: 360, fps: 30 }, sources: [],
+    tracks: [{ id: 'v1', lane: 'visual', items: [
+      { id: 'plain', at: 0, duration: 1, source: { kind: 'html', path: 'overlays/plain.html' } }
+    ] }]
+  }));
+  assert.deepEqual(buildPreviewSelectionTree(simple, { rawVersion: 2, readHtml: () => '<div></div>' }), []);
 });
+
 test('selection-floor and optional scopeId use the existing one-way notification paths', () => {
   assert.match(handler, /scopeId\?: string \| null/u);
   assert.match(handler, /message\.scopeId === undefined \|\| message\.scopeId === null \|\| typeof message\.scopeId === 'string'/u);
@@ -57,10 +100,24 @@ test('selection-floor and optional scopeId use the existing one-way notification
   assert.match(widget, /this\.focusScope = scope;\s*this\.dispatchPreviewEvent\('akari\.timeline\.selectionFloor', \{ scopeId: scope\.rootId \}\)/u);
 });
 
-test('all-scanned bags keep one renderer record and expose lazy bag/part nodes', () => {
-  assert.match(treeSource, /item\.children\.length === 0\s*&& !item\.source\.exclude\?\.length && parts\.length > 0/u);
-  assert.match(treeSource, /if \(lazy && rendered\.has\(item\.id\)\)/u);
-  assert.match(treeSource, /kind: 'bag', lazy: true/u);
-  assert.match(treeSource, /parentId: item\.id, kind: 'leaf' as const, lazy: true/u);
-  assert.doesNotMatch(treeSource, /selectionProjectionItem/u);
+test('element selection eligibility matches file references without parts', () => {
+  assert.equal(isPreviewElementSelectionSource({ html: 'overlays/plain.html' }, '<div class="plain">plain</div>'), true);
+  assert.equal(isPreviewElementSelectionSource({ html: '<div class="plain">plain</div>' }, '<div class="plain">plain</div>'), false);
+  assert.equal(isPreviewElementSelectionSource({ html: 'overlays/plain.html', part: 'A' }, '<div class="plain">plain</div>'), false);
+  assert.equal(isPreviewElementSelectionSource({ html: 'overlays/card.html' }, '<div data-akari-part="A"></div>'), false);
+});
+
+test('all-scanned bags expose lazy bag/part nodes without mutating renderer transforms', () => {
+  const internal = readInternalEdit(JSON.stringify({
+    version: 2, output: { width: 640, height: 360, fps: 30 }, sources: [],
+    tracks: [{ id: 'v1', lane: 'visual', items: [
+      { id: 'bag', at: 0, duration: 2, source: { kind: 'html', path: 'overlays/card.html' } }
+    ] }]
+  }));
+  const html = '<div data-akari-part="A">A</div><div data-akari-part="B">B</div>';
+  const tree = buildPreviewSelectionTree(internal, {
+    rawVersion: 2, readHtml: () => html, defaultGroupLabel: 'キャンバス'
+  });
+  assert.deepEqual(tree.map(node => [node.id, node.parentId, node.kind, node.lazy]),
+    [['bag', null, 'bag', true], ['bag#A', 'bag', 'leaf', true], ['bag#B', 'bag', 'leaf', true]]);
 });

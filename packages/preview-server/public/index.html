@@ -74,7 +74,14 @@ body { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
 #shortcut-help-inner .close-hint { margin-top: 12px; color: #888; font-size: 11px; text-align: center; }
 #review-record-btn.is-recording { color:#ff4444; filter:drop-shadow(0 0 6px #ff4444); animation:review-rec-pulse 1s ease-in-out infinite; }
 @keyframes review-rec-pulse { 0%,100% { opacity:1; } 50% { opacity:0.4; } }
-#review-timer.is-active { display:inline;color:#ff4444;font-size:12px;font-variant-numeric:tabular-nums;min-width:70px;text-align:center; }
+#review-timer { display:none;color:#ff4444;font-size:12px;font-variant-numeric:tabular-nums;min-width:70px;text-align:center; }
+#review-timer.is-active { display:inline; }
+.review-recording-badge { position:absolute;top:8px;right:8px;z-index:26;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid rgba(255,82,82,0.55);border-radius:999px;background:rgba(20,12,12,0.84);color:#ffd7d7;font-size:11px;font-variant-numeric:tabular-nums;pointer-events:none; }
+.review-recording-badge[hidden] { display:none; }
+.review-recording-dot { width:8px;height:8px;border-radius:50%;background:#ff4444;box-shadow:0 0 6px #ff4444;animation:review-rec-pulse 1s ease-in-out infinite; }
+.write-error-banner { position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:28;display:flex;align-items:center;gap:10px;max-width:min(640px,calc(100% - 24px));padding:6px 12px;border:1px solid rgba(255,107,107,0.72);border-radius:6px;background:rgba(38,12,14,0.92);color:#ffe3e3;font-size:12px;line-height:1.5;box-shadow:0 4px 16px rgba(0,0,0,0.45);pointer-events:auto; }
+.write-error-banner[hidden] { display:none; }
+.write-error-dismiss { flex-shrink:0;border:1px solid rgba(255,255,255,0.22);border-radius:4px;padding:1px 7px;background:rgba(255,255,255,0.08);color:#ffe3e3;font-size:12px;line-height:1.4;cursor:pointer; }
 #zoom-minimap { position: absolute; bottom: 8px; right: 8px; z-index: 20; border: 1px solid #505050; background: rgba(0,0,0,0.6); overflow: hidden; }
 #zoom-minimap[hidden] { display: none; }
 #zoom-minimap video { width: 100%; height: 100%; object-fit: contain; }
@@ -125,6 +132,86 @@ input[type=range] { width: 100%; }
 .indicator-item { display: flex; gap: 6px; margin-bottom: 3px; font-size: 12px; color: #ccc; }
 .indicator-item .key { color: #8af; min-width: 100px; }
 .indicator-item .val { color: #aaa; }
+
+/* 保存される注釈（review.json）。操作 UI は動画を覆わないよう下の輸送バー内に置く。 */
+#annotation-layer { position:absolute; inset:0; z-index:4; pointer-events:none; }
+#annotation-ink { width:100%; height:100%; overflow:visible; }
+.annotation-mark { opacity:0.25; transition:opacity 0.15s; vector-effect:non-scaling-stroke; }
+.annotation-mark.is-active, .annotation-mark.is-selected, .annotation-mark.is-draft { opacity:1; }
+.annotation-pen { fill:none; stroke:#ff5c77; stroke-width:2.5px; stroke-linecap:round; stroke-linejoin:round; }
+.annotation-mark.is-draft.annotation-pen { stroke-dasharray:5 3; }
+.annotation-pin circle { fill:#ffd166; stroke:#111; stroke-width:2px; vector-effect:non-scaling-stroke; }
+.annotation-pin line { stroke:#111; stroke-width:2px; vector-effect:non-scaling-stroke; }
+.annotation-pin.is-box { fill:none; stroke:#ffd166; stroke-width:2px; stroke-dasharray:3 2; vector-effect:non-scaling-stroke; }
+.annotation-range { stroke:#4da3ff; stroke-width:4px; stroke-linecap:round; vector-effect:non-scaling-stroke; }
+#annotation-badges { position:absolute; inset:0; }
+.annotation-badge { position:absolute; transform:translate(-50%,-50%); min-width:16px; padding:0 4px; border:1px solid rgba(255,255,255,0.65); border-radius:999px; background:rgba(20,20,20,0.82); color:#fff; font-size:10px; line-height:16px; text-align:center; opacity:0.35; pointer-events:none; }
+.annotation-badge.is-active, .annotation-badge.is-selected, .annotation-badge.is-draft { opacity:1; }
+.annotation-range-badge { left:8px !important; top:auto !important; bottom:8px; transform:none; border-color:rgba(77,163,255,0.8); color:#d8ebff; }
+.annotation-seek-dot { position:absolute; top:50%; width:5px; height:5px; margin:-2.5px 0 0 -2.5px; border-radius:50%; background:#ff5c77; }
+.annotation-seek-band { position:absolute; top:20%; height:60%; border-radius:2px; background:rgba(77,163,255,0.45); }
+.annotation-panel { display:flex; flex-direction:column; gap:6px; padding:6px 14px 8px; border-top:1px solid #303030; background:#1b1b1b; color:#ccc; font-size:11px; max-height:220px; overflow:auto; }
+.annotation-panel[hidden], .annotation-note[hidden], .annotation-range-controls[hidden], .annotation-hint[hidden], .annotation-empty[hidden] { display:none !important; }
+.annotation-panel-header { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.annotation-panel-title { color:#eee; font-weight:700; }
+.annotation-hint, .annotation-range-hint { color:#9cc7ff; }
+.annotation-range-controls { display:inline-flex; align-items:center; gap:5px; }
+.annotation-bar-button { border:1px solid #505050; border-radius:4px; padding:2px 8px; background:#303030; color:#eee; font-size:11px; cursor:pointer; }
+.annotation-bar-button:disabled { opacity:0.45; cursor:default; }
+.annotation-note { display:flex; flex-direction:column; gap:5px; padding:6px 8px; border:1px solid #3d4656; border-radius:5px; background:#20242b; }
+.annotation-note-header { display:flex; justify-content:space-between; align-items:center; }
+.annotation-note-meta { color:#9cc7ff; }
+.annotation-note textarea { width:100%; min-height:34px; resize:vertical; border:1px solid #505050; border-radius:4px; padding:4px 6px; background:#151515; color:#eee; font:inherit; }
+.annotation-note-actions { display:flex; gap:6px; justify-content:flex-end; }
+.annotation-empty { color:#888; }
+.annotation-list { display:flex; flex-direction:column; gap:4px; }
+.annotation-row { display:flex; align-items:flex-start; gap:8px; padding:4px 6px; border:1px solid #333; border-radius:4px; background:#202020; }
+.annotation-row.is-selected { border-color:#4da3ff; background:#1e2a38; }
+.annotation-row-main { flex:1; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:6px; border:0; padding:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.annotation-row-id { color:#8af; font-family:monospace; }
+.annotation-status { border:1px solid #555; border-radius:999px; padding:0 6px; font-size:10px; }
+.annotation-status-open { border-color:#ff798c; color:#ffd7dd; }
+.annotation-status-addressed { border-color:#ffd166; color:#fff1c2; }
+.annotation-status-resolved { border-color:#77d38c; color:#d7ffe0; }
+.annotation-row-time { color:#bbb; font-variant-numeric:tabular-nums; }
+.annotation-row-text { flex:1; min-width:120px; color:#eee; overflow-wrap:anywhere; }
+.annotation-row-response { width:100%; color:#aaa; font-size:10px; overflow-wrap:anywhere; }
+.annotation-row-actions { display:inline-flex; flex-wrap:wrap; gap:4px; }
+.annotation-row-action { border:1px solid #505050; border-radius:4px; padding:1px 6px; background:#303030; color:#eee; font-size:10px; cursor:pointer; }
+@media (max-width: 720px) { .annotation-row { flex-direction:column; } }
+.akari-caption__plate { width: var(--caption-width, auto); }
+.caption-row-plate.akari-caption-resolved[style*="--caption-wrap-width"] { width: var(--caption-wrap-width); }
+.caption-row-plate[style*="--caption-wrap-width"] .akari-caption__plate { width: var(--caption-wrap-width); margin-inline: var(--caption-plate-margin, auto); }
+.caption-row-plate[style*="--caption-wrap-width"] .akari-caption__line,
+.caption-row-plate[style*="--caption-wrap-width"] .akari-caption__block,
+.caption-row-plate[style*="--caption-wrap-width"] .akari-caption__resolved-line { width: 100%; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; box-sizing: border-box; }
+/* 字幕行の選択枠とハンドル（アプリ版の caption-select-box と同じ操作面） */
+#caption-select-box { position: absolute; z-index: 40; box-sizing: border-box; border: 1.5px solid var(--akari-caption-select-color, #4da3ff); box-shadow: 0 0 0 1px rgba(0,0,0,0.35); pointer-events: none; display: none; }
+#caption-select-box.is-active { display: block; }
+#caption-select-box[data-readonly="true"] .akari-caption-handle { display: none; }
+#caption-select-box .akari-caption-handle { position: absolute; box-sizing: border-box; width: 11px; height: 11px; border-radius: 50%; background: #fff; border: 1px solid var(--akari-caption-select-color, #4da3ff); box-shadow: 0 1px 4px rgba(0,0,0,0.35); pointer-events: auto; }
+#caption-select-box .akari-caption-handle[data-h="nw"] { left: -5px; top: -5px; cursor: nwse-resize; }
+#caption-select-box .akari-caption-handle[data-h="ne"] { right: -5px; top: -5px; cursor: nesw-resize; }
+#caption-select-box .akari-caption-handle[data-h="sw"] { left: -5px; bottom: -5px; cursor: nesw-resize; }
+#caption-select-box .akari-caption-handle[data-h="se"] { right: -5px; bottom: -5px; cursor: nwse-resize; }
+#caption-select-box .akari-caption-handle[data-h="e"],
+#caption-select-box .akari-caption-handle[data-h="w"] { top: 50%; width: 11px; height: 20px; border: 0; border-radius: 0; background: transparent; box-shadow: none; transform: translateY(-50%); cursor: ew-resize; }
+#caption-select-box .akari-caption-handle[data-h="e"] { right: -5px; }
+#caption-select-box .akari-caption-handle[data-h="w"] { left: -5px; }
+#caption-select-box .akari-caption-handle[data-h="e"]::after,
+#caption-select-box .akari-caption-handle[data-h="w"]::after { content: ""; position: absolute; left: 3px; top: 3px; width: 5px; height: 14px; border-radius: 3px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.35); }
+#caption-select-box .akari-caption-handle[data-h="rot"],
+#caption-select-box .akari-caption-handle[data-h="move"] { top: calc(100% + 13px); width: 25px; height: 25px; display: grid; place-items: center; border-radius: 50%; background: #252526; color: #eee; cursor: grab; }
+#caption-select-box .akari-caption-handle[data-h="rot"] { left: calc(50% - 27px); }
+#caption-select-box .akari-caption-handle[data-h="move"] { left: calc(50% + 2px); cursor: move; }
+#caption-select-box .akari-caption-handle[data-h="rot"]::after,
+#caption-select-box .akari-caption-handle[data-h="move"]::after { content: ""; display: block; width: 15px; height: 15px; background: currentColor; mask-size: contain; mask-repeat: no-repeat; mask-position: center; }
+#caption-select-box .akari-caption-handle[data-h="rot"]::after { mask-image: url('data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"%3E%3Cpath d="M19 7v5h-5M5 17v-5h5M19 12a7 7 0 0 0-12-5M5 12a7 7 0 0 0 12 5" fill="none" stroke="black" stroke-width="2"/%3E%3C/svg%3E'); }
+#caption-select-box .akari-caption-handle[data-h="move"]::after { mask-image: url('data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"%3E%3Cpath d="M12 2v20M2 12h20M12 2 9 5m3-3 3 3m-3 17-3-3m3 3 3-3M2 12l3-3m-3 3 3 3m17-3-3-3m3 3-3 3" fill="none" stroke="black" stroke-width="2"/%3E%3C/svg%3E'); }
+.caption-row-plate[data-akari-caption-editing="true"] { pointer-events: auto; outline: none; caret-color: currentColor; }
+.caption-row-plate.akari-caption-host--editing,
+.caption-row-plate.akari-caption-host--editing * { cursor: text; user-select: text; }
+body.akari-caption-moving, body.akari-caption-transforming { cursor: grabbing; }
 </style>
 </head>
 <body>
@@ -140,10 +227,13 @@ input[type=range] { width: 100%; }
           <div id="cut-fx-layer" hidden></div>
           <div id="layer-container"></div>
           <div id="overlay-stage"><div id="pen-layer"><canvas id="pen-canvas"></canvas></div><div id="transition-plate"></div><div id="transition-fallback-label" role="status"></div><div id="caption-plate"></div></div>
+          <div id="annotation-layer" aria-hidden="true"><svg id="annotation-ink" viewBox="0 0 100 100" preserveAspectRatio="none"><g id="annotation-marks"></g></svg><div id="annotation-badges"></div></div>
         </div>
       </div>
       <div id="cut-fx-controls" data-akari-interaction="1" hidden></div>
       <div id="edit-hint" style="position:absolute;bottom:8px;left:8px;z-index:25;max-width:calc(100% - 16px);padding:4px 9px;border-radius:4px;background:rgba(0,0,0,0.72);color:#ddd;font-size:11px;line-height:1.5;pointer-events:none;opacity:0;transition:opacity 0.2s" hidden></div>
+      <div id="review-recording-badge" class="review-recording-badge" role="status" aria-live="polite" hidden><span class="review-recording-dot" aria-hidden="true"></span><span>録音中</span><span id="review-recording-badge-time">0:00</span></div>
+      <div id="write-error-banner" class="write-error-banner" role="alert" hidden><span id="write-error-message"></span><button id="write-error-dismiss" class="write-error-dismiss" type="button" aria-label="閉じる">×</button></div>
       <div id="loading-indicator" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:5;text-align:center;display:none"><div style="width:32px;height:32px;border:3px solid #505050;border-top-color:#4da3ff;border-radius:50%;animation:spin 0.8s linear infinite;margin:0 auto 8px"></div><div style="color:#888;font-size:12px">読み込み中...</div></div>
       <div id="preview-message" class="message-card" hidden role="status">
         <p id="preview-message-text"></p>
@@ -185,6 +275,7 @@ input[type=range] { width: 100%; }
   </div>
   <div class="transport-seek" style="position:relative">
     <div id="seek-visual" style="position:absolute;inset:0;display:flex;pointer-events:none;border-radius:3px;overflow:hidden;opacity:0.35"></div>
+    <div id="annotation-seek-marks" aria-hidden="true" style="position:absolute;inset:0;pointer-events:none"></div>
     <input id="seek" type="range" min="0" max="0" step="0.001" value="0" aria-label="再生位置">
     <div id="cut-info-popup" class="popup" style="left:0;right:auto;width:280px" hidden>
       <div class="popup-header"><span>カット情報</span></div>
@@ -210,10 +301,12 @@ input[type=range] { width: 100%; }
     <div class="transport-right">
       <button id="zoom-toggle" class="icon-button" type="button" aria-label="ズーム" title="ズーム" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke-width="2"/><path d="m15.5 15.5 5 5" fill="none" stroke-width="2" stroke-linecap="round"/></svg></button>
       <button id="fullscreen-toggle" class="icon-button" type="button" aria-label="全画面" title="全画面" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5v2H6v3zm11-5h5v5h-2V6h-3zm3 11h2v5h-5v-2h3zM9 18v2H4v-5h2v3z"/></svg></button>
+      <button id="annotation-pin-toggle" class="icon-button" type="button" aria-label="" title="" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-7.1 7-13a7 7 0 1 0-14 0c0 5.9 7 13 7 13Z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="9" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
       <button id="pen-toggle" class="icon-button" type="button" aria-label="ペン" title="ペン" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34a1.0 1.0 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg></button>
+      <button id="annotation-range-toggle" class="icon-button" type="button" aria-label="" title="" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12m16-12v12M5 12h14m-11-3-3 3 3 3m8-6 3 3-3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <button id="output-preview-btn" class="icon-button" type="button" aria-label="出力プレビュー" title="出力プレビュー" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16H5V5h14v14zM7 10h2v7H7zm4-3h2v10h-2zm4 5h2v5h-2z"/></svg></button>
       <button id="review-record-btn" class="icon-button" type="button" aria-label="レビュー録音" title="レビュー録音" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="currentColor"/></svg></button>
-      <span id="review-timer" style="display:none;color:#ff4444;font-size:12px;font-variant-numeric:tabular-nums;min-width:70px;text-align:center">0:00</span>
+      <span id="review-timer">0:00</span>
       <div id="zoom-popup" class="popup" hidden>
         <div class="popup-header"><span>ズーム</span><span id="zoom-value">100%</span></div>
         <input id="zoom-slider" type="range" min="0" max="1" step="0.001" aria-label="ズーム倍率">
@@ -233,8 +326,30 @@ input[type=range] { width: 100%; }
       </div>
     </div>
   </div>
+  <div id="annotation-panel" class="annotation-panel" aria-label="">
+    <div class="annotation-panel-header">
+      <span id="annotation-panel-title" class="annotation-panel-title"></span>
+      <span id="annotation-hint" class="annotation-hint" hidden></span>
+      <span id="annotation-range-controls" class="annotation-range-controls" hidden>
+        <span id="annotation-range-hint" class="annotation-range-hint"></span>
+        <button id="annotation-range-start" class="annotation-bar-button" type="button"></button>
+        <button id="annotation-range-end" class="annotation-bar-button" type="button"></button>
+      </span>
+      <button id="annotation-copy-open" class="annotation-bar-button" type="button" disabled></button>
+    </div>
+    <div id="annotation-note" class="annotation-note" hidden>
+      <div class="annotation-note-header"><span id="annotation-note-meta" class="annotation-note-meta"></span></div>
+      <textarea id="annotation-memo" rows="2"></textarea>
+      <div class="annotation-note-actions">
+        <button id="annotation-confirm" class="annotation-bar-button" type="button"></button>
+        <button id="annotation-cancel" class="annotation-bar-button" type="button"></button>
+      </div>
+    </div>
+    <div id="annotation-list-empty" class="annotation-empty" hidden></div>
+    <div id="annotation-list" class="annotation-list" role="list"></div>
+  </div>
 </div>
-<div id="shortcut-help" hidden><div id="shortcut-help-inner"><h2>⌨ キーボードショートカット</h2><table><tr><td>Space</td><td>再生/一時停止</td></tr><tr><td>← →</td><td>1フレーム戻る/進む</td></tr><tr><td>↑ ↓</td><td>10秒戻る/進む</td></tr><tr><td>, .</td><td>前/次のカット境界へ</td></tr><tr><td>Home / End</td><td>先頭/末尾へ</td></tr><tr><td>?</td><td>このヘルプを表示/非表示</td></tr><tr><td>Escape</td><td>選択解除 / ポップアップを閉じる</td></tr><tr><td>0</td><td>選択中の素材の位置を戻す（作者の位置へ）</td></tr><tr><td>Delete / Backspace</td><td>選択中の素材を削除</td></tr><tr><td>ダブルクリック</td><td>シークバー: カット情報を開く</td></tr></table><div class="close-hint">もう一度 ? を押して閉じる</div></div></div>
+<div id="shortcut-help" hidden><div id="shortcut-help-inner"><h2>⌨ キーボードショートカット</h2><table><tr><td>Space</td><td>再生/一時停止</td></tr><tr><td>← →</td><td>1フレーム戻る/進む</td></tr><tr><td>↑ ↓</td><td>10秒戻る/進む</td></tr><tr><td>, .</td><td>前/次のカット境界へ</td></tr><tr><td>Home / End</td><td>先頭/末尾へ</td></tr><tr><td>?</td><td>このヘルプを表示/非表示</td></tr><tr><td>Escape</td><td>選択解除 / ポップアップを閉じる</td></tr><tr><td>0</td><td>選択中の素材の位置を戻す（作者の位置へ）</td></tr><tr><td>Delete / Backspace</td><td>選択中の素材を削除</td></tr><tr><td>Ctrl/Cmd+Z</td><td>元に戻す（編集データの履歴）</td></tr><tr><td>Shift+Ctrl/Cmd+Z</td><td>やり直す</td></tr><tr><td>ダブルクリック</td><td>シークバー: カット情報を開く</td></tr></table><div class="close-hint">もう一度 ? を押して閉じる</div></div></div>
 <!-- オーバーレイ操作は packages/overlay-runtime/src/interaction.js（単一正本・スナップ最新版）の
      esbuild バンドル。旧 391 行フォーク（overlay-interaction.js）は Phase 2-4 で廃棄 -->
 <!-- テキスト分割（data-akari-split）。budoux → text-split の順で読む。
@@ -242,6 +357,9 @@ input[type=range] { width: 100%; }
      （未読込でも編集は動く。分割の畳み/再分割だけが働かない） -->
 <script src="/budoux-ja-bundle.js"></script>
 <script src="/text-split.js"></script>
+<!-- スナップ・ガイド・線の端点操作（packages/overlay-runtime/src/handle-geometry.js の写し・build が生成。
+     interaction.js は globalThis.akariHandleGeometry を任意依存として参照する） -->
+<script src="/handle-geometry.bundle.js"></script>
 <script src="/overlay-interaction.bundle.js"></script>
 <script src="/video-fx.js"></script>
 <!-- ビューポート単位（vw/vh 系）のステージ基準化。app.js が mount 時に断片へ適用する

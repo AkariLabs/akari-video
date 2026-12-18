@@ -743,9 +743,74 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     };
   }
 
+  // The selection tree includes items outside the current frame and lazy bags.
+  let lockSummary;
+  let lockTree;
+  let lockNodes = new Map();
+  function lockBlocker(id) {
+    const locked = window.akari.lockedIds;
+    if (id == null || !locked?.size) return null;
+    id = String(id);
+    const summary = window.akari.state?.summary;
+    const tree = summary?.tree;
+    if (summary !== lockSummary || tree !== lockTree) {
+      lockSummary = summary;
+      lockTree = tree;
+      lockNodes = new Map((Array.isArray(tree) ? tree : []).map(node => [String(node.id), node]));
+      // The host's selectable tree can omit hidden items entirely.
+      for (const node of summary?.lockTree ?? []) {
+        if (!lockNodes.has(node.id)) lockNodes.set(node.id, node);
+      }
+      const includeHidden = (items, parentId) => {
+        if (!Array.isArray(items)) return;
+        for (const item of items) {
+          if (item?.id == null) continue;
+          const itemId = String(item.id);
+          if (!lockNodes.has(itemId)) lockNodes.set(itemId, { parentId, label: item.name });
+          includeHidden(item.items, itemId);
+        }
+      };
+      for (const track of summary?.placeholderTracks ?? []) {
+        if (track?.lane === 'visual') includeHidden(track.items, null);
+      }
+    }
+    const seen = new Set();
+    for (let current = id; current != null && !seen.has(current);) {
+      const node = lockNodes.get(current);
+      if (locked.has(current)) return { kind: current === id ? 'self' : 'parent', name: node?.label ?? current };
+      seen.add(current);
+      current = node?.parentId ?? null;
+    }
+    for (const candidate of locked) {
+      seen.clear();
+      for (let parent = lockNodes.get(candidate)?.parentId; parent != null && !seen.has(parent);) {
+        if (parent === id) return { kind: 'child', name: lockNodes.get(candidate)?.label ?? candidate };
+        seen.add(parent);
+        parent = lockNodes.get(parent)?.parentId;
+      }
+    }
+    return null;
+  }
+
+  function isLockedId(id) {
+    return Boolean(lockBlocker(id));
+  }
+
+  function isTextOnlyPatch(patch) {
+    const keys = Object.keys(patch ?? {});
+    return keys.length > 0 && keys.every(key => key === 'params' || key === 'text');
+  }
+
   function enqueueWrite(context, overlayId, patch, kind) {
     const generation = ++writeGeneration;
-    const promise = writeTail.then(() => {
+    const write = queued => {
+      if (interactionReadOnly) {
+        throw new Error("閲覧専用状態のため変更できません");
+      }
+      // 複製（元はそのまま・新しい部品はロックなし）以外は、ロック中の部品へ書き込まない
+      if (isLockedId(overlayId) && patch?.duplicate !== true && !isTextOnlyPatch(patch)) {
+        throw new Error("ロック中のため変更できません");
+      }
       if (!context.editPath) {
         throw new Error("編集中の edit.json がありません");
       }
@@ -753,8 +818,11 @@ function elementBoxCompanions(style, parentStyle, width, height) {
         throw new Error("overlayWrite を利用できません");
       }
 
+      if (queued) return context.engine.overlayWrite(context.editPath, overlayId, patch, context.fragmentHash, true);
       return context.engine.overlayWrite(context.editPath, overlayId, patch);
-    });
+    };
+    const promise = context.engine?.queueWrite
+      ? context.engine.queueWrite(() => write(true)) : writeTail.then(() => write(false));
 
     // 失敗後も後続の操作を流しつつ、呼び出し側には元の成否を返す。
     writeTail = promise.catch(() => undefined);
@@ -765,11 +833,15 @@ function elementBoxCompanions(style, parentStyle, width, height) {
 
   function enqueueWriteBatch(context, writes) {
     const generation = ++writeGeneration;
-    const promise = writeTail.then(() => {
+    const write = queued => {
+      if (interactionReadOnly) throw new Error('閲覧専用状態のため変更できません');
+      if (writes.some(write => isLockedId(write?.overlayId ?? write?.itemId) && !isTextOnlyPatch(write?.patch))) throw new Error('ロック中のため変更できません');
       if (!context.editPath) throw new Error("編集中の edit.json がありません");
       if (typeof context.engine?.overlayWriteBatch !== 'function') throw new Error('overlayWriteBatch を利用できません');
-      return context.engine.overlayWriteBatch(writes);
-    });
+      return queued ? context.engine.overlayWriteBatch(writes, true) : context.engine.overlayWriteBatch(writes);
+    };
+    const promise = context.engine?.queueWrite
+      ? context.engine.queueWrite(() => write(true)) : writeTail.then(() => write(false));
     writeTail = promise.catch(() => undefined);
     return { generation, promise };
   }
@@ -1577,12 +1649,27 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   // 素材の選択・ドラッグをまとめて止めるスイッチ。既定は有効なので shell / store は挙動不変。
-  // Web UI は編集モードでない間これを false にする。後から選択を畳む方式だと、捕捉フェーズで
-  // 既に始まったドラッグが生き残り「枠は出ないのに動かせる」状態になる（実機 2026-08-07）。
+  // readOnly オプション（既定 false）が true のときは、クリックによる選択と枠表示だけを許し、
+  // ドラッグ・拡縮・回転・文字編集・矢印移動・書き込みを止める。
   let interactionEnabled = true;
-  function setEnabled(next) {
+  let interactionReadOnly = false;
+  function setEnabled(next, options) {
     interactionEnabled = next !== false;
-    if (!interactionEnabled) { clearMarquee(); clearSelection(); }
+    const nextReadOnly = interactionEnabled && options?.readOnly === true;
+    const becameReadOnly = nextReadOnly && !interactionReadOnly;
+    interactionReadOnly = nextReadOnly;
+    if (!interactionEnabled) { clearMarquee(); clearSelection(); return; }
+    if (becameReadOnly) {
+      if (activeDrag) cancelDrag();
+      if (activeResize) cancelResize();
+      if (activeRotate) cancelRotate();
+      if (activeRotation3d) cancelRotation3d();
+      if (activeLine) finishLineEndpoint(true);
+      if (activeEdit) cancelEdit();
+      clearTimeout(nudgeTimer); nudgeTimer = null; nudge = null;
+      clearTimeout(elementNudgeTimer); elementNudgeTimer = null; elementNudge = null;
+    }
+    if (selectedOverlay || collectiveSelection()) refreshSelectionFrame();
   }
 
   function isSelectable(container) {
@@ -1609,12 +1696,60 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   // edit.json の locked も「選べるが動かせない」（シェルは window.akari.lockedIds に id を置く）。
+  // ロックしたグループ・部品袋の中の部品も、親のロックに従って動かさない（isLockedId）。
   function isLockedItem(container) {
-    return isBackgroundRole(container) || Boolean(window.akari.lockedIds?.has?.(container?.dataset?.overlayId));
+    return isBackgroundRole(container) || isLockedId(container?.dataset?.overlayId);
   }
 
   function isMovable(container) {
-    return isSelectable(container) && !isLockedItem(container);
+    return !interactionReadOnly && isSelectable(container) && !isLockedItem(container);
+  }
+
+  let blockedDrag = null;
+  let lockHintTimer;
+  function selectionLockBlocker() {
+    for (const id of selectedIds) {
+      const blocker = lockBlocker(id);
+      if (blocker) return blocker;
+    }
+    return null;
+  }
+
+  function showMovementBlocker(blocker) {
+    if (!blocker) return;
+    if (window.akari.showMovementBlocker) window.akari.showMovementBlocker(blocker);
+    if (!selectionFrame || typeof selectionFrame.animate !== 'function') return;
+    selectionFrame.animate([{ borderColor: '#ffb45d', outline: '2px solid #ffb45d' }, { outline: '2px solid transparent' }],
+      { duration: 650, easing: 'ease-out' });
+    if (window.akari.showMovementBlocker) return;
+    let hint = selectionFrame.querySelector('.akari-interaction-lock-hint');
+    if (!hint) {
+      hint = document.createElement('span');
+      hint.className = 'akari-interaction-lock-hint';
+      hint.setAttribute('role', 'status');
+      selectionFrame.appendChild(hint);
+    }
+    hint.textContent = (document.documentElement.lang === 'ja' ? {
+      self: 'ロック中のため移動できません',
+      parent: `親「${blocker.name}」がロック中です`,
+      child: `中の「${blocker.name}」がロック中です`,
+      background: '背景は画面に固定されています',
+    } : {
+      self: 'This item is locked',
+      parent: `Parent “${blocker.name}” is locked`,
+      child: `“${blocker.name}” inside this selection is locked`,
+      background: 'The background is fixed to the frame',
+    })[blocker.kind];
+    clearTimeout(lockHintTimer);
+    lockHintTimer = setTimeout(() => hint.remove(), 1800);
+  }
+
+  function noteBlockedDrag(event, blocker) {
+    if (blocker) blockedDrag = { blocker, id: selectedId, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+  }
+
+  function leafMovementBlocker(container) {
+    return lockBlocker(container?.dataset?.overlayId) ?? (isBackgroundRole(container) ? { kind: 'background' } : null);
   }
 
   function cssVariableText(container, name) {
@@ -2014,7 +2149,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       selectionFrame = replacement;
       elementHandlePlacementFrame = null;
     }
-    selectionFrame.classList.toggle("is-locked", isLockedItem(selectedOverlay));
+    selectionFrame.classList.toggle("is-locked", interactionReadOnly || isLockedItem(selectedOverlay));
     selectionFrame.classList.toggle('is-busy', Boolean(activeDrag || activeResize || activeRotate || activeRotation3d || activeLine));
     selectionFrame.classList.toggle('is-moving', Boolean(activeDrag || activeRotate));
     selectionFrame.classList.toggle('is-text', selectedOverlay.dataset.role === 'text');
@@ -2354,7 +2489,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     }
     selectionFrame.dataset.akariSelectionKind = selectionKind();
     selectionFrame.classList.remove('is-line');
-    selectionFrame.classList.toggle('is-locked', selectionMembers().some(member => !isMovable(member)));
+    selectionFrame.classList.toggle('is-locked', Boolean(selectionLockBlocker()) || selectionMembers().some(member => !isMovable(member)));
     selectionFrame.classList.toggle('is-busy', Boolean(activeDrag || activeResize || activeRotate));
     selectionFrame.classList.toggle('is-moving', Boolean(activeDrag || activeRotate));
     selectionFrame.style.transformOrigin = 'center';
@@ -2677,14 +2812,19 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     publishScopedSelection(false);
   }
   function beginGroupDrag(event, container) {
+    if (interactionReadOnly) return;
     const members = selectionMembers().map(element => ({ element, transform: readTransform(element) }));
-    if (!members.length || (selectedIds.length > 1 && members.some(member => !isMovable(member.element)))) return;
+    if (!members.length) return;
+    const duplicate = event.altKey && selectedIds.length === 1;
+    const blocker = selectionLockBlocker() ?? (selectedIds.length > 1 && members.some(member => isBackgroundRole(member.element))
+      ? { kind: 'background' } : null);
+    if (!duplicate && blocker) { noteBlockedDrag(event, blocker); return; }
     const world = treeNode(selectedId)?.transform ?? {};
     activeDrag = { group: true, targets: movementTargets(), container, members, overlayId: selectedId, pointerId: event.pointerId,
       startClientX: event.clientX, startClientY: event.clientY,
       startStagePoint: stageLocalPoint(event.clientX, event.clientY),
       startX: world.x ?? 0, startY: world.y ?? 0, dx: 0, dy: 0,
-      snapX: null, snapY: null, snapMotion: beginSnapMotion(fragmentVideoBounds(container)), moved: false, duplicate: event.altKey,
+      snapX: null, snapY: null, snapMotion: beginSnapMotion(fragmentVideoBounds(container)), moved: false, duplicate,
       writeContext: captureWriteContext() };
     try { container.setPointerCapture?.(event.pointerId); } catch { /* synthetic pointer */ }
   }
@@ -3200,10 +3340,17 @@ function elementBoxCompanions(style, parentStyle, width, height) {
 
   function handleNudge(event) {
     const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
-    if (!delta || !interactionEnabled || !selectedId || activeEdit || activeDrag || activeResize
+    if (!delta || !interactionEnabled || interactionReadOnly || !selectedId || activeEdit || activeDrag || activeResize
       || event.metaKey || event.ctrlKey || event.altKey || !document.hasFocus()) return false;
     if (isControl(event.target) || isControl(document.activeElement)) return false;
+    const blockNudge = blocker => {
+      showMovementBlocker(blocker);
+      event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation();
+      return true;
+    };
     if (elementFocus && focusedElement()) {
+      // 内部要素の矢印移動も、部品がロック中・背景なら動かさない
+      if (!isMovable(selectedOverlay)) return blockNudge(leafMovementBlocker(selectedOverlay));
       if (!elementNudge) {
         const element = focusedElement();
         const source = window.akari.state?.summary?.overlays?.find(overlay => overlay.id === selectedId);
@@ -3232,6 +3379,8 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       return true;
     }
     const members = collectiveSelection() ? selectionMembers() : [selectedOverlay];
+    const blocker = selectionLockBlocker() ?? members.map(leafMovementBlocker).find(Boolean);
+    if (blocker) return blockNudge(blocker);
     if (!members.length || members.some(element => !isMovable(element))) return false;
     if (nudge && nudge.overlayId !== selectedId) flushNudge();
     if (!nudge) {
@@ -3306,7 +3455,8 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       if (breadcrumbHoverActive) { hoverEvent = null; return; }
       const event = hoverEvent;
       if (!event || activeDrag || activeResize || activeEdit) { hideHover(); return; }
-      const container = overlayForEvent(event);
+      if (interactionReadOnly) return;
+    const container = overlayForEvent(event);
       const elementHit = window.akari.capabilities?.elementSelection === true && canFocusElement(container);
       const scoped = elementHit && selectionTree().length
         ? resolveScopedSelection(selectionTree(), scopeId, scopedHitId(container, event),
@@ -3318,7 +3468,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
         const element = nearestSelectableElement(root, hit, stage?.getBoundingClientRect(), selectionOptions(root));
         const rect = element ? focusedSelectionRect(element) : fragmentBounds(container);
         if (!rect || selectedOverlay === container
-          && selectedElementFocus()?.ref === elementAddress(root, element)) { hideHover(); return; }
+          && (!element || selectedElementFocus()?.ref === elementAddress(root, element))) { hideHover(); return; }
         showHoverFrame(rect, null, container.dataset.overlayId, false, false);
         return;
       }
@@ -3971,7 +4121,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function beginLineEndpoint(event, handleEl) {
-    if (!selectedOverlay || !globalThis.akariHandleGeometry) return;
+    if (interactionReadOnly || !selectedOverlay || !globalThis.akariHandleGeometry) return;
     const pose = readTransform(selectedOverlay);
     const geometry = lineFrameGeometry(selectedOverlay);
     const start = rotatedLeafCorners(selectedOverlay, null, pose, 'w');
@@ -4057,6 +4207,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function beginResize(event, container, handleEl) {
+    if (interactionReadOnly) return;
     if (selectedElementFocus() && focusedElement()) {
       beginElementResize(event, handleEl);
       return;
@@ -4132,9 +4283,10 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function beginGroupResize(event, handleEl) {
+    if (interactionReadOnly) return;
     if (activeEdit) void commitEdit();
     const members = selectionMembers().map(element => ({ element, transform: readTransform(element) }));
-    if (!members.length || members.some(member => !isMovable(member.element))) return;
+    if (selectionLockBlocker() || !members.length || members.some(member => !isMovable(member.element))) return;
     const rect = unionBounds(members.map(member => member.element));
     if (!rect) return;
     const corner = handleCorner(handleEl);
@@ -4169,6 +4321,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function beginRotate(event, handleEl) {
+    if (interactionReadOnly) return;
     if (selectedElementFocus() && focusedElement()) {
       beginElementRotate(event, handleEl);
       return;
@@ -4176,7 +4329,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     if (activeEdit) void commitEdit();
     const group = groupSelection;
     const members = group ? selectionMembers().map(element => ({ element, transform: readTransform(element) })) : [];
-    if (group && (!members.length || members.some(member => !isMovable(member.element)))) return;
+    if (group && (selectionLockBlocker() || !members.length || members.some(member => !isMovable(member.element)))) return;
     const rect = group ? unionBounds(members.map(member => member.element)) : fragmentBounds(selectedOverlay);
     if (!rect) return;
     const center = stageLocalPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
@@ -4859,6 +5012,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       return;
     }
 
+    if (interactionReadOnly) return;
     const container = overlayForEvent(event);
     if (!isSelectable(container)) {
       if (selectedOverlay && stage && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
@@ -4897,14 +5051,17 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     // 背景（role==="background"）は選択できるが動かせない。選択はここまでで完了させ、
     // ドラッグは開始しない（isSelectable のみで isMovable を通さないと、選択直後に
     // pointermove が来た瞬間 activeDrag が動き出してしまう）。
-    if (!isMovable(container)) return;
-
     beginLeafDrag(event, container);
   }
 
   function beginLeafDrag(event, container) {
-    if (!container || !isMovable(container)) return;
-    if (elementFocus && selectedOverlay === container && focusedElement()) {
+    if (interactionReadOnly || !isSelectable(container)) return;
+    const blocker = leafMovementBlocker(container);
+    if (blocker && (!event.altKey || isBackgroundRole(container))) {
+      noteBlockedDrag(event, blocker);
+      return;
+    }
+    if (!event.altKey && elementFocus && selectedOverlay === container && focusedElement()) {
       const element = focusedElement();
       const rect = element.getBoundingClientRect();
       const originalInline = element.style.translate;
@@ -4973,6 +5130,12 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     if (activeRotation3d && event.pointerId === activeRotation3d.pointerId) {
       updateRotation3d(event);
       return;
+    }
+    if (blockedDrag?.pointerId === event.pointerId && blockedDrag.id === selectedId
+        && Math.hypot(event.clientX - blockedDrag.x, event.clientY - blockedDrag.y) > dragStartDistance) {
+      showMovementBlocker(blockedDrag.blocker);
+      blockedDrag = null;
+      if (clickOrigin) clickOrigin.moved = true;
     }
     onPointerMove(event);
   }
@@ -5075,6 +5238,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function onPointerUp(event) {
+    if (blockedDrag?.pointerId === event.pointerId) blockedDrag = null;
     if (activeRotation3d && event.pointerId === activeRotation3d.pointerId) {
       finishRotation3d(event);
       return;
@@ -5108,6 +5272,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function onPointerCancel(event) {
+    if (blockedDrag?.pointerId === event.pointerId) blockedDrag = null;
     if (activeRotation3d && event.pointerId === activeRotation3d.pointerId) {
       cancelRotation3d();
       return;
@@ -5272,6 +5437,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     const edit = activeEdit;
     // Clear before blur: cancellation must never enter the commit/write path.
     activeEdit = null;
+    if (edit.writeContext.fragmentHash) window.akari.onFragmentEditFinished?.();
     stopEditCaret();
     for (const snapshot of edit.originalContents) {
       snapshot.element.innerHTML = snapshot.html;
@@ -5295,6 +5461,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
 
     const edit = activeEdit;
     activeEdit = null;
+    if (edit.writeContext.fragmentHash) window.akari.onFragmentEditFinished?.();
     stopEditCaret();
 
     const restoreOriginalContents = () => {
@@ -5557,18 +5724,35 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   function beginEdit(container, element, point) {
+    if (interactionReadOnly) return false;
+    const slot = element.closest('[data-akari-slot]');
+    if (container.contains(slot) && slotNameForElement(slot)) element = slot;
+    const slotName = slotNameForElement(element);
+    const part = window.akari.state?.summary?.overlays?.find(
+      overlay => String(overlay.id) === container.dataset.overlayId
+    )?.part;
+    const textOnly = Boolean(slotName || (typeof part === 'string' && part));
+    const blocker = lockBlocker(container.dataset.overlayId);
+    if (!textOnly && blocker) { showMovementBlocker(blocker); return false; }
+    const writeContext = captureWriteContext();
+    if (!textOnly && window.akari.fragmentHashFor) {
+      writeContext.fragmentHash = window.akari.fragmentHashFor(container);
+      if (!writeContext.fragmentHash) {
+        window.akari.reportFragmentConflict?.();
+        return false;
+      }
+    }
     flushNudge();
     hideHover();
     if (activeEdit?.element === element) {
       element.focus({ preventScroll: true });
-      return;
+      return true;
     }
     if (activeEdit) void commitEdit();
 
     // Capture before split collapse or input synchronization. Keep each mirror
     // and slot's own markup, even when its initial text differs from the editor.
     const splitHost = window.akari.textSplit?.closestHost?.(element);
-    const slotName = slotNameForElement(element);
     const affected = new Set([element, ...(splitHost ? [splitHost] : []),
       ...(mirrorSyncScope(container, element)?.querySelectorAll('[data-mirror="text"]') ?? []),
       ...[...container.querySelectorAll('[data-akari-slot]')]
@@ -5595,13 +5779,9 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       hadEditingMarker: element.hasAttribute("data-akari-interaction-editing"),
       editingMarkerValue:
         element.getAttribute("data-akari-interaction-editing") ?? "",
-      slotName: slotNameForElement(element),
-      writeContext: captureWriteContext(),
+      slotName,
+      writeContext,
     };
-
-    const part = window.akari.state?.summary?.overlays?.find(
-      overlay => overlay.id === activeEdit.overlayId
-    )?.part;
     if (typeof part === "string" && part && !activeEdit.slotName) {
       const fragment = fragmentRoot(container);
       activeEdit.part = part;
@@ -5630,6 +5810,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     element.focus({ preventScroll: true });
     if (!point || !placeCaretAtPoint(element, point.x, point.y)) placeCaretAtEnd(element);
     startEditCaret();
+    return true;
   }
 
   function onClick(event) {
@@ -5686,6 +5867,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       event.preventDefault(); event.stopPropagation();
       return;
     }
+    if (interactionReadOnly) return;
     const container = overlayForEvent(event);
     if (!isSelectable(container)) return;
 
@@ -5737,6 +5919,19 @@ function elementBoxCompanions(style, parentStyle, width, height) {
         && !isControl(event.target) && !isControl(document.activeElement)) {
         window.akari.showWriteError?.('要素は削除できません（Esc でアイテムを選ぶと削除できます）');
         stop(); return;
+      }
+    }
+    if (event.key === 'Enter' && !event.shiftKey && !activeEdit && selectedOverlay
+      && !interactionReadOnly && !collectiveSelection() && !isControl(event.target)
+      && !isControl(document.activeElement) && isLockedId(selectedId)) {
+      const root = fragmentRoot(selectedOverlay);
+      const focused = focusedElement();
+      const text = focused && canEditText(focused) ? focused
+        : root && [root, ...root.querySelectorAll('*')].find(canEditText);
+      if (text) {
+        beginEdit(selectedOverlay, text);
+        event.preventDefault(); event.stopImmediatePropagation();
+        return;
       }
     }
     if (event.key === 'Enter' && !event.shiftKey && !activeEdit && !selectedElementFocus()
@@ -5794,7 +5989,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
         if (groupSelection) {
           applyScopedSelection(enterScope(selectionTree(), selectedId)); handled(); return;
         }
-        if (selectedOverlay && (!isTelopOverlay(selectedOverlay)
+        if (!interactionReadOnly && selectedOverlay && (!isTelopOverlay(selectedOverlay)
           || telopInnerId === selectedId && Boolean(selectedElementFocus()))) {
           const root = fragmentRoot(selectedOverlay);
           const text = root && [root, ...root.querySelectorAll('*')].find(canEditText);
@@ -6287,6 +6482,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
 
   return {
     protectModelSummary,
+    lockBlocker,
     restorePendingDragTransforms,
     observeRotation3dModel,
     restoreRotation3dAfterModel,
@@ -6307,6 +6503,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     get scopeId() { return scopeId; },
     get floorScopeId() { return floorScopeId; },
     get activeEdit() { return Boolean(activeEdit); },
+    get editingFragment() { return Boolean(activeEdit?.writeContext.fragmentHash); },
     get hasSelectionTree() { return selectionTree().length > 0; },
     libraryApplyHitTest,
     selectFromTimeline,

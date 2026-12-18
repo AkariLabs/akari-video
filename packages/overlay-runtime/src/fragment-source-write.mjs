@@ -181,10 +181,19 @@ export function withoutFragmentRootTiming(source, { preserveNaturalDuration = fa
 /** Change one authored item, leaving every other use of the shared library asset alone. */
 export function replaceFragmentReference(editText, itemId, beforePath, afterPath, serializeEdit) {
     const edit = JSON.parse(editText);
-    const items = edit.version === 2
-        ? (edit.tracks ?? []).flatMap(track => track.items ?? [])
-        : edit.overlays ?? [];
-    const matches = items.filter(item => item?.id != null && String(item.id) === itemId);
+    const matches = [];
+    const visit = items => {
+        for (const item of items) {
+            if (item?.id != null && String(item.id) === itemId) matches.push(item);
+            if (edit.version === 2) {
+                if (Array.isArray(item?.items)) visit(item.items);
+                if (Array.isArray(item?.children)) visit(item.children);
+            }
+        }
+    };
+    if (edit.version === 2) {
+        for (const track of edit.tracks ?? []) visit(track.items ?? []);
+    } else visit(edit.overlays ?? []);
     if (matches.length !== 1) throw new Error(`断片の item を一意に特定できません: ${itemId}`);
     const item = matches[0];
     if (edit.version === 2) {

@@ -111,14 +111,20 @@ type TransactionHooks = {
     crashAfterFirstRename?: boolean;
     fs?: Partial<Pick<typeof fs, 'unlink' | 'rm' | 'mkdir' | 'rmdir' | 'writeFile' | 'readFile'>>;
 };
+type WritePathValidator = (name: string, kind: 'file' | 'directory') => void;
 export type TransactionOptions = {
     waitTimeoutMs?: number;
     writeUnchanged?: boolean;
+    requireRecovery?: boolean;
+    validatePath?: WritePathValidator;
+    /** 競合確認の後で退避を読み取り、書き込み成功後に公開する。 */
+    prepareCommit?: () => Promise<(() => Promise<void>) | undefined>;
     onRecovered?: (notice: string) => void;
     onWillWrite?: (destination: string, name: string) => void;
     onDidWrite?: (path: string, content: string, name: string) => void | Promise<void>;
     hooks?: TransactionHooks;
 };
+export declare function validateWritePaths(validate: WritePathValidator | undefined): void;
 export type RecoveryDetail = {
     restored: string[];
     preserved: string[];
@@ -127,7 +133,7 @@ export type RecoveryDetail = {
 };
 /** 保存の onDidWrite 通知の中から await しない。 */
 export declare function recoverInterruptedProjectWrite(projectRoot: string): Promise<string | undefined>;
-export declare function recoverInterruptedProjectWriteDetailed(projectRoot: string): Promise<RecoveryDetail | undefined>;
+export declare function recoverInterruptedProjectWriteDetailed(projectRoot: string, options?: TransactionOptions): Promise<RecoveryDetail | undefined>;
 export declare function writeProjectFilesTransactional(projectRoot: string, input: {
     files: Record<string, TransactionFile>;
     label: string;
@@ -136,7 +142,20 @@ export declare function writeProjectFilesTransactional(projectRoot: string, inpu
     recovered?: string;
 }>;
 /** atomic 保存を即時完了し、lint は末尾 debounce で非同期に実行する。 */
-export declare function writeProjectFilesGuarded(projectRoot: string, candidates: LintCandidates, options?: DeferredLintOptions): Promise<void>;
+export interface GuardedWriteOptions extends DeferredLintOptions {
+    /**
+     * 読み取った時点の各ファイルのハッシュ（projectFileHash。無かったファイルは null）。
+     * 指定すると、ロック下で現在値と照合して違えば ConflictError で何も書かない。
+     * 複数ファイルを渡したときはジャーナルつきで一括に書き、途中で失敗・中断しても元へ戻せる。
+     * 未指定なら従来どおり（照合なし・順に atomic rename）。
+     */
+    expectedHashes?: Record<string, string | null>;
+    requireRecovery?: boolean;
+    validatePath?: WritePathValidator;
+    /** 競合確認の後で退避を読み取り、書き込み成功後に公開する。 */
+    prepareCommit?: () => Promise<(() => Promise<void>) | undefined>;
+}
+export declare function writeProjectFilesGuarded(projectRoot: string, candidates: LintCandidates, options?: GuardedWriteOptions): Promise<void>;
 export declare function captureProjectLintBaseline(projectRoot: string): Promise<void>;
 /** Web UI 旧版が生成した camelCase は schema が閉じていない legacy edit でも保存させない。 */
 export declare function assertNoCamelCaseTransitionOut(content: string): void;

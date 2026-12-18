@@ -50,6 +50,19 @@
   border-style: dashed;
   border-color: rgba(200, 200, 200, 0.9);
 }
+.akari-interaction-lock-hint {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translateY(-100%);
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: #202020;
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
 .akari-interaction-selection-frame.is-locked .akari-interaction-handle {
   display: none;
 }

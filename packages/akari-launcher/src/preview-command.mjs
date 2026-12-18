@@ -42,6 +42,9 @@ export function parsePreviewArguments(args, cwd = process.cwd()) {
   let port = PREVIEW_DEFAULT_PORT;
   let open = false;
   let help = false;
+  // 中継（Tailscale Serve など）越しに開くときの外部 origin。形式の検査はサーバー本体が行う
+  // （同じ規則を 2 か所に書かない）。ここでは値をそのままサーバーへ渡すだけ。
+  const allowOrigins = [];
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -73,6 +76,21 @@ export function parsePreviewArguments(args, cwd = process.cwd()) {
       port = Number(value);
       continue;
     }
+    if (arg === '--allow-origin') {
+      const value = args[i + 1];
+      if (value !== undefined && !value.startsWith('-')) {
+        allowOrigins.push(value);
+        i += 1;
+      } else {
+        // 値が無いときもサーバーへ渡し、サーバーの案内（origin を続けてください）で止める。
+        allowOrigins.push(undefined);
+      }
+      continue;
+    }
+    if (arg.startsWith('--allow-origin=')) {
+      allowOrigins.push(arg.slice('--allow-origin='.length));
+      continue;
+    }
     if (arg.startsWith('-')) {
       return { ok: false, message: cliText('cli.preview.error.unknownOption', { option: arg }) };
     }
@@ -88,6 +106,7 @@ export function parsePreviewArguments(args, cwd = process.cwd()) {
     help: false,
     port,
     open,
+    allowOrigins,
     projectRoot: path.resolve(cwd, positional[0] ?? '.'),
   };
 }
@@ -162,6 +181,7 @@ export async function runPreviewCommand(args, options = {}) {
     projectRoot,
     port: parsed.port,
     open: parsed.open,
+    allowOrigins: parsed.allowOrigins ?? [],
     log,
     logError,
     env: options.env ?? process.env,
@@ -176,6 +196,7 @@ function startPreviewServer({
   projectRoot,
   port,
   open,
+  allowOrigins,
   log,
   logError,
   env,
@@ -186,7 +207,9 @@ function startPreviewServer({
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(process.execPath, [script, projectRoot, '--port', String(port)], {
+      const originArgs = allowOrigins.flatMap(origin => (origin === undefined
+        ? ['--allow-origin'] : [`--allow-origin=${origin}`]));
+      child = spawn(process.execPath, [script, projectRoot, '--port', String(port), ...originArgs], {
         cwd: projectRoot,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
