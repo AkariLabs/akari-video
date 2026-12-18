@@ -305,6 +305,8 @@ test('audio.master is disclosed in the indicators popup', async (t) => {
     await browser.close();
     fs.rmSync(project, { recursive: true, force: true });
   });
+  // 指標は読み込み（init）の後に揃う。load 直後に押すと init と競争になり、開いた瞬間は「指標なし」になる
+  await opened.page.waitForFunction(() => Boolean(window.akari?.videoFx));
   await opened.page.click('#indicator-toggle');
   assert.match(await opened.page.locator('#indicator-popup').textContent(), /音声マスター処理/);
 });
