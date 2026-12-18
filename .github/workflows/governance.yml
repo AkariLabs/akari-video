@@ -50,6 +50,7 @@ jobs:
             "apps/shell/extensions/akari-partner/src/node/cli-provisioner.test.mjs:126|synthetic test path (/Users/x/) — identifies no machine"
             "apps/shell/extensions/akari-surfaces/src/node/tool-install.test.mjs:340|synthetic test path (/Users/fixture) — identifies no machine"
             "apps/shell/extensions/akari-surfaces/src/common/tool-install-ui.test.mjs:61|synthetic test path (/Users/fixture/) — identifies no machine"
+            "packages/akari-launcher/test/linux-doctor.test.mjs:864|synthetic test path (/fixture/home/app/…) — the doctor snapshot hash depends on it; identifies no machine"
             "apps/shell/extensions/akari-surfaces/src/common/tool-install-ui.test.mjs:67|synthetic test path (/Users/fixture/) — identifies no machine"
             "apps/shell/extensions/akari-surfaces/src/common/tool-install-ui.test.mjs:107|synthetic test path (/Users/fixture/) — identifies no machine; shortenHomePath fixture"
             "apps/shell/extensions/akari-surfaces/src/common/tool-install-ui.test.mjs:113|synthetic test path (/Users/fixture/) — identifies no machine; shortenHomePath fixture"
