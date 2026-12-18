@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { projectFileHash, writeProjectFilesGuarded } from '@akari-video/edit-store/lib/write-gate';
+import { AkariEditHistoryService } from '../../akari-annotations/lib/browser/akari-edit-history-service.js';
 import { AkariAnnotationsServiceImpl } from '../../akari-annotations/lib/node/akari-annotations-service.js';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -68,7 +69,7 @@ async function captionTextSession(t, fields = {}) {
   const bold = { kind: 'style', from: 2, to: 3, style: { font_weight: 900 } };
   const draftText = { before: '東京', current: '東京駅' };
   const cue = async () => JSON.parse(await read()).captions[0];
-  return { directory, before, read, history, cue, write, save, bold, draftText };
+  return { directory, before, read, host, history, cue, write, save, bold, draftText };
 }
 
 test('preview text draft, run formatting and more typing commit as one history entry', async t => {
@@ -135,6 +136,45 @@ test('range styling a display override keeps both the original and displayed tex
   assert.equal(stale.ok, false);
   assert.equal(await f.read(), external);
 });
+
+for (const blockRollback of [false, true]) {
+  test(`failed finalization restores a saved range or keeps its Undo (rollback blocked=${blockRollback})`, async t => {
+    const f = await captionTextSession(t);
+    const run = { ...f.bold, from: 0, to: 2 };
+    await f.save({ run, draftText: { before: '東京', current: '東京' } }, 'draft');
+    const styled = await f.read();
+    assert.equal((await f.cue()).runs[0].style.font_weight, 900);
+    let attemptedRollback = false;
+    const save = f.host.commandRegistry.executeCommand;
+    f.host.commandRegistry.executeCommand = async (id, uri, request) => {
+      if (!request.captionDraft) throw new Error('commit lock timeout');
+      attemptedRollback = true;
+      if (blockRollback) throw new Error('rollback lock timeout');
+      return save(id, uri, request);
+    };
+
+    const result = await f.write({ text: '東京' }, 'commit');
+    assert.equal(result.ok, false);
+    assert.match(result.error, /commit lock timeout/);
+    assert.equal(attemptedRollback, true);
+    if (blockRollback) {
+      assert.match(result.error, /rollback lock timeout/);
+      assert.equal(await f.read(), styled);
+      assert.deepEqual(f.history, [{ before: f.before, after: styled }]);
+      const history = new AkariEditHistoryService();
+      history.pushPreviewCaptionWrite({ ...f.history[0], label: 'caption',
+        captionsUri: pathToFileURL(join(f.directory, 'captions.json')).toString() }, {
+        read: f.read,
+        write: (change, next) => writeProjectFilesGuarded(f.directory, { 'captions.json': next },
+          { expectedHashes: { 'captions.json': projectFileHash(change.after) } })
+      });
+      await history.undo();
+    } else {
+      assert.deepEqual(f.history, []);
+    }
+    assert.equal(await f.read(), f.before);
+  });
+}
 
 test('the first range style write rejects text changed since the preview editor opened', async t => {
   const f = await captionTextSession(t);

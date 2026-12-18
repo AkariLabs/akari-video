@@ -7969,12 +7969,14 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
         const key = `${widget.akariPreviewEditUri?.toString()}\0${captionsUri.toString()}\0${request.captionId}`;
         const session = request.phase || 'run' in request.patch ? this.captionTextSessions.get(key) : undefined;
         if ('text' in request.patch && request.phase) {
+            const rollback = async (): Promise<void> => {
+                if (!session || session.before === session.after) return;
+                await this.persistPreviewCaptionSnapshot(widget, captionsUri, session.after, session.before, { draft: true });
+                this.refreshCaptionsAfterHistoryWrite(captionsUri.toString(), false);
+            };
             try {
                 if (request.phase === 'cancel') {
-                    if (session && session.before !== session.after) {
-                        await this.persistPreviewCaptionSnapshot(widget, captionsUri, session.after, session.before, { draft: true });
-                        this.refreshCaptionsAfterHistoryWrite(captionsUri.toString(), false);
-                    }
+                    await rollback();
                 } else if (request.phase === 'draft') {
                     if (request.patch.text.trim()) {
                         const source = await this.readText(captionsUri);
@@ -7998,7 +8000,25 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                 }
                 respond(true);
             } catch (error) {
-                respond(false, error instanceof Error ? error.message : String(error));
+                let reason = error instanceof Error ? error.message : String(error);
+                if (request.phase !== 'draft' && session?.rangeOperations.length && session.before !== session.after) {
+                    let rollbackError = request.phase === 'cancel' ? reason : undefined;
+                    if (request.phase === 'commit') {
+                        try {
+                            await rollback();
+                        } catch (failure) {
+                            rollbackError = failure instanceof Error ? failure.message : String(failure);
+                        }
+                    }
+                    if (rollbackError !== undefined) {
+                        this.notifyCaptionWrite(widget, captionsUri, session.before, session.after,
+                            renderT('preview.openHandler.ui.captionTextChangedLabel'));
+                        reason = t('preview.outputPreview.window.captionRollbackKeptHistory', {
+                            reason: request.phase === 'commit' ? reason + '\n' + rollbackError : rollbackError
+                        });
+                    }
+                }
+                respond(false, reason);
             } finally {
                 if (request.phase !== 'draft') this.captionTextSessions.delete(key);
             }

@@ -375,6 +375,7 @@
   "preview.outputPreview.window.cancelAction": "Cancel",
   "preview.outputPreview.window.cannotWriteOutsideProjectError": "Cannot write outside the project",
   "preview.outputPreview.window.captionFileCaptionsJsonMissing": "Caption file (captions.json) is missing",
+  "preview.outputPreview.window.captionRollbackKeptHistory": "The saved caption changes could not be rolled back. An Undo entry was kept. {reason}",
   "preview.outputPreview.window.captionsJsonMissingLabel": "captions.json is missing",
   "preview.outputPreview.window.changeCaptionPlacementAction": "Change caption placement",
   "preview.outputPreview.window.changeTextWrapWidthAction": "Change text wrap width",
