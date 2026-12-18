@@ -36,6 +36,7 @@
   "render.fragment.asset.mediaOutside": "{context}: place video and audio inside the project",
   "render.fragment.asset.tooLarge": "{context}: {size} MiB exceeds 16 MiB. Reduce the file size or treat it as video",
   "render.gpu.error.hevcUnsupported": "This GPU WebCodecs implementation does not support HEVC encoding. Use --engine osr.",
+  "render.cli.refusal.lintRequired": "Run `akari lint --write {project}` before exporting.",
   "render.warning.group.more": "render-cut warning: {count} more of the same kind",
   "render.slot.error.unfilled": "{count} unfilled placeholder slot(s): {ids}. Use --storyboard to export the placeholder cards as they are",
   "render.slot.warning.planOnly": "{count} unfilled placeholder slot(s) remain (continuing because of --plan-only). Use --storyboard to export the placeholder cards as they are",

@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
 import { run } from '../src/cli.mjs';
@@ -67,11 +67,12 @@ for (const [input, suggestion] of [
 }
 
 for (const args of [
-  ['-p', 'hello'], ['--', 'hello'], ['--resume'], ['--model', 'sonnet'], ['この動画を編集して'], ['help'],
-  ['mcp'], ['config'], ['install'], ['plugin'], ['edit'], ['exit'], ['quit'], ['info'],
-  ['git'], ['in'], ['it'], ['plan'], ['work'], ['start'], ['--', 'edit'], ['--opencode'],
+  ['-p', 'hello'], ['--', 'hello'], ['--resume'], ['--model', 'sonnet'], ['この動画を編集して'],
+  ...['help', 'mcp', 'config', 'install', 'plugin', 'edit', 'exit', 'quit', 'info', 'git', 'in', 'it', 'plan', 'work', 'start']
+    .map(word => ['--', word]),
+  ['--opencode'],
 ]) {
-  test(`入口: ${args[0]} は非対話ガードまで素通しする`, async () => {
+  test(`入口: ${args.join(' ')} は非対話ガードまで素通しする`, async () => {
     await inScratch(async (scratch) => {
       const result = spawnSync(process.execPath, [bin, ...args], {
         cwd: scratch.cwd, env: isolatedEnv(scratch), encoding: 'utf8', timeout: 15000,
@@ -97,6 +98,58 @@ test('入口: 非対話の未作成フォルダーで引数がなければ状態
     assert.match(result.stdout, /状態確認のみ/);
     assert.equal(result.stderr, '');
     assert.deepEqual(await readdir(scratch.cwd), []);
+  });
+});
+
+test('the entry point rejects unknown commands and forwards agent arguments', async () => {
+  await inScratch(async (scratch) => {
+    const { root, cwd, pathDir } = scratch;
+    await mkdir(join(cwd, '.akari'));
+    await writeFile(join(cwd, '.akari', 'connections.json'), '{}');
+    await mkdir(join(cwd, 'footage'));
+    await writeFile(join(cwd, 'clen'), 'fixture');
+    const agent = join(pathDir, process.platform === 'win32' ? 'claude.exe' : 'claude');
+    await writeFile(agent, '', { mode: 0o755 });
+    const preload = join(root, 'agent-stub.mjs');
+    await writeFile(preload, `
+      import childProcess from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      Object.defineProperty(process.stdin, 'isTTY', { value: true });
+      Object.defineProperty(process.stdout, 'isTTY', { value: true });
+      const spawn = childProcess.spawnSync;
+      childProcess.spawnSync = (file, args, options) => {
+        if (file !== ${JSON.stringify(agent)}) return spawn(file, args, options);
+        console.log('AGENT ' + JSON.stringify(args));
+        return { status: 37 };
+      };
+      syncBuiltinESMExports();
+    `);
+    const invoke = (args, lang = 'en') => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, bin, ...args], {
+      cwd, env: { ...isolatedEnv(scratch), AKARI_LANG: lang, PATHEXT: '.EXE' }, encoding: 'utf8', timeout: 15_000,
+    });
+
+    const rejected = invoke(['frobnicate']);
+    assert.equal(rejected.status, 2, `${rejected.stdout}\n${rejected.stderr}`);
+    assert.match(rejected.stderr, /unknown command.*frobnicate/iu);
+    assert.match(rejected.stderr, /akari --help/u);
+    assert.match(rejected.stderr, /akari -- /u);
+    assert.doesNotMatch(rejected.stdout, /^AGENT /mu);
+    assert.match(invoke(['frobnicate'], 'ja').stderr, /知らないコマンド/u);
+
+    for (const [args, expected] of [
+      [['--', 'frobnicate'], ['frobnicate']],
+      [['--', 'media', '--help', '--yes', '--'], ['media', '--help', '--yes', '--']],
+      [['動画を作って'], ['動画を作って']],
+      [['make a video'], ['make a video']],
+      [['--resume'], ['--resume']],
+      [['footage'], ['footage']],
+      [['clen'], ['clen']],
+      [[], []],
+    ]) {
+      const result = invoke(args);
+      assert.equal(result.status, 37, `${JSON.stringify(args)}\n${result.stdout}\n${result.stderr}`);
+      assert.equal(result.stdout.split('\n').find(line => line.startsWith('AGENT ')), `AGENT ${JSON.stringify(expected)}`);
+    }
   });
 });
 
@@ -186,16 +239,16 @@ test('run: 既存プロジェクトでは非対話でも起動する', async () 
   });
 });
 
-for (const args of [['--', 'edit'], ['edit']]) {
-  test(`run: 既存プロジェクトから ${args.join(' ')} をそのまま AI エージェントへ渡す`, async () => {
+for (const word of ['edit', 'mcp']) {
+  test(`run: 既存プロジェクトから -- ${word} で AI エージェントへ渡す`, async () => {
     await inScratch(async ({ cwd }) => {
       await mkdir(join(cwd, '.akari'));
       await writeFile(join(cwd, '.akari', 'connections.json'), '{}');
       const { calls, claudeArgs, options } = runOptions(cwd);
-      const result = await run(args, options);
+      const result = await run(['--', word], options);
       assert.equal(result.exitCode, 0);
       assert.deepEqual(calls, { scaffold: 0, spawnClaude: 1 });
-      assert.deepEqual(claudeArgs, [args]);
+      assert.deepEqual(claudeArgs, [[word]]);
     });
   });
 }

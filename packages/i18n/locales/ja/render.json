@@ -36,6 +36,7 @@
   "render.fragment.asset.mediaOutside": "{context}: 動画・音声はプロジェクト内に置く",
   "render.fragment.asset.tooLarge": "{context}: {size} MiB exceeds 16 MiB. 縮小するか video として扱う",
   "render.gpu.error.hevcUnsupported": "この GPU の WebCodecs は HEVC 圧縮に対応していません。--engine osr を使用してください",
+  "render.cli.refusal.lintRequired": "書き出す前に `akari lint --write {project}` を実行してください。",
   "render.warning.group.more": "render-cut warning: 他 {count} 件（同種）",
   "render.slot.error.unfilled": "空の仮枠が {count} 件: {ids}。仮枠のまま書き出すなら --storyboard",
   "render.slot.warning.planOnly": "空の仮枠が {count} 件あります（--plan-only のため続行）。仮枠のまま書き出すなら --storyboard",

@@ -83,6 +83,14 @@ test('akari --help lists project and playbook commands in Japanese and English',
       assert.match(result.stdout, /^  playbook list\|apply\|template  /m);
       assert.equal(result.stdout.match(/^  project sync\|check\|scene add  /gm)?.length, 1);
       assert.equal(result.stdout.match(/^  playbook list\|apply\|template  /gm)?.length, 1);
+      for (const command of ['render', 'capture', 'media', 'tools install whisper', 'decision-log', 'captions',
+        'word-book', 'connect', 'template', 'voice', 'accept', 'world', 'skills']) {
+        assert.match(result.stdout, new RegExp(`^  ${command}\\s`, 'm'), `${lang}: ${command}`);
+      }
+      assert.match(result.stdout, /^  lint .*--write/mu);
+      assert.match(result.stdout, /\brender-cut\b/u);
+      assert.match(result.stdout, /\bedit-lint\b/u);
+      assert.match(result.stdout, /^  -- <args/mu);
     }
   } finally {
     await rm(home, { recursive: true, force: true });

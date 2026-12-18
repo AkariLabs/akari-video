@@ -380,6 +380,11 @@ akari
 （Claude Code を明示するなら `--claude`）。リポジトリを直接 checkout している場合は、
 同じことを `./akari.sh`（opencode なら `./akari.sh --opencode`）で行えます。
 
+- `akari --help` で `capture`、`media`、`tools install whisper` などのコマンドを確認できます。
+- `akari lint --write [<project>]`（別名 `akari edit-lint`）で検査の記録とレポートを保存します。`akari lint` の既定は読み取り専用です。
+- lint が PASS し、書き出しが承認されたら `akari render [<project>]`（別名 `akari render-cut`）を実行します。プロジェクトを省略するとカレントディレクトリが対象です。
+- 知らないコマンド名は終了コード 2 になります。AI エージェントに直接引数を渡すには `akari -- mcp` や `akari -- <args...>` を使います。
+
 ### B. opencode / Claude Code / Codex セッション内から
 
 すでに AI エージェント CLI を使っているなら、入口はこちらが自然です。

@@ -342,10 +342,15 @@ export function describeCliHelp() {
     cliText('cli.help.header.usage'),
     '',
     cliText('cli.help.commands.heading'),
-    ...['launch', 'preview', 'store', 'sounds', 'doctor', 'speakers', 'toolsVoice', 'update', 'status', 'migrate', 'migrateLook', 'generate', 'storyboard', 'project', 'playbook', 'recipe', 'geo', 'lint', 'clean'].map((name) => cliText(`cli.help.commands.${name}`)),
+    ...[
+      'launch', 'preview', 'store', 'sounds', 'doctor', 'speakers', 'toolsVoice', 'toolsWhisper', 'tools',
+      'update', 'status', 'migrate', 'captions', 'migrateLook', 'generate', 'storyboard', 'project', 'playbook',
+      'template', 'recipe', 'geo', 'world', 'lint', 'render', 'capture', 'media', 'clean', 'skills',
+      'voice', 'connect', 'decisionLog', 'wordBook', 'accept'
+    ].map((name) => cliText(`cli.help.commands.${name}`)),
     '',
     cliText('cli.help.developer.heading'),
-    ...['opencode', 'claude', 'yes', 'version', 'new', 'init', 'other', 'help'].map((name) => cliText(`cli.help.developer.${name}`)),
+    ...['opencode', 'claude', 'yes', 'forward', 'version', 'new', 'init', 'other', 'help'].map((name) => cliText(`cli.help.developer.${name}`)),
     '',
     cliText('cli.help.preview.notice')
   ];
