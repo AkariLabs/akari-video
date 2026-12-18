@@ -873,6 +873,45 @@ test('時間外のロック済みの子もグループの移動を止め、Alt �
   }
 });
 
+test('断片内の要素を移動して再読み込みした後も、名前のない文字を編集できる', { timeout: 60000 }, async () => {
+  const edit = lockEdit();
+  delete findVisualItem(edit, 'overlay-locked').locked;
+  const project = await startProject({ edit, files: LOCK_FILES });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const page = await context.newPage();
+    const element = '[data-overlay-id="overlay-locked"] .locked';
+    await openOverlayPreview(page, project.baseUrl);
+    await setEditMode(page, true);
+    const point = await centerOf(page, element);
+    await page.mouse.click(point.x, point.y);
+    const move = page.waitForResponse(r => r.url().endsWith('/api/item-write'));
+    await dragAt(page, point, 45, 15);
+    const moved = await move;
+    assert.equal(moved.status(), 200, await moved.text());
+    const elements = findVisualItem(project.readJson('edit.json'), 'overlay-locked').source.elements;
+    assert.notEqual(elements?.['.locked[0]']?.style?.translate, undefined);
+    assert.equal(fs.readFileSync(project.file('overlays/locked.html'), 'utf8'), LOCK_FILES['overlays/locked.html']);
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(selector => {
+      const el = document.querySelector(selector);
+      return Boolean(window.akari?.interaction && el?.style.translate);
+    }, element);
+    await setEditMode(page, true);
+    const movedPoint = await centerOf(page, element);
+    await page.mouse.dblclick(movedPoint.x, movedPoint.y);
+    await page.waitForSelector('[data-akari-interaction-editing="true"]', { timeout: 3000 });
+    const saved = await saveOverlayText(page, '移動後の文字');
+    assert.equal(saved.status(), 200, await saved.text());
+    assert.match(await saved.request().headerValue('x-akari-expected-fragment-hash'), /^sha256:[a-f0-9]{64}$/u);
+    assert.match(fs.readFileSync(project.file('overlays/locked.html'), 'utf8'), />移動後の文字<\/div>/u);
+    assert.deepEqual(findVisualItem(project.readJson('edit.json'), 'overlay-locked').source.elements, elements);
+  } finally {
+    await context.close();
+  }
+});
+
 test('同じ断片の別の文字を二つのタブで編集すると後の保存は 409 になり、先の変更を読み直す', { timeout: 60000 }, async () => {
   const edit = lockEdit();
   delete findVisualItem(edit, 'overlay-locked').locked;

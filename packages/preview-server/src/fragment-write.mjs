@@ -26,7 +26,7 @@ export function resolveProjectWritePath(projectRoot, relativePath) {
 }
 
 // Bind the edit to the original bytes only when they reproduce the displayed markup.
-export function projectedFragmentHash(projectRoot, { htmlPath, html, part, elements }) {
+export function projectedFragmentHash(projectRoot, { htmlPath, html, part }, elements) {
   if (!htmlPath || part || typeof html !== 'string') return undefined;
   const target = resolveProjectWritePath(projectRoot, htmlPath);
   if (!target) return undefined;

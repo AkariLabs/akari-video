@@ -3,6 +3,7 @@ import { applyColorIntakeToEdit } from '../../media-bin/src/color-intake.mjs';
 import { describeFragmentAssetHint, extractFragmentAssetReferences, extractAbsoluteFragmentAssetReferences, rewriteFragmentAssetUrls } from '../../render-cut/src/fragment-assets.mjs';
 import { createDeclaredMediaResolver, resolveDeclaredProjectInput } from '../../render-cut/src/render-inputs.mjs';
 import { PREVIEW_AUDIO_SUMMARY_DERIVED_FIELDS } from './preview-audio-summary.mjs';
+import { projectedFragmentHash } from './fragment-write.mjs';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -105,8 +106,8 @@ export async function applyPreviewColorIntake(edit, { projectRoot, ffmpeg, ffpro
 }
 
 /** renderer と同じ front door で v2 を読み、WebUI が消費する互換ビューへ射影する。 */
-export function projectPreviewEdit(source, temporaryDirectory, projectRoot = path.resolve(temporaryDirectory, '..', '..'), captions) {
-  const edit = readRenderEdit(source, temporaryDirectory, { projectRoot, captions }).edit;
+export function projectPreviewEdit(source, temporaryDirectory, projectRoot = path.resolve(temporaryDirectory, '..', '..'), captions, { includeFragmentHashes = false } = {}) {
+  const { edit, internal } = readRenderEdit(source, temporaryDirectory, { projectRoot, captions });
   const withoutDisplayGain = value => {
     if (!value || typeof value !== 'object') return value;
     const { gainDb: _displayOnly, ...rest } = value;
@@ -207,11 +208,13 @@ export function projectPreviewEdit(source, temporaryDirectory, projectRoot = pat
     projected.html = rewriteFragmentAssetUrls(projected.html, { htmlPath, urlPrefix: '/' });
     return projected;
   });
+  const fragmentHashes = includeFragmentHashes ? previewFragmentHashes(projectRoot, internal, overlays) : {};
 
   return {
     ...edit,
     layers: projectedLayers,
     overlays,
+    ...(Object.keys(fragmentHashes).length ? { fragmentHashes } : {}),
     ...(fragmentWarnings.length ? { frameEngine: { intake: {}, skipped: [], warnings: fragmentWarnings } } : {}),
     audio: {
       ...edit.audio,
@@ -228,6 +231,23 @@ export function projectPreviewEdit(source, temporaryDirectory, projectRoot = pat
       },
     } : {}),
   };
+}
+
+function previewFragmentHashes(projectRoot, internal, overlays) {
+  // The compatibility view omits source.elements, even when they changed the projected HTML.
+  const elementsById = new Map();
+  const visit = item => {
+    if (item.source.kind === 'html' && item.source.elements) {
+      elementsById.set(String(item.id), item.source.elements);
+    }
+    for (const child of item.children ?? []) visit(child);
+  };
+  for (const track of internal.tracks) for (const item of track.items) visit(item);
+  return Object.fromEntries(overlays.flatMap(overlay => {
+    const id = String(overlay.id);
+    const hash = projectedFragmentHash(projectRoot, overlay, elementsById.get(id));
+    return hash ? [[id, hash]] : [];
+  }));
 }
 
 /** /api/summary・/api/timeline 共通の fail-loud 応答。 */
