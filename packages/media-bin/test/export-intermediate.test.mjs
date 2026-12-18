@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 
-import { applyColorIntakeToEdit, ensureColorIntake } from "../src/color-intake.mjs";
+import { applyColorIntakeToEdit, ensureColorIntake, probeVideoColor } from "../src/color-intake.mjs";
 
 const hevc = {
   codec_name: "hevc", pix_fmt: "yuv420p10le", width: 96, height: 64, duration: 1, nb_frames: "10",
@@ -125,6 +125,74 @@ function command(program, args) {
 function inspect(file) {
   return JSON.parse(command("ffprobe", ["-v", "error", "-show_streams", "-show_packets", "-of", "json", file]));
 }
+
+for (const [name, inputDuration, outputDuration, inputContainer, outputContainer, outputFrames] of [
+  ["30 fps phone recording with a 3.333 ms difference", "8.931667", "8.935", "8.931667", "8.935", "269"],
+  ["one frame of duration and count difference", "9", "9.033333", "9", "9.034", "271"],
+  ["no source stream duration and differing container durations", undefined, "9", "9.100", "9.004", "270"],
+]) {
+  test(`export intermediate accepts ${name}`, async t => {
+    const { input, ...options } = fixture(t);
+    let encodes = 0;
+    const run = () => ensureColorIntake(input, {
+      ...linux, ...options,
+      probeVideo: (file, probeOptions) => probeVideoColor(file, {
+        ...probeOptions,
+        spawnImpl: () => {
+          const original = file === input;
+          return { status: 0, stdout: JSON.stringify({
+            streams: [
+              { ...(original ? hevc : h264), codec_type: "video",
+                duration: original ? inputDuration : outputDuration, nb_frames: original ? "270" : outputFrames,
+                avg_frame_rate: "30/1", r_frame_rate: "30/1", time_base: "1/30000" },
+              { codec_name: "aac", codec_type: "audio" },
+            ],
+            format: { duration: original ? inputContainer : outputContainer },
+          }) };
+        },
+      }),
+      runFfmpegImpl: args => { encodes += 1; writeFileSync(args.at(-1), "derivative"); },
+    });
+    const first = await run();
+    assert.equal(first.ok, true, first.reason);
+    const cached = await run();
+    assert.equal(cached.reason, "cached");
+    assert.equal(cached.outputPath, first.outputPath);
+    assert.equal(encodes, 1);
+  });
+}
+
+test("real HEVC with an irregular final frame interval and longer AAC passes export intake", mediaOnly, async t => {
+  const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 10_000 });
+  if (!/\blibx265\b/u.test(encoders.stdout ?? "")) return t.skip("ffmpeg has no libx265 HEVC encoder");
+  const { input, ...options } = fixture(t);
+  command("ffmpeg", [
+    "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=30:d=0.6",
+    "-f", "lavfi", "-i", "sine=frequency=400:duration=0.609",
+    "-map", "0:v", "-map", "1:a",
+    "-vf", "select=not(eq(n\\,3)+eq(n\\,15)+eq(n\\,16))", "-fps_mode:v", "vfr",
+    "-c:v", "libx265", "-x265-params", "log-level=error:pools=1:frame-threads=1",
+    "-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-c:a", "aac", input,
+  ]);
+  const before = inspect(input);
+  const [video, audio] = before.streams;
+  const videoPts = probe => probe.packets.filter(packet => packet.stream_index === 0)
+    .map(packet => Number(packet.pts_time)).sort((a, b) => a - b);
+  assert.ok(videoPts(before).at(-1) - videoPts(before).at(-2) > 2 / 30);
+  assert.ok(audio.duration - video.duration > 0 && audio.duration - video.duration < 0.1);
+  const result = await ensureColorIntake(input, { ...linux, ...options });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.action, "intermediate");
+  assert.equal(result.conversion.audio, "copy");
+  const after = inspect(result.outputPath);
+  assert.equal(after.streams[0].codec_name, "h264");
+  assert.equal(after.streams[1].codec_name, "aac");
+  assert.deepEqual(videoPts(after), videoPts(before));
+  assert.equal(after.streams[1].duration, audio.duration);
+  const cached = await ensureColorIntake(input, { ...linux, ...options });
+  assert.equal(cached.reason, "cached");
+  assert.equal(cached.outputPath, result.outputPath);
+});
 
 test("real HEVC conversion preserves VFR PTS, rotation, HDR color tags and two AAC tracks", mediaOnly, async t => {
   const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 10_000 });
@@ -273,14 +341,14 @@ test("counts source frames at generation when the container has no frame count",
   const result = await ensureColorIntake(input, {
     ...linux, ...options,
     probeVideo: (file, { countFrames }) => {
-      if (file !== input) return { ...h264, nb_frames: "9" };
+      if (file !== input) return { ...h264, nb_frames: "8" };
       if (countFrames) counts += 1;
       return { ...hevc, nb_frames: "N/A", ...(countFrames ? { nb_read_frames: "10" } : {}) };
     },
     runFfmpegImpl: args => writeFileSync(args.at(-1), "derivative"),
   });
   assert.equal(result.ok, false);
-  assert.match(result.reason, /nb_frames.*10.*9/u);
+  assert.match(result.reason, /nb_frames.*expected 10, got 8, tolerance 1/u);
   assert.equal(counts, 1);
 });
 
@@ -314,12 +382,12 @@ test("cache retains the applied ALAC fallback and rotation remux settings", asyn
 });
 
 for (const [field, invalid] of [
-  ["duration", 0.75], ["nb_frames", "9"], ["color_space", "bt709"],
+  ["duration", 0.75], ["nb_frames", "12"], ["color_space", "bt709"],
   ["color_primaries", "bt709"], ["color_transfer", "bt709"], ["color_range", "tv"],
 ]) {
   test(`rejects an export intermediate with mismatched ${field}`, async t => {
     const { input, ...options } = fixture(t);
-    const timing = { duration: 1, nb_frames: "10", time_base: "1/1000" };
+    const timing = { duration: 1, nb_frames: "10", time_base: "1/1000", avg_frame_rate: "10/1", r_frame_rate: "10/1" };
     const result = await ensureColorIntake(input, {
       ...linux, ...options,
       probeVideo: file => file === input ? { ...hevc, ...timing } : { ...h264, ...timing, [field]: invalid },
@@ -327,6 +395,8 @@ for (const [field, invalid] of [
     });
     assert.equal(result.ok, false);
     assert.match(result.reason, new RegExp(field, "u"));
+    if (field === "duration") assert.match(result.reason, /expected 1, got 0\.75, tolerance 0\.10\d+ s/u);
+    if (field === "nb_frames") assert.match(result.reason, /expected 10, got 12, tolerance 1/u);
     assert.equal(readFileSync(input, "utf8"), "original");
   });
 }

@@ -253,7 +253,7 @@ test("render-cut の色の取り込みは proxy を作らない（proxyPolicy=ne
   assert.match(call.slice(0, 600), /proxyPolicy: "never"/u);
 });
 
-test("Linux export fails with an actionable ffmpeg error before launching Electron", {
+test("Linux export records an actionable ffmpeg error in place of the previous success", {
   skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
 }, async t => {
   const { root, edit } = await makeProject({ tagged: true });
@@ -264,10 +264,34 @@ test("Linux export fails with an actionable ffmpeg error before launching Electr
   ]);
   edit.sources[0] = { id: "t", path: "assets/prores.mov", proxy: "assets/tagged.mp4" };
   await writeFile(join(root, "edit.json"), JSON.stringify(edit));
-  await assert.rejects(renderProject(root, {
+  const statePath = join(root, ".akari", "render.json");
+  const previous = { version: 1, phase: "verified", provenance: { color_intake: [{ cached: true }] },
+    verify: { verdict: "pass" } };
+  await mkdir(join(root, ".akari"), { recursive: true });
+  await writeFile(statePath, JSON.stringify(previous));
+  const options = {
     engine: "osr", force: true, platform: "linux",
     env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "auto", FFMPEG: join(root, "missing-ffmpeg") },
-  }, { log() {}, error() {} }), /prores\.mov.*prores.*libx264/iu);
+  };
+  const io = { log() {}, error() {} };
+  const expectedError = /prores\.mov.*prores.*libx264/iu;
+  await assert.rejects(renderProject(root, options, io), expectedError);
+  const state = JSON.parse(await readFile(statePath, "utf8"));
+  assert.equal(state.phase, "error");
+  assert.equal(state.verify.verdict, "fail");
+  assert.equal(state.verify.findings[0].check, "render.execution");
+  assert.match(state.verify.findings[0].message, expectedError);
+  assert.equal(state.provenance?.color_intake, undefined);
+  const report = await readFile(join(root, ".akari", "reports", "render-report.html"), "utf8");
+  assert.match(report, expectedError);
+
+  // Capture supplies this callback and asks us to leave the last export state intact.
+  await writeFile(statePath, JSON.stringify(previous));
+  await assert.rejects(renderProject(root, {
+    ...options, writeState: false, planOnly: true,
+    onCaptureMediaPrepared() { assert.fail("capture should not proceed after intake fails"); },
+  }, io), expectedError);
+  assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), previous);
 });
 
 test("Linux prepares single-cut ProRes 4444 and records alpha loss", { skip: !hasFfmpeg }, async t => {
