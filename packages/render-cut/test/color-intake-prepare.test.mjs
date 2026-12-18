@@ -1,19 +1,23 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import { copyFile, mkdtemp, mkdir, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, normalize } from "node:path";
 import test from "node:test";
 
 import { applyColorIntakeToEdit } from "../../media-bin/src/color-intake.mjs";
 import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
+import { packagedBinaryPath, vendorBinaryPath } from "../../media-bin/src/binary-manifest.mjs";
 import { readRenderEdit } from "../src/internal-render.mjs";
 import {
   applyColorIntakeDeclaredInputs,
   ensureOutputDoesNotReplaceInput,
   prepareRenderColorIntake,
   renderProject,
+  runCli,
   writeColorIntakeRuntimeEdit,
 } from "../src/render-cut.mjs";
 import { enumerateDeclaredRenderInputs } from "../src/render-inputs.mjs";
@@ -245,8 +249,7 @@ test("part bake の土台は色の取り込み後の renderEdit を使う", asyn
   assert.doesNotMatch(bakeCall.slice(0, 1200), /normalizedEdit,\n\s+baseRuntimeEdit: backgroundBase \?\? normalizedEdit/u);
 });
 
-// E1: 書き出しの経路は分岐点と同じ。非可逆 proxy に sources[].path を差し替えず、
-// タグ付き H.264 / HEVC / ProRes は元素材のまま子プロセスへ渡す。
+// 書き出しではプレビュー用 proxy を作らない。Linux は必要な素材に書き出し用中間ファイルを選ぶ。
 test("render-cut の色の取り込みは proxy を作らない（proxyPolicy=never）", async () => {
   const source = await readFile(new URL("../src/render-cut.mjs", import.meta.url), "utf8");
   const call = source.slice(source.indexOf("applyColorIntakeToEdit(normalizedEdit"));
@@ -293,6 +296,53 @@ test("Linux export records an actionable ffmpeg error in place of the previous s
   }, io), expectedError);
   assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), previous);
 });
+
+for (const variable of ["AKARI_FFMPEG_BIN", "FFMPEG_PATH", "AKARI_FFPROBE_BIN", null]) {
+  test(`Linux export records a missing tool from ${variable ?? "PATH and bundled locations"}`, async t => {
+    const { root, edit } = await makeProject();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    edit.sources = [{ id: "input", path: "assets/source.mov" }];
+    edit.tracks[0].items = [{
+      id: "cut", at: 0, duration: 30, source: { kind: "media", src: "input", in: 0, out: 1 },
+    }];
+    await writeFile(join(root, "edit.json"), JSON.stringify(edit));
+    await writeFile(join(root, "assets", "source.mov"), "intake fails before probing");
+    await mkdir(join(root, ".akari"));
+    const statePath = join(root, ".akari", "render.json");
+    await writeFile(statePath, JSON.stringify({ phase: "verified", verify: { verdict: "pass" } }));
+
+    const env = process.env;
+    process.env = { ...env, AKARI_EXPORT_INTERMEDIATE: "auto" };
+    t.after(() => { process.env = env; });
+    for (const key of ["FFMPEG", "FFMPEG_PATH", "AKARI_FFMPEG_BIN", "AKARI_FFPROBE_BIN"]) delete process.env[key];
+    process.env.FFPROBE = process.execPath; // Only the ffprobe lookup case needs to resolve ffprobe.
+    if (variable) {
+      process.env[variable] = join(root, "missing-binary");
+      if (variable === "AKARI_FFPROBE_BIN") delete process.env.FFPROBE;
+    } else {
+      process.env.PATH = await mkdtemp(join(root, "empty-path-"));
+      const bundled = [vendorBinaryPath("ffmpeg"), packagedBinaryPath("ffmpeg")];
+      const existsSync = fs.existsSync;
+      const mock = t.mock.method(fs, "existsSync", path => !bundled.includes(path) && existsSync(path));
+      syncBuiltinESMExports();
+      t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+    }
+    const errors = [];
+    const expectedError = variable ? new RegExp(`${variable}.*missing-binary`, "u") : /ffmpeg が見つかりませんでした/u;
+    const code = await runCli([root, "--engine", "osr", "--force"], { log() {}, error: message => errors.push(message) }, {
+      renderProject: (input, options, io) => renderProject(input, { ...options, platform: "linux" }, io),
+    });
+    assert.equal(code, 2);
+    assert.match(errors.join("\n"), expectedError);
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    assert.equal(state.phase, "error");
+    assert.equal(state.verify.verdict, "fail");
+    assert.equal(state.verify.findings[0].check, "render.execution");
+    assert.match(state.verify.findings[0].message, expectedError);
+    const report = await readFile(join(root, ".akari", "reports", "render-report.html"), "utf8");
+    assert.match(report, expectedError);
+  });
+}
 
 test("Linux prepares single-cut ProRes 4444 and records alpha loss", { skip: !hasFfmpeg }, async t => {
   const { root, edit } = await makeProject({ tagged: true });

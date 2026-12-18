@@ -59,6 +59,7 @@
   "render.intake.error.alpha": "Could not preserve alpha for {source} with a shared export intermediate. Use a separate source for the cut or mask and keep the transparent .mov or .webm for the layer.",
   "render.intake.error.alphaLayer": "Could not preserve alpha for layer source {source}. {detail}",
   "render.intake.warning.alphaLoss": "The intermediate drops the alpha channel.",
+  "render.intake.warning.durationDifference": "Video duration changed from {source} s (source) to {intermediate} s (intermediate), a difference of {difference} s.",
   "render.captions.warning.wordsMissing": "[{style}-without-words] Caption {id}: {display} display requires word timings. Exporting with normal display.",
   "render.captions.style.karaoke": "karaoke",
   "render.captions.style.pop": "pop",

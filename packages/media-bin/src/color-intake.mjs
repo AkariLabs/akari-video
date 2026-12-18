@@ -416,7 +416,7 @@ function probeJson(args, ffprobe, { timeout, spawnImpl = spawnSync } = {}) {
  */
 export function probeVideoColor(filePath, {
   ffprobe, includeRotation = false, includeAudio = false, includeAlpha = false,
-  countFrames = false, tailFrom, timeout, spawnImpl,
+  countFrames = false, timeout, spawnImpl,
 } = {}) {
   // A bounded probe must also avoid the resolver's unbounded ffprobe -version.
   const command = ffprobe ?? (timeout === undefined ? resolveFfprobe() : process.env.AKARI_FFPROBE_BIN || undefined);
@@ -426,11 +426,9 @@ export function probeVideoColor(filePath, {
     "-v", "error",
     ...(includeAudio ? [] : ["-select_streams", "v:0"]),
     ...(countFrames ? ["-count_frames"] : []),
-    ...(tailFrom > 0 ? ["-read_intervals", `${tailFrom.toFixed(6)}%`] : []),
     "-show_entries",
     "stream=codec_type,codec_name,pix_fmt,width,height,r_frame_rate,avg_frame_rate,nb_frames,nb_read_frames,time_base,start_time,duration,color_space,color_transfer,color_primaries,color_range"
-      + rotationEntries + tagEntries + ":format=duration"
-      + (tailFrom === undefined ? "" : ":packet=pts_time,duration_time"),
+      + rotationEntries + tagEntries + ":format=duration",
     "-of", "json",
     filePath,
   ];
@@ -455,7 +453,6 @@ export function probeVideoColor(filePath, {
     streamDuration: Number.isFinite(duration) ? duration : null,
     containerDuration: Number.isFinite(formatDuration) ? formatDuration : null,
     duration: Number.isFinite(duration) ? duration : (Number.isFinite(formatDuration) ? formatDuration : null),
-    ...(tailFrom === undefined ? {} : { tailFrameDuration: exportTailFrameDuration(parsed.packets ?? []) }),
   };
 }
 
@@ -601,13 +598,14 @@ function acquireFileLock(lockPath) {
       if (error?.code !== "EEXIST") throw error;
     }
     try {
-      if (Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS) {
+      const lock = fs.lstatSync(lockPath);
+      if (!lock.isDirectory()) throw new Error(`invalid color intake lock: ${lockPath}`);
+      if (Date.now() - lock.mtimeMs > LOCK_STALE_MS) {
         fs.rmSync(lockPath, { recursive: true, force: true });
         continue;
       }
     } catch (error) {
-      if (error?.code === "ENOENT") continue;
-      throw error;
+      if (error?.code !== "ENOENT") throw error;
     }
     if (Date.now() - startedAt >= LOCK_WAIT_MS) {
       throw new Error(`色の取り込み lock の待機がタイムアウトしました: ${lockPath}`);
@@ -1051,52 +1049,34 @@ function exportFrameCount(video) {
   return null;
 }
 
-function exportTimeBase(video) {
-  const [numerator, denominator] = String(video.time_base ?? "").split("/").map(Number);
-  const tick = numerator / denominator;
-  return Number.isFinite(tick) && tick > 0 ? tick : 0.001;
-}
-
-function exportTailFrameDuration(packets) {
-  // Match display order, including streams with reordered B-frames.
-  const ordered = packets.filter(packet => Number.isFinite(Number(packet.pts_time)))
-    .sort((a, b) => Number(b.pts_time) - Number(a.pts_time));
-  const last = ordered[0];
-  const previous = ordered.find(packet => Number(packet.pts_time) < Number(last.pts_time));
-  return Math.max(Number(last?.duration_time) || 0, previous ? last.pts_time - previous.pts_time : 0);
-}
-
-function assertExportIntermediateMetadata(source, output, tags, frameCount, readTailFrameDuration) {
-  // A missing stream duration cannot be compared to a container duration that includes audio.
-  const duration = source.streamDuration === undefined ? source.duration : source.streamDuration;
-  const outputDuration = output.streamDuration === undefined ? output.duration : output.streamDuration;
-  if (Number.isFinite(duration) && Number.isFinite(outputDuration)) {
-    const rates = [source.avg_frame_rate, source.r_frame_rate]
-      .map(parseFrameRate).filter(rate => rate !== undefined);
-    const frameDuration = rates.length > 0 ? 1 / Math.min(...rates) : (frameCount ? duration / frameCount : 1 / 30);
-    const rounding = exportTimeBase(source) + exportTimeBase(output) + 1e-6;
-    const difference = Math.abs(duration - outputDuration);
-    let tolerance = frameDuration + rounding;
-    if (difference > tolerance) {
-      // A VFR clip can have a final display interval longer than the average frame period.
-      const end = (Number(source.start_time) || 0) + duration;
-      const tailDuration = readTailFrameDuration(Math.max(0, end - Math.max(1, 2 * frameDuration)));
-      tolerance = Math.max(frameDuration, tailDuration) + rounding;
-    }
-    if (difference > tolerance) {
-      throw new Error(`export intermediate duration mismatch: expected ${duration}, got ${outputDuration}, tolerance ${tolerance.toFixed(6)} s`);
-    }
-  }
+function checkExportIntermediateMetadata(source, output, tags, frameCount) {
   const outputFrames = exportFrameCount(output);
-  const frameCountTolerance = 1;
-  if (frameCount !== null && outputFrames !== null && Math.abs(frameCount - outputFrames) > frameCountTolerance) {
-    throw new Error(`export intermediate nb_frames mismatch: expected ${frameCount}, got ${outputFrames}, tolerance ${frameCountTolerance}`);
+  if (frameCount !== null && outputFrames !== null && frameCount - outputFrames >= 2) {
+    throw new Error(`export intermediate nb_frames mismatch: expected ${frameCount}, got ${outputFrames}, tolerance 1`);
   }
   for (const [field, expected] of Object.entries(tags)) {
     if (output[field] !== expected) {
       throw new Error(`export intermediate ${field} mismatch: expected ${expected}, got ${output[field]}`);
     }
   }
+  // A missing stream duration cannot be compared to a container duration that includes audio.
+  const duration = source.streamDuration === undefined ? source.duration : source.streamDuration;
+  const outputDuration = output.streamDuration === undefined ? output.duration : output.streamDuration;
+  if (!Number.isFinite(duration) || !Number.isFinite(outputDuration)) return undefined;
+  const truncationThreshold = Math.max(1, duration * 0.05);
+  if (outputDuration <= duration - truncationThreshold) {
+    throw new Error(`export intermediate duration mismatch: expected ${duration}, got ${outputDuration}, shortened by at least ${truncationThreshold} s`);
+  }
+  const rates = [source.avg_frame_rate, source.r_frame_rate]
+    .map(parseFrameRate).filter(rate => rate !== undefined);
+  const frameDuration = rates.length > 0 ? 1 / Math.min(...rates) : (frameCount ? duration / frameCount : 1 / 30);
+  const difference = outputDuration - duration;
+  if (Math.abs(difference) <= frameDuration) return undefined;
+  return {
+    source_seconds: duration,
+    intermediate_seconds: outputDuration,
+    difference_seconds: difference,
+  };
 }
 
 function intermediateFailure(error) {
@@ -1140,13 +1120,6 @@ function ensureExportIntermediate(input, source, classification, selectionReason
   const metaPath = metaPathFor(outputPath);
   const lockPath = `${outputPath}.intake.lock`;
   const outputProbe = file => probeVideo(file, { ffprobe, includeRotation: true, includeAudio: true });
-  const readTailFrameDuration = tailFrom => {
-    try {
-      return probeVideo(input, { ffprobe, tailFrom })?.tailFrameDuration ?? 0;
-    } catch {
-      return 0;
-    }
-  };
   const compatible = video => video?.codec_name === "h264" && isBrowserDecodable("h264", video.pix_fmt)
     && video.width === source.width && video.height === source.height && videoRotation(video) === rotation
     && (source.audioStreams === undefined || video.audioStreams === source.audioStreams);
@@ -1170,8 +1143,9 @@ function ensureExportIntermediate(input, source, classification, selectionReason
     try {
       const output = outputProbe(outputPath);
       if (!compatible(output)) return null;
-      assertExportIntermediateMetadata(source, output, color.tags, exportFrameCount(source), readTailFrameDuration);
-      return meta;
+      const savedCount = Number.isSafeInteger(meta.sourceFrames) && meta.sourceFrames > 0 ? meta.sourceFrames : null;
+      const durationDifference = checkExportIntermediateMetadata(source, output, color.tags, exportFrameCount(source) ?? savedCount);
+      return { ...meta, durationDifference };
     } catch {
       return null;
     }
@@ -1182,7 +1156,7 @@ function ensureExportIntermediate(input, source, classification, selectionReason
       throw new Error("source changed while preparing its export intermediate");
     }
   };
-  const result = ({ audio, rotationRemuxed }, reused) => ({
+  const result = ({ audio, rotationRemuxed, durationDifference }, reused) => ({
     ok: true, action: "intermediate", input, outputPath, inputSha256, classification,
     conversion: {
       recipe: EXPORT_INTERMEDIATE_RECIPE,
@@ -1193,6 +1167,7 @@ function ensureExportIntermediate(input, source, classification, selectionReason
       audio,
       pixelFormatChanges,
     },
+    ...(durationDifference ? { durationDifference } : {}),
     applied: !reused, skipped: reused, reason: reused ? "cached" : null,
   });
 
@@ -1241,16 +1216,16 @@ function ensureExportIntermediate(input, source, classification, selectionReason
     // Some containers do not store a frame count. Count decoded frames only when we generate a file.
     const sourceFrames = exportFrameCount(source)
       ?? exportFrameCount(probeVideo(input, { ffprobe, countFrames: true }));
-    assertExportIntermediateMetadata(source, output, color.tags, sourceFrames, readTailFrameDuration);
+    const durationDifference = checkExportIntermediateMetadata(source, output, color.tags, sourceFrames);
     return withCacheLock(() => {
       assertInputUnchanged();
       const concurrent = cached();
       if (concurrent) return result(concurrent, true);
       // Publish complete files. The receipt is accepted only with the file it describes.
-      const meta = { identity: cacheIdentity(fs.statSync(preparedPath)), audio, rotationRemuxed };
+      const meta = { identity: cacheIdentity(fs.statSync(preparedPath)), audio, rotationRemuxed, sourceFrames };
       fs.renameSync(preparedPath, outputPath);
       writeMeta(metaPath, meta);
-      return result(meta, false);
+      return result({ ...meta, durationDifference }, false);
     });
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
