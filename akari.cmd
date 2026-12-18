@@ -25,8 +25,9 @@ exit /b 1
 :found
 if "%MONOREPO:~-1%"=="\" set MONOREPO=%MONOREPO:~0,-1%
 
-if "%~1"=="--preview" shift & goto :preview
-if "%~1"=="-pv" shift & goto :preview
+:: CMD applies IF to the whole parenthesized group, including SHIFT and GOTO.
+if "%~1"=="--preview" (shift & goto :preview)
+if "%~1"=="-pv" (shift & goto :preview)
 if "%~1"=="-h" goto :help
 if "%~1"=="--help" goto :help
 if "%~1"=="-?" goto :help
@@ -45,14 +46,14 @@ set POPEN=false
 if "%~1"=="" goto :end_parse_preview
 if "%~1"=="-h" goto :help
 if "%~1"=="--help" goto :help
-if "%~1"=="-p" set PPORT=%~2& shift & shift & goto :parse_preview
-if "%~1"=="--port" set PPORT=%~2& shift & shift & goto :parse_preview
-if "%~1"=="-o" set POPEN=true& shift & goto :parse_preview
-if "%~1"=="--open" set POPEN=true& shift & goto :parse_preview
+if "%~1"=="-p" (set "PPORT=%~2" & shift & shift & goto :parse_preview)
+if "%~1"=="--port" (set "PPORT=%~2" & shift & shift & goto :parse_preview)
+if "%~1"=="-o" (set "POPEN=true" & shift & goto :parse_preview)
+if "%~1"=="--open" (set "POPEN=true" & shift & goto :parse_preview)
 set "ISNUM=1"
 for /f "delims=0123456789" %%a in ("%~1") do set "ISNUM=0"
-if "%ISNUM%"=="1" set PPORT=%~1& shift & goto :parse_preview
-if "%PPROJECT%"=="." set PPROJECT=%~1& shift & goto :parse_preview
+if "%ISNUM%"=="1" (set "PPORT=%~1" & shift & goto :parse_preview)
+if "%PPROJECT%"=="." (set "PPROJECT=%~1" & shift & goto :parse_preview)
 echo More than one project path specified >&2
 exit /b 1
 

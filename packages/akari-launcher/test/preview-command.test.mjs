@@ -6,7 +6,7 @@ after(() => setLanguage(undefined));
 
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -18,6 +18,14 @@ import {
   runPreviewCommand,
 } from '../src/preview-command.mjs';
 import { PREVIEW_SERVER_SCRIPT_RELATIVE, resolveLauncherAssets } from '../src/repo-assets.mjs';
+
+test('Windows checkout keeps SHIFT and GOTO inside the preview conditions', async () => {
+  const source = await readFile(new URL('../../../akari.cmd', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /^if "[^"]+"=="[^"]*" (?:shift|set)\b[^\r\n]*&/imu);
+  for (const flag of ['--preview', '-pv']) {
+    assert.ok(source.includes(`if "%~1"=="${flag}" (shift & goto :preview)`));
+  }
+});
 
 function collect() {
   const lines = [];
