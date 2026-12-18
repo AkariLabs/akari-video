@@ -485,16 +485,22 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
       rememberLegacyConfirmation(confirmation);
       return true;
     };
-    let ambiguousLegacySource;
-    const legacyHasConflict = (name, output) => {
-      ambiguousLegacySource ??= hasAmbiguousLegacySource(input);
-      if (ambiguousLegacySource) return true;
+    const alias = typeof options.legacyAlias === "string" ? path.resolve(options.legacyAlias) : null;
+    const legacyAlias = alias && alias !== input && canonicalIntakePath(alias) === canonicalIntakePath(input)
+      && inspectColorIntakeCacheDirectory(projectRoot, path.dirname(alias)).safe ? alias : null;
+    const ambiguityByInput = new Map();
+    const legacyHasConflict = (name, output, aliasInput = null) => {
+      const legacyInput = aliasInput ?? input;
+      if (!ambiguityByInput.has(legacyInput)) {
+        ambiguityByInput.set(legacyInput, hasAmbiguousLegacySource(legacyInput));
+      }
+      if (ambiguityByInput.get(legacyInput)) return true;
       if (skipMask) return false;
       const match = name === "color" ? "mask" : "color";
       const adjacent = output === (name === "color" ? defaultColorPath : defaultMaskPath);
-      const companion = adjacent
-        ? (name === "color" ? defaultMaskPath : defaultColorPath)
-        : output.replace(new RegExp(`\\.${name}(\\.v[0-9]+)?\\.mp4$`, "u"), `.${match}$1.mp4`);
+      const companion = aliasInput ? outputPathFor(aliasInput, match)
+        : adjacent ? (name === "color" ? defaultMaskPath : defaultColorPath)
+          : output.replace(new RegExp(`\\.${name}(\\.v[0-9]+)?\\.mp4$`, "u"), `.${match}$1.mp4`);
       if (companion === output) return false;
       const { meta } = inspectIntakeTarget(companion, { protectedPaths, ownsMeta: () => false });
       return meta?.cache_version === ALPHA_CACHE_VERSION && typeof meta.input === "string"
@@ -503,18 +509,25 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
     const chooseTarget = (name, defaultPath) => {
       const kind = ALPHA_DERIVATIVE_KINDS[name];
       const inspect = (output) => inspectAlphaCandidate(output, kind, input, protectedPaths);
-      const select = (output) => {
-        const candidate = inspect(output);
-        if (candidate.state === "missing" || candidate.state === "owned") {
+      const select = (output, candidate, aliasInput = null) => {
+        if (!aliasInput && (candidate.state === "missing" || candidate.state === "owned")) {
           return { path: output, kind, writable: true };
         }
         if (candidate.state === "legacy" && !forceRequested
-          && !legacyHasConflict(name, output) && legacyUsable(name, output, candidate.info)) {
+          && !legacyHasConflict(name, output, aliasInput) && legacyUsable(name, output, candidate.info)) {
           return { path: output, kind, writable: false };
         }
         return null;
       };
-      const adjacent = select(defaultPath);
+      const defaultCandidate = inspect(defaultPath);
+      if (legacyAlias && defaultCandidate.state !== "owned") {
+        // Older projects may have picked the sidecar name from the declared alias.
+        const aliasOutput = outputPathFor(legacyAlias, name);
+        const aliasCandidate = inspectIntakeTarget(aliasOutput, { protectedPaths, ownsMeta: () => false });
+        const selected = select(aliasOutput, aliasCandidate, legacyAlias);
+        if (selected) return selected;
+      }
+      const adjacent = select(defaultPath, defaultCandidate);
       if (adjacent) return adjacent;
       const cacheDir = path.join(projectRoot, ".akari", "cache", "media");
       const inspection = inspectColorIntakeCacheDirectory(projectRoot, cacheDir);
@@ -524,7 +537,8 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
       const outputs = alphaCacheOutputPaths(input, cacheDir);
       const base = name === "mask" ? outputs.maskOut : outputs.colorOut;
       for (let attempt = 1; attempt <= 16; attempt += 1) {
-        const candidate = select(versionedIntakePath(base, attempt));
+        const output = versionedIntakePath(base, attempt);
+        const candidate = select(output, inspect(output));
         if (candidate) return candidate;
       }
       throw new Error("alpha 取り込みの代替キャッシュ先を確保できません");
@@ -667,6 +681,7 @@ function alphaInFlightKey(inputPath, options) {
     `colorOut=${colorOut}`,
     `maskOut=${maskOut}`,
     `root=${projectRoot}`,
+    `legacyAlias=${options.legacyAlias ?? ""}`,
     `protected=${createHash("sha256").update(protectedKey).digest("hex").slice(0, 16)}`,
   ].join("\0");
 }
@@ -773,6 +788,7 @@ export async function prepareAlphaLayers(edit, {
       }
       Object.assign(ensureOptions, alphaCacheOutputPaths(resolvedAbsolute, cacheDir));
     }
+    if (resolved?.scope !== "library" && sourcePath !== input) ensureOptions.legacyAlias = sourcePath;
     const intake = await ensure(input, ensureOptions);
     if (!intake.ok) {
       const warning = `layer ${layer.id ?? index}: alpha 取り込みに失敗したためスキップしました: ${intake.reason}`;

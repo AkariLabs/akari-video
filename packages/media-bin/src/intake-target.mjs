@@ -259,4 +259,3 @@ export function normalizeIntakeProtectedPaths(options, projectRoot) {
   }
   return set;
 }
-

@@ -918,3 +918,30 @@ test("a foreign alpha marker leaves its unmarked companion in place", async (t) 
   assert.deepEqual(await readFile(previous.maskPath), foreignMask);
   assert.equal(JSON.parse(await readFile(`${next.maskPath}.json`, "utf8")).input, webm);
 });
+
+test("alpha intake retains unmarked derivatives next to a declared legacy alias", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "akari-alpha-legacy-alias-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, "person.webm");
+  const alias = join(root, "alias.webm");
+  generateAlphaWebm(input);
+  await symlink(input, alias);
+  const old = await ensureAlphaIntake(input, {
+    ffmpeg, ffprobe, colorOut: colorPathFor(alias), maskOut: alphaMaskPathFor(alias),
+  });
+  assert.equal(old.ok, true, old.reason);
+  for (const file of [old.colorPath, old.maskPath]) await rm(`${file}.json`);
+  const before = await Promise.all([old.colorPath, old.maskPath].map(file => readFile(file)));
+
+  const edit = { layers: [{ id: "person", src: "alias.webm" }] };
+  const result = await prepareAlphaLayers(edit, { projectRoot: root });
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.edit.layers, [{ id: "person", src: "alias.color.mp4", mask: "alias.mask.mp4" }]);
+  assert.equal(result.layerResults[0].intake.skipped, true);
+  for (const [index, file] of [old.colorPath, old.maskPath].entries()) {
+    assert.deepEqual(await readFile(file), before[index]);
+    await assert.rejects(stat(`${file}.json`), { code: "ENOENT" });
+  }
+  await assert.rejects(stat(colorPathFor(input)), { code: "ENOENT" });
+  await assert.rejects(stat(alphaMaskPathFor(input)), { code: "ENOENT" });
+});
