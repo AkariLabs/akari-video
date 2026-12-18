@@ -110,6 +110,9 @@ Make sure CMake, make and a C/C++ compiler are available
 (the Debian and Ubuntu packages are `cmake` and `build-essential`).
 Run `akari tools install whisper` once to build whisper-cli if needed and download the model.
 The command works in headless containers and uses `~/.akari/tools/{bin,models}` by default.
+Model downloads honor `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, including their lowercase forms.
+If access is denied, copy `ggml-large-v3-turbo-q5_0.bin` to `~/.akari/tools/models/` (or `$AKARI_HOME/tools/models/`).
+You can also set `WHISPER_CPP_MODEL` to the absolute path of a local ggml model before running transcription.
 If your home is read-only, export `AKARI_HOME` pointing to a writable directory before setup and transcription.
 To put temporary build files on a different filesystem, set `AKARI_WHISPER_WORK_DIR` or `TMPDIR`.
 For long recordings, also set `TMPDIR` when running transcription to a writable directory with enough free space for the temporary WAV file.

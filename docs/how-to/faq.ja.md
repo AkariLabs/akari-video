@@ -103,6 +103,9 @@ CMake、make、C/C++ コンパイラを使えるようにします
 （Debian と Ubuntu のパッケージ名は `cmake` と `build-essential`）。
 `akari tools install whisper` を一度実行すると、必要に応じて whisper-cli をビルドし、認識モデルを取得します。
 画面のないコンテナでも実行でき、既定の置き場は `~/.akari/tools/` の `bin/` と `models/` です。
+認識モデルの取得には `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`（小文字の変数名も可）が反映されます。
+取得を拒否された場合は、入手した `ggml-large-v3-turbo-q5_0.bin` を `~/.akari/tools/models/`（または `$AKARI_HOME/tools/models/`）に置きます。
+手元の ggml モデルを使う場合は、文字起こしの前に `WHISPER_CPP_MODEL` にファイルの絶対パスを設定します。
 ホームが読み取り専用の場合は、導入と文字起こしの前に書き込み可能なディレクトリを `AKARI_HOME` に設定します。
 ビルドの一時ファイルを別のファイルシステムに置くには、`AKARI_WHISPER_WORK_DIR` または `TMPDIR` を設定します。
 長時間の素材を文字起こしするときも、一時 WAV 用に十分な空き容量がある書き込み可能なディレクトリを `TMPDIR` に設定します。

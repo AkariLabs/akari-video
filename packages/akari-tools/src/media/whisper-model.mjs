@@ -1,8 +1,14 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import http from "node:http";
+import https from "node:https";
+import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import tls from "node:tls";
 // アプリの backend（esbuild の cjs 出力）にも束ねられるので、top-level await を含む ../i18n.mjs ではなく
 // bin/tools.mjs と同じ i18n の本体から引く。
 import { t as toolsText } from "../../../i18n/index.mjs";
@@ -47,41 +53,225 @@ export async function installWhisperModel({ homeDir = os.homedir(), env = proces
   }
   try {
     const temporary = path.join(stage, "model");
-    const response = await fetchImpl(model.url, { redirect: "follow" });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const total = Number(response.headers?.get?.("content-length")) || undefined;
     const hash = createHash("sha256");
-    const output = createWriteStream(temporary);
-    let downloaded = 0;
-    const write = (chunk) => new Promise((resolve, reject) => output.write(chunk, (error) => error ? reject(error) : resolve()));
-    const take = async (chunk) => {
-      hash.update(chunk);
-      await write(chunk);
-      downloaded += chunk.length;
-      onProgress?.({ downloadedBytes: downloaded, totalBytes: total });
-    };
-    try {
-      if (response.body?.getReader) {
-        const reader = response.body.getReader();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          await take(value);
+    await downloadModel(model.url, { env, fetchImpl }, async (response) => {
+      const total = Number(response.headers?.get?.("content-length")) || undefined;
+      const source = response.body?.getReader ? response.body : [Buffer.from(await response.arrayBuffer())];
+      let downloaded = 0;
+      await pipeline(source, async function* (chunks) {
+        for await (const chunk of chunks) {
+          hash.update(chunk);
+          downloaded += chunk.length;
+          onProgress?.({ downloadedBytes: downloaded, totalBytes: total });
+          yield chunk;
         }
-      } else {
-        await take(Buffer.from(await response.arrayBuffer()));
-      }
-    } finally {
-      await new Promise((resolve) => output.end(resolve));
-    }
+      }, createWriteStream(temporary));
+    });
     if (hash.digest("hex") !== model.sha256) {
       return { outcome: "failed", message: toolsText("tools.whisper.cli.verifyFailed"), path: destination };
     }
-    await rename(temporary, destination);
+    try {
+      await rename(temporary, destination);
+    } catch (error) {
+      const code = errorCodes.has(error.code) ? ` (${error.code})` : "";
+      const message = toolsText("tools.whisper.cli.modelSaveFailed", { path: destination, code });
+      return { outcome: "failed", message, path: destination };
+    }
     return { outcome: "installed", message: toolsText("tools.whisper.cli.installed", { path: destination }), path: destination };
   } catch (error) {
-    return { outcome: "failed", message: toolsText("tools.whisper.cli.downloadFailed", { error: error instanceof Error ? error.message : String(error) }), path: destination };
+    const failure = modelDownloadFailure(error);
+    let message = failure
+      ? toolsText("tools.whisper.cli.downloadFailed", { error: failure.detail })
+      : toolsText("tools.whisper.cli.verifyFailed");
+    if (failure?.rejected) {
+      message += ` ${toolsText("tools.models.download.rejected")} ${toolsText("tools.whisper.cli.placeModel", { path: destination })}`;
+    }
+    return { outcome: "failed", message, path: destination };
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
+}
+
+const TIMEOUT_MS = 30_000;
+const redirects = new Set([301, 302, 303, 307, 308]);
+const errorCodes = new Set([
+  "EAI_AGAIN", "ENOTFOUND", "ECONNABORTED", "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH",
+  "ENETUNREACH", "EPIPE", "UND_ERR_SOCKET", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "ERR_TLS_CERT_ALTNAME_INVALID", "EPROTO", "EACCES", "ENOSPC", "EISDIR",
+  "EBUSY", "EEXIST", "ENOENT", "ENOTEMPTY", "EPERM", "EROFS", "EXDEV",
+]);
+const timeoutCodes = new Set(["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+
+const hostname = (url) => url.hostname.replace(/^\[|\]$/g, "");
+const httpError = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
+
+function bypassProxy(url, noProxy) {
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  return noProxy.toLowerCase().split(/[\s,]+/).some((entry) => {
+    if (entry === "*") return true;
+    const [, pattern, onlyPort] = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(entry) ?? [];
+    if (!pattern || (onlyPort && onlyPort !== port)) return false;
+    const domain = pattern.replace(/\.$/, "");
+    if (domain.startsWith("*.")) return host.endsWith(domain.slice(1));
+    if (domain.startsWith(".")) return host === domain.slice(1) || host.endsWith(domain);
+    return host === domain;
+  });
+}
+
+class ModelDownloadError extends Error {
+  constructor(url, proxied, cause) {
+    super("Model download failed", { cause });
+    this.host = url?.host ?? "";
+    this.proxied = proxied;
+  }
+}
+
+function request(url, options, event = "response") {
+  const client = url.protocol === "https:" ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = client.request({
+      hostname: hostname(url), port: url.port, path: url.pathname + url.search, ...options,
+    });
+    let response;
+    const timeout = () => {
+      // Once the body is exposed, destroy it with the timeout cause before the socket can report a reset.
+      (response ?? req).destroy(Object.assign(new Error("Download timed out"), { code: "ETIMEDOUT" }));
+    };
+    const timer = setTimeout(timeout, TIMEOUT_MS);
+    req.setTimeout(TIMEOUT_MS, timeout);
+    req.once(event, (...args) => {
+      clearTimeout(timer);
+      if (event === "response") response = args[0];
+      resolve(args);
+    });
+    req.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    req.end();
+  });
+}
+
+async function requestModel(url, proxyValue) {
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) throw new Error("Invalid download URL");
+  const downloadHeaders = { "accept-encoding": "identity" };
+  if (!proxyValue) {
+    const [response] = await request(url, { agent: false, headers: downloadHeaders });
+    return response;
+  }
+  const proxy = new URL(proxyValue.includes("://") ? proxyValue : `http://${proxyValue}`);
+  if (!["https:", "http:"].includes(proxy.protocol)) throw new Error("Unsupported proxy protocol");
+  const proxyHost = hostname(proxy);
+  // The Host header addresses the origin. The outer TLS connection authenticates the proxy.
+  const proxyConnection = { agent: false, servername: isIP(proxyHost) ? "" : proxyHost };
+  const headers = {};
+  if (proxy.username || proxy.password) {
+    const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+    headers["proxy-authorization"] = `Basic ${Buffer.from(credentials).toString("base64")}`;
+    proxy.username = "";
+    proxy.password = "";
+  }
+  if (url.protocol === "http:") {
+    url.hash = "";
+    const [response] = await request(proxy, {
+      ...proxyConnection, path: url.href, headers: { ...downloadHeaders, ...headers, host: url.host },
+    });
+    return response;
+  }
+  const authority = `${url.hostname}:${url.port || "443"}`;
+  const [handshake, socket, head] = await request(proxy, {
+    ...proxyConnection, method: "CONNECT", path: authority, headers: { ...headers, host: authority },
+  }, "connect");
+  if (handshake.statusCode !== 200) {
+    socket.destroy();
+    throw httpError(handshake.statusCode);
+  }
+  if (head.length) socket.unshift(head);
+  try {
+    const host = hostname(url);
+    const [response] = await request(url, {
+      headers: downloadHeaders,
+      createConnection: (options) => tls.connect({ ...options, socket, host, servername: isIP(host) ? "" : host }),
+    });
+    return response;
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
+}
+
+/**
+ * Use the normal fetch path without proxy settings. With a configured proxy,
+ * route each redirect independently using Node's HTTP and TLS clients.
+ */
+export async function downloadModel(url, { env = process.env, fetchImpl = fetch } = {}, consume) {
+  let target;
+  let proxied = false;
+  try {
+    target = new URL(url);
+    const httpProxy = env.http_proxy || env.HTTP_PROXY;
+    const httpsProxy = env.https_proxy || env.HTTPS_PROXY || httpProxy;
+    const noProxy = env.no_proxy || env.NO_PROXY || "";
+    if (fetchImpl !== fetch || !httpsProxy) {
+      const response = await fetchImpl(url, { redirect: "follow" });
+      if (response.url) target = new URL(response.url);
+      if (!response.ok) {
+        await response.body?.cancel?.();
+        throw httpError(response.status);
+      }
+      return await consume(response);
+    }
+    for (let remaining = 20; ; remaining--) {
+      const proxy = bypassProxy(target, noProxy) ? undefined : target.protocol === "https:" ? httpsProxy : httpProxy;
+      proxied = Boolean(proxy);
+      const response = await requestModel(target, proxy);
+      const status = response.statusCode;
+      if (redirects.has(status) && response.headers.location && remaining > 0) {
+        response.destroy();
+        target = new URL(response.headers.location, target);
+        continue;
+      }
+      if (status < 200 || status >= 300) {
+        response.destroy();
+        throw httpError(status);
+      }
+      try {
+        return await consume({ body: Readable.toWeb(response), headers: new Headers(response.headers) });
+      } finally {
+        response.destroy();
+      }
+    }
+  } catch (error) {
+    throw new ModelDownloadError(target, proxied, error);
+  }
+}
+
+export function modelDownloadFailure(error) {
+  if (!(error instanceof ModelDownloadError)) return null;
+  let reason = toolsText("tools.models.download.unknown");
+  const visited = new Set();
+  const pending = [error.cause];
+  while (pending.length) {
+    const cause = pending.pop();
+    if (!cause || visited.has(cause)) continue;
+    visited.add(cause);
+    if (cause.cause) pending.push(cause.cause);
+    if (cause instanceof AggregateError) pending.push(...cause.errors);
+    if (Number.isInteger(cause.status) && cause.status >= 100 && cause.status <= 599) {
+      return {
+        detail: describeRoute(error, `HTTP ${cause.status}`),
+        rejected: [401, 403, 407, 451].includes(cause.status),
+      };
+    }
+    if (timeoutCodes.has(cause.code) || cause.name === "TimeoutError") reason = toolsText("tools.models.download.timeout");
+    else if (errorCodes.has(cause.code)) reason = cause.code;
+  }
+  return { detail: describeRoute(error, reason), rejected: false };
+}
+
+function describeRoute(error, reason) {
+  const route = error.proxied ? toolsText("tools.models.download.viaProxy") : toolsText("tools.models.download.direct");
+  return toolsText("tools.models.download.detail", { host: error.host, reason, route });
 }
