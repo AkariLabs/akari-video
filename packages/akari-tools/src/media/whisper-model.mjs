@@ -6,6 +6,9 @@ import path from "node:path";
 // アプリの backend（esbuild の cjs 出力）にも束ねられるので、top-level await を含む ../i18n.mjs ではなく
 // bin/tools.mjs と同じ i18n の本体から引く。
 import { t as toolsText } from "../../../i18n/index.mjs";
+import { whisperModelsDir } from "./whisper-model-candidates.mjs";
+
+export { whisperModelsDir };
 
 /**
  * 認識モデルの既定（アプリの初回セットアップ / 設定 → 道具 と同じもの）。
@@ -18,11 +21,6 @@ export const WHISPER_MODEL = {
   sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
 };
 
-/** `~/.akari/tools/models`（whisper-model-candidates.mjs の探索対象と一致させる）。 */
-export function whisperModelsDir(homeDir = os.homedir()) {
-  return path.join(homeDir, ".akari", "tools", "models");
-}
-
 async function sha256OfFile(file) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -33,8 +31,8 @@ async function sha256OfFile(file) {
  * モデルを tmp に落として sha256 を検証してから rename する。置き済みで sha256 が合えば何もしない。
  * model / fetchImpl / homeDir は差し替え可能（テストは小さい偽ファイルで回す）。
  */
-export async function installWhisperModel({ homeDir = os.homedir(), fetchImpl = fetch, model = WHISPER_MODEL, onProgress } = {}) {
-  const directory = whisperModelsDir(homeDir);
+export async function installWhisperModel({ homeDir = os.homedir(), env = process.env, fetchImpl = fetch, model = WHISPER_MODEL, onProgress } = {}) {
+  const directory = whisperModelsDir(homeDir, env);
   const destination = path.join(directory, model.file);
   if (existsSync(destination) && statSync(destination).isFile() && await sha256OfFile(destination) === model.sha256) {
     return { outcome: "unchanged", message: toolsText("tools.whisper.cli.alreadyReady", { path: destination }), path: destination };

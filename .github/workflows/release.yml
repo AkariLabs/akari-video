@@ -830,9 +830,14 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  build-linux-whisper:
+    needs: [resolve-tag, version-gate]
+    if: ${{ !inputs.feed_only }}
+    uses: ./.github/workflows/build-linux-whisper.yml
+
   release:
     name: release (latest.json 生成 + Release 作成 + asset 添付 + npm publish)
-    needs: [resolve-tag, build-mac, build-win, build-cli, build-app]
+    needs: [resolve-tag, build-mac, build-win, build-cli, build-app, build-linux-whisper]
     if: ${{ !inputs.feed_only }}
     runs-on: ubuntu-latest
     # id-token: write は npm publish --provenance（Sigstore OIDC 署名）に必要
@@ -861,6 +866,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: app-tarball
+          path: release-artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: whisper-cli-linux-*
+          merge-multiple: true
           path: release-artifacts
       # electron-updater メタデータ（U3）。build-mac/build-win 側で if-no-files-found: warn
       # にしているため、blockmap が生成されなかった場合はこのアーティファクト自体が
@@ -913,6 +923,10 @@ jobs:
             "release-artifacts/${{ env.ARTIFACT_WIN_SETUP }}"
             "release-artifacts/${{ env.ARTIFACT_CLI }}"
             "release-artifacts/${{ env.ARTIFACT_APP }}"
+            "release-artifacts/whisper-cli-linux-x64.tar.gz"
+            "release-artifacts/whisper-cli-linux-x64.tar.gz.sha256"
+            "release-artifacts/whisper-cli-linux-arm64.tar.gz"
+            "release-artifacts/whisper-cli-linux-arm64.tar.gz.sha256"
             "release-artifacts/${{ env.ARTIFACT_MAC_UPDATE_YML }}"
             "release-artifacts/${{ env.ARTIFACT_WIN_UPDATE_YML }}"
             "release-artifacts/latest.json"

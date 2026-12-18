@@ -103,6 +103,15 @@ and your GPU has a hardware encoder; otherwise it uses OSR (Electron off-screen 
 The export dialog says when it chose OSR and why. `--engine gpu` fails with the reason when
 the project does not qualify, and `--engine osr` always works.
 
+### Linux CLI transcription
+
+On Linux x64 or arm64, make sure CMake, make and a C/C++ compiler are available
+(the Debian and Ubuntu packages are `cmake` and `build-essential`).
+Run `akari tools install whisper` once to build whisper-cli if needed and download the model.
+The command works in headless containers and uses `~/.akari/tools/{bin,models}` by default.
+If your home is read-only, export `AKARI_HOME` pointing to a writable directory before setup and transcription.
+Retry with `akari media transcribe <media-file> --backend whisper-cpp`.
+
 ## Editing & data
 
 **Q. Can I edit edit.json by hand?**
@@ -142,6 +151,7 @@ Each skill walks you through installation when it detects this. To check
 everything at once, say "check my setup status" (the tool check in
 setup-library), or run `akari doctor`. The whisper model is fetched with
 `akari tools install whisper`.
+For whisper-cli setup on Linux, see [Linux CLI transcription](#linux-cli-transcription).
 
 **Q. I set an API key but it's still not working**
 Ask to "run doctor" for a connectivity diagnosis. The key itself should live at
