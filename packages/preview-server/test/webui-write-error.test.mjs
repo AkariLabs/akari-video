@@ -72,13 +72,20 @@ function createWriteErrorHarness(fetchImpl, messages = undefined) {
     extractFunction(appSource, 'assertPreviewWritable'),
     extractFunction(appSource, 'currentItemWritePlayhead'),
     // 保存の応答を編集履歴へ積む部分（操作 ID の付与と応答の記録）
-    'let historyUndoStack = []; let historyRedoStack = []; let historyInitialized = false; const historyOwnOps = new Set(); let historyOpSerial = 0;',
+    'let historyUndoStack = []; let historyRedoStack = []; let historyHashes = null; let historyEpoch = 0; let historyTail = Promise.resolve(); const historyOwnOps = new Set(); let historyOpSerial = 0;',
     ...['HISTORY_UNTRACKED_HINT', 'HISTORY_PARTIAL_HINT', 'HISTORY_FAILED_HINT']
       .map(name => appSource.match(new RegExp(`^const ${name} = [^\\n]*;$`, 'mu'))[0]),
     extractFunction(appSource, 'newHistoryOpId'),
     extractFunction(appSource, 'recordHistorySave'),
     extractFunction(appSource, 'withHistoryOp'),
+    extractFunction(appSource, 'resetHistoryStacks'),
+    extractFunction(appSource, 'validHistoryHashes'),
+    extractFunction(appSource, 'snapshotMatchesHashes'),
     extractFunction(appSource, 'recordHistoryResponse'),
+    extractFunction(appSource, 'queueHistoryOperation'),
+    extractFunction(appSource, 'verifyWriteConflict'),
+    extractFunction(appSource, 'historyWriteFetch'),
+    extractFunction(appSource, 'historyTrackedFetch'),
     extractFunction(appSource, 'postItemWrite'),
     extractFunction(appSource, 'translateItemWriteError'),
     extractFunction(appSource, 'overlayWriteViaPut'),
@@ -146,7 +153,7 @@ test('動く部品（overlayWriteViaPut）の保存失敗は例外を維持し�
 
   // 3. 文字編集の 422 失敗も通知帯に表示される
   await assert.rejects(
-    () => vm.runInContext("overlayWriteViaPut('edit.json', 'ov-1', { html: '<div>bad</div>' })", h.context),
+    () => vm.runInContext(`overlayWriteViaPut('edit.json', 'ov-1', { html: '<div>bad</div>' }, 'sha256:${'0'.repeat(64)}')`, h.context),
     /構造の変更は保存できません/u,
   );
   assert.equal(h.writeErrorBanner.hidden, false);

@@ -1,3 +1,4 @@
+import { relocateCutIndex } from './cut-write-guard.js';
 // cuts[].fx browser preview: id 参照表 + ディスパッチ機構のブラウザ側ミラー。public/ は単独の
 // ブラウザルートとして配信され render-cut の外側にあるため、render-cut/src/fx.mjs を import せず
 // 意図的に構造だけをミラーする（型は import { FX_IDS } from render-cut/src/fx.mjs との一致を
@@ -59,6 +60,7 @@ const LAYER_STYLE = 'position:absolute;inset:0;width:100%;height:100%;pointer-ev
 export function createCutFxController(readState, {
   writeFetch = (url, init) => fetch(url, init),
   canModify = () => true,
+  onConflict = () => {},
 } = {}) {
   const host = document.getElementById('cut-fx-layer');
   const controls = document.getElementById('cut-fx-controls');
@@ -93,20 +95,30 @@ export function createCutFxController(readState, {
   }
 
   function saveIntensity(cutIndex, sourceIndex, id, intensity) {
-    const key = `${cutIndex}:${sourceIndex}`;
+    const previousCuts = readState?.()?.summary?.cuts;
+    const key = `${previousCuts?.[cutIndex]?.id ?? cutIndex}:${sourceIndex}`;
     clearTimeout(writeTimers.get(key));
     writeTimers.set(key, setTimeout(() => {
       writeTimers.delete(key);
       writeTail = writeTail.then(async () => {
         const response = await fetch('/api/summary');
         if (!response.ok) throw new Error(`edit.json を読めません: HTTP ${response.status}`);
+        const editHash = response.headers.get('x-akari-edit-hash');
+        const captionsHash = response.headers.get('x-akari-captions-hash');
+        if (!editHash || !captionsHash) throw new Error('edit.json の読み取り版を特定できません');
         const edit = await response.json();
-        const target = edit?.cuts?.[cutIndex]?.fx?.[sourceIndex];
+        const index = relocateCutIndex(previousCuts, cutIndex, edit.cuts);
+        const target = edit.cuts?.[index]?.fx?.[sourceIndex];
         if (!target || target.id !== id) throw new Error('保存対象の FX が変更されました');
         target.intensity = intensity;
         const put = await writeFetch('/api/edit.json', {
           method: 'PUT',
-          headers: { 'content-type': 'application/json', 'x-akari-preview-projection': '1' },
+          headers: {
+            'content-type': 'application/json',
+            'x-akari-preview-projection': '1',
+            'x-akari-expected-edit-hash': editHash,
+            'x-akari-expected-captions-hash': captionsHash,
+          },
           body: JSON.stringify(edit),
         });
         if (!put.ok) throw new Error(`FX の保存に失敗しました: HTTP ${put.status}`);
@@ -114,6 +126,7 @@ export function createCutFxController(readState, {
       }).catch((error) => {
         controls.dataset.saveState = 'error';
         controls.title = error.message;
+        if (error.conflict) onConflict(error);
         console.warn('[preview] cut FX write failed', error);
       });
     }, 120));

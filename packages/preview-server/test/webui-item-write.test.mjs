@@ -48,6 +48,7 @@ function createHarness({ reject = false } = {}) {
         url,
         method: opts.method || 'GET',
         body: opts.body ? JSON.parse(opts.body) : undefined,
+        headers: opts.headers,
       });
       if (reject) {
         return {
@@ -80,13 +81,20 @@ function createHarness({ reject = false } = {}) {
     extractFunction(appSource, 'assertPreviewWritable'),
     extractFunction(appSource, 'currentItemWritePlayhead'),
     // 保存の応答を編集履歴へ積む部分（操作 ID の付与と応答の記録）
-    'let historyUndoStack = []; let historyRedoStack = []; let historyInitialized = false; const historyOwnOps = new Set(); let historyOpSerial = 0;',
+    'let historyUndoStack = []; let historyRedoStack = []; let historyHashes = null; let historyEpoch = 0; let historyTail = Promise.resolve(); const historyOwnOps = new Set(); let historyOpSerial = 0;',
     ...['HISTORY_UNTRACKED_HINT', 'HISTORY_PARTIAL_HINT', 'HISTORY_FAILED_HINT']
       .map(name => appSource.match(new RegExp(`^const ${name} = [^\\n]*;$`, 'mu'))[0]),
     extractFunction(appSource, 'newHistoryOpId'),
     extractFunction(appSource, 'recordHistorySave'),
     extractFunction(appSource, 'withHistoryOp'),
+    extractFunction(appSource, 'resetHistoryStacks'),
+    extractFunction(appSource, 'validHistoryHashes'),
+    extractFunction(appSource, 'snapshotMatchesHashes'),
     extractFunction(appSource, 'recordHistoryResponse'),
+    extractFunction(appSource, 'queueHistoryOperation'),
+    extractFunction(appSource, 'verifyWriteConflict'),
+    extractFunction(appSource, 'historyWriteFetch'),
+    extractFunction(appSource, 'historyTrackedFetch'),
     extractFunction(appSource, 'postItemWrite'),
     extractFunction(appSource, 'translateItemWriteError'),
     extractFunction(appSource, 'overlayWriteViaPut'),
@@ -110,11 +118,12 @@ test('動く部品の移動・params・text・html・位置リセットはすべ
     { transform: null },
   ]) {
     await vm.runInContext(
-      `overlayWriteViaPut('edit.json', 'ov-1', ${JSON.stringify(patch)})`,
+      `overlayWriteViaPut('edit.json', 'ov-1', ${JSON.stringify(patch)}, ${JSON.stringify(patch.html ? `sha256:${'0'.repeat(64)}` : undefined)})`,
       h.context,
     );
   }
   assert.equal(h.calls.length, 5);
+  assert.match(h.calls[3].headers['x-akari-expected-fragment-hash'], /^sha256:[a-f0-9]{64}$/u);
   for (const call of h.calls) {
     assert.equal(call.url, '/api/item-write');
     assert.equal(call.method, 'POST');
@@ -133,7 +142,7 @@ test('動く部品の移動・params・text・html・位置リセットはすべ
     || call.url === '/api/edit.json'), false);
   assert.equal(h.windowObj.akari.engine, undefined);
   assert.match(appSource,
-    /window\.akari\.engine = \{ overlayWrite: overlayWriteViaPut, overlayWriteBatch: overlayWriteBatchViaApi \}/u);
+    /window\.akari\.engine = \{\s*overlayWrite: overlayWriteViaPut, overlayWriteBatch: overlayWriteBatchViaApi, queueWrite: queueHistoryOperation,\s*\}/u);
 });
 
 test('複数選択の一括書き込みは 1 回の batch API で送る', async () => {
@@ -185,7 +194,8 @@ test('項目 API の保存失敗は通知帯に出て reject し、既存のカ�
     () => vm.runInContext("overlayWriteBatchViaApi([{ overlayId: 'ov-1', patch: { transform: { x: 1 } } }])", h.context),
     /保存できない変更です/u,
   );
+  assert.match(extractFunction(appSource, 'putPreviewProjection'), /historyTrackedFetch\('\/api\/edit\.json',/u);
   for (const name of ['addCutAt', 'moveCut', 'deleteCut']) {
-    assert.match(extractFunction(appSource, name), /fetch\('\/api\/edit\.json'/u, `${name} は全体 PUT を残す`);
+    assert.match(extractFunction(appSource, name), /putPreviewProjection\(/u, `${name} は全体 PUT を残す`);
   }
 });

@@ -327,3 +327,45 @@ test('素材をまたぐ範囲の注釈は開始側の素材の終わりで切�
   // 同じ点は作らない
   assert.equal(annotationSourceRange(segments, at(2), at(2)), null);
 });
+
+test('ロックした子を持つ袋の移動・削除と両方の HTML 保存口を止め、子の文字と複製は通す', async t => {
+  const env = await makeServer(t, {
+    mutateEdit: edit => {
+      const bag = edit.tracks.find(track => track.id === 'v3').items[0];
+      bag.items[0].locked = true;
+      bag.items[0].hidden = true;
+      bag.items[0].transform = { x: 2, y: 3 };
+    },
+  });
+  if (!env) return;
+  const editPath = path.join(env.project, 'edit.json');
+  const html = await readFile(path.join(env.project, 'overlays/card.html'), 'utf8');
+  const before = await readFile(editPath, 'utf8');
+  for (const command of [
+    { itemId: 'bag', delete: true },
+    { itemId: 'bag', patch: { transform: { x: 20 } } },
+    { itemId: 'bag', patch: { html } },
+    { itemId: 'bag.B', patch: { text: '変更', transform: { x: 50 } } },
+  ]) {
+    const response = await post(env.base, '/api/item-write', { kind: 'overlay', ...command });
+    assert.equal(response.status, 422);
+    assert.match((await response.json()).error, /ロック中/u);
+  }
+  const legacy = await fetch(`${env.base}/api/overlay-html`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'bag', html }),
+  });
+  assert.equal(legacy.status, 422);
+  assert.match((await legacy.json()).error, /ロック中/u);
+  assert.equal(await readFile(editPath, 'utf8'), before);
+
+  const saved = await post(env.base, '/api/item-write', { kind: 'overlay', itemId: 'bag.B', patch: { text: '変更' } });
+  assert.equal(saved.status, 200, await saved.text());
+  const child = JSON.parse(await readFile(editPath, 'utf8')).tracks.find(track => track.id === 'v3').items[0].items[0];
+  const original = JSON.parse(before).tracks.find(track => track.id === 'v3').items[0].items[0];
+  assert.deepEqual(child, { ...original, source: { ...original.source, text: '変更' } });
+
+  const duplicate = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'bag', patch: { duplicate: true, transform: { x: 50 } },
+  });
+  assert.equal(duplicate.status, 200, await duplicate.text());
+});

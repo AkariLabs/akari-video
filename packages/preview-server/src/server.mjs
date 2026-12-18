@@ -53,6 +53,7 @@ import {
   copyMaterializedFragmentDirectory,
   fragmentWriteText,
   prepareOverlayFragmentWrite,
+  projectedFragmentHash,
 } from './fragment-write.mjs';
 import {
   assertNotLocked,
@@ -60,6 +61,7 @@ import {
   normalizeItemWriteCommand,
   planPreviewItemWrite,
   planPreviewItemWriteBatch,
+  previewLockTree,
 } from './item-write.mjs';
 import {
   createAnnotation,
@@ -689,7 +691,7 @@ function readJson(filePath) {
 // preview / render が異なる edit.json を読む状態を作らない。版判定と v2 tracks-first の
 // 正規化は edit-store、既存プレーヤー向け互換ビューへの射影は render-cut の純関数をそのまま使う。
 // raw JSON が必要な編集 UI には /api/raw-edit.json があるため、この入口では返さない。
-function readPreviewEdit(filePath, providedEditBytes) {
+function readPreviewEdit(filePath, providedEditBytes, includeLockTree = false) {
   try {
     const editBytes = providedEditBytes ?? fs.readFileSync(filePath);
     const text = editBytes.toString('utf-8');
@@ -702,8 +704,10 @@ function readPreviewEdit(filePath, providedEditBytes) {
     } catch {
       captions = undefined;
     }
+    const data = projectPreviewEdit(text, path.join(projectRoot, '.akari', 'preview-projection'), projectRoot, captions);
+    if (includeLockTree) data.lockTree = previewLockTree(JSON.parse(text));
     return {
-      data: projectPreviewEdit(text, path.join(projectRoot, '.akari', 'preview-projection'), projectRoot, captions),
+      data,
       // 射影を組み立てたバイト列のハッシュ。全体の PUT の期待ハッシュとして画面へ返す。
       hashes: { 'edit.json': projectFileHash(editBytes), 'captions.json': hashOrNull(captionsBytes) },
     };
@@ -716,8 +720,13 @@ const previewAudioCacheDir = path.join(projectRoot, '.akari', 'cache');
 let latestPreviewAudioSummary = null;
 
 async function readFrameEnginePreviewEdit(filePath) {
-  const read = readPreviewEdit(filePath);
+  const read = readPreviewEdit(filePath, undefined, true);
   if (read.error) return read;
+  const fragmentHashes = (read.data.overlays ?? []).flatMap(overlay => {
+    const hash = projectedFragmentHash(projectRoot, overlay);
+    return hash ? [[String(overlay.id), hash]] : [];
+  });
+  if (fragmentHashes.length) read.data.fragmentHashes = Object.fromEntries(fragmentHashes);
   // 取り込み時の色の揃え方（media-bin `color-intake`）。タグなし H.264 は BT.709 limited の
   // サイドカーへ、ブラウザが復号できない形式は H.264 proxy へ `sources[].path` を差し替える。
   // 元の edit.json / 元ファイルは書き換えない。失敗しても元のパスで続ける（warning のみ）。
@@ -1151,23 +1160,29 @@ function collectBody(req) {
 
 async function writeWithHistory(label, write) {
   let snapshot = null;
+  let historyHashes = null;
+  let changed = false;
   await write(async () => {
+    changed = true;
     let publish;
     try {
       publish = await captureSnapshot({ projectDir: projectRoot, label });
     } catch (error) {
       console.error('[history] 退避に失敗しました', error.message);
     }
-    if (!publish) return undefined;
     return async () => {
       try {
-        snapshot = await publish();
+        // Read the committed generation before releasing the shared write lock.
+        historyHashes = Object.fromEntries(Object.keys(HASH_HEADER).map(name =>
+          [name, hashOrNull(readBytesOrNull(path.join(projectRoot, name))) ?? 'none']));
+        lastPublishedJsonHashes = historyHashes;
+        if (publish) snapshot = await publish();
       } catch (error) {
         console.error('[history] 退避に失敗しました', error.message);
       }
     };
   });
-  return snapshot;
+  return { snapshot, historyHashes, changed };
 }
 
 // 画面が書き込みごとに付ける操作 ID（x-akari-op-id）。保存・復元の通知（reload / captions-reload）に
@@ -1352,6 +1367,7 @@ async function commitPlannedWrite(plan) {
   // （中身の同じ世代が積まれ、元に戻すが「何も起きない 1 手」になるのを防ぐ）。
   const jsonChanged = Object.keys(files).length > 0;
   let snapshot = null;
+  let historyHashes = null;
   const fragment = plan.fragment?.changed ? plan.fragment : null;
   let fragmentName;
   let materializedCreated = false;
@@ -1383,7 +1399,7 @@ async function commitPlannedWrite(plan) {
       },
     });
     if (plan.snapshot === false || !jsonChanged) await write();
-    else snapshot = await writeWithHistory(plan.label, write);
+    else ({ snapshot, historyHashes } = await writeWithHistory(plan.label, write));
   } catch (error) {
     if (materializedCreated) {
       try {
@@ -1400,6 +1416,7 @@ async function commitPlannedWrite(plan) {
   }
   return {
     snapshot,
+    historyHashes,
     written: true,
     history: historyStatus({ jsonChanged, fragmentChanged: Boolean(fragmentName), snapshot }),
   };
@@ -1417,7 +1434,7 @@ function runTargetedWrite(build, { retryConflicts = true } = {}) {
       if (!plan.changed) return { plan, changed: false, snapshot: null };
       try {
         const committed = await commitPlannedWrite(plan);
-        return { plan, changed: committed.written, snapshot: committed.snapshot, history: committed.history };
+        return { plan, changed: committed.written, snapshot: committed.snapshot, historyHashes: committed.historyHashes, history: committed.history };
       } catch (error) {
         if (!isWriteConflict(error)) throw error;
         if (!retryConflicts || attempt >= MAX_TARGETED_WRITE_ATTEMPTS) {
@@ -1520,7 +1537,7 @@ const router = {
       // 「気づかないうちにずれていて、数日後に発見する」が現実に起きる（実機 2026-08-07:
       // 誤ドラッグ 4 件が edit.json に混入、うち 1 件は移動量 0.00004px）。
       // クライアント側の undo はリロードで消えるため、保証はここに置く。
-      const snapshot = await withProjectWriteLock(async () => {
+      const { snapshot, historyHashes, changed } = await withProjectWriteLock(async () => {
         await prepareProjectWrite();
         // 画面が summary を取った時点の正本と違えば、古い射影との差分で他の変更を戻さないよう何もしない。
         assertExpectedHashes(expected);
@@ -1550,7 +1567,7 @@ const router = {
         }
       });
       wss.broadcast(withOpId({ type: 'reload', ts: Date.now() }, req));
-      respond(res, 200, { ok: true, snapshot, history: historyStatus({ jsonChanged: true, snapshot }) });
+      respond(res, 200, { ok: true, changed, snapshot, historyHashes, history: historyStatus({ jsonChanged: true, snapshot }) });
     } catch (e) {
       respondEditWriteFailure(res, e);
     }
@@ -1575,6 +1592,7 @@ const router = {
       return respond(res, 400, { error: 'Invalid history id' });
     }
     try {
+      let historyHashes = null;
       const result = await withProjectWriteLock(async () => {
         await prepareProjectWrite();
         assertExpectedHashes(expected);
@@ -1585,13 +1603,17 @@ const router = {
         }
         markSelfWrite();
         return restoreHistory(projectRoot, id, {
-          writeWithSnapshot: (candidates, label) => writeWithHistory(label, prepareCommit => writeProjectFilesGuarded(
-            projectRoot, candidates, { ...previewWriteOptions, expectedHashes: current, prepareCommit },
-          )),
+          writeWithSnapshot: async (candidates, label) => {
+            const saved = await writeWithHistory(label, prepareCommit => writeProjectFilesGuarded(
+              projectRoot, candidates, { ...previewWriteOptions, expectedHashes: current, prepareCommit },
+            ));
+            historyHashes = saved.historyHashes;
+            return saved.snapshot;
+          },
         });
       });
       wss.broadcast(withOpId({ type: 'reload', ts: Date.now() }, req));
-      respond(res, 200, { ok: true, restored: result.restored, snapshot: result.snapshot });
+      respond(res, 200, { ok: true, restored: result.restored, snapshot: result.snapshot, historyHashes });
     } catch (e) {
       if (isWriteConflict(e)) return respondConflict(res, e);
       if (e?.recoveryFailed) return respond(res, 409, { error: e.message, recoveryFailed: true });
@@ -1646,7 +1668,7 @@ const router = {
     try {
       // shell の caption 系 RPC と同じく captions.json 候補も書き込み前に lint し、
       // edit.json の保存と同じく履歴へ 1 世代残す（契約 §2.7）。
-      const snapshot = await withProjectWriteLock(async () => {
+      const { snapshot, historyHashes, changed } = await withProjectWriteLock(async () => {
         await prepareProjectWrite();
         assertExpectedHashes(expected);
         if (!noLint) {
@@ -1662,7 +1684,7 @@ const router = {
           }));
       });
       wss.broadcast(withOpId({ type: 'captions-reload', ts: Date.now() }, req));
-      respond(res, 200, { ok: true, snapshot, history: historyStatus({ jsonChanged: true, snapshot }) });
+      respond(res, 200, { ok: true, changed, snapshot, historyHashes, history: historyStatus({ jsonChanged: true, snapshot }) });
     } catch (e) {
       if (isWriteConflict(e)) return respondConflict(res, e);
       respondEditWriteFailure(res, e);
@@ -1696,7 +1718,7 @@ const router = {
       const { applied } = result.plan;
       wss.broadcast(withOpId({ type: 'captions-reload', ts: Date.now() }, req));
       respond(res, 200, {
-        ok: true, changed: true, snapshot: result.snapshot, history: result.history,
+        ok: true, changed: true, snapshot: result.snapshot, historyHashes: result.historyHashes, history: result.history,
         ...(applied.notices?.length ? { notices: applied.notices } : {}),
         ...(applied.removed ? { removed: true } : {}),
       });
@@ -1724,6 +1746,7 @@ const router = {
       result = await runTargetedWrite(() => {
         const editFile = path.join(projectRoot, 'edit.json');
         const originalEdit = readProjectTextForWrite('edit.json');
+        assertNotLocked(JSON.parse(originalEdit), id);
         const edit = readPreviewEdit(editFile, Buffer.from(originalEdit));
         if (edit.error) {
           const failure = previewReadError(edit.error);
@@ -1745,7 +1768,6 @@ const router = {
           error.status = 422;
           throw error;
         }
-        assertNotLocked(JSON.parse(originalEdit), id);
         const fragment = prepareOverlayFragmentWrite({ projectRoot, overlayId: id, htmlPath, html, expectedHash });
         const editCandidate = fragment.changed && fragment.materialized
           ? replaceFragmentReference(originalEdit, id, htmlPath, fragment.materialized.targetPath, serializeEdit)
@@ -1769,7 +1791,7 @@ const router = {
     overlayWatchTargets = watchedOverlayPaths();
     wss.broadcast(withOpId({ type: 'reload', ts: Date.now(),
       changedPaths: [(fragment.materialized?.targetPath ?? htmlPath)].map(value => value.replaceAll('\\', '/')), overlayIds: [id] }, req));
-    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot, history: result.history });
+    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot, historyHashes: result.historyHashes, history: result.history });
   },
   // 対象を指定する書き込み。summary 全体を往復せず、正本の対象 1 件だけを書き換える。
   'POST /api/item-write': async (req, res) => {
@@ -1811,7 +1833,7 @@ const router = {
       ...(plan.changedPaths?.length ? { changedPaths: plan.changedPaths } : {}),
       ...(plan.overlayIds?.length ? { overlayIds: plan.overlayIds } : {}),
     }, req));
-    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot, history: result.history });
+    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot, historyHashes: result.historyHashes, history: result.history });
   },
   'POST /api/item-write-batch': async (req, res) => {
     let raw;
@@ -1843,7 +1865,7 @@ const router = {
     if (!result.changed) return respond(res, 200, { ok: true, changed: false });
     overlayWatchTargets = watchedOverlayPaths();
     wss.broadcast(withOpId({ type: 'reload', ts: Date.now() }, req));
-    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot, history: result.history });
+    respond(res, 200, { ok: true, changed: true, snapshot: result.snapshot, historyHashes: result.historyHashes, history: result.history });
   },
   'GET /api/codec-info': (req, res) => {
     respond(res, 200, {
@@ -2208,6 +2230,7 @@ wss.on('seek', (msg, socket) => {
 // 原因は (a) PUT 自身の通知 (b) atomic 書き込み（tmp + rename）が watch を複数回発火させること。
 // 自分で書いた直後の watch イベントは PUT が既に通知済みなので捨て、残りはまとめて 1 回にする。
 let selfWriteAt = 0;
+let lastPublishedJsonHashes = null;
 const selfWrittenPaths = new Map();
 function markSelfWrite(changedPath) {
   selfWriteAt = Date.now();
@@ -2229,7 +2252,13 @@ let overlayWatchTargets = new Map();
 const changedReloadPaths = new Set();
 const changedOverlayIds = new Set();
 function scheduleReload(changedPath, overlayIds = []) {
-  if ((changedPath === 'edit.json' || changedPath === 'captions.json') && Date.now() - selfWriteAt < 1000) return;
+  if (Object.hasOwn(HASH_HEADER, changedPath)) {
+    if (Date.now() - selfWriteAt < 1000) return;
+    try {
+      const hash = hashOrNull(readBytesOrNull(path.join(projectRoot, changedPath))) ?? 'none';
+      if (lastPublishedJsonHashes?.[changedPath] === hash) return;
+    } catch { /* Report changes that cannot be read. */ }
+  }
   changedReloadPaths.add(changedPath);
   for (const id of overlayIds) changedOverlayIds.add(String(id));
   if (reloadTimer) return;

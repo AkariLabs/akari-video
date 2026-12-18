@@ -8,6 +8,8 @@ import {
   withoutFragmentRootTiming,
 } from '../../overlay-runtime/src/fragment-source-write.mjs';
 import { resolveProjectAssetPathSync } from '../../asset-resolver/src/shell-reference-sync.mjs';
+import { applyElementOverrides } from '../../overlay-runtime/src/parts.mjs';
+import { rewriteFragmentAssetUrls } from '../../render-cut/src/fragment-assets.mjs';
 import { resolveProjectRealPath } from './project-real-path.mjs';
 import { ConflictError, projectFileHash } from '../../edit-store/lib/write-gate.js';
 
@@ -21,6 +23,24 @@ export function resolveProjectWritePath(projectRoot, relativePath) {
     return null;
   }
   return absolute;
+}
+
+// Bind the edit to the original bytes only when they reproduce the displayed markup.
+export function projectedFragmentHash(projectRoot, { htmlPath, html, part, elements }) {
+  if (!htmlPath || part || typeof html !== 'string') return undefined;
+  const target = resolveProjectWritePath(projectRoot, htmlPath);
+  if (!target) return undefined;
+  try {
+    resolveProjectRealPath(projectRoot, htmlPath, { expect: 'file', allowMissing: true });
+    const source = fs.existsSync(target) ? target : resolveProjectAssetPathSync(projectRoot, htmlPath);
+    if (!source || !fs.statSync(source).isFile()) return undefined;
+    const bytes = fs.readFileSync(source);
+    const [overridden] = applyElementOverrides(bytes.toString('utf8'), elements);
+    return rewriteFragmentAssetUrls(overridden, { htmlPath, urlPrefix: '/' }) === html
+      ? projectFileHash(bytes) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

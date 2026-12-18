@@ -76,6 +76,12 @@ const CAPTION_CATALOG_KEYS = [
   'preview.captionSelect.hint.editing',
   'preview.captionSelect.error.notFound',
   'preview.captionSelect.error.writeFailed',
+  'preview.captionSelect.error.sourceUnavailable',
+  'preview.webUi.lock.self',
+  'preview.webUi.lock.parent',
+  'preview.webUi.lock.child',
+  'preview.webUi.lock.background',
+  'preview.webUi.write.conflict',
 ];
 
 export function captionCatalog(language = getLanguage()) {
