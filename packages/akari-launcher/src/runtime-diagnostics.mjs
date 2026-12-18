@@ -203,8 +203,9 @@ export async function resolveDoctorReport(options = {}) {
     }, options.linuxProbes);
     report.export = describeExport(report, exportLauncher);
   }
-  report.verdict = determineDoctorVerdict(report);
-  report.next_steps = doctorNextSteps(report, exportLauncher);
+  const invokedShim = invokedInstallerShim(report.path, akariHome, platform, env);
+  report.verdict = determineDoctorVerdict(report, invokedShim !== null);
+  report.next_steps = doctorNextSteps(report, exportLauncher, invokedShim);
   return report;
 }
 
@@ -575,13 +576,28 @@ function describeCliPath(akariHome, pathEnv, platform, launcherDirectory) {
   return { cli_shim_dir: installed[0], on_path: false, entry_exists: true };
 }
 
-export function determineDoctorVerdict(report) {
+function invokedInstallerShim(cliPath, akariHome, platform, env) {
+  const installerBin = join(akariHome, 'bin');
+  if (platform === 'win32' || !cliPath.entry_exists || cliPath.on_path || cliPath.cli_shim_dir !== installerBin) {
+    return null;
+  }
+  const prefix = `${process.pid}:`;
+  const invocation = env.AKARI_INSTALLER_SHIM;
+  if (!invocation?.startsWith(prefix)) return null;
+  const entry = invocation.slice(prefix.length);
+  const directory = realPathOrNull(dirname(entry));
+  if (path.basename(entry) !== 'akari' || !directory || directory !== realPathOrNull(installerBin)) return null;
+  return join(installerBin, 'akari');
+}
+
+export function determineDoctorVerdict(report, invokedFromShim = false) {
   const bothEditingToolsMissing = report.render_cut.origin === 'none' && report.edit_lint.origin === 'none';
   if (bothEditingToolsMissing || report.ffmpeg.origin === 'none' || report.ffprobe.origin === 'none'
     || report.export?.launcher_tier === 3) return 'broken';
   const oneEditingToolMissing = report.render_cut.origin === 'none' || report.edit_lint.origin === 'none';
   const unmanagedPathProblem = report.app_managed.status === 'missing'
     && !report.path.on_path
+    && !invokedFromShim
     && report.render_cut.origin !== 'monorepo'
     && report.edit_lint.origin !== 'monorepo';
   if (oneEditingToolMissing || report.app_managed.status === 'invalid' || report.app_managed.status === 'non-release'
@@ -589,7 +605,7 @@ export function determineDoctorVerdict(report) {
   return 'ok';
 }
 
-function doctorNextSteps(report, exportLauncher) {
+function doctorNextSteps(report, exportLauncher, invokedShim) {
   const steps = [];
   if (report.render_cut.origin === 'none' && report.edit_lint.origin === 'none') {
     steps.push(cliText('cli.doctor.steps.exportMissing'));
@@ -611,7 +627,9 @@ function doctorNextSteps(report, exportLauncher) {
   if (missingLibraries?.length) {
     steps.push(cliText('cli.doctor.steps.electronMissingLibs', { names: missingLibraries.join(', ') }));
   }
-  if (report.path.entry_exists && !report.path.on_path) {
+  if (invokedShim) {
+    steps.push(cliText('cli.doctor.steps.pathViaShim', { path: invokedShim }));
+  } else if (report.path.entry_exists && !report.path.on_path) {
     steps.push(cliText('cli.doctor.steps.pathMissing', { directory: report.path.cli_shim_dir }));
   }
   if (report.fal_key?.source === 'missing') {

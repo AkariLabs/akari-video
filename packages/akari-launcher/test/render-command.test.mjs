@@ -120,9 +120,15 @@ test('akari render adds a lint command to refusal guidance and preserves the pro
     }
     const result = spawnSync(process.execPath, [AKARI, command, ...args], { ...opts, env: { ...env, AKARI_LANG: lang } });
     assert.equal(result.status, direct.status, `${result.stdout}\n${result.stderr}`);
-    assert.equal(result.stdout, direct.stdout);
-    const guidance = result.stderr.trimEnd().split('\n').at(-1);
+    const lines = result.stderr.trimEnd().split('\n');
+    assert.equal(lines.length, 1, result.stderr);
+    const [guidance] = lines;
+    assert.match(guidance, /^render-cut refused: \.akari\/lint\.json is missing or not PASS/u);
+    assert.doesNotMatch(guidance, /run edit-lint first/u);
     assert.match(guidance, /akari lint --write ["']project with spaces["']/u);
     assert.match(guidance, lang === 'ja' ? /実行/u : /run/iu);
+    const refusal = result.stdout.trimEnd().match(/^REFUSED code=lint-not-pass detail=(.*)$/u);
+    assert.ok(refusal, result.stdout);
+    assert.equal(JSON.parse(refusal[1]).message, guidance.replace('render-cut refused: ', ''));
   }
 });

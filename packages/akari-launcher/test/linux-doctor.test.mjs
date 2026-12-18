@@ -173,6 +173,82 @@ process.exitCode = exitCode;
       const pathSteps = report.next_steps.filter((step) => step.includes('PATH'));
       assert.deepEqual(pathSteps, onPath ? [] : [`Add \`${bin}\` to PATH.`]);
     }
+
+    // A shim without the handoff is indistinguishable from a direct Node launch.
+    // Reuse the same installed layout and PATH when the installer attests its entry.
+    await writeFile(shim, '#!/bin/bash\nAKARI_INSTALLER_SHIM="$$:$0" exec "$TEST_NODE" "$AKARI_HOME/app/packages/akari-launcher/bin/akari.mjs" "$@"\n');
+    await rm(installRefPath);
+    const verified = doctor();
+    assert.deepEqual(verified.path, withoutRef.path);
+    assert.equal(verified.verdict, 'ok');
+    if (onPath) {
+      assert.deepEqual(verified.next_steps, withoutRef.next_steps);
+    } else {
+      const pathHint = verified.next_steps.find((step) => step.includes(shim));
+      assert.match(pathHint, /new shell.*reload.*`akari`/u);
+      assert.deepEqual(verified.next_steps, withoutRef.next_steps.map((step) =>
+        step === `Add \`${bin}\` to PATH.` ? pathHint : step));
+    }
+    await writeFile(installRefPath, 'feature/preview\n');
+    assert.equal(doctor().verdict, 'degraded');
+  });
+}
+
+test('Linux doctor recommends the logical installer entry when its bin directory is a symlink', { skip: process.platform === 'win32' }, async (t) => {
+  const { root, options } = await fixture(t, { managed: true });
+  const physicalBin = join(root, 'shared', 'bin');
+  const installerBin = join(options.env.AKARI_HOME, 'bin');
+  const shim = join(installerBin, 'akari');
+  await put(join(physicalBin, 'akari'), '#!/bin/sh\n', 0o755);
+  await symlink(physicalBin, installerBin);
+  const report = await resolveDoctorReport({
+    ...options,
+    env: { ...options.env, AKARI_INSTALLER_SHIM: `${process.pid}:${shim}` },
+  });
+  assert.equal(report.verdict, 'ok');
+  assert.deepEqual(report.path, { cli_shim_dir: installerBin, on_path: false, entry_exists: true });
+  assert.equal(report.next_steps.length, 1);
+  assert.ok(report.next_steps[0].includes(`\`${shim}\``), report.next_steps[0]);
+});
+
+test('Linux doctor requires a handoff from the reported, executable installer entry', async (t) => {
+  const { root, options } = await fixture(t, { managed: true });
+  const installerBin = join(options.env.AKARI_HOME, 'bin');
+  const desktopBin = join(options.env.AKARI_HOME, 'cli', 'bin');
+  const shim = join(installerBin, 'akari');
+  const desktopShim = join(desktopBin, 'akari');
+  await put(shim, '#!/bin/sh\n', 0o755);
+  await put(desktopShim, '#!/bin/sh\n', 0o755);
+  for (const mismatched of [`${process.pid}:${desktopShim}`, `${process.pid}:${join(root, 'akari')}`, `0:${shim}`]) {
+    const report = await resolveDoctorReport({ ...options, env: { ...options.env, AKARI_INSTALLER_SHIM: mismatched } });
+    assert.equal(report.verdict, 'degraded');
+    assert.deepEqual(report.path, { cli_shim_dir: installerBin, on_path: false, entry_exists: true });
+    assert.deepEqual(report.next_steps, [`Add \`${installerBin}\` to PATH.`]);
+  }
+  await rm(shim);
+  const report = await resolveDoctorReport({ ...options, env: { ...options.env, AKARI_INSTALLER_SHIM: `${process.pid}:${shim}` } });
+  assert.equal(report.verdict, 'degraded');
+  assert.deepEqual(report.next_steps, [`Add \`${desktopBin}\` to PATH.`]);
+});
+
+for (const platform of ['darwin', 'win32']) {
+  test(`${platform} doctor keeps verdict and guidance for the app-bundled CLI`, async (t) => {
+    const { root, options } = await fixture(t, { managed: true });
+    const resources = join(root, 'Resources');
+    await cp(join(options.env.AKARI_HOME, 'app', 'packages'), join(resources, 'packages'), { recursive: true });
+    await rm(join(options.env.AKARI_HOME, 'app'), { recursive: true });
+    const desktopBin = join(options.env.AKARI_HOME, 'cli', 'bin');
+    const entryName = platform === 'win32' ? 'akari.cmd' : 'akari';
+    await put(join(desktopBin, entryName), platform === 'win32' ? '@echo off\n' : '#!/bin/sh\n', 0o755);
+    Object.assign(options, { platform, appBundle: { found: true, path: resources }, gpuLauncher: { tier: 1, kind: 'desktop' } });
+    for (const onPath of [true, false]) {
+      options.env.PATH = onPath ? desktopBin : root;
+      const report = await resolveDoctorReport(options);
+      assert.equal(report.render_cut.origin, 'app-bundle');
+      assert.equal(report.edit_lint.origin, 'app-bundle');
+      assert.equal(report.verdict, onPath ? 'ok' : 'degraded');
+      assert.deepEqual(report.next_steps, onPath ? [] : [`Add \`${desktopBin}\` to PATH.`]);
+    }
   });
 }
 

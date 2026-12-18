@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, readdir, readFile, readlink, symlink, unlink, writeFile, mkdir } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -112,6 +112,58 @@ test("status whisper reports a model under ~/.akari/tools/models", async (t) => 
   const ready = sink();
   assert.equal(await runToolsCli(["status", "whisper", "--json"], { platform: "darwin", env, homeDir: home, stdout: ready, stderr: sink() }), 0);
   assert.equal(JSON.parse(ready.chunks.join("")).state, "ready");
+});
+
+test("missing Whisper model status gives the same destination as a refused install", async (t) => {
+  const homeDir = await tempHome(t);
+  const existsSync = fs.existsSync;
+  // The model search also visits shared directories outside the temporary home.
+  const sharedModelDirs = [
+    path.resolve("..", "share", "whisper-cpp"),
+    "/opt/homebrew/share/whisper-cpp",
+    "/usr/local/share/whisper-cpp",
+  ];
+  const isolatedExists = t.mock.method(fs, "existsSync", file => !sharedModelDirs.includes(file) && existsSync(file));
+  syncBuiltinESMExports();
+  t.after(() => {
+    isolatedExists.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const env = { AKARI_HOME: path.join(homeDir, "custom home"), PATH: path.join(homeDir, "empty") };
+  const bin = path.join(env.AKARI_HOME, "tools", "bin", "whisper-cli");
+  await mkdir(path.dirname(bin), { recursive: true });
+  await writeFile(bin, "fixture", { mode: 0o755 });
+  const fetchImpl = async () => new Response(null, { status: 403 });
+  const spawn = (command, args) => {
+    assert.equal(command, bin);
+    assert.deepEqual(args, ["--help"]);
+    return { status: 0 };
+  };
+  const options = { env, homeDir, fetchImpl, repoRoot: path.join(homeDir, "repo"), appBin: null, stderr: sink(), spawn };
+  for (const [platform, executable] of [["darwin", undefined], ["linux", bin], ["linux", null]]) {
+    if (executable === null) await unlink(bin);
+    const modelPath = path.join(env.AKARI_HOME, "tools", "models", WHISPER_MODEL.file);
+    if (executable !== null) {
+      const install = sink();
+      assert.equal(await runToolsCli(["install", "whisper", "--json"], { ...options, platform, stdout: install }), 1);
+      const failure = JSON.parse(install.chunks.join(""));
+      assert.equal(failure.path, modelPath);
+      assert.ok(failure.message.includes(modelPath));
+    }
+    const json = sink();
+    assert.equal(await runToolsCli(["status", "whisper", "--json"], { ...options, platform, stdout: json }), 1);
+    assert.deepEqual(JSON.parse(json.chunks.join("")), {
+      state: "missing", model: null, ...(platform === "linux" ? { bin: executable } : {}), model_path: modelPath,
+    });
+    const plain = sink();
+    assert.equal(await runToolsCli(["status", "whisper"], { ...options, platform, stdout: plain }), 1);
+    const lines = plain.chunks.join("").trimEnd().split("\n");
+    assert.equal(lines.length, executable ? 3 : 2);
+    assert.match(lines[0], /akari tools install whisper/u);
+    if (executable) assert.ok(lines[1].includes(executable));
+    assert.ok(lines.at(-1).includes(modelPath));
+    assert.match(lines.at(-1), /WHISPER_CPP_MODEL/u);
+  }
 });
 
 test("tools usage mentions install whisper", async () => {

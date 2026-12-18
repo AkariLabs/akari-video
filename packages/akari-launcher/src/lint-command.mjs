@@ -33,6 +33,7 @@ export function lintHelp() {
 export async function runLintCommand(argv, options = {}) {
   const forwarded = [];
   let writeReports = false;
+  let json = false;
   let missingValueFlag;
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -46,6 +47,7 @@ export async function runLintCommand(argv, options = {}) {
       continue;
     }
     if (argument === '--fix') writeReports = true;
+    if (argument === '--json') json = true;
     if (VALUE_FLAGS.has(argument)) {
       if (index === argv.length - 1) {
         missingValueFlag = argument;
@@ -62,12 +64,17 @@ export async function runLintCommand(argv, options = {}) {
   if (missingValueFlag) forwarded.push(missingValueFlag);
 
   const runtime = options.runtime ?? resolveRuntimePaths({ env: options.env ?? process.env });
-  return runNodeCli({
+  const result = runNodeCli({
     script: options.editLintPath ?? runtime.edit_lint?.path,
     packageName: 'edit-lint',
     appBundlePath: runtime.app_bundle?.path,
     missingKey: 'cli.lint.error.scriptMissing',
   }, forwarded, options);
+  if (!writeReports && !json && (result.exitCode === 0 || result.exitCode === 1)) {
+    const log = options.log ?? (options.stdio === 'pipe' ? null : console.log);
+    log?.(cliText('cli.lint.result.readOnly'));
+  }
+  return result;
 }
 
 export function runEditLintCommand(argv, options) {

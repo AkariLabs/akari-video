@@ -579,7 +579,6 @@ fetch_release_tarball() {
             path="$ref"
             continue
         fi
-        cat "$tar_log" >&2
         # Raw curl diagnostics may also contain sensitive URLs.
         safe_url="$(node -p 'const url = new URL(process.argv[1]); url.origin + url.pathname' "$url" 2>/dev/null)" ||
             safe_url="(URL unavailable)"
@@ -802,6 +801,10 @@ case "${node_bin%/*}" in
     *) export PATH="${node_bin%/*}${PATH:+:$PATH}" ;;
 esac
 case "${1:-}" in --preview|-pv) exec /bin/bash "$app_dir/akari.sh" "$@" ;; esac
+# Include the exec PID so only the process started here uses the entry path.
+if [[ "${1:-}" == doctor ]]; then
+    export AKARI_INSTALLER_SHIM="$$:$0"
+fi
 SHIM
         printf 'exec "$node_bin" "$app_dir/%s" "$@"\n' "$LAUNCHER"
     } > "$temp" || return 1
