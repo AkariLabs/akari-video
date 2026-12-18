@@ -919,6 +919,11 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
     （宛先のシンボリックリンクは辿らず名前だけを置き換える。子が書かなかったものは移さず、既存のファイルにも触れない）。
     中身は従来どおり（成功時は子の記録に親の `audio` / `finalVerify` / `timing` を足した最終形 = `.akari/gpu-run.json` と同一）。
     CI（`--out <dir>/composite.mp4` のあと `<dir>/run.json` を読む）と利用者はこの置き場に依存する。
+    起動前に `run.json` と指定された生フレームを出力として検査し、編集ファイルや宣言済み素材と
+    重なるときは中止する。既存の通常ファイルの `run.json` を更新できるのは、書き込み可能で過去の
+    GPU / OSR 実行記録の形式に合うときに限る。シンボリックリンクの `run.json` はリンク先に書かず、
+    入力と重ならない場合にリンク自体を置き換える。生フレームは実ディレクトリ内の書き込み可能な
+    通常ファイルだけを更新できる。実際に生成された記録と生フレームは移動前にも検査する。
     osr-export の PNG 出力（一時ディレクトリで連番を作る経路）も同じ規則で `run.json` と `raw/` を出力先の隣に残す。
 - **後処理**（`osr-export` と同じ作法）: prores422 は `muxSourceAudio(..., "prores422")` で
   `pcm_s16le` 48 kHz を mux し、`verifyFinalVideoWithDecode`（`normalizeCodecVerification` が

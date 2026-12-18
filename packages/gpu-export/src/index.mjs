@@ -20,8 +20,7 @@ import { buildGpuElectronArguments, buildGpuOutputArguments, launchGpuExport, re
 import { writeCapabilityCache } from "./capability-cache.mjs";
 import { DOM_LAYER_UNAVAILABLE_REASON } from "./dom-capability-probe.js";
 import {
-  ensureOutputDoesNotReplaceInput,
-  loadOutputSafetyInputs,
+  prepareOutputSafety,
   resolveOutputDestination,
   writePngOutputReceipt,
 } from "../../osr-export/src/output-safety.mjs";
@@ -124,14 +123,11 @@ export async function exportWithGpu({
     throw new Error(`GPU codec must be h264|hevc for the webcodecs sink, got: ${codec}`);
   }
   if (sinkMode && trapReadback) throw new Error("--trap-readback cannot be combined with the readback sink");
-  let checkPngOutput;
-  if (codec === "png") {
-    const { edit, inputs, enumerationError } = await loadOutputSafetyInputs({ projectRoot, declaredInputs, env });
-    checkPngOutput = () => ensureOutputDoesNotReplaceInput(projectRoot, edit, out, inputs, {
-      directory: true, enumerationError,
-    });
-    checkPngOutput();
-  }
+  const { checkOutput, checkRunArtifacts } = await prepareOutputSafety({
+    projectRoot, declaredInputs, env, out, pngOutput: codec === "png", audioSourcePath,
+    rawNames: dumpFrames.filter((frame) => Number.isInteger(frame) && frame >= 0 && frame < frames)
+      .map((frame) => `frame-${frame}.rgba`),
+  });
   const encoding = sinkMode
     ? { quality, bitrate: null, quantizer: null }
     : resolveGpuEncoding({
@@ -192,7 +188,7 @@ export async function exportWithGpu({
       run.persistentPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
       const receipt = buildGpuReceipt({ tier: launcher.tier, launcher, run, eligibility, forced: force ? eligibility : null, finalVerify: null, profile: soft ? "soft" : "gpu", gpuPreference: gpuPreferenceRecord, codec, inlinedScripts });
       await persistCapabilities({ projectRoot, launcher, receipt, io }).catch(() => {});
-      await publishRunArtifacts(workDirectory, dirname(out));
+      await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts);
       return { launcher, run, receipt };
     }
     if (run.status !== "completed") throw new Error(`GPU encoder unavailable: ${run.status}`);
@@ -215,7 +211,7 @@ export async function exportWithGpu({
         codec,
         out,
         videoOnlyPath,
-        checkPngOutput,
+        checkOutput,
         audioSourcePath,
         ffmpegCommand: ffmpegCommand ?? resolveFfmpeg({ env }),
         ffprobeCommand: resolvedFfprobe,
@@ -315,7 +311,7 @@ export async function exportWithGpu({
     recordTiming("parent_receipt", receiptStarted);
     // 1 回目の書き出しで測った能力を版ごとに保存し、2 回目以降の eligibility が読む。
     await persistCapabilities({ projectRoot, launcher, receipt, io });
-    await publishRunArtifacts(workDirectory, dirname(out));
+    await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts);
     return {
       launcher,
       run: persistentRun,
@@ -324,7 +320,7 @@ export async function exportWithGpu({
   } catch (error) {
     await attachGpuFailureContext(error, runPath, projectRoot);
     // 失敗の記録も出力先の隣に残す。移せなくても元の失敗を隠さない。
-    await publishRunArtifacts(workDirectory, dirname(out)).catch(() => {});
+    await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts).catch(() => {});
     throw error;
   } finally {
     await rm(workDirectory, { recursive: true, force: true }).catch(() => {});
@@ -351,7 +347,7 @@ async function finalizeReadbackSink({
   codec,
   out,
   videoOnlyPath,
-  checkPngOutput,
+  checkOutput,
   audioSourcePath,
   ffmpegCommand,
   ffprobeCommand,
@@ -364,7 +360,7 @@ async function finalizeReadbackSink({
   io,
 }) {
   if (codec === "png") {
-    checkPngOutput();
+    checkOutput();
     await writePngOutputReceipt(videoOnlyPath);
     await rm(out, { recursive: true, force: true });
     await rename(videoOnlyPath, out);

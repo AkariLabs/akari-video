@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
@@ -31,7 +31,10 @@ function resolveOutputParent(path) {
   }
 }
 
-export async function loadOutputSafetyInputs({ projectRoot, editPath = join(projectRoot, "edit.json"), declaredInputs, env }) {
+export async function prepareOutputSafety({
+  projectRoot, editPath = resolve(projectRoot, "edit.json"), declaredInputs, env, out, pngOutput,
+  audioSourcePath, rawNames,
+}) {
   const edit = await readFile(editPath, "utf8").then(JSON.parse).catch(() => null);
   let enumerationError = null;
   if (declaredInputs === undefined) {
@@ -41,11 +44,37 @@ export async function loadOutputSafetyInputs({ projectRoot, editPath = join(proj
       enumerationError = error;
     }
   }
-  return {
-    edit,
-    inputs: [...(declaredInputs ?? []), { lexical_path: editPath }],
-    enumerationError,
+  const inputs = collectOutputInputPaths(projectRoot, edit, declaredInputs ?? []);
+  inputs.push(editPath);
+  if (audioSourcePath) inputs.push(audioSourcePath);
+  const checkOutput = () => {
+    if (pngOutput) assertDirectoryOutputDoesNotReplaceInput(projectRoot, out, inputs, enumerationError);
+    assertFilesDoNotReplaceInputs([out], inputs);
   };
+  const checkRunArtifacts = (names, includeRun = true) => {
+    const runPath = join(dirname(out), "run.json");
+    const rawDirectory = join(dirname(out), "raw");
+    const rawPaths = names.map((name) => join(rawDirectory, name));
+    const artifactPaths = includeRun ? [runPath, ...rawPaths] : rawPaths;
+    assertFilesDoNotReplaceInputs(artifactPaths, [...inputs, out], "run artifact");
+    if (rawPaths.length > 0) {
+      if (relative(rawDirectory, out) === "") throw new RefusalError("--out must not be the dumped frames directory");
+      const rawInfo = lstatSync(rawDirectory, { throwIfNoEntry: false });
+      if (rawInfo && !rawInfo.isDirectory()) {
+        throw new RefusalError(`dumped frames destination must be a real directory: ${rawDirectory}`);
+      }
+      for (const path of rawPaths) assertWritableArtifact(path);
+    }
+    if (includeRun) {
+      const previousRun = assertWritableArtifact(runPath, { allowSymlink: true });
+      if (previousRun && !isPreviousExportRun(runPath)) {
+        throw new RefusalError(`run artifact is not a previous export run record: ${runPath}`);
+      }
+    }
+  };
+  checkOutput();
+  checkRunArtifacts(rawNames);
+  return { checkOutput, checkRunArtifacts };
 }
 
 export function ensureOutputDoesNotReplaceInput(
@@ -59,20 +88,63 @@ export function ensureOutputDoesNotReplaceInput(
   if (directory) {
     assertDirectoryOutputDoesNotReplaceInput(projectRoot, outputPath, inputs, enumerationError);
   }
-  const resolvedInputs = new Set(inputs.map((value) => resolve(value)));
-  for (const value of inputs) {
-    try {
-      resolvedInputs.add(realpathSync(value));
-    } catch {}
-  }
-  const outputs = new Set([resolve(outputPath)]);
-  try {
-    outputs.add(realpathSync(outputPath));
-  } catch {}
-  for (const candidate of outputs) {
-    if (resolvedInputs.has(resolve(candidate))) {
-      throw new RefusalError("--out must not replace an input file");
+  assertFilesDoNotReplaceInputs([outputPath], inputs);
+}
+
+function assertFilesDoNotReplaceInputs(outputs, inputs, artifactLabel = null) {
+  if (outputs.length === 0) return;
+  const inputPaths = new Set(inputs.flatMap((path) => [resolve(path), canonicalComparisonPath(path)]));
+  for (const path of outputs) {
+    if (inputPaths.has(resolve(path)) || inputPaths.has(canonicalComparisonPath(path))
+      || aliasesInputFile(path, inputs)) {
+      const label = artifactLabel === null ? "--out" : `${artifactLabel} ${path}`;
+      throw new RefusalError(`${label} must not replace an input file`);
     }
+  }
+}
+
+function aliasesInputFile(path, inputs) {
+  const output = fileIdentity(path);
+  return output !== null && inputs.some((input) => {
+    const source = fileIdentity(input);
+    return source !== null && source.dev === output.dev && source.ino === output.ino;
+  });
+}
+
+function fileIdentity(path) {
+  try {
+    const info = statSync(path, { throwIfNoEntry: false, bigint: true });
+    return info?.isFile() ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+function assertWritableArtifact(path, { allowSymlink = false } = {}) {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  // The legacy run-record publisher replaces this entry without opening its target.
+  if (!info || (allowSymlink && info.isSymbolicLink())) return false;
+  if (!info.isFile()) throw new RefusalError(`run artifact destination must be a regular file: ${path}`);
+  try {
+    accessSync(path, constants.W_OK);
+  } catch {
+    throw new RefusalError(`run artifact is not writable: ${path}`);
+  }
+  if ((info.mode & 0o222) === 0) throw new RefusalError(`run artifact is not writable: ${path}`);
+  return true;
+}
+
+function isPreviousExportRun(path) {
+  try {
+    const run = JSON.parse(readFileSync(path, "utf8"));
+    return (["completed", "unsupported", "running", "failed"].includes(run?.status)
+        && Number.isInteger(run.framesRequested) && run.framesRequested > 0
+        && run.gpu !== null && typeof run.gpu === "object"
+        && (run.version === 1 || (run.version === undefined && run.status === "running")))
+      || (run?.status === "failed" && run.version === undefined && typeof run.error === "string"
+        && run.eligibility === null && typeof run.output_scale === "object" && run.output_scale !== null);
+  } catch {
+    return false;
   }
 }
 
@@ -91,6 +163,9 @@ function collectOutputInputPaths(projectRoot, edit, declaredInputs) {
     const referencedIds = new Set();
     const visitItems = (items) => {
       for (const item of Array.isArray(items) ? items : []) {
+        if (typeof item?.keyframes?.path === "string" && item.keyframes.path !== "") {
+          inputs.push(resolve(projectRoot, item.keyframes.path));
+        }
         const source = item?.source;
         if (source && typeof source === "object") {
           if (source.kind === "media") {
@@ -116,19 +191,18 @@ function collectOutputInputPaths(projectRoot, edit, declaredInputs) {
   }
   const captions = resolve(projectRoot, "captions.json");
   if (existsSync(captions)) inputs.push(captions);
-  for (const item of edit?.audio?.bgms ?? (edit?.audio?.bgm ? [edit.audio.bgm] : [])) {
+  for (const item of Array.isArray(edit?.audio?.bgms) ? edit.audio.bgms : [edit?.audio?.bgm]) {
     const bgm = audioPath(item);
     if (bgm) inputs.push(resolve(projectRoot, bgm));
   }
-  for (const value of edit?.audio?.sfx ?? []) {
-    const path = audioPath(value);
-    if (path) inputs.push(resolve(projectRoot, path));
+  for (const role of ["sfx", "narration", "speech"]) {
+    const items = edit?.audio?.[role];
+    for (const value of Array.isArray(items) ? items : []) {
+      const path = audioPath(value);
+      if (path) inputs.push(resolve(projectRoot, path));
+    }
   }
-  for (const value of [...(edit?.audio?.narration ?? []), ...(edit?.audio?.speech ?? [])]) {
-    const path = audioPath(value);
-    if (path) inputs.push(resolve(projectRoot, path));
-  }
-  for (const layer of edit?.layers ?? []) {
+  for (const layer of Array.isArray(edit?.layers) ? edit.layers : []) {
     if (typeof layer?.src === "string" && layer.src !== "") inputs.push(resolve(projectRoot, layer.src));
     if (typeof layer?.mask === "string" && layer.mask !== "") inputs.push(resolve(projectRoot, layer.mask));
     for (const region of Array.isArray(layer?.regions) ? layer.regions : []) {
@@ -195,13 +269,14 @@ function overlaySourcePath(overlay) {
 }
 
 function audioPath(value) {
-  return typeof value === "string" ? value : value?.path;
+  const path = typeof value === "string" ? value : value?.path;
+  return typeof path === "string" ? path : null;
 }
 
 function canonicalComparisonPath(value) {
   const absolute = resolve(value);
   try {
-    return realpathSync(absolute);
+    return realpathSync.native(value);
   } catch (error) {
     if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") return absolute;
   }

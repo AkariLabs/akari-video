@@ -7,8 +7,7 @@ import { verifyBakedAlphaVideo, verifyFinalVideo, verifyPngSequence } from "./ff
 import { buildOsrReceipt, normalizeOsrWarmUp } from "./receipt.mjs";
 import { launchElectronExport, resolveElectronLauncher } from "./runner.mjs";
 import {
-  ensureOutputDoesNotReplaceInput,
-  loadOutputSafetyInputs,
+  prepareOutputSafety,
   resolveOutputDestination,
   writePngOutputReceipt,
 } from "./output-safety.mjs";
@@ -56,17 +55,10 @@ export async function exportWithOsr({
   const effectiveVerify = runtime.verify;
   const pngOutput = effectiveCodec === "png";
   const resolvedEditPath = editPath === null ? resolve(projectRoot, "edit.json") : resolve(editPath);
-  let checkPngOutput;
-  if (pngOutput) {
-    // 単体 CLI も render-cut と同じ規則で出力先を確かめてから書く。
-    const { edit, inputs, enumerationError } = await loadOutputSafetyInputs({
-      projectRoot, editPath: resolvedEditPath, declaredInputs, env,
-    });
-    checkPngOutput = () => ensureOutputDoesNotReplaceInput(projectRoot, edit, out, inputs, {
-      directory: true, enumerationError,
-    });
-    checkPngOutput();
-  }
+  const { checkOutput, checkRunArtifacts } = await prepareOutputSafety({
+    projectRoot, editPath: resolvedEditPath, declaredInputs, env, out, pngOutput, audioSourcePath,
+    rawNames: runtime.dumpFrames.map((frame) => `frame-${frame}.bgra`),
+  });
   const launcher = suppliedLauncher ?? await launcherResolver({ env });
   if (launcher.tier === 3) {
     throw new Error(`OSR export unavailable: ${launcher.reason ?? "Electron unavailable"}`);
@@ -105,7 +97,7 @@ export async function exportWithOsr({
       // ベイク mov は音声を持たない（断片内の音声は捨てる・契約 §14）。
       await copyFile(videoOnlyPath, out);
     } else if (pngOutput) {
-      checkPngOutput();
+      checkOutput();
       await writePngOutputReceipt(videoOnlyPath);
       await rm(out, { recursive: true, force: true });
       await rename(videoOnlyPath, out);
@@ -162,7 +154,7 @@ export async function exportWithOsr({
       throw new Error(`final ffprobe verification failed: ${JSON.stringify(finalVerify.checks)}`);
     }
     const receiptRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
-    if (workDirectory !== null) await publishRunArtifacts(workDirectory, dirname(out));
+    if (workDirectory !== null) await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts);
     return {
       launcher,
       run,
@@ -178,7 +170,7 @@ export async function exportWithOsr({
     };
   } catch (error) {
     // 失敗の記録（子の run.json）も以前と同じ出力先の隣に残す。元の失敗を隠さない。
-    if (workDirectory !== null) await publishRunArtifacts(workDirectory, dirname(out)).catch(() => {});
+    if (workDirectory !== null) await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts).catch(() => {});
     throw error;
   } finally {
     if (workDirectory !== null) {
@@ -194,26 +186,21 @@ export async function exportWithOsr({
 // 以前と同じ出力先の隣（`<dir>/run.json`・`<dir>/raw/`）に残す成果物なので、置き場を片付ける前に移す。
 // rename は宛先のシンボリックリンクを辿らずその名前だけを置き換えるため、リンク先は書き換えない。
 // 子が書かなかったものは移さない（出力先の隣にある既存のファイルには触れない）。
-export async function publishRunArtifacts(workDirectory, destinationDirectory) {
+export async function publishRunArtifacts(workDirectory, destinationDirectory, checkRunArtifacts) {
   const runSource = join(workDirectory, "run.json");
-  if (await lstat(runSource).then((stats) => stats.isFile(), () => false)) {
-    await rename(runSource, join(destinationDirectory, "run.json"));
-  }
+  const hasRun = await lstat(runSource).then((stats) => stats.isFile(), () => false);
   const rawSource = join(workDirectory, "raw");
   const rawEntries = await readdir(rawSource, { withFileTypes: true }).catch(() => null);
-  const rawFiles = (rawEntries ?? []).filter((entry) => entry.isFile());
-  if (rawFiles.length === 0) return;
-  const rawDestination = join(destinationDirectory, "raw");
-  const existing = await lstat(rawDestination).catch((error) => {
-    if (error?.code === "ENOENT") return null;
-    throw error;
-  });
-  if (existing === null) await mkdir(rawDestination);
-  else if (!existing.isDirectory()) {
-    throw new Error(`dumped frames destination must be a real directory: ${rawDestination}`);
+  const rawNames = (rawEntries ?? []).filter((entry) => entry.isFile()).map((entry) => entry.name);
+  checkRunArtifacts(rawNames, hasRun);
+  if (hasRun) {
+    await rename(runSource, join(destinationDirectory, "run.json"));
   }
-  for (const entry of rawFiles) {
-    await rename(join(rawSource, entry.name), join(rawDestination, entry.name));
+  if (rawNames.length === 0) return;
+  const rawDestination = join(destinationDirectory, "raw");
+  await mkdir(rawDestination, { recursive: true });
+  for (const name of rawNames) {
+    await rename(join(rawSource, name), join(rawDestination, name));
   }
 }
 

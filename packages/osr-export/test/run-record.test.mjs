@@ -113,3 +113,17 @@ test("OSR PNG の AKARI_OSR_DUMP_FRAMES の生フレームは出力先の隣の 
   assert.deepEqual((await readdir(directory)).sort(), ["frames", "raw", "run.json"]);
   await assertNoWorkDirectory(directory);
 });
+
+test("OSR は --edit で使う出力先隣の run.json を起動前に保護する", async (t) => {
+  const project = await makeProject(t);
+  const directory = join(project.root, "exports");
+  await mkdir(directory);
+  const editPath = join(directory, "run.json");
+  const edit = JSON.stringify({ version: 2, output: { width: 64, height: 36, fps: 30 }, sources: [], tracks: [] });
+  await writeFile(editPath, edit);
+  await assert.rejects(exportWithOsr(pngOptions(project, join(directory, "composite.png"), {
+    editPath,
+    launcherRunner: async () => { throw new Error("launcher must not run"); },
+  })), /run\.json.*input file/u);
+  assert.equal(await readFile(editPath, "utf8"), edit);
+});
