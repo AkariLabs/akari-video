@@ -224,6 +224,7 @@ let reviewRecStart = 0;
 let reviewTimerRAF = 0;
 let reviewEvents = [];
 let reviewStartEditHash = null;
+let reviewStopState = null;
 let historyUndoStack = [];
 let historyRedoStack = [];
 let historyInitialized = false;
@@ -5288,18 +5289,28 @@ async function toggleReviewRecording() {
   reviewRecorder.onstop = async () => {
     cancelAnimationFrame(reviewTimerRAF);
     setReviewRecordingUiActive(false);
+    // 停止を押した時点の時刻とイベント列で閉じる（音声の送信・変換の時間や、その間の再生操作を混ぜない）。
+    // マイクが切れるなど停止ボタン以外で止まったときは、ここが停止の時点になる。
+    const stopped = reviewStopState ?? captureReviewStopState();
+    const failures = [];
     try {
-      await sendReviewAudio(audioChunks);
-      await sendReviewEvents();
-      await sendReviewEnd();
-    } catch (e) {
-      showWriteError('録音の保存に失敗しました: ' + (e?.message || String(e)));
+      try { await sendReviewAudio(audioChunks, stopped.session); }
+      catch (e) { failures.push(e); }
+      // 音声の成否と関係なく、イベントと終了は必ず送る（ffmpeg が無い環境でもセッションを閉じる）
+      try { await sendReviewEvents(stopped.events, stopped.session); }
+      catch (e) { failures.push(e); }
+      try { await sendReviewEnd(stopped); }
+      catch (e) { failures.push(e); }
+      if (failures.length) {
+        showWriteError('録音の保存に失敗しました: ' + failures.map(e => e?.message || String(e)).join(' ・ '));
+      }
     } finally {
       reviewStream?.getTracks().forEach(t => t.stop());
       reviewStream = null; reviewRecorder = null;
       reviewSession = null;
       reviewEvents = [];
       reviewStartEditHash = null;
+      reviewStopState = null;
     }
   };
   reviewRecorder.start();
@@ -5309,35 +5320,55 @@ reviewRecordBtn.addEventListener('dblclick', async () => {
   if (!reviewSession) return;
   await stopReviewRecording();
 });
-async function stopReviewRecording() {
-  if (reviewRecorder && reviewRecorder.state === 'recording') reviewRecorder.stop();
+function captureReviewStopState() {
+  reviewStopState = {
+    session: reviewSession,
+    endedAt: new Date().toISOString(),
+    recT: +Math.max(0, (performance.now() - reviewRecStart) / 1000).toFixed(3),
+    timelineT: +outputTime.toFixed(3),
+    editHash: reviewStartEditHash,
+    events: [...reviewEvents],
+  };
+  return reviewStopState;
 }
-async function sendReviewAudio(chunks) {
+async function stopReviewRecording() {
+  if (reviewRecorder && reviewRecorder.state === 'recording') {
+    if (!reviewStopState) captureReviewStopState();
+    reviewRecorder.stop();
+  }
+}
+async function sendReviewAudio(chunks, session = reviewSession) {
   if (!chunks.length) return;
   const blob = new Blob(chunks, { type: 'audio/webm' });
-  const res = await fetch('/api/review/' + reviewSession + '/audio', {
+  const res = await fetch('/api/review/' + session + '/audio', {
     method: 'POST',
     body: blob,
   });
   if (!res.ok) throw new Error(await apiReadError(res, '録音音声の送信'));
 }
-async function sendReviewEvents() {
-  if (!reviewEvents.length) return;
-  const res = await fetch('/api/review/' + reviewSession + '/events', {
+async function sendReviewEvents(events = reviewEvents, session = reviewSession) {
+  if (!events.length) return;
+  const res = await fetch('/api/review/' + session + '/events', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(reviewEvents),
+    body: JSON.stringify(events),
   });
   if (!res.ok) throw new Error(await apiReadError(res, '録音イベントの送信'));
 }
-async function sendReviewEnd() {
-  const recT = +Math.max(0, (performance.now() - reviewRecStart) / 1000).toFixed(3);
-  const res = await fetch('/api/review/' + reviewSession + '/end', {
+async function sendReviewEnd(stopped = null) {
+  const end = stopped ?? {
+    session: reviewSession,
+    endedAt: new Date().toISOString(),
+    editHash: reviewStartEditHash,
+    recT: +Math.max(0, (performance.now() - reviewRecStart) / 1000).toFixed(3),
+    timelineT: +outputTime.toFixed(3),
+  };
+  const res = await fetch('/api/review/' + end.session + '/end', {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      endedAt: new Date().toISOString(),
-      editHash: reviewStartEditHash,
-      recT,
-      timelineT: +outputTime.toFixed(3),
+      endedAt: end.endedAt,
+      editHash: end.editHash,
+      recT: end.recT,
+      timelineT: end.timelineT,
     }),
   });
   if (!res.ok) throw new Error(await apiReadError(res, '録音セッションの終了'));
@@ -5352,7 +5383,8 @@ function updateReviewTimer() {
   reviewTimerRAF = requestAnimationFrame(updateReviewTimer);
 }
 function logReviewEvent(type, extra) {
-  if (!reviewSession) return;
+  // 停止を押した後（音声の送信・変換中）の操作は録音に入れない
+  if (!reviewSession || reviewStopState) return;
   const recT = (performance.now() - reviewRecStart) / 1000;
   reviewEvents.push({ recT: +recT.toFixed(3), type, timelineT: +outputTime.toFixed(3), playing: isPlaying, ...extra });
 }

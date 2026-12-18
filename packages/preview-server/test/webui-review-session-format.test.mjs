@@ -259,12 +259,13 @@ test('録音中に edit.json が変わっても開始時スナップショット
 
   vm.runInContext([
     'let reviewSession = null; let reviewRecorder = null; let reviewStream = null;',
-    'let reviewRecStart = 0; let reviewTimerRAF = 0; let reviewEvents = []; let reviewStartEditHash = null;',
+    'let reviewRecStart = 0; let reviewTimerRAF = 0; let reviewEvents = []; let reviewStartEditHash = null; let reviewStopState = null;',
     extractFunction(appSource, 'formatPreviewSavePrefix'),
     extractFunction(appSource, 'showWriteError'),
     extractFunction(appSource, 'clearWriteError'),
     extractFunction(appSource, 'setReviewRecordingUiActive'),
     extractFunction(appSource, 'updateReviewTimer'),
+    extractFunction(appSource, 'captureReviewStopState'),
     extractFunction(appSource, 'stopReviewRecording'),
     extractFunction(appSource, 'sendReviewAudio'),
     extractFunction(appSource, 'sendReviewEvents'),
@@ -358,4 +359,109 @@ test('ffmpeg 不在時は WebM バイトを audio.wav 名で保存せず audio.w
 
   const sessionJson = JSON.parse(fs.readFileSync(path.join(sessionDir, 'session.json'), 'utf8'));
   assert.equal(sessionJson.audio, 'audio.webm');
+});
+
+async function runStopScenario(t, { audioOk }) {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'akari-webui-review-stop-'));
+  t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(rootDir, 'edit.json'), JSON.stringify(makeSampleV2Edit(), null, 2) + '\n', 'utf8');
+
+  let nowMs = 1000;
+  let lastRecorder = null;
+  let context;
+  class FakeMediaRecorder {
+    constructor() { this.state = 'inactive'; this.ondataavailable = null; this.onstop = null; lastRecorder = this; }
+    start() { this.state = 'recording'; }
+    stop() {
+      this.state = 'inactive';
+      const data = audioOk ? makeMinimalWavBuffer() : Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01]);
+      this.ondataavailable?.({ data: Object.assign(data, { size: data.length }) });
+      this.stopPromise = Promise.resolve(this.onstop?.());
+    }
+  }
+  context = vm.createContext({
+    Blob: class FakeBlob { constructor(parts) { this.parts = parts; } },
+    MediaRecorder: FakeMediaRecorder,
+    navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => {} }] }) } },
+    apiReadError,
+    performance: { now: () => nowMs },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    outputTime: 1.0,
+    isPlaying: false,
+    reviewRecordBtn: { classList: { toggle: () => {} }, setAttribute: () => {} },
+    reviewTimer: { textContent: '0:00', classList: { toggle: () => {} } },
+    reviewRecordingBadge: { hidden: true },
+    reviewRecordingBadgeTime: { textContent: '0:00' },
+    writeErrorBanner: { hidden: true },
+    writeErrorMessage: { textContent: '' },
+    showHint: () => {},
+    window: {},
+    fetch: async (url, opts = {}) => {
+      if (url === '/api/review/start') {
+        const started = __testing.startReviewSession({ rootDir, ...JSON.parse(opts.body) });
+        return { ok: true, status: 200, json: async () => started };
+      }
+      const m = url.match(/^\/api\/review\/(s-\d{4})\/(snapshot|audio|events|end)$/u);
+      assert.ok(m, `unexpected url: ${url}`);
+      const [, sessionId, action] = m;
+      let r;
+      if (action === 'snapshot') r = __testing.snapshotReviewSession({ rootDir, sessionId });
+      if (action === 'audio') {
+        // 送信・変換に 6 秒かかり、その間に利用者が再生位置を動かす（audioOk でなければ ffmpeg が無いので 422）
+        nowMs += 6000;
+        context.outputTime = 9.0;
+        vm.runInContext("logReviewEvent('seek', { from: 3, to: 9 })", context);
+        r = __testing.saveReviewSessionAudio({ rootDir, sessionId, buffer: Buffer.concat(opts.body.parts), ffmpegAvailable: audioOk });
+      }
+      if (action === 'events') r = __testing.appendReviewSessionEvents({ rootDir, sessionId, events: JSON.parse(opts.body) });
+      if (action === 'end') r = __testing.endReviewSession({ rootDir, sessionId, ...JSON.parse(opts.body) });
+      const body = r.body;
+      return { ok: r.status < 400, status: r.status, json: async () => body, text: async () => JSON.stringify(body),
+        headers: { get: () => 'application/json' } };
+    },
+  });
+  vm.runInContext([
+    'let reviewSession = null; let reviewRecorder = null; let reviewStream = null;',
+    'let reviewRecStart = 0; let reviewTimerRAF = 0; let reviewEvents = []; let reviewStartEditHash = null; let reviewStopState = null;',
+    extractFunction(appSource, 'formatPreviewSavePrefix'),
+    extractFunction(appSource, 'showWriteError'),
+    extractFunction(appSource, 'clearWriteError'),
+    extractFunction(appSource, 'setReviewRecordingUiActive'),
+    extractFunction(appSource, 'updateReviewTimer'),
+    ...(appSource.includes('function captureReviewStopState(') ? [extractFunction(appSource, 'captureReviewStopState')] : []),
+    extractFunction(appSource, 'stopReviewRecording'),
+    extractFunction(appSource, 'sendReviewAudio'),
+    extractFunction(appSource, 'sendReviewEvents'),
+    extractFunction(appSource, 'sendReviewEnd'),
+    extractFunction(appSource, 'logReviewEvent'),
+    extractFunction(appSource, 'toggleReviewRecording'),
+  ].join('\n'), context);
+
+  await vm.runInContext('toggleReviewRecording()', context);
+  nowMs += 1000;
+  vm.runInContext("outputTime = 3.0; logReviewEvent('seek', { from: 1, to: 3 });", context);
+  nowMs += 2000; // 録音 3.0 秒で停止
+  await vm.runInContext('toggleReviewRecording()', context);
+  await lastRecorder.stopPromise;
+
+  const sessionDir = path.join(rootDir, 'review', 'sessions', 's-0001');
+  const parsed = parseEventsJsonl(fs.readFileSync(path.join(sessionDir, 'events.jsonl'), 'utf8'));
+  const end = parsed.events.at(-1);
+  assert.equal(end.type, 'end', '音声が失敗しても end が残る');
+  assert.equal(end.recT, 3, '停止を押した時点の録音時間（送信・変換の 6 秒を混ぜない）');
+  assert.equal(end.timelineT, 3, '停止を押した時点の再生位置');
+  assert.equal(parsed.events.some(event => event.type === 'seek' && event.to === 9), false,
+    '停止後の操作は録音に入れない');
+  const session = JSON.parse(fs.readFileSync(path.join(sessionDir, 'session.json'), 'utf8'));
+  assert.equal(session.status, 'recorded', 'セッションが閉じる');
+  assert.equal(context.writeErrorBanner.hidden, audioOk, audioOk ? '成功なら通知帯は出ない' : '音声の失敗は通知帯に出す');
+}
+
+test('停止を押した時点の録音時間・再生位置・イベント列で閉じる（音声の送信・変換の時間と、その間の操作を混ぜない）', async (t) => {
+  await runStopScenario(t, { audioOk: true });
+});
+
+test('音声の送信が失敗（ffmpeg 不在の 422）しても events と end を送ってセッションを閉じる', async (t) => {
+  await runStopScenario(t, { audioOk: false });
 });

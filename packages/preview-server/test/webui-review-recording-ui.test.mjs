@@ -141,12 +141,13 @@ function createRecordingUiHarness({ fetchImpl, getUserMediaImpl } = {}) {
 
   const code = [
     'let reviewSession = null; let reviewRecorder = null; let reviewStream = null;',
-    'let reviewRecStart = 0; let reviewTimerRAF = 0; let reviewEvents = []; let reviewStartEditHash = null;',
+    'let reviewRecStart = 0; let reviewTimerRAF = 0; let reviewEvents = []; let reviewStartEditHash = null; let reviewStopState = null;',
     extractFunction(appSource, 'showMessage'),
     extractFunction(appSource, 'showWriteError'),
     extractFunction(appSource, 'clearWriteError'),
     extractFunction(appSource, 'setReviewRecordingUiActive'),
     extractFunction(appSource, 'updateReviewTimer'),
+    extractFunction(appSource, 'captureReviewStopState'),
     extractFunction(appSource, 'stopReviewRecording'),
     extractFunction(appSource, 'sendReviewAudio'),
     extractFunction(appSource, 'sendReviewEvents'),
