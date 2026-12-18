@@ -787,3 +787,35 @@ test('入れ子のライブラリ断片を実体化して対象の参照だけ�
   assert.equal(findItem(saved, 'same-library').source.path, libPath);
   assert.equal(await readFile(libraryFile, 'utf8'), originalHtml);
 });
+
+test('断片の期待ハッシュが古い場合はどちらの API でも先の編集を維持する', async (t) => {
+  const env = await makeServer(t, { lint: false });
+  if (!env) return;
+  const fragmentPath = path.join(env.project, 'overlays', 'plain.html');
+  const old = await fileHash(fragmentPath);
+  const itemBody = (text, transform) => ({
+    kind: 'overlay', itemId: 'overlay-edit', patch: { html: `<div class="plain">${text}</div>`, ...transform },
+  });
+  const first = await post(env.base, '/api/item-write', itemBody('先に保存'), {
+    headers: { 'x-akari-expected-fragment-hash': old },
+  });
+  assert.equal(first.status, 200, await first.text());
+  const saved = await readFile(fragmentPath, 'utf8');
+  const editBefore = await readFile(path.join(env.project, 'edit.json'), 'utf8');
+
+  for (const [route, method, body] of [
+    ['/api/overlay-html', 'PUT', { id: 'overlay-edit', html: '<div class="plain">古い候補</div>' }],
+    ['/api/item-write', 'POST', itemBody('古い候補', { transform: { x: 9, y: 1 } })],
+  ]) {
+    const res = await post(env.base, route, body, { method, headers: { 'x-akari-expected-fragment-hash': old } });
+    const raw = await res.text();
+    assert.equal(res.status, 409, raw);
+    assert.deepEqual(JSON.parse(raw).files, ['overlays/plain.html']);
+  }
+  assert.equal(await readFile(fragmentPath, 'utf8'), saved);
+  assert.equal(await readFile(path.join(env.project, 'edit.json'), 'utf8'), editBefore);
+  const malformed = await post(env.base, '/api/item-write', itemBody('間違ったハッシュ'), {
+    headers: { 'x-akari-expected-fragment-hash': 'xyz' },
+  });
+  assert.equal(malformed.status, 400, await malformed.text());
+});

@@ -423,7 +423,7 @@ function assertItemPatchAllowed(editText, doc, { kind, itemId, patch }) {
   }
 }
 
-export function planPreviewItemWrite({ projectRoot, editText, command }) {
+export function planPreviewItemWrite({ projectRoot, editText, command, expectedFragmentHash = undefined }) {
   const parsed = JSON.parse(editText);
   if (!isRecord(parsed)) throw failure('edit.json が object ではありません');
   if (command.delete) {
@@ -480,6 +480,7 @@ export function planPreviewItemWrite({ projectRoot, editText, command }) {
         overlayId: command.itemId,
         htmlPath: resolved.htmlPath,
         html: patch.html,
+        expectedHash: expectedFragmentHash,
       });
     } catch (error) {
       throw classifyResolverError(error);

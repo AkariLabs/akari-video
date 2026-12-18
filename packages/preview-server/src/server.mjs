@@ -426,6 +426,15 @@ function parseExpectedHashValue(value, name) {
   throw badRequest(`${name} の期待ハッシュの形式が違います（sha256:<64 桁の16進> か none）`);
 }
 
+function expectedFragmentHashFromRequest(req, html) {
+  const value = req.headers['x-akari-expected-fragment-hash'];
+  if (value === undefined) return undefined;
+  if (typeof html !== 'string') throw badRequest('断片の期待ハッシュは HTML と一緒に指定してください');
+  const hash = parseExpectedHashValue(value, 'HTML');
+  if (hash === null) throw badRequest('断片の期待ハッシュには現在の SHA-256 を指定してください');
+  return hash;
+}
+
 /** 要求の見出し（と復元の本文）から期待ハッシュを取り出す。無ければ {}（従来どおり照合しない）。 */
 function expectedHashesFromRequest(req, body = undefined) {
   const expected = {};
@@ -1369,15 +1378,23 @@ async function commitPlannedWrite(plan) {
       fragmentName = fragment.relativeTarget;
       resolveProjectRealPath(projectRoot, fragmentName, { expect: 'file', allowMissing: false });
       files[fragmentName] = fragmentWriteText(fragment);
-      if (!fragment.materialized) expectedHashes[fragmentName] = projectFileHash(fragment.source);
+      expectedHashes[fragmentName] = fragment.sourceHash;
     }
     if (Object.keys(files).length === 0) return { snapshot, written: false, history: 'recorded' };
     await lintWriteCandidates({ files, editText: plan.json?.['edit.json']?.current, fragmentName });
     if ('edit.json' in files) markSelfWrite();
     if ('captions.json' in files) markSelfWrite('captions.json');
     if (fragmentName) markSelfWrite(fragmentName);
-    const write = prepareCommit => writeProjectFilesGuarded(projectRoot, files, {
-      ...previewWriteOptions, expectedHashes, prepareCommit,
+    const write = prepareHistory => writeProjectFilesGuarded(projectRoot, files, {
+      ...previewWriteOptions,
+      expectedHashes,
+      prepareCommit: async () => {
+        if (fragment?.materialized && fragment.expectedHash !== undefined
+            && hashOrNull(readBytesOrNull(fragment.sourcePath)) !== fragment.expectedHash) {
+          throw new ConflictError([fragment.htmlPath]);
+        }
+        return prepareHistory?.();
+      },
     });
     if (plan.snapshot === false || !jsonChanged) await write();
     else snapshot = await writeWithHistory(plan.label, write);
@@ -1406,7 +1423,7 @@ async function commitPlannedWrite(plan) {
  * build() で最新の正本を読み、対象を解決して書き込み計画を返す。排他の中で確定し、
  * ほかのプロセスとの競合なら最新に対して build() からやり直す。
  */
-function runTargetedWrite(build) {
+function runTargetedWrite(build, { retryConflicts = true } = {}) {
   return withProjectWriteLock(async () => {
     for (let attempt = 1; ; attempt += 1) {
       await prepareProjectWrite();
@@ -1417,7 +1434,7 @@ function runTargetedWrite(build) {
         return { plan, changed: committed.written, snapshot: committed.snapshot, history: committed.history };
       } catch (error) {
         if (!isWriteConflict(error)) throw error;
-        if (attempt >= MAX_TARGETED_WRITE_ATTEMPTS) {
+        if (!retryConflicts || attempt >= MAX_TARGETED_WRITE_ATTEMPTS) {
           error.status = 409;
           throw error;
         }
@@ -1717,6 +1734,7 @@ const router = {
     if (typeof html !== 'string' || !html.trim()) return respond(res, 400, { error: 'html が必要です' });
     let result;
     try {
+      const expectedHash = expectedFragmentHashFromRequest(req, html);
       result = await runTargetedWrite(() => {
         const editFile = path.join(projectRoot, 'edit.json');
         const originalEdit = readProjectTextForWrite('edit.json');
@@ -1742,7 +1760,7 @@ const router = {
           throw error;
         }
         assertNotLocked(JSON.parse(originalEdit), id);
-        const fragment = prepareOverlayFragmentWrite({ projectRoot, overlayId: id, htmlPath, html });
+        const fragment = prepareOverlayFragmentWrite({ projectRoot, overlayId: id, htmlPath, html, expectedHash });
         const editCandidate = fragment.changed && fragment.materialized
           ? replaceFragmentReference(originalEdit, id, htmlPath, fragment.materialized.targetPath, serializeEdit)
           : undefined;
@@ -1755,7 +1773,7 @@ const router = {
           fragment,
           htmlPath,
         };
-      });
+      }, { retryConflicts: expectedHash === undefined });
     } catch (e) {
       if (e?.body && Number.isInteger(e.status)) return respond(res, e.status, e.body);
       return respondEditWriteFailure(res, e);
@@ -1783,9 +1801,10 @@ const router = {
     }
     let result;
     try {
+      const expectedFragmentHash = expectedFragmentHashFromRequest(req, command.patch.html);
       result = await runTargetedWrite(() => {
         const editText = readProjectTextForWrite('edit.json');
-        const plan = planPreviewItemWrite({ projectRoot, editText, command });
+        const plan = planPreviewItemWrite({ projectRoot, editText, command, expectedFragmentHash });
         return {
           changed: plan.changed,
           label: 'Web プレビューで編集',
@@ -1793,7 +1812,7 @@ const router = {
           ...(plan.fragment ? { fragment: plan.fragment } : {}),
           item: plan,
         };
-      });
+      }, { retryConflicts: expectedFragmentHash === undefined });
     } catch (e) {
       return respondEditWriteFailure(res, e);
     }

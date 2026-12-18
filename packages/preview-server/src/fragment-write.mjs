@@ -9,6 +9,7 @@ import {
 } from '../../overlay-runtime/src/fragment-source-write.mjs';
 import { resolveProjectAssetPathSync } from '../../asset-resolver/src/shell-reference-sync.mjs';
 import { resolveProjectRealPath } from './project-real-path.mjs';
+import { ConflictError, projectFileHash } from '../../edit-store/lib/write-gate.js';
 
 /** プロジェクト内の書き込み先だけを返す（プロジェクト外を指す参照は null）。 */
 export function resolveProjectWritePath(projectRoot, relativePath) {
@@ -26,7 +27,7 @@ export function resolveProjectWritePath(projectRoot, relativePath) {
  * 断片本文の書き戻しを準備する。書き込みはまだ行わない。
  * 既存の断片保存 API と同じ安全検査（参照先・実体・文字だけの差し替え・一時 URL 拒否）を通す。
  */
-export function prepareOverlayFragmentWrite({ projectRoot, overlayId, htmlPath, html, nonce }) {
+export function prepareOverlayFragmentWrite({ projectRoot, overlayId, htmlPath, html, nonce, expectedHash = undefined }) {
   if (typeof htmlPath !== 'string' || !htmlPath) {
     const error = new Error(`動く部品の HTML 参照先を特定できません: ${overlayId}`);
     error.status = 422;
@@ -71,8 +72,12 @@ export function prepareOverlayFragmentWrite({ projectRoot, overlayId, htmlPath, 
   }
   let source;
   let candidate;
+  let sourceHash;
   try {
-    source = fs.readFileSync(sourcePath, 'utf8');
+    const bytes = fs.readFileSync(sourcePath);
+    sourceHash = projectFileHash(bytes);
+    if (expectedHash !== undefined && sourceHash !== expectedHash) throw new ConflictError([htmlPath]);
+    source = bytes.toString('utf8');
     candidate = patchFragmentSourceText(source, html);
     assertNoSessionAssetUrl(candidate);
   } catch (error) {
@@ -88,6 +93,8 @@ export function prepareOverlayFragmentWrite({ projectRoot, overlayId, htmlPath, 
     relativeTarget,
     sourcePath,
     source,
+    sourceHash,
+    expectedHash,
     candidate,
     changed: candidate !== source,
     materialized,
