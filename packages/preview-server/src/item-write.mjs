@@ -190,6 +190,25 @@ function findItemEntry(doc, itemId) {
 
 const OVERLAY_SOURCE_KINDS = new Set(['html', 'shape', 'group']);
 
+// The selectable tree intentionally omits items with no rendered representation.
+export function previewLockTree(doc) {
+  const tree = [];
+  const visit = (items, parentId) => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (item?.id == null) continue;
+      const id = String(item.id);
+      tree.push({ id, parentId, label: item.name ?? id });
+      visit(item.items, id);
+      visit(item.children, id);
+    }
+  };
+  for (const track of Array.isArray(doc?.tracks) ? doc.tracks : []) {
+    if (track?.lane === 'visual') visit(track.items, null);
+  }
+  return tree;
+}
+
 function hasLockedItem(items) {
   return Array.isArray(items) && items.some(item => item?.locked === true
     || hasLockedItem(item?.items) || hasLockedItem(item?.children));
@@ -423,6 +442,13 @@ function assertItemPatchAllowed(editText, doc, { kind, itemId, patch }) {
   }
 }
 
+function assertItemPatchUnlocked(doc, { itemId, kind, patch }) {
+  if (itemId === undefined) return;
+  const keys = Object.keys(patch);
+  const textOnly = kind === 'overlay' && keys.length > 0 && keys.every(key => key === 'params' || key === 'text');
+  if (!textOnly) assertNotLocked(doc, itemId);
+}
+
 export function planPreviewItemWrite({ projectRoot, editText, command, expectedFragmentHash = undefined }) {
   const parsed = JSON.parse(editText);
   if (!isRecord(parsed)) throw failure('edit.json が object ではありません');
@@ -439,7 +465,7 @@ export function planPreviewItemWrite({ projectRoot, editText, command, expectedF
     return { candidateText, changed: candidateText !== editText };
   }
   assertItemPatchAllowed(editText, parsed, command);
-  if (command.itemId !== undefined) assertNotLocked(parsed, command.itemId);
+  assertItemPatchUnlocked(parsed, command);
   const patch = { ...command.patch };
   delete patch.duplicate;
   const transformReset = Object.prototype.hasOwnProperty.call(patch, 'transform') && patch.transform === null;
@@ -518,7 +544,7 @@ export function planPreviewItemWriteBatch({ editText, commands }) {
   const doc = JSON.parse(editText);
   for (const command of commands) {
     assertItemPatchAllowed(editText, doc, command);
-    if (command.itemId !== undefined) assertNotLocked(doc, command.itemId);
+    assertItemPatchUnlocked(doc, command);
     if (command.delete) throw failure('一括では削除できません');
     if (command.patch.duplicate === true) throw failure('一括では複製できません');
     const patch = { ...command.patch };

@@ -168,3 +168,61 @@ test('setEnabled(true, { readOnly: true }) はクリック選択だけを許し�
     await page.close();
   }
 });
+
+test('共有ランタイムは表示されないロックを検出し、文字枠だけを保存して元を動かさず複製できる', async t => {
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await createPage(browser);
+  try {
+    await page.evaluate(() => {
+      const { summary } = window.akari.state;
+      const card = summary.overlays[0];
+      card.html = card.html.replace('<div ', '<div data-akari-slot="label" ');
+      summary.tree = [
+        { id: 'group', kind: 'group', parentId: null },
+        { id: 'card-a', kind: 'leaf', parentId: 'group' },
+      ];
+      summary.placeholderTracks = [{ lane: 'visual', items: [{ id: 'group', items: [
+        { id: 'card-a' }, { id: 'hidden', name: 'Hidden', hidden: true },
+      ] }] }];
+      window.akari.lockedIds = new Set(['hidden']);
+      return window.akari.runtime.mount(summary);
+    });
+    await page.evaluate(() => window.akari.runtime.tick(1, false));
+    await mouseDrag(page, 140, 100, 200, 125);
+    await page.waitForSelector('.akari-interaction-selection-frame.is-locked');
+    await page.keyboard.press('ArrowRight');
+    await sleep(450);
+    assert.deepEqual(await page.evaluate(() => window.writes), []);
+    assert.equal(await page.evaluate(() => window.akari.interaction.lockBlocker('group').name), 'Hidden');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.akari.interaction.selectedId === 'card-a');
+
+    await page.evaluate(() => window.akari.lockedIds.add('card-a'));
+    await mouseClick(page, 140, 100, 2);
+    await page.waitForSelector('[contenteditable="true"]');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('Updated');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.writes.length === 1);
+    const writes = await page.evaluate(() => window.writes);
+    assert.equal(writes[0].id, 'card-a');
+    assert.deepEqual(Object.keys(writes[0].patch), ['params']);
+    assert.match(writes[0].patch.params.label, /Updated/u);
+
+    await page.keyboard.down('Alt');
+    try {
+      await page.mouse.move(140, 100);
+      await page.mouse.down();
+      await page.mouse.move(200, 125, { steps: 5 });
+      await page.mouse.up();
+    } finally {
+      await page.keyboard.up('Alt');
+    }
+    await page.waitForFunction(() => window.writes.length === 2);
+    assert.equal(await page.evaluate(() => window.writes[1].patch.duplicate), true);
+    assert.equal(await page.evaluate(() => document.querySelector('[data-overlay-id="card-a"]').style.getPropertyValue('--x')), '0px');
+  } finally {
+    await page.close();
+  }
+});
