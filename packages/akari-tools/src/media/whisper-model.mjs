@@ -37,6 +37,7 @@ async function sha256OfFile(file) {
 class ModelSaveError extends Error {
   constructor(cause) {
     super("Could not save the model", { cause });
+    this.code = cause.code;
   }
 }
 
@@ -55,22 +56,26 @@ const modelSaveFs = {
   close: modelSaveOperation("close"),
 };
 
-async function downloadVerifiedModel(url, temporary, { env, fetchImpl, model, onProgress }) {
-  const hash = createHash("sha256");
+async function downloadModelToFile(url, temporary, { env, fetchImpl, onProgress, source }) {
   await downloadModel(url, { env, fetchImpl }, async (response) => {
     const total = Number(response.headers?.get?.("content-length")) || undefined;
-    const source = response.body?.getReader ? response.body : [Buffer.from(await response.arrayBuffer())];
+    const body = response.body?.getReader ? response.body : [Buffer.from(await response.arrayBuffer())];
+    const output = createWriteStream(temporary, { fs: modelSaveFs });
+    const closed = new Promise(resolve => output.once("close", resolve));
     let downloaded = 0;
-    await pipeline(source, async function* (chunks) {
-      for await (const chunk of chunks) {
-        hash.update(chunk);
-        downloaded += chunk.length;
-        onProgress?.({ downloadedBytes: downloaded, totalBytes: total });
-        yield chunk;
-      }
-    }, createWriteStream(temporary, { fs: modelSaveFs }));
+    try {
+      await pipeline(body, async function* (chunks) {
+        for await (const chunk of chunks) {
+          downloaded += chunk.length;
+          onProgress?.({ downloadedBytes: downloaded, totalBytes: total, source });
+          yield chunk;
+        }
+      }, output);
+    } finally {
+      // A body error can reject the pipeline while a file write is still pending.
+      await closed;
+    }
   });
-  if (hash.digest("hex") !== model.sha256) throw new Error(toolsText("tools.whisper.cli.verifyFailed"));
 }
 
 /**
@@ -94,16 +99,22 @@ export async function installWhisperModel({ homeDir = os.homedir(), env = proces
   let source = model.url;
   let primaryFailure;
   try {
-    const temporary = path.join(stage, "model");
-    const options = { env, fetchImpl, model, onProgress };
+    let temporary = path.join(stage, "primary");
+    const options = { env, fetchImpl, onProgress };
     try {
-      await downloadVerifiedModel(source, temporary, options);
+      await downloadModelToFile(source, temporary, { ...options, source: "primary" });
     } catch (error) {
       const failure = modelDownloadFailure(error, { sourceUrl: source });
       if (!model.mirrorUrl || !failure?.mirrorEligible) throw error;
+      await rm(temporary, { force: true }).catch(error => { throw new ModelSaveError(error); });
       primaryFailure = failure;
       source = model.mirrorUrl;
-      await downloadVerifiedModel(source, temporary, options);
+      temporary = path.join(stage, "mirror");
+      await downloadModelToFile(source, temporary, { ...options, source: "mirror" });
+    }
+    const sha256 = await sha256OfFile(temporary).catch(error => { throw new ModelSaveError(error); });
+    if (sha256 !== model.sha256) {
+      throw new Error(toolsText("tools.whisper.cli.verifyFailed"));
     }
     await rename(temporary, destination).catch(error => { throw new ModelSaveError(error); });
     const message = primaryFailure
@@ -112,8 +123,7 @@ export async function installWhisperModel({ homeDir = os.homedir(), env = proces
     return { outcome: "installed", message, path: destination };
   } catch (error) {
     if (error instanceof ModelSaveError) {
-      const causeCode = error.cause.code;
-      const code = errorCodes.has(causeCode) || timeoutCodes.has(causeCode) ? ` (${causeCode})` : "";
+      const code = errorCodes.has(error.code) || timeoutCodes.has(error.code) ? ` (${error.code})` : "";
       const message = toolsText("tools.whisper.cli.modelSaveFailed", { path: destination, code });
       return { outcome: "failed", message, path: destination };
     }

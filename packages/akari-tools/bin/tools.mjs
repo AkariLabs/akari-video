@@ -450,7 +450,12 @@ async function runWhisperCli(verb, json, { env, homeDir, stdout, stderr, fetchIm
         }
     }
     let lastStep = -1;
-    const result = await installWhisperModel({ homeDir, env, fetchImpl, model: whisperModel, onProgress: ({ downloadedBytes, totalBytes }) => {
+    let lastSource;
+    const result = await installWhisperModel({ homeDir, env, fetchImpl, model: whisperModel, onProgress: ({ downloadedBytes, totalBytes, source }) => {
+        if (source !== lastSource) {
+            lastSource = source;
+            lastStep = -1;
+        }
         if (!totalBytes) return;
         const step = Math.min(10, Math.floor(downloadedBytes / totalBytes * 10));
         if (step > lastStep) { lastStep = step; stderr.write(`${toolsText('tools.whisper.cli.downloading')} ${step * 10}%\n`); }
