@@ -485,7 +485,7 @@ function respondConflict(res, error) {
 // Host と同じ origin（Web UI 自身）のときだけ通す。JSON を受ける API は Content-Type: application/json 必須。
 const WRITE_METHODS = new Set(['PUT', 'POST', 'PATCH', 'DELETE']);
 const WILDCARD_BIND_HOSTS = new Set(['0.0.0.0', '::', '[::]', '']);
-const CORS_SAFELISTED_TYPES = new Set(['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data']);
+const AUDIO_MEDIA_TYPE = /^audio\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u;
 
 function normalizeHostname(value) {
   const lowered = String(value ?? '').trim().toLowerCase().replace(/\.$/u, '');
@@ -599,7 +599,7 @@ function writeContentTypeError(method, pathname, headers) {
   if (/^\/api\/review\/s-\d{4}\/snapshot$/u.test(pathname)) return null;
   if (/^\/api\/review\/s-\d{4}\/audio$/u.test(pathname)) {
     const type = requestMediaType(headers);
-    return !type || CORS_SAFELISTED_TYPES.has(type)
+    return !AUDIO_MEDIA_TYPE.test(type)
       ? '録音音声は音声の Content-Type（audio/webm など）で送ってください'
       : null;
   }
@@ -2353,10 +2353,12 @@ if (isEntrypoint()) {
   console.log(`[watch] watching ${projectRoot}`);
 
   server.listen(port, host, () => {
-    const displayHost = host === '0.0.0.0' ? 'localhost' : host;
+    const displayHost = host === '0.0.0.0' ? 'localhost' : net.isIPv6(host) ? `[${host}]` : host;
+    const address = server.address();
+    const boundPort = address && typeof address === 'object' ? address.port : port;
     console.log(`\n  AKARI Video Preview Server`);
-    console.log(`  http://${displayHost}:${port}`);
-    console.log(`  bind: ${host}:${port}`);
+    console.log(`  http://${displayHost}:${boundPort}`);
+    console.log(`  bind: ${host}:${boundPort}`);
     console.log(`  project: ${projectRoot}`);
     if (hasFfprobe) console.log(`  ffprobe: available`);
     if (hasFfmpeg) console.log(`  ffmpeg: available (HEVC proxy enabled)`);

@@ -819,3 +819,49 @@ test('断片の期待ハッシュが古い場合はどちらの API でも先の
   });
   assert.equal(malformed.status, 400, await malformed.text());
 });
+
+test('録音の音声 API は audio 型の要求だけを受け付ける', async (t) => {
+  const env = await makeServer(t, { lint: false });
+  if (!env) return;
+  const started = await post(env.base, '/api/review/start', { timelineT: 0, playing: false });
+  assert.equal(started.status, 200);
+  const { id } = await started.json();
+  const wav = await readFile(path.join(env.project, 'review', 'sessions', id, 'audio.wav'));
+  const route = `/api/review/${id}/audio`;
+  for (const contentType of ['application/octet-stream', 'video/webm', 'text/plain', 'audio/']) {
+    const res = await rawRequest(env.port, {
+      route, method: 'POST', headers: { 'content-type': contentType }, body: wav,
+    });
+    assert.equal(res.status, 415, `${contentType}: ${res.text}`);
+  }
+  const res = await rawRequest(env.port, {
+    route, method: 'POST', headers: { 'content-type': 'audio/wav; codecs=1' }, body: wav,
+  });
+  assert.equal(res.status, 200, res.text);
+});
+
+test('IPv6 の起動表示は実際に開ける角括弧つきの URL になる', { timeout: 20_000 }, async (t) => {
+  const { project, cleanupRoot } = await makeProject();
+  const child = spawn(process.execPath, [path.join(packageRoot, 'src', 'server.mjs'), project,
+    '--host', '::1', '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  t.after(async () => {
+    child.kill();
+    await exited;
+    await rm(cleanupRoot, { recursive: true, force: true });
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const url = await Promise.race([exited.then(() => null), new Promise(resolve => {
+    child.stdout.on('data', chunk => {
+      stdout += chunk;
+      const match = stdout.match(/http:\/\/[^\s]+/u);
+      if (match) resolve(match[0]);
+    });
+  })]);
+  if (!url && /EADDRNOTAVAIL|EAFNOSUPPORT/u.test(stderr)) return t.skip('IPv6 loopback is unavailable');
+  assert.match(url ?? stderr, /^http:\/\/\[::1\]:[1-9]\d*$/u);
+  const res = await fetch(`${url}/api/raw-edit.json`);
+  assert.equal(res.status, 200);
+});
