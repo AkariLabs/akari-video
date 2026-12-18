@@ -277,7 +277,9 @@ function applyCaptionApiPayload(body) {
   // summary へ同居させる。display_policy 経路は解決済み style_vars を持つので対象外。
   if (!captionsResolvedTimeline && body && typeof body === 'object'
     && Object.prototype.hasOwnProperty.call(body, 'default_text_style')) {
+    const hashes = summaryHashes.get(summary);
     summary = { ...summary, default_text_style: body.default_text_style };
+    if (hashes) summaryHashes.set(summary, hashes);
   }
   refreshCaptionClock();
 }
@@ -3517,11 +3519,11 @@ function renderCutInfoContent(seg) {
     const toType = document.getElementById('cut-inp-to-type').value;
     const toDur = Number(document.getElementById('cut-inp-to-dur').value);
     if (!Number.isFinite(inVal) || !Number.isFinite(outVal) || !Number.isFinite(speedVal) || speedVal <= 0) return;
-    let cutIndex;
-    try { cutIndex = await refreshedCutIndex(selectedCutIndex); }
+    let target;
+    try { target = await refreshedCutTarget(selectedCutIndex); }
     catch (e) { showWriteError(e); return; }
-    if (cutIndex < 0) return;
-    const baseline = summary;
+    if (!target) return;
+    const { baseline, index: cutIndex } = target;
     const newCuts = [...(baseline?.cuts || [])];
     const cut = newCuts[cutIndex];
     if (!cut) return;
@@ -3555,15 +3557,18 @@ function renderCutInfoContent(seg) {
  * 取り直した cuts[] では対象の位置が変わりうるので、id があれば id で、無ければ
  * 件数が一致することを条件に index で指し直す。指し直せないときは中断して表示を作り直す。
  */
-async function refreshedCutIndex(index) {
+async function refreshedCutTarget(index) {
   const previousCuts = summary?.cuts;
-  await reloadSummary();
-  const relocated = relocateCutIndex(previousCuts, index, summary?.cuts);
-  if (relocated >= 0 && JSON.stringify(previousCuts[index]) === JSON.stringify(summary.cuts[relocated])) {
-    return relocated;
+  const baseline = await reloadSummary();
+  const relocated = relocateCutIndex(previousCuts, index, baseline.cuts);
+  const formValues = cut => [cut.src, cut.in, cut.out, cut.speed ?? 1, cut.at,
+    cut.transition_out?.type, cut.transition_out?.duration];
+  if (relocated >= 0
+      && JSON.stringify(formValues(previousCuts[index])) === JSON.stringify(formValues(baseline.cuts[relocated]))) {
+    return { index: relocated, baseline };
   }
   showWriteError(previewConflictError());
-  return -1;
+  return null;
 }
 
 // lint 契約（cuts.overlap / 最小尺 0.15s / 実尺内）を満たす空き source 区間を探す（P2-6:
@@ -3597,12 +3602,13 @@ async function addCutAt(index, where) {
   if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
   if (!canModifyCuts()) return;
   if (!Array.isArray(summary?.cuts) || index < 0) return;
-  let cutIndex;
-  try { cutIndex = await refreshedCutIndex(index); }
+  let refreshed;
+  try { refreshed = await refreshedCutTarget(index); }
   catch (e) { showWriteError(e); return; }
-  if (cutIndex < 0) return;
-  index = cutIndex;
-  const cuts = summary?.cuts;
+  if (!refreshed) return;
+  const { baseline } = refreshed;
+  index = refreshed.index;
+  const cuts = baseline.cuts;
   if (!Array.isArray(cuts)) return;
   const ref = cuts[index];
   if (!ref) return;
@@ -3615,7 +3621,7 @@ async function addCutAt(index, where) {
   }
   const idx = where === 'before' ? index : index + 1;
   const newCuts = [...cuts.slice(0, idx), newCut, ...cuts.slice(idx)];
-  const res = await putPreviewProjection({ ...summary, cuts: newCuts }, summary)
+  const res = await putPreviewProjection({ ...baseline, cuts: newCuts }, baseline)
     .catch(error => { showWriteError(error); return null; });
   if (!res) return;
   if (res.ok) {
@@ -3631,18 +3637,19 @@ async function moveCut(index, dir) {
   if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
   if (!canModifyCuts()) return;
   if (!Array.isArray(summary?.cuts) || index < 0) return;
-  let cutIndex;
-  try { cutIndex = await refreshedCutIndex(index); }
+  let refreshed;
+  try { refreshed = await refreshedCutTarget(index); }
   catch (e) { showWriteError(e); return; }
-  if (cutIndex < 0) return;
-  index = cutIndex;
-  const cuts = summary?.cuts;
+  if (!refreshed) return;
+  const { baseline } = refreshed;
+  index = refreshed.index;
+  const cuts = baseline.cuts;
   if (!Array.isArray(cuts)) return;
   const target = index + dir;
   if (target < 0 || target >= cuts.length) return;
   const newCuts = [...cuts];
   [newCuts[index], newCuts[target]] = [newCuts[target], newCuts[index]];
-  const res = await putPreviewProjection({ ...summary, cuts: newCuts }, summary)
+  const res = await putPreviewProjection({ ...baseline, cuts: newCuts }, baseline)
     .catch(error => { showWriteError(error); return null; });
   if (!res) return;
   if (res.ok) {
@@ -3658,15 +3665,16 @@ async function deleteCut(index) {
   if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
   if (!canModifyCuts()) return;
   if (!Array.isArray(summary?.cuts) || index < 0) return;
-  let cutIndex;
-  try { cutIndex = await refreshedCutIndex(index); }
+  let refreshed;
+  try { refreshed = await refreshedCutTarget(index); }
   catch (e) { showWriteError(e); return; }
-  if (cutIndex < 0) return;
-  index = cutIndex;
-  const cuts = summary?.cuts;
+  if (!refreshed) return;
+  const { baseline } = refreshed;
+  index = refreshed.index;
+  const cuts = baseline.cuts;
   if (!Array.isArray(cuts) || cuts.length <= 1) return;
   const newCuts = [...cuts.slice(0, index), ...cuts.slice(index + 1)];
-  const res = await putPreviewProjection({ ...summary, cuts: newCuts }, summary)
+  const res = await putPreviewProjection({ ...baseline, cuts: newCuts }, baseline)
     .catch(error => { showWriteError(error); return null; });
   if (!res) return;
   if (res.ok) {
