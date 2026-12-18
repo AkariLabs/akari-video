@@ -204,33 +204,40 @@ test("<dir>/run.json が別の場所へのシンボリックリンクでも、�
   assert.equal(JSON.parse(await readFile(join(directory, "run.json"), "utf8")).status, "completed");
 });
 
-test("CLI: CI と同じ --out <dir>/composite.mp4 --soft --verify-frames で <dir>/run.json が読める", async (t) => {
+test("GPU CLI は CI と同じ --out <dir>/composite.mp4 指定で成功・失敗の記録を残す", async (t) => {
   const root = await makeProject(t);
-  const directory = join(root, "gpu-run-a");
-  const out = join(directory, "composite.mp4");
-  const code = await runCli([root, "--out", out, "--duration", "0.1", "--frames", "3", "--fps", "30",
-    "--width", "16", "--height", "16", "--soft", "--verify-frames"], {
-    io: { log() {}, error() {} },
-    loadAndBuildGpuPage: async () => ({ eligibility: ELIGIBILITY }),
-    enumerateProjectRenderInputs: async () => [],
-    withRenderMediaReferences: async (_root, _inputs, callback) => callback(),
-    exportWithGpu: (options) => exportWithGpu({
-      ...options,
-      launcher: LAUNCHER,
+  for (const failed of [false, true]) await t.test(failed ? "失敗" : "成功", async () => {
+    const directory = join(root, failed ? "gpu-run-b" : "gpu-run-a");
+    const out = join(directory, "composite.mp4");
+    const code = await runCli([root, "--out", out, "--duration", "0.1", "--frames", "3", "--fps", "30",
+      "--width", "16", "--height", "16", "--soft", "--verify-frames"], {
       io: { log() {}, error() {} },
-      launcherRunner: async (_launcher, launchOptions) => {
-        assert.equal(launchOptions.verifyFrames, true);
-        await writeFile(launchOptions.out, "encoded-video");
-        await writeChildRun(launchOptions, { status: "completed", gpu: {}, memory: {}, frameHashes: FRAME_HASHES });
-      },
-      finalVerifier: async () => ({ matched: true, checks: {}, measured: { streams: [{ codec_type: "video", duration: "0.1" }] } }),
-    }),
+      loadAndBuildGpuPage: async () => ({ eligibility: ELIGIBILITY }),
+      enumerateProjectRenderInputs: async () => [],
+      withRenderMediaReferences: async (_root, _inputs, callback) => callback(),
+      exportWithGpu: (options) => exportWithGpu({
+        ...options,
+        launcher: LAUNCHER,
+        io: { log() {}, error() {} },
+        launcherRunner: async (_launcher, launchOptions) => {
+          assert.equal(launchOptions.verifyFrames, true);
+          if (failed) {
+            await writeChildRun(launchOptions, { status: "failed", error: "fixture GPU failure" });
+            throw new Error("GPU launcher failed");
+          }
+          await writeFile(launchOptions.out, "encoded-video");
+          await writeChildRun(launchOptions, { status: "completed", gpu: {}, memory: {}, frameHashes: FRAME_HASHES });
+        },
+        finalVerifier: async () => ({ matched: true, checks: {}, measured: { streams: [{ codec_type: "video", duration: "0.1" }] } }),
+      }),
+    });
+    assert.equal(code, failed ? 1 : 0);
+    const run = JSON.parse(await readFile(join(directory, "run.json"), "utf8"));
+    assert.equal(run.status, failed ? "failed" : "completed");
+    if (failed) assert.equal(run.error, "fixture GPU failure");
+    else assert.deepEqual(run.frameHashes, FRAME_HASHES);
+    assert.deepEqual((await readdir(directory)).sort(), failed ? ["run.json"] : ["composite.mp4", "run.json"]);
   });
-  assert.equal(code, 0);
-  const run = JSON.parse(await readFile(join(directory, "run.json"), "utf8"));
-  assert.equal(run.status, "completed");
-  assert.deepEqual(run.frameHashes, FRAME_HASHES);
-  assert.deepEqual((await readdir(directory)).sort(), ["composite.mp4", "run.json"]);
 });
 
 const PREVIOUS_RUN = { version: 1, status: "completed", framesRequested: 3, framesCompleted: 3, gpu: {} };
