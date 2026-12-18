@@ -53,7 +53,6 @@ import {
   copyMaterializedFragmentDirectory,
   fragmentWriteText,
   prepareOverlayFragmentWrite,
-  projectedFragmentHash,
 } from './fragment-write.mjs';
 import {
   assertNotLocked,
@@ -704,7 +703,8 @@ function readPreviewEdit(filePath, providedEditBytes, includeLockTree = false) {
     } catch {
       captions = undefined;
     }
-    const data = projectPreviewEdit(text, path.join(projectRoot, '.akari', 'preview-projection'), projectRoot, captions);
+    const data = projectPreviewEdit(text, path.join(projectRoot, '.akari', 'preview-projection'), projectRoot, captions,
+      { includeFragmentHashes: includeLockTree });
     if (includeLockTree) data.lockTree = previewLockTree(JSON.parse(text));
     return {
       data,
@@ -722,11 +722,6 @@ let latestPreviewAudioSummary = null;
 async function readFrameEnginePreviewEdit(filePath) {
   const read = readPreviewEdit(filePath, undefined, true);
   if (read.error) return read;
-  const fragmentHashes = (read.data.overlays ?? []).flatMap(overlay => {
-    const hash = projectedFragmentHash(projectRoot, overlay);
-    return hash ? [[String(overlay.id), hash]] : [];
-  });
-  if (fragmentHashes.length) read.data.fragmentHashes = Object.fromEntries(fragmentHashes);
   // 取り込み時の色の揃え方（media-bin `color-intake`）。タグなし H.264 は BT.709 limited の
   // サイドカーへ、ブラウザが復号できない形式は H.264 proxy へ `sources[].path` を差し替える。
   // 元の edit.json / 元ファイルは書き換えない。失敗しても元のパスで続ける（warning のみ）。
@@ -1175,7 +1170,7 @@ async function writeWithHistory(label, write) {
         // Read the committed generation before releasing the shared write lock.
         historyHashes = Object.fromEntries(Object.keys(HASH_HEADER).map(name =>
           [name, hashOrNull(readBytesOrNull(path.join(projectRoot, name))) ?? 'none']));
-        lastPublishedJsonHashes = historyHashes;
+        lastPublishedJsonHashes = new Map(Object.entries(historyHashes));
         if (publish) snapshot = await publish();
       } catch (error) {
         console.error('[history] 退避に失敗しました', error.message);
@@ -2230,7 +2225,7 @@ wss.on('seek', (msg, socket) => {
 // 原因は (a) PUT 自身の通知 (b) atomic 書き込み（tmp + rename）が watch を複数回発火させること。
 // 自分で書いた直後の watch イベントは PUT が既に通知済みなので捨て、残りはまとめて 1 回にする。
 let selfWriteAt = 0;
-let lastPublishedJsonHashes = null;
+let lastPublishedJsonHashes = new Map();
 const selfWrittenPaths = new Map();
 function markSelfWrite(changedPath) {
   selfWriteAt = Date.now();
@@ -2256,8 +2251,10 @@ function scheduleReload(changedPath, overlayIds = []) {
     if (Date.now() - selfWriteAt < 1000) return;
     try {
       const hash = hashOrNull(readBytesOrNull(path.join(projectRoot, changedPath))) ?? 'none';
-      if (lastPublishedJsonHashes?.[changedPath] === hash) return;
+      if (lastPublishedJsonHashes.get(changedPath) === hash) return;
     } catch { /* Report changes that cannot be read. */ }
+    // A later external undo may restore the bytes from our last save.
+    lastPublishedJsonHashes.delete(changedPath);
   }
   changedReloadPaths.add(changedPath);
   for (const id of overlayIds) changedOverlayIds.add(String(id));

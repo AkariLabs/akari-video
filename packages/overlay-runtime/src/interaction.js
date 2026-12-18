@@ -803,7 +803,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
 
   function enqueueWrite(context, overlayId, patch, kind) {
     const generation = ++writeGeneration;
-    const write = queued => {
+    const write = (queued, playheadSeconds) => {
       if (interactionReadOnly) {
         throw new Error("閲覧専用状態のため変更できません");
       }
@@ -818,11 +818,11 @@ function elementBoxCompanions(style, parentStyle, width, height) {
         throw new Error("overlayWrite を利用できません");
       }
 
-      if (queued) return context.engine.overlayWrite(context.editPath, overlayId, patch, context.fragmentHash, true);
+      if (queued) return context.engine.overlayWrite(context.editPath, overlayId, patch, context.fragmentHash, true, playheadSeconds);
       return context.engine.overlayWrite(context.editPath, overlayId, patch);
     };
     const promise = context.engine?.queueWrite
-      ? context.engine.queueWrite(() => write(true)) : writeTail.then(() => write(false));
+      ? context.engine.queueWrite(playheadSeconds => write(true, playheadSeconds)) : writeTail.then(() => write(false));
 
     // 失敗後も後続の操作を流しつつ、呼び出し側には元の成否を返す。
     writeTail = promise.catch(() => undefined);
@@ -833,15 +833,15 @@ function elementBoxCompanions(style, parentStyle, width, height) {
 
   function enqueueWriteBatch(context, writes) {
     const generation = ++writeGeneration;
-    const write = queued => {
+    const write = (queued, playheadSeconds) => {
       if (interactionReadOnly) throw new Error('閲覧専用状態のため変更できません');
       if (writes.some(write => isLockedId(write?.overlayId ?? write?.itemId) && !isTextOnlyPatch(write?.patch))) throw new Error('ロック中のため変更できません');
       if (!context.editPath) throw new Error("編集中の edit.json がありません");
       if (typeof context.engine?.overlayWriteBatch !== 'function') throw new Error('overlayWriteBatch を利用できません');
-      return queued ? context.engine.overlayWriteBatch(writes, true) : context.engine.overlayWriteBatch(writes);
+      return queued ? context.engine.overlayWriteBatch(writes, true, playheadSeconds) : context.engine.overlayWriteBatch(writes);
     };
     const promise = context.engine?.queueWrite
-      ? context.engine.queueWrite(() => write(true)) : writeTail.then(() => write(false));
+      ? context.engine.queueWrite(playheadSeconds => write(true, playheadSeconds)) : writeTail.then(() => write(false));
     writeTail = promise.catch(() => undefined);
     return { generation, promise };
   }

@@ -751,7 +751,7 @@
     }
     function enqueueWrite(context, overlayId, patch, kind) {
       const generation = ++writeGeneration;
-      const write = (queued) => {
+      const write = (queued, playheadSeconds) => {
         if (interactionReadOnly) {
           throw new Error("\u95B2\u89A7\u5C02\u7528\u72B6\u614B\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093");
         }
@@ -764,24 +764,24 @@
         if (typeof context.engine?.overlayWrite !== "function") {
           throw new Error("overlayWrite \u3092\u5229\u7528\u3067\u304D\u307E\u305B\u3093");
         }
-        if (queued) return context.engine.overlayWrite(context.editPath, overlayId, patch, context.fragmentHash, true);
+        if (queued) return context.engine.overlayWrite(context.editPath, overlayId, patch, context.fragmentHash, true, playheadSeconds);
         return context.engine.overlayWrite(context.editPath, overlayId, patch);
       };
-      const promise = context.engine?.queueWrite ? context.engine.queueWrite(() => write(true)) : writeTail.then(() => write(false));
+      const promise = context.engine?.queueWrite ? context.engine.queueWrite((playheadSeconds) => write(true, playheadSeconds)) : writeTail.then(() => write(false));
       writeTail = promise.catch(() => void 0);
       promise.catch((error) => reportWriteError(kind, overlayId, error));
       return { generation, overlayId, promise };
     }
     function enqueueWriteBatch(context, writes) {
       const generation = ++writeGeneration;
-      const write = (queued) => {
+      const write = (queued, playheadSeconds) => {
         if (interactionReadOnly) throw new Error("\u95B2\u89A7\u5C02\u7528\u72B6\u614B\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093");
         if (writes.some((write2) => isLockedId(write2?.overlayId ?? write2?.itemId) && !isTextOnlyPatch(write2?.patch))) throw new Error("\u30ED\u30C3\u30AF\u4E2D\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093");
         if (!context.editPath) throw new Error("\u7DE8\u96C6\u4E2D\u306E edit.json \u304C\u3042\u308A\u307E\u305B\u3093");
         if (typeof context.engine?.overlayWriteBatch !== "function") throw new Error("overlayWriteBatch \u3092\u5229\u7528\u3067\u304D\u307E\u305B\u3093");
-        return queued ? context.engine.overlayWriteBatch(writes, true) : context.engine.overlayWriteBatch(writes);
+        return queued ? context.engine.overlayWriteBatch(writes, true, playheadSeconds) : context.engine.overlayWriteBatch(writes);
       };
-      const promise = context.engine?.queueWrite ? context.engine.queueWrite(() => write(true)) : writeTail.then(() => write(false));
+      const promise = context.engine?.queueWrite ? context.engine.queueWrite((playheadSeconds) => write(true, playheadSeconds)) : writeTail.then(() => write(false));
       writeTail = promise.catch(() => void 0);
       return { generation, promise };
     }
