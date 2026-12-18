@@ -667,12 +667,58 @@ function lockColorTarget(input, baseOutput, kind, options) {
   throw new Error("色の取り込みの代替キャッシュ先を確保できません");
 }
 
+function removeNewColorFile(file, created) {
+  const current = inspectTerminalFile(file);
+  if (current.state === "file" && current.info.dev === created.dev && current.info.ino === created.ino) {
+    fs.rmSync(file, { force: true });
+  }
+}
+
+function publishNewColorFile(temporary, destination) {
+  const source = fs.statSync(temporary);
+  try {
+    fs.linkSync(temporary, destination);
+    return source;
+  } catch (error) {
+    if (!["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS"].includes(error?.code)) throw error;
+  }
+
+  // Some volumes lack hard links. Reserve the name before copying so an
+  // existing file is never overwritten, even if it appeared after inspection.
+  const input = fs.openSync(temporary, "r");
+  try {
+    const output = fs.openSync(destination, "wx", source.mode & 0o777);
+    let created;
+    try {
+      try {
+        created = fs.fstatSync(output);
+        const buffer = Buffer.alloc(64 * 1024);
+        let size;
+        while ((size = fs.readSync(input, buffer, 0, buffer.length, null)) > 0) {
+          let written = 0;
+          while (written < size) {
+            written += fs.writeSync(output, buffer, written, size - written, null);
+          }
+        }
+      } finally {
+        fs.closeSync(output);
+      }
+    } catch (error) {
+      if (created) removeNewColorFile(destination, created);
+      throw error;
+    }
+    return created;
+  } finally {
+    fs.closeSync(input);
+  }
+}
+
 function writeMeta(metaPath, payload, replace) {
   const temporary = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
-    if (replace) fs.renameSync(temporary, metaPath);
-    else fs.linkSync(temporary, metaPath);
+    if (!replace) return publishNewColorFile(temporary, metaPath);
+    fs.renameSync(temporary, metaPath);
   } finally {
     fs.rmSync(temporary, { force: true });
   }
@@ -684,9 +730,14 @@ function publishColorDerivative(temporary, output, inspect, meta) {
     throw new Error(`色の取り込みの出力先が変更されました: ${output}`);
   }
   const metaPath = intakeMetaPath(output);
-  if (!candidate.meta) writeMeta(metaPath, { ...meta, pending: true }, false);
-  if (candidate.state === "owned") fs.renameSync(temporary, output);
-  else fs.linkSync(temporary, output);
+  const pending = candidate.meta ? null : writeMeta(metaPath, { ...meta, pending: true }, false);
+  try {
+    if (candidate.state === "owned") fs.renameSync(temporary, output);
+    else publishNewColorFile(temporary, output);
+  } catch (error) {
+    if (pending) removeNewColorFile(metaPath, pending);
+    throw error;
+  }
   writeMeta(metaPath, meta, true);
 }
 
