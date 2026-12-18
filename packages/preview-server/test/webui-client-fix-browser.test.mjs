@@ -492,3 +492,96 @@ test('ロック: ロックした追加映像は選べるがドラッグで動か
     assert.equal(toggles.perspective, 'none', 'ロックした追加映像にはパースのボタンを出さない');
   });
 });
+
+function twoCutEdit() {
+  const edit = baseEdit();
+  edit.tracks[0].items = [
+    { id: 'cut-1', at: 0, duration: 150, source: { kind: 'media', src: 'main', in: 0, out: 5 } },
+    { id: 'cut-2', at: 150, duration: 150, source: { kind: 'media', src: 'main', in: 5, out: 10 } },
+  ];
+  return edit;
+}
+
+function watchWrites(page) {
+  const writes = [];
+  page.on('request', request => {
+    if (['POST', 'PUT'].includes(request.method()) && /\/api\/(edit\.json|item-write|edit-history\/restore|caption-write)$/u.test(request.url())) {
+      writes.push(new URL(request.url()).pathname);
+    }
+  });
+  return writes;
+}
+
+test('編集 OFF では元に戻す・やり直しが効かず、編集 ON にすれば効く', { timeout: 120_000 }, async () => {
+  const project = await startProject();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  const writes = watchWrites(page);
+  try {
+    await openPreview(page, project.baseUrl);
+    await seekTo(page, 1, '最初の字幕');
+    await setEditMode(page, true);
+    assert.equal((await editCaptionText(page, '最初の字幕', '直した字幕')).status(), 200);
+    await waitForCheck(() => captionText(project, 'c-0001') === '直した字幕', 5000, 'caption saved');
+    await setEditMode(page, false);
+    writes.length = 0;
+    await page.keyboard.press(undoKey);
+    await page.waitForTimeout(700);
+    assert.deepEqual(writes, [], '編集 OFF の元に戻すは復元しない');
+    assert.equal(captionText(project, 'c-0001'), '直した字幕');
+    assert.match(await page.textContent('#edit-hint'), /編集ボタンを ON/u);
+
+    await setEditMode(page, true);
+    const undo = page.waitForResponse(r => r.url().endsWith('/api/edit-history/restore'));
+    await page.keyboard.press(undoKey);
+    assert.equal((await undo).status(), 200);
+    await waitForCheck(() => captionText(project, 'c-0001') === '最初の字幕', 5000, 'undo with edit on');
+  } finally {
+    await context.close();
+  }
+});
+
+test('編集 OFF ではカットの変更・追加・移動・削除ができない（カットの情報は見られる）', { timeout: 120_000 }, async () => {
+  const project = await startProject({ edit: twoCutEdit() });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  const writes = watchWrites(page);
+  try {
+    await openPreview(page, project.baseUrl);
+    const before = fs.readFileSync(project.file('edit.json'), 'utf8');
+    const seekBox = await page.locator('#seek').boundingBox();
+    await page.mouse.dblclick(seekBox.x + seekBox.width * 0.2, seekBox.y + seekBox.height / 2);
+    await page.waitForFunction(() => document.getElementById('cut-info-popup')?.hidden === false);
+    assert.match(await page.textContent('#cut-info-content'), /カット #1/u, 'カットの情報は見られる');
+    // ボタンを押しても（disabled を外して押しても）書き込まない
+    await page.evaluate(() => {
+      for (const id of ['cut-apply-btn', 'cut-add-after-btn', 'cut-move-down-btn', 'cut-delete-btn']) {
+        const button = document.getElementById(id);
+        button.disabled = false;
+        button.click();
+      }
+    });
+    await page.waitForTimeout(800);
+    assert.deepEqual(writes, [], '編集 OFF ではカットを書き込まない');
+    assert.equal(fs.readFileSync(project.file('edit.json'), 'utf8'), before);
+
+    // 開き直すと入力とボタンは止まっていて、編集 ON にすると使える
+    await page.keyboard.press('Escape');
+    await page.mouse.dblclick(seekBox.x + seekBox.width * 0.2, seekBox.y + seekBox.height / 2);
+    await page.waitForFunction(() => document.getElementById('cut-info-popup')?.hidden === false);
+    const off = await page.evaluate(() => ({
+      apply: document.getElementById('cut-apply-btn')?.disabled,
+      remove: document.getElementById('cut-delete-btn')?.disabled,
+      input: document.getElementById('cut-inp-in')?.readOnly,
+    }));
+    assert.deepEqual(off, { apply: true, remove: true, input: true });
+    await page.evaluate(() => document.getElementById('edit-toggle').click());
+    await page.waitForFunction(() => window.akari.editMode === true);
+    assert.equal(await page.evaluate(() => document.getElementById('cut-delete-btn')?.disabled), false);
+    const put = page.waitForResponse(r => r.url().endsWith('/api/edit.json') && r.request().method() === 'PUT');
+    await page.evaluate(() => document.getElementById('cut-delete-btn').click());
+    assert.equal((await put).status(), 200);
+  } finally {
+    await context.close();
+  }
+});

@@ -73,6 +73,9 @@ test('起動直後（編集 OFF）は interaction を readOnly:true で有効化
   let putCalls = 0;
   const editHint = { hidden: true, textContent: '', style: { opacity: '0' } };
   const context = vm.createContext({
+    // カット情報のポップアップと FX の操作は編集の切り替えに追従する（ここでは閉じた状態）
+    cutInfoPopup: { hidden: true },
+    cutFx: { update() {} },
     fmtRange,
     clearTimeout,
     setTimeout: () => 1,
@@ -127,6 +130,8 @@ test('起動直後（編集 OFF）は interaction を readOnly:true で有効化
     extractFunction(appSource, 'applyToolMode'),
     extractFunction(appSource, 'setEditMode'),
     extractFunction(appSource, 'canModifyPreviewItems'),
+    'let selectionData = { overlays: [], tree: [], lockedIds: [] };',
+    extractFunction(appSource, 'isLockedPreviewId'),
     extractFunction(appSource, 'resetSelectedOverlayTransform'),
     extractFunction(appSource, 'deleteSelectedOverlay'),
   ].join('\n'), context);

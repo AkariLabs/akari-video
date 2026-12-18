@@ -67,6 +67,9 @@ function createToolModeHarness({ overlays = [], layers = [], totalDuration = 30,
     syncOverlayHitRegion: el => interactionCalls.push(['syncOverlayHitRegion', el]),
   };
   const context = vm.createContext({
+    // カット情報のポップアップと FX の操作は編集の切り替えに追従する（ここでは閉じた状態）
+    cutInfoPopup: { hidden: true },
+    cutFx: { update() {} },
     fmtRange,
     clearTimeout,
     setTimeout: () => 1,

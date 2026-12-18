@@ -83,6 +83,9 @@ function createWriteErrorHarness(fetchImpl, messages = undefined) {
     extractFunction(appSource, 'translateItemWriteError'),
     extractFunction(appSource, 'overlayWriteViaPut'),
     extractFunction(appSource, 'overlayWriteBatchViaApi'),
+    // ロック中の追加映像を書き込まない検査（選択データのグループの親子をたどる）
+    'let selectionData = { overlays: [], tree: [], lockedIds: [] };',
+    extractFunction(appSource, 'isLockedPreviewId'),
     extractFunction(appSource, 'layerWriteViaPut'),
     extractFunction(appSource, 'deleteOverlayViaPut'),
   ].join('\n');

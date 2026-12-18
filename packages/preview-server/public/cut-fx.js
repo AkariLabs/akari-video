@@ -56,7 +56,10 @@ function visualSignature(cutIndex, list) {
 
 const LAYER_STYLE = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;';
 
-export function createCutFxController(readState, { writeFetch = (url, init) => fetch(url, init) } = {}) {
+export function createCutFxController(readState, {
+  writeFetch = (url, init) => fetch(url, init),
+  canModify = () => true,
+} = {}) {
   const host = document.getElementById('cut-fx-layer');
   const controls = document.getElementById('cut-fx-controls');
   if (!host || !controls) return { update() {} };
@@ -142,7 +145,13 @@ export function createCutFxController(readState, { writeFetch = (url, init) => f
       slider.setAttribute('aria-label', `${item.id} intensity`);
       const value = document.createElement('output');
       value.textContent = item.intensity.toFixed(2);
+      slider.disabled = !canModify();
       slider.addEventListener('input', () => {
+        // 編集 OFF（選べるだけ）では書き込まない
+        if (!canModify()) {
+          syncControls(current());
+          return;
+        }
         const next = intensityToOpacity(Number(slider.value));
         const live = current();
         const target = live.cut?.fx?.[item.sourceIndex];
@@ -159,8 +168,10 @@ export function createCutFxController(readState, { writeFetch = (url, init) => f
   }
 
   function syncControls(state) {
+    const editable = canModify();
     for (const item of state.list) {
       const slider = controls.querySelector(`input[data-fx-source-index="${item.sourceIndex}"]`);
+      if (slider) slider.disabled = !editable;
       if (!slider || document.activeElement === slider) continue;
       const value = String(item.intensity);
       if (slider.value !== value) slider.value = value;

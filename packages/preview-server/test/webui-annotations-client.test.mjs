@@ -379,6 +379,9 @@ test('道具の排他（edit / pen / pin / range / none）と出力プレビュ�
     interactionCalls.length = 0;
     toolControllerCalls.length = 0;
     const context = vm.createContext({
+      // カット情報のポップアップと FX の操作は編集の切り替えに追従する（ここでは閉じた状態）
+      cutInfoPopup: { hidden: true },
+      cutFx: { update() {} },
       fmtRange,
       clearTimeout,
       setTimeout: () => 1,

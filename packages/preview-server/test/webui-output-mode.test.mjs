@@ -86,6 +86,9 @@ test('出力モードの初期化で編集・ペンボタンを閉じ、保存�
     extractFunction(appSource, 'translateItemWriteError'),
     extractFunction(appSource, 'overlayWriteViaPut'),
     extractFunction(appSource, 'overlayWriteBatchViaApi'),
+    // ロック中の追加映像を書き込まない検査（選択データのグループの親子をたどる）
+    'let selectionData = { overlays: [], tree: [], lockedIds: [] };',
+    extractFunction(appSource, 'isLockedPreviewId'),
     extractFunction(appSource, 'layerWriteViaPut'),
     extractFunction(appSource, 'deleteOverlayViaPut'),
   ].join('\n'), context);

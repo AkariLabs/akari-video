@@ -346,12 +346,14 @@ test('Web UI で字幕行を選び、文字・位置・大きさ・折り返し�
     await seekCaption(page, 1, '直した字幕');
     assert.ok((await page.textContent('#caption-plate')).includes('直した字幕'));
 
-    // Undo で文字の変更を 1 手戻せる
+    // Undo で文字の変更を 1 手戻せる（元に戻すは編集 ON のときだけ。再読み込み直後は編集 OFF）
+    await page.click('#edit-toggle');
     const undoResponse = page.waitForResponse(response => response.url().endsWith('/api/edit-history/restore'));
     await page.keyboard.press(undoKey);
     assert.equal((await undoResponse).status(), 200);
     await waitForCheck(() => findCaption('c-0001')?.text === '最初の字幕', 5000, 'undo restores caption text');
     await seekCaption(page, 1, '最初の字幕');
+    await page.click('#edit-toggle');
     await page.click('#edit-toggle');
 
     // Esc で取り消すとファイルは変わらない

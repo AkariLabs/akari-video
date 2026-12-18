@@ -241,6 +241,7 @@ let audioRefreshNeeded = false;
 let frameEngineRequestedTime = 0;
 const cutFx = createCutFxController(() => ({ summary, segment: getActiveSegment(outputTime), outputTime }), {
   writeFetch: (url, init) => historyTrackedFetch(url, init),
+  canModify: () => canModifyPreviewItems(),
 });
 let captionsResolvedTimeline = false;
 let captionStylesInjected = false;
@@ -1922,7 +1923,8 @@ wrapper.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   setLayerSelected(el.dataset.layerId);
-  if (!canModifyLayer(el.dataset.layerId)) return;
+  if (!canModifyPreviewItems()) return;
+  if (isLockedPreviewId(el.dataset.layerId)) return;
   const scale = layerEffectiveScale();
   const startX = e.clientX;
   const startY = e.clientY;
@@ -3291,6 +3293,40 @@ document.addEventListener('pointerdown', (e) => {
   closeCutInfo();
 }, true);
 
+// 編集 OFF は「選べるだけ」。カットの情報は見られるが、値の入力・適用・追加・移動・削除はできない
+// （canModifyPreviewItems と同じ規則）。編集を切り替えたら開いているポップアップにも反映する。
+const CUT_EDIT_CONTROL_IDS = [
+  'cut-inp-in', 'cut-inp-out', 'cut-inp-speed', 'cut-inp-at', 'cut-inp-to-type', 'cut-inp-to-dur',
+  'cut-apply-btn', 'cut-add-before-btn', 'cut-add-after-btn', 'cut-move-up-btn', 'cut-move-down-btn', 'cut-delete-btn',
+];
+function syncCutInfoEditable() {
+  const editable = canModifyPreviewItems();
+  for (const id of CUT_EDIT_CONTROL_IDS) {
+    const control = document.getElementById(id);
+    if (!control) continue;
+    // 数値欄は読み取り専用（フォーカスと選択はできる）、選択肢とボタンは押せなくする
+    if (control.tagName === 'INPUT') control.readOnly = !editable;
+    else control.disabled = !editable;
+    control.style.opacity = editable ? '' : '0.45';
+    control.style.cursor = editable ? '' : 'not-allowed';
+  }
+  let note = document.getElementById('cut-readonly-note');
+  if (!editable && !note && cutInfoContent) {
+    note = document.createElement('div');
+    note.id = 'cut-readonly-note';
+    note.style.cssText = 'color:#aaa;font-size:11px;margin-top:6px';
+    note.textContent = isOutputMode ? '出力プレビューは閲覧専用です' : '変更するには編集ボタンを ON にしてください';
+    cutInfoContent.appendChild(note);
+  } else if (editable && note) {
+    note.remove();
+  }
+}
+function canModifyCuts() {
+  if (canModifyPreviewItems()) return true;
+  showHint(isOutputMode ? '出力プレビューは閲覧専用です' : 'カットを変えるには編集ボタンを ON にしてください');
+  return false;
+}
+
 function renderCutInfoContent(seg) {
   if (seg.isGap) {
     cutInfoContent.innerHTML = '<div style="margin-bottom:8px"><b>ギャップ</b><br><span style="color:#888">' + seg.durationSec.toFixed(2) + 's</span></div>';
@@ -3335,6 +3371,7 @@ function renderCutInfoContent(seg) {
       <button id="cut-move-down-btn" style="flex:0;background:#303030;color:#aaa;border:1px solid #505050;border-radius:3px;padding:3px 6px;cursor:pointer;font-size:11px">▼</button>
       <button id="cut-delete-btn" style="flex:0;background:#6b2020;color:#fff;border:1px solid #8b3030;border-radius:3px;padding:3px 6px;cursor:pointer;font-size:11px">✕</button>
     </div>`;
+  syncCutInfoEditable();
   document.getElementById('cut-close-btn').addEventListener('click', () => { cutInfoPopup.hidden = true; });
   document.getElementById('cut-add-before-btn').addEventListener('click', () => addCutAt(selectedCutIndex, 'before'));
   document.getElementById('cut-add-after-btn').addEventListener('click', () => addCutAt(selectedCutIndex, 'after'));
@@ -3344,6 +3381,7 @@ function renderCutInfoContent(seg) {
   document.getElementById('cut-apply-btn').addEventListener('click', async () => {
     if (selectedCutIndex < 0) return;
     if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
+    if (!canModifyCuts()) return;
     const inVal = Number(document.getElementById('cut-inp-in').value);
     const outVal = Number(document.getElementById('cut-inp-out').value);
     const speedVal = Number(document.getElementById('cut-inp-speed').value);
@@ -3429,6 +3467,7 @@ function findFreeSourceRange(cuts, fromSec, direction) {
 
 async function addCutAt(index, where) {
   if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
+  if (!canModifyCuts()) return;
   if (!Array.isArray(summary?.cuts) || index < 0) return;
   let cutIndex;
   try { cutIndex = await refreshedCutIndex(index); }
@@ -3464,6 +3503,7 @@ async function addCutAt(index, where) {
 
 async function moveCut(index, dir) {
   if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
+  if (!canModifyCuts()) return;
   if (!Array.isArray(summary?.cuts) || index < 0) return;
   let cutIndex;
   try { cutIndex = await refreshedCutIndex(index); }
@@ -3492,6 +3532,7 @@ async function moveCut(index, dir) {
 
 async function deleteCut(index) {
   if (isOutputMode) { showWriteError('出力プレビューは閲覧専用です'); return; }
+  if (!canModifyCuts()) return;
   if (!Array.isArray(summary?.cuts) || index < 0) return;
   let cutIndex;
   try { cutIndex = await refreshedCutIndex(index); }
@@ -3679,6 +3720,8 @@ function applyToolMode(mode) {
     }
     updateLayerSelectBox();
   }
+  if (!cutInfoPopup.hidden) syncCutInfoEditable();
+  cutFx.update?.();
   updateSelectionHint();
 }
 
@@ -5023,7 +5066,7 @@ async function restoreHistoryEntry(id) {
 }
 let historyBusy = false;
 async function performHistoryUndo() {
-  if (isOutputMode) return false;
+  if (isOutputMode || !canModifyPreviewItems()) return false;
   if (historyBusy) return false;
   historyBusy = true;
   let target = null;
@@ -5062,7 +5105,7 @@ async function performHistoryUndo() {
   }
 }
 async function performHistoryRedo() {
-  if (isOutputMode) return false;
+  if (isOutputMode || !canModifyPreviewItems()) return false;
   if (!historyRedoStack.length || historyBusy) return false;
   historyBusy = true;
   let target = historyRedoStack.pop();
@@ -5086,6 +5129,12 @@ function handlePreviewHistoryShortcut(event) {
   if (!direction) return false;
   if (isTextEditingTarget(event?.target)) return false;
   if (isOutputMode) return false;
+  // 編集 OFF は「選べるだけ」。元に戻す・やり直しも編集 ON のときだけ（ブラウザ既定の動作も止める）
+  if (!canModifyPreviewItems()) {
+    event.preventDefault?.();
+    showHint('元に戻す・やり直しは編集ボタンを ON にしたときだけ使えます');
+    return true;
+  }
   if (direction === 'redo' && historyRedoStack.length === 0) return false;
   event.preventDefault?.();
   if (direction === 'undo') void performHistoryUndo();
