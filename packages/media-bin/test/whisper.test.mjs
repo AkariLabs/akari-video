@@ -1,16 +1,13 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, unlink, writeFile, chmod } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, unlink, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { BINARY_MANIFEST, WHISPER_CPP_SOURCE, currentTarget, vendorBinaryPath } from "../src/binary-manifest.mjs";
 import { resolveWhisperCli } from "../src/index.mjs";
-
-// 実ネットワークを叩かないユニットテスト（manifest の形式検証 + resolveWhisperCli の分岐）。
-// build-whisper.mjs（cmake ソースビルド）自体はここではテストしない — cmake の有無に
-// 依存するため、実測確認は task の「ローカル実証」手順（report.md 参照）で行う。
+import { fetchVendorBinaries } from "../scripts/fetch-binaries.mjs";
 
 function baseEnv(overrides = {}) {
   return {
@@ -107,7 +104,6 @@ test("resolveWhisperCli: 同梱バイナリが存在すれば PATH の探索よ�
     assert.equal(resolved, vendorPath);
     return;
   }
-  const { mkdir } = await import("node:fs/promises");
   await mkdir(path.dirname(vendorPath), { recursive: true });
   await writeFile(vendorPath, "#!/bin/sh\nexit 0\n");
   await chmod(vendorPath, 0o755);
@@ -139,4 +135,19 @@ test("resolveWhisperCli: env・vendor・PATH のいずれも無ければ有益�
       return true;
     },
   );
+});
+
+test("unpinned Linux whisper archives are not downloaded and the source build is advertised", async t => {
+  const vendorRoot = await mkdtemp(path.join(tmpdir(), "akari-whisper-empty-pins-"));
+  t.after(() => rm(vendorRoot, { recursive: true, force: true }));
+  for (const target of ["linux-x64", "linux-arm64"]) {
+    await mkdir(path.join(vendorRoot, target));
+    for (const name of ["ffmpeg", "ffprobe"]) await writeFile(path.join(vendorRoot, target, name), "");
+    const log = [];
+    const result = await fetchVendorBinaries({ target, vendorRoot, manifest: BINARY_MANIFEST, log: line => log.push(line),
+      downloadFile: url => assert.fail(`unexpected download: ${url}`) });
+    assert.equal(result.supported, true);
+    assert.equal(result["whisper-cli"], undefined);
+    assert.match(log.join("\n"), /akari tools install whisper/);
+  }
 });

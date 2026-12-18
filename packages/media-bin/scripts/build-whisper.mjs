@@ -1,10 +1,8 @@
 #!/usr/bin/env node
-// build-whisper — macOS 向け whisper-cli をソースビルドして vendor へ配置する。
+// build-whisper — macOS / Linux 向け whisper-cli をソースビルドする。
 //
-// whisper.cpp は公式バイナリ配布が Windows のみで macOS 向けが無いため（fetch-binaries.mjs の
-// 通常経路が使えない）、WHISPER_CPP_SOURCE（binary-manifest.mjs）でピン留めしたバージョン
-// タグのソース tarball を取得・sha256 検証し、cmake でビルドする。すべて worktree 内
-// （packages/media-bin/vendor/.build-whisper/）で完結させる — システム領域には何も置かない。
+// WHISPER_CPP_SOURCE（binary-manifest.mjs）で固定したソースを取得し、sha256 を照合して
+// cmake でビルドする。macOS のリリースは vendor に配置し、Linux は --out でも指定できる。
 //
 // -DBUILD_SHARED_LIBS=OFF を明示する。既定（ON）だと libwhisper/libggml が dylib に分離され、
 // whisper-cli 実行ファイルの LC_RPATH は CMake の既定挙動でビルド木の絶対パスを指す。
@@ -20,12 +18,14 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, realpathSync } from "node:fs";
-import { chmod, copyFile, mkdir, readdir, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, rename, rm, stat } from "node:fs/promises";
 import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 import { VENDOR_ROOT, WHISPER_CPP_SOURCE, currentTarget, vendorBinaryPath } from "../src/binary-manifest.mjs";
 
@@ -54,10 +54,7 @@ function download(url, destPath) {
             reject(new Error(`GET ${currentUrl} -> HTTP ${statusCode}`));
             return;
           }
-          const file = createWriteStream(destPath);
-          res.pipe(file);
-          file.on("finish", () => file.close((err) => (err ? reject(err) : resolve())));
-          file.on("error", reject);
+          pipeline(res, createWriteStream(destPath)).then(resolve, reject);
         },
       );
       request.on("error", reject);
@@ -76,9 +73,86 @@ function sha256File(filePath) {
   });
 }
 
-function commandExists(command) {
-  const result = spawnSync(command, ["--version"], { stdio: "ignore" });
-  return result.error === undefined;
+function commandExists(command, spawn, env) {
+  return spawn(command, ["--version"], { stdio: "ignore", env }).status === 0;
+}
+
+function compilerExists(setting, commands, spawn, env) {
+  if (!setting) return commands.some(command => commandExists(command, spawn, env));
+  // CC / CXX may specify a wrapper or a quoted compiler path followed by flags.
+  const match = /^(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(setting.trim());
+  return Boolean(match && commandExists(match[1] ?? match[2] ?? match[3], spawn, env));
+}
+
+function linuxFlags(target, portable) {
+  const flags = ["-DGGML_CUDA=OFF", "-DGGML_VULKAN=OFF", "-DGGML_BLAS=OFF", "-DGGML_OPENMP=OFF", "-DGGML_CCACHE=OFF",
+    `-DGGML_NATIVE=${portable ? "OFF" : "ON"}`];
+  if (!portable) return flags;
+
+  // With GGML_NATIVE=OFF, ggml v1.9.2 defaults several x86 extensions to ON.
+  const x64 = target === "linux-x64";
+  const arch = x64 ? "x86-64" : "armv8-a";
+  flags.push(`-DCMAKE_C_FLAGS=-march=${arch}`, `-DCMAKE_CXX_FLAGS=-march=${arch}`,
+    "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc");
+  if (x64) {
+    flags.push(...["SSE42", "AVX", "AVX2", "BMI2", "FMA", "F16C"].map(isa => `-DGGML_${isa}=OFF`));
+  } else {
+    flags.push("-DGGML_CPU_ARM_ARCH=armv8-a");
+  }
+  return flags;
+}
+
+function verifyHelp(binary, spawn, env, timeout) {
+  const result = spawn(binary, ["--help"], { encoding: "utf8", env, timeout });
+  if (result.error || result.status !== 0) {
+    throw new Error(`whisper-cli --help failed: ${result.error?.message ?? `exit ${result.status}`} ${result.stderr?.slice(0, 500) ?? ""}`);
+  }
+}
+
+function canReuseLinuxBinary(binary, spawn, env, log) {
+  try {
+    verifyHelp(binary, spawn, env, 5000);
+    return true;
+  } catch (error) {
+    log(`build-whisper: existing executable will be rebuilt: ${error.message.trim()}`);
+    return false;
+  }
+}
+
+function verifyLinuxLibraries(binary, spawn, env, log) {
+  const result = spawn("ldd", [binary], { encoding: "utf8", env: { ...env, LC_ALL: "C" } });
+  if (result.error?.code === "ENOENT") {
+    log("build-whisper: ldd is unavailable; shared libraries were not checked.");
+    return;
+  }
+  if (result.error || result.status !== 0) {
+    throw new Error(`ldd failed: ${result.error?.message ?? (result.stderr || `exit ${result.status}`)}`);
+  }
+  // glibc and the two native ELF loaders are the only runtime dependencies.
+  const allowed = /^(?:linux-vdso\.so\.1|lib(?:c|m|pthread|dl|rt)\.so\.[0-9]+\s+=>\s+\/\S+|\/\S*\/ld-linux-(?:x86-64|aarch64)\.so\.[12])\s+\(0x[0-9a-f]+\)$/;
+  const lines = result.stdout?.trim().split("\n").map(line => line.trim()) ?? [];
+  const unexpected = lines.filter(line => !allowed.test(line));
+  if (unexpected.length || !lines.some(line => line.startsWith("libc.so.6 "))) {
+    throw new Error(`ldd reported missing or unexpected shared libraries: ${unexpected.join(", ") || result.stdout}`);
+  }
+  log(`build-whisper: ldd verified\n${result.stdout.trim()}`);
+}
+
+async function publishLinuxBinary(builtBinary, dest, portable, spawn, env, log) {
+  const outDir = path.dirname(dest);
+  await mkdir(outDir, { recursive: true });
+  const stage = await mkdtemp(path.join(outDir, ".whisper-cli-"));
+  try {
+    const stagedBinary = path.join(stage, path.basename(dest));
+    await copyFile(builtBinary, stagedBinary);
+    await chmod(stagedBinary, 0o755);
+    verifyHelp(stagedBinary, spawn, env, 5000);
+    if (portable) verifyLinuxLibraries(stagedBinary, spawn, env, log);
+    await rename(stagedBinary, dest);
+    return [];
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
 }
 
 async function findSingleSubdirectory(dir) {
@@ -92,22 +166,25 @@ async function findSingleSubdirectory(dir) {
 
 /**
  * whisper-cli を現在の target（既定はプロセスの platform/arch）向けにソースビルドし、
- * vendor へ配置する。cmake が無い環境では失敗させず { supported: false } を返す。
- * @param {{ target?: string, force?: boolean, log?: (msg: string) => void }} [opts]
+ * vendor または outDir へ配置する。ビルドツールが無い環境では { supported: false } を返す。
  */
-export async function buildWhisperCli({ target = currentTarget(), force = false, log = () => {} } = {}) {
-  if (!target.startsWith("darwin-")) {
+export async function buildWhisperCli({
+  target = currentTarget(), force = false, outDir, workDir, env = process.env, portable = env.AKARI_WHISPER_PORTABLE === "1",
+  log = () => {}, spawn = spawnSync, source = WHISPER_CPP_SOURCE, downloadFile = download,
+} = {}) {
+  const linux = target === "linux-x64" || target === "linux-arm64";
+  if (!linux && !target.startsWith("darwin-")) {
     log(`build-whisper: ${target} はソースビルド対象外です（win32 は fetch-binaries.mjs の通常経路を使用）。`);
     return { supported: false, reason: "not-darwin" };
   }
 
-  const dest = vendorBinaryPath("whisper-cli", target);
-  if (existsSync(dest) && !force) {
+  const dest = outDir ? path.resolve(outDir, "whisper-cli") : vendorBinaryPath("whisper-cli", target);
+  if (!force && existsSync(dest) && (!linux || (!portable && canReuseLinuxBinary(dest, spawn, env, log)))) {
     log(`build-whisper: 既に存在するためスキップします: ${path.relative(VENDOR_ROOT, dest)}`);
     return { supported: true, whisperCli: dest, skipped: true };
   }
 
-  if (!commandExists("cmake")) {
+  if (!commandExists("cmake", spawn, env)) {
     log(
       "build-whisper: cmake が見つかりません。whisper-cli のソースビルドをスキップします " +
         "（システムへの自動インストールはしません — 必要なら手動で cmake を導入してください）。",
@@ -115,47 +192,77 @@ export async function buildWhisperCli({ target = currentTarget(), force = false,
     return { supported: false, reason: "cmake-missing" };
   }
 
-  const startedAt = Date.now();
-  await rm(BUILD_ROOT, { recursive: true, force: true });
-  await mkdir(BUILD_ROOT, { recursive: true });
+  if (linux) {
+    if (!compilerExists(env.CC, ["cc", "gcc", "clang"], spawn, env)) {
+      log("build-whisper: C compiler (cc, gcc or clang) not found. Make it available on PATH or set CC.");
+      return { supported: false, reason: "c-compiler-missing" };
+    }
+    if (!compilerExists(env.CXX, ["c++", "g++", "clang++"], spawn, env)) {
+      log("build-whisper: C++ compiler (c++, g++ or clang++) not found. Make it available on PATH or set CXX.");
+      return { supported: false, reason: "cxx-compiler-missing" };
+    }
+  }
 
-  const archivePath = path.join(BUILD_ROOT, `whisper.cpp-${WHISPER_CPP_SOURCE.tag}.tar.gz`);
-  log(`build-whisper: ソース取得中 ${WHISPER_CPP_SOURCE.url}`);
-  await download(WHISPER_CPP_SOURCE.url, archivePath);
+  // Linux installs can run from a read-only checkout or npm package.
+  let buildWorkDir = BUILD_ROOT;
+  if (linux) {
+    const workRoot = path.resolve(workDir || env.AKARI_WHISPER_WORK_DIR || env.TMPDIR || os.tmpdir());
+    await mkdir(workRoot, { recursive: true });
+    buildWorkDir = await mkdtemp(path.join(workRoot, "akari-build-whisper-"));
+  }
+  try {
+    return await build({ dest, workDir: buildWorkDir, linux, portable, target, spawn, env, source, downloadFile, log });
+  } finally {
+    if (linux) await rm(buildWorkDir, { recursive: true, force: true });
+  }
+}
+
+async function build({ dest, workDir, linux, portable, target, spawn, env, source, downloadFile, log }) {
+  const startedAt = Date.now();
+  if (!linux) {
+    await rm(workDir, { recursive: true, force: true });
+    await mkdir(workDir, { recursive: true });
+  }
+
+  const archivePath = path.join(workDir, `whisper.cpp-${source.tag}.tar.gz`);
+  log(`build-whisper: ソース取得中 ${source.url}`);
+  await downloadFile(source.url, archivePath);
 
   const actualSha = await sha256File(archivePath);
-  if (actualSha !== WHISPER_CPP_SOURCE.sha256) {
+  if (actualSha !== source.sha256) {
     throw new Error(
-      `sha256 不一致: ${WHISPER_CPP_SOURCE.url}\n  期待値: ${WHISPER_CPP_SOURCE.sha256}\n  実際値: ${actualSha}\n` +
+      `sha256 不一致: ${source.url}\n  期待値: ${source.sha256}\n  実際値: ${actualSha}\n` +
         "配布元の内容が変わった、またはダウンロードが破損しています。ビルドを中止しました。",
     );
   }
 
-  const extractDir = path.join(BUILD_ROOT, "src");
+  const extractDir = path.join(workDir, "src");
   await mkdir(extractDir, { recursive: true });
-  const extractResult = spawnSync("tar", ["-xf", archivePath, "-C", extractDir], { stdio: "inherit" });
+  const extractResult = spawn("tar", ["-xf", archivePath, "-C", extractDir, ...(linux ? ["--no-same-owner"] : [])],
+    { stdio: "inherit", env });
   if (extractResult.status !== 0) {
     throw new Error(`tar -xf ${archivePath} が失敗しました（exit ${extractResult.status}）`);
   }
   const sourceDir = await findSingleSubdirectory(extractDir);
 
-  const buildDir = path.join(BUILD_ROOT, "build");
+  const buildDir = path.join(workDir, "build");
   log(`build-whisper: cmake configure（${sourceDir}）`);
-  const configure = spawnSync(
+  const configure = spawn(
     "cmake",
-    ["-S", sourceDir, "-B", buildDir, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF"],
-    { stdio: "inherit" },
+    ["-S", sourceDir, "-B", buildDir, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF",
+      ...(linux ? linuxFlags(target, portable) : [])],
+    { stdio: "inherit", env },
   );
   if (configure.status !== 0) {
     throw new Error(`cmake configure が失敗しました（exit ${configure.status}）`);
   }
 
-  const jobs = Math.max(1, os.cpus()?.length ?? 1);
+  const jobs = linux ? Math.min(os.availableParallelism(), 4) : Math.max(1, os.cpus()?.length ?? 1);
   log(`build-whisper: cmake build --target whisper-cli -j${jobs}`);
-  const build = spawnSync(
+  const build = spawn(
     "cmake",
     ["--build", buildDir, "--target", "whisper-cli", "--config", "Release", "-j", String(jobs)],
-    { stdio: "inherit" },
+    { stdio: "inherit", env },
   );
   if (build.status !== 0) {
     throw new Error(`cmake --build が失敗しました（exit ${build.status}）`);
@@ -166,13 +273,28 @@ export async function buildWhisperCli({ target = currentTarget(), force = false,
     throw new Error(`ビルド後に想定した成果物がありません: ${builtBinary}`);
   }
 
+  const dylibCompanions = linux
+    ? await publishLinuxBinary(builtBinary, dest, portable, spawn, env, log)
+    : await publishMacBinary(builtBinary, dest, spawn, env, log);
+  const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(1);
+  const sizeBytes = (await stat(dest)).size;
+  const sizeMb = (sizeBytes / (1024 * 1024)).toFixed(1);
+  log(
+    `build-whisper: 完了 — ${path.relative(VENDOR_ROOT, dest)}（${sizeMb}MB, ${elapsedSeconds}s, ` +
+      `dylib companions: ${dylibCompanions.length}）--help exit 0 確認済み`,
+  );
+
+  return { supported: true, whisperCli: dest, elapsedSeconds: Number(elapsedSeconds), sizeBytes, dylibCompanions };
+}
+
+async function publishMacBinary(builtBinary, dest, spawn, env, log) {
   await mkdir(path.dirname(dest), { recursive: true });
   await copyFile(builtBinary, dest);
   await chmod(dest, 0o755);
 
   // -DBUILD_SHARED_LIBS=OFF で単一バイナリになる想定だが、想定外に dylib が残った場合に
   // 備えた保険（コストがほぼ無いため常に実施）。存在すれば同ディレクトリへ並べてコピーする。
-  const buildBinDir = path.join(buildDir, "bin");
+  const buildBinDir = path.dirname(builtBinary);
   const buildBinEntries = await readdir(buildBinDir, { withFileTypes: true }).catch(() => []);
   const strayDylibs = buildBinEntries.filter((e) => e.isFile() && e.name.endsWith(".dylib"));
   for (const dylib of strayDylibs) {
@@ -181,28 +303,22 @@ export async function buildWhisperCli({ target = currentTarget(), force = false,
     log(`build-whisper: 想定外の dylib を同梱しました（保険）: ${path.relative(VENDOR_ROOT, dylibDest)}`);
   }
 
-  const helpResult = spawnSync(dest, ["--help"], { stdio: "pipe", encoding: "utf8" });
-  if (helpResult.status !== 0) {
-    throw new Error(
-      `ビルドした whisper-cli の --help が exit ${helpResult.status} でした` +
-        `（stderr: ${helpResult.stderr?.slice(0, 500) ?? ""}）`,
-    );
-  }
+  verifyHelp(dest, spawn, env);
+  return strayDylibs.map(entry => entry.name);
+}
 
-  const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(1);
-  const sizeBytes = (await stat(dest)).size;
-  const sizeMb = (sizeBytes / (1024 * 1024)).toFixed(1);
-  log(
-    `build-whisper: 完了 — ${path.relative(VENDOR_ROOT, dest)}（${sizeMb}MB, ${elapsedSeconds}s, ` +
-      `dylib companions: ${strayDylibs.length}）--help exit 0 確認済み`,
-  );
-
+export function parseBuildArgs(args, env = process.env) {
+  const { values } = parseArgs({ args, options: {
+    force: { type: "boolean" },
+    portable: { type: "boolean" },
+    out: { type: "string" },
+    "work-dir": { type: "string" },
+  } });
   return {
-    supported: true,
-    whisperCli: dest,
-    elapsedSeconds: Number(elapsedSeconds),
-    sizeBytes,
-    dylibCompanions: strayDylibs.map((e) => e.name),
+    force: values.force ?? false,
+    portable: values.portable ?? env.AKARI_WHISPER_PORTABLE === "1",
+    outDir: values.out,
+    workDir: values["work-dir"],
   };
 }
 
@@ -218,8 +334,8 @@ function isDirectRun() {
 
 const isMainModule = isDirectRun();
 if (isMainModule) {
-  const forceFlag = process.argv.includes("--force");
-  buildWhisperCli({ force: forceFlag, log: (msg) => console.log(msg) })
+  Promise.resolve()
+    .then(() => buildWhisperCli({ ...parseBuildArgs(process.argv.slice(2)), log: (msg) => console.log(msg) }))
     .then((result) => {
       if (result.supported === false) {
         console.log(`build-whisper: スキップしました（reason: ${result.reason}）。`);

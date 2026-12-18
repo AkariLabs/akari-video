@@ -312,6 +312,9 @@ export async function fetchVendorBinaries({
 
   const targetEntries = manifest[target]?.entries;
   const byUrl = groupManifestEntries(target, targetEntries);
+  if ((target === "linux-x64" || target === "linux-arm64") && !targetEntries["whisper-cli"]) {
+    log("media-bin: No pinned Linux whisper-cli archive. To build it locally, run akari tools install whisper.");
+  }
 
   // entry.extraMembers（例: whisper-cli.exe が実行時に必要とする ggml/whisper の DLL 群）は
   // vendorBinaryPath の隣に basename でコピーされる、名前解決されないコンパニオンファイル。

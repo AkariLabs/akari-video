@@ -96,6 +96,17 @@ Pro の素材は購入や権利に応じて解錠され、AKARI の素材ライ�
 OSR になったときは書き出しの画面に理由が出ます。`--engine gpu` は条件を満たさないと理由つきで止まり、
 `--engine osr` は常に使えます。
 
+### Linux CLI で文字起こし
+
+対象は Linux x64 または arm64 で、`install.sh` で導入した CLI またはリポジトリのチェックアウトを使う場合です。
+CMake、make、C/C++ コンパイラを使えるようにします
+（Debian と Ubuntu のパッケージ名は `cmake` と `build-essential`）。
+`akari tools install whisper` を一度実行すると、必要に応じて whisper-cli をビルドし、認識モデルを取得します。
+画面のないコンテナでも実行でき、既定の置き場は `~/.akari/tools/` の `bin/` と `models/` です。
+ホームが読み取り専用の場合は、導入と文字起こしの前に書き込み可能なディレクトリを `AKARI_HOME` に設定します。
+ビルドの一時ファイルを別のファイルシステムに置くには、`AKARI_WHISPER_WORK_DIR` または `TMPDIR` を設定します。
+`akari media transcribe <素材のパス> --backend whisper-cpp` を実行します。
+
 ## 編集・データ
 
 **Q. edit.json を手で編集していい？**
@@ -132,6 +143,7 @@ OSR になったときは書き出しの画面に理由が出ます。`--engine 
 各スキルが検出時に導入手順を案内します。まとめて確認したいときは
 「セットアップの状態を確認して」（setup-library のツールチェック）か `akari doctor`。
 whisper のモデルは `akari tools install whisper` で取得できます。
+Linux で whisper-cli が見つからないときは、[Linux CLI で文字起こし](#linux-cli-で文字起こし)を参照してください。
 
 **Q. API キーを設定したのに使えない**
 「doctor かけて」で疎通診断を。キーの実体は <!-- F paths.credentials -->`~/.akari/credentials.env`<!-- /F -->

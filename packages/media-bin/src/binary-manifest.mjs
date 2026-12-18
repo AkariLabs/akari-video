@@ -144,6 +144,26 @@ const BTBN_LICENSE =
   "GPL-3.0-or-later build (--enable-gpl, --disable-libfdk-aac, no --enable-nonfree). " +
   "Build recipe: https://github.com/BtbN/FFmpeg-Builds";
 
+// After the first release, replace each null with { url, sha256 } using the
+// versioned Release URL for whisper-cli-linux-<arch>.tar.gz and the digest in
+// the matching .tar.gz.sha256 attachment. Leave the entry empty until both exist.
+const LINUX_WHISPER_CLI_PINS = {
+  "linux-x64": null,
+  "linux-arm64": null,
+};
+
+function linuxWhisperEntries(target) {
+  const pin = LINUX_WHISPER_CLI_PINS[target];
+  return pin ? {
+    "whisper-cli": {
+      ...pin,
+      member: "whisper-cli",
+      extraMembers: [BUNDLED_LICENSE_TEXTS.whisper.fileName],
+      license: WHISPER_CPP_SOURCE.license,
+    },
+  } : {};
+}
+
 export const BINARY_MANIFEST = {
   "darwin-arm64": {
     label: "macOS arm64 (Apple Silicon) — martin-riedl.de release 8.1.2",
@@ -184,6 +204,7 @@ export const BINARY_MANIFEST = {
     license: BTBN_LICENSE,
     source: BTBN_SOURCE,
     entries: {
+      ...linuxWhisperEntries("linux-x64"),
       ffmpeg: {
         url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n8.1.2-34-g9b6c8969e0-linux64-gpl-8.1.tar.xz",
         sha256: "09fc77be269c7053e438b7e96548e4af97604faf96a42c4a3c56a1ad74c22c0a",
@@ -201,6 +222,7 @@ export const BINARY_MANIFEST = {
     license: BTBN_LICENSE,
     source: BTBN_SOURCE,
     entries: {
+      ...linuxWhisperEntries("linux-arm64"),
       ffmpeg: {
         url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n8.1.2-34-g9b6c8969e0-linuxarm64-gpl-8.1.tar.xz",
         sha256: "177e40c91564dec3840096f3bf1ffe696b94330585972462cfc739fa29fe0e1a",

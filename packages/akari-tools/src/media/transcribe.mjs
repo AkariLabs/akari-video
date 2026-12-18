@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -25,7 +25,7 @@ import {
   UNRECOGNIZED_ALGO_VERSION,
   UNRECOGNIZED_DEFAULTS,
 } from "./unrecognized-spans.mjs";
-import { whisperModelCandidates, whisperModelLocations, isWhisperModelExcluded } from "./whisper-model-candidates.mjs";
+import { findWhisperBin, whisperModelCandidates, whisperModelLocations, isWhisperModelExcluded } from "./whisper-model-candidates.mjs";
 import { parseSilences } from "./waveform.mjs";
 import {
   detectLanguageGaps,
@@ -428,25 +428,17 @@ function speechAnalyzerAvailability(options) {
 export function resolveWhisper(options = {}) {
   if (options.whisperAvailable === false) return null;
   if (options.whisperBin && options.whisperModel) return { bin: options.whisperBin, model: options.whisperModel };
-  const bin = findWhisperBin();
+  const search = whisperSearchOptions(options);
+  const bin = findWhisperBin(search);
   if (!bin) return null;
-  const modelCandidates = whisperModelCandidates({ env: process.env, homeDir: os.homedir(), repoRoot, bin });
+  const modelCandidates = whisperModelCandidates({ ...search, bin });
   const model = modelCandidates.find((candidate) => existsSync(candidate) && !isWhisperModelExcluded(candidate, options.lang));
   return model ? { bin, model } : null;
 }
 
-function findWhisperBin() {
-  const binCandidates = [
-    process.env.AKARI_WHISPER_BIN,
-    process.env.WHISPER_CPP_BIN,
-    "/Applications/AKARI Video.app/Contents/Resources/media-bin/whisper-cli",
-    path.join(repoRoot, "packages", "media-bin", "vendor", `${process.platform}-${process.arch}`, process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"),
-    path.join(os.homedir(), ".akari", "tools", "bin", process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"),
-    findOnPath(process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"),
-    path.join(repoRoot, "whisper.cpp", "build", "bin", process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"),
-    path.resolve(repoRoot, "..", "whisper.cpp", "build", "bin", process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"),
-  ].filter(Boolean);
-  return binCandidates.find(executableFile) ?? null;
+function whisperSearchOptions({ env = process.env, homeDir = os.homedir(), repoRoot: root = repoRoot,
+  platform = process.platform, arch = process.arch, appBin }) {
+  return { env, homeDir, repoRoot: root, platform, arch, appBin };
 }
 
 // SpeechAnalyzer が失敗し whisper.cpp にも逃げられないとき、元の理由を残したまま次の一手を示す。
@@ -461,27 +453,14 @@ function whisperUnavailableError(error, { lang, unsupportedLocale, options }) {
 
 // whisper.cpp が使えない理由（実行ファイルなし / モデルなし）と、探した場所・直し方。
 function whisperHint(options) {
-  const binMissing = options.whisperAvailable !== false && !findWhisperBin();
-  const locations = whisperModelLocations({ env: process.env, homeDir: os.homedir(), repoRoot, bin: "" })
+  const search = whisperSearchOptions(options);
+  const binMissing = options.whisperAvailable !== false && !findWhisperBin(search);
+  if (binMissing && search.platform === "linux") {
+    return toolsText('tools.transcribe.error.whisperFallback.noBinLinux', {}, options.uiLanguage);
+  }
+  const locations = whisperModelLocations({ ...search, bin: "" })
     .map((location) => `  ${location.path}`).join("\n");
   return toolsText(binMissing ? 'tools.transcribe.error.whisperFallback.noBin' : 'tools.transcribe.error.whisperFallback.noModel', { locations }, options.uiLanguage);
-}
-
-function executableFile(candidate) {
-  try {
-    accessSync(candidate, constants.R_OK | constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function findOnPath(name) {
-  for (const directory of String(process.env.PATH ?? "").split(path.delimiter)) {
-    const candidate = path.join(directory, name);
-    if (executableFile(candidate)) return candidate;
-  }
-  return null;
 }
 
 function validateCloudBackend(requested, target) {

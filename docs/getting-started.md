@@ -101,6 +101,8 @@ Pass `bash -s -- --no-agent` in the install command or set `AKARI_INSTALL_NO_AGE
 On success, the last stdout line starts with `AKARI_INSTALL_RESULT ` and contains JSON with the
 absolute paths, installed ref, and `export_ready`. Run `$AKARI_HOME/bin/akari` using the path reported as `akari`, even in shells that skip startup files.
 
+For local transcription on Linux, follow the [Whisper setup steps](./how-to/faq.md#linux-cli-transcription).
+
 **The Windows installers** (`install.ps1` / `install.cmd`) behave a little differently:
 
 - **git is required.** They clone the repository into `%USERPROFILE%\akari-video` and check out the latest release tag

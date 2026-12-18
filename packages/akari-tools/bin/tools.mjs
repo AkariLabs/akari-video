@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { isMainModule } from '../src/common/main-module.mjs';
-import { whisperModelCandidates, isWhisperModelExcluded } from '../src/media/whisper-model-candidates.mjs';
+import { findWhisperBin, whisperModelCandidates, isWhisperModelExcluded, whisperToolsDir } from '../src/media/whisper-model-candidates.mjs';
 import { WHISPER_MODEL, installWhisperModel } from '../src/media/whisper-model.mjs';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -281,7 +281,7 @@ export async function installVoiceEngine({ voiceHome = resolveVoiceHome(), platf
 
 export async function runToolsCli(argv, { env = process.env, homeDir = homedir(), stdout = process.stdout, stderr = process.stderr,
     fetchImpl = fetch, statfs = fs.statfs, platform = process.platform, arch = process.arch, pins = VOICE_ENGINE_PINS, whisperModel = WHISPER_MODEL,
-    cwd = process.cwd(), spawn = spawnChildProcess } = {}) {
+    cwd = process.cwd(), spawn = spawnChildProcess, repoRoot, appBin } = {}) {
     const usage = toolsText('tools.whisper.cli.usage');
     // `akari tools localize-external`（外部 URL の取り込み）は whisper / voice とは別の引数を持つ。
     // 本体は別プロセスで走らせる: アプリ側の backend はこのファイルを静的に読み込むので、
@@ -296,7 +296,7 @@ export async function runToolsCli(argv, { env = process.env, homeDir = homedir()
     if (!['install', 'status'].includes(verb) || !['voice', 'whisper'].includes(subject) || rest.some(value => value !== '--json')) {
         stderr.write(`${usage}\n`); return 2;
     }
-    if (subject === 'whisper') return runWhisperCli(verb, rest.includes('--json'), { env, homeDir, stdout, stderr, fetchImpl, whisperModel });
+    if (subject === 'whisper') return runWhisperCli(verb, rest.includes('--json'), { env, homeDir, stdout, stderr, fetchImpl, whisperModel, platform, arch, cwd, spawn, repoRoot, appBin });
     const voiceHome = resolveVoiceHome({ env, homeDir });
     const json = rest.includes('--json');
     if (verb === 'status') {
@@ -314,15 +314,40 @@ export async function runToolsCli(argv, { env = process.env, homeDir = homedir()
     return ok ? 0 : 1;
 }
 
-async function runWhisperCli(verb, json, { env, homeDir, stdout, stderr, fetchImpl, whisperModel }) {
+async function runWhisperCli(verb, json, { env, homeDir, stdout, stderr, fetchImpl, whisperModel, platform, arch, cwd, spawn,
+    repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'), appBin }) {
+    const search = { env, homeDir, repoRoot, platform, arch, appBin };
+    const linux = platform === 'linux';
+    const findUsableBin = () => {
+        const bin = findWhisperBin(search);
+        if (!bin) return null;
+        const help = spawn(resolve(bin), ['--help'], { env, stdio: 'ignore', timeout: 5000 });
+        return help.status === 0 ? bin : null;
+    };
     if (verb === 'status') {
-        const model = whisperModelCandidates({ env, homeDir, repoRoot: resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'), bin: '' })
-            .find(candidate => existsSync(candidate) && !isWhisperModelExcluded(candidate));
-        stdout.write(`${json ? JSON.stringify({ state: model ? 'ready' : 'missing', model: model ?? null }) : model ? toolsText('tools.whisper.cli.statusReady', { path: model }) : toolsText('tools.whisper.cli.statusMissing')}\n`);
-        return model ? 0 : 1;
+        const bin = linux ? findUsableBin() : null;
+        const model = whisperModelCandidates({ ...search, bin: bin ?? '' })
+            .find(candidate => existsSync(candidate) && !isWhisperModelExcluded(candidate)) ?? null;
+        const ready = Boolean(model && (!linux || bin));
+        const result = { state: ready ? 'ready' : 'missing', model, ...(linux ? { bin } : {}) };
+        const modelStatus = model ? toolsText('tools.whisper.cli.statusReady', { path: model }) : toolsText('tools.whisper.cli.statusMissing');
+        const message = linux && !bin ? toolsText('tools.whisper.cli.statusBinMissing')
+            : bin ? `${modelStatus}\n${toolsText('tools.whisper.cli.statusBinFound', { path: bin })}` : modelStatus;
+        stdout.write(`${json ? JSON.stringify(result) : message}\n`);
+        return ready ? 0 : 1;
+    }
+    if (linux && !findUsableBin()) {
+        const script = join(repoRoot, 'packages', 'media-bin', 'scripts', 'build-whisper.mjs');
+        const outDir = resolve(whisperToolsDir(homeDir, env), 'bin');
+        const build = spawn(process.execPath, [script, '--out', outDir], { stdio: ['inherit', 2, 'inherit'], env, cwd });
+        if (build.status !== 0 || !findUsableBin()) {
+            const message = toolsText('tools.whisper.cli.buildFailedLinux');
+            stdout.write(`${json ? JSON.stringify({ ok: false, outcome: 'failed', message }) : message}\n`);
+            return 1;
+        }
     }
     let lastStep = -1;
-    const result = await installWhisperModel({ homeDir, fetchImpl, model: whisperModel, onProgress: ({ downloadedBytes, totalBytes }) => {
+    const result = await installWhisperModel({ homeDir, env, fetchImpl, model: whisperModel, onProgress: ({ downloadedBytes, totalBytes }) => {
         if (!totalBytes) return;
         const step = Math.min(10, Math.floor(downloadedBytes / totalBytes * 10));
         if (step > lastStep) { lastStep = step; stderr.write(`${toolsText('tools.whisper.cli.downloading')} ${step * 10}%\n`); }
