@@ -530,3 +530,39 @@ test('履歴の復元は期待ハッシュを照合し、2 つ目のファイル
   const legacy = await post(env.base, '/api/edit-history/restore', { id: restoreTo });
   assert.equal(legacy.status, 200, await legacy.text());
 });
+
+test('保存用の .akari の実体が外を指す場合は対象指定と全体 PUT を拒否する', async (t) => {
+  const env = await makeServer(t, { lint: false });
+  if (!env) return;
+  const editPath = path.join(env.project, 'edit.json');
+  const before = await readFile(editPath, 'utf8');
+  const akari = path.join(env.project, '.akari');
+  const outside = path.join(env.cleanupRoot, 'outside');
+  await mkdir(outside);
+  await mkdir(akari, { recursive: true });
+
+  for (const target of ['work', 'write.lock.claim', 'saved-by.json', 'journal', '.akari']) {
+    const link = target === '.akari' ? akari
+      : target === 'journal' ? path.join(akari, 'work', target) : path.join(akari, target);
+    await rm(link, { recursive: true, force: true });
+    await mkdir(path.dirname(link), { recursive: true });
+    const external = target === 'saved-by.json' ? path.join(outside, 'stamp') : outside;
+    if (target === 'saved-by.json') await writeFile(external, 'keep');
+    await symlink(external, link, target === 'saved-by.json' ? 'file' : 'dir');
+
+    for (const [route, method, body] of [
+      ['/api/item-write', 'POST', JSON.parse(moveBody(21))],
+      ['/api/edit.json', 'PUT', JSON.parse(before)],
+    ]) {
+      const res = await post(env.base, route, body, { method });
+      assert.equal(res.status, 422, `${target}: ${await res.text()}`);
+    }
+    assert.equal(await readFile(editPath, 'utf8'), before);
+    assert.deepEqual(await readdir(outside), target === 'saved-by.json' ? ['stamp'] : []);
+    if (target === 'saved-by.json') {
+      assert.equal(await readFile(external, 'utf8'), 'keep');
+      await rm(external);
+    }
+    await rm(link, { force: true });
+  }
+});

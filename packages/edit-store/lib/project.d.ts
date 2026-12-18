@@ -29,6 +29,7 @@ export interface ProjectSaveOptions {
      */
     expectedHashes?: Record<string, string | null>;
     requireRecovery?: boolean;
+    validatePath?: import('./write-gate').GuardedWriteOptions['validatePath'];
 }
 export interface Project {
     edit: EditableEditV2;

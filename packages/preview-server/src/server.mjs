@@ -20,6 +20,7 @@ import {
   projectFileHash,
   recoverInterruptedProjectWriteDetailed,
   setDefaultSavedByAppVersion,
+  validateWritePaths,
   writeProjectFilesGuarded,
 } from '../../edit-store/lib/write-gate.js';
 import { serializeCaptions, serializeEdit } from '../../edit-store/lib/canonical.js';
@@ -1204,6 +1205,11 @@ const MAX_TARGETED_WRITE_ATTEMPTS = 3;
 // 候補を作って上書きしないよう、このサーバーの書き込みを止めて理由を返す。
 let writeBlockedReason = null;
 
+const previewWriteOptions = {
+  requireRecovery: true,
+  validatePath: (name, kind) => { resolveProjectRealPath(projectRoot, name, { expect: kind }); },
+};
+
 function describeRecovery(detail) {
   const parts = [];
   if (detail.restored.length) parts.push(`元に戻したファイル: ${detail.restored.join('、')}`);
@@ -1215,7 +1221,7 @@ function describeRecovery(detail) {
 
 /** 回復を試み、戻せなかったときは以後の書き込みを止める。回復処理そのものの失敗は投げる。 */
 async function recoverInterruptedWrite() {
-  const detail = await recoverInterruptedProjectWriteDetailed(projectRoot, { requireRecovery: true });
+  const detail = await recoverInterruptedProjectWriteDetailed(projectRoot, previewWriteOptions);
   if (!detail) return null;
   const message = `前回の保存が途中で止まっていました。${describeRecovery(detail)}`;
   if (detail.broken || detail.missing.length) {
@@ -1230,6 +1236,7 @@ async function recoverInterruptedWrite() {
 
 /** 書き込みの排他の中で、読み取りの前に呼ぶ。 */
 async function prepareProjectWrite() {
+  validateWritePaths(previewWriteOptions.validatePath);
   if (!writeBlockedReason) await recoverInterruptedWrite();
   if (writeBlockedReason) {
     const error = new Error(writeBlockedReason);
@@ -1352,7 +1359,7 @@ async function commitPlannedWrite(plan) {
     if ('edit.json' in files) markSelfWrite();
     if ('captions.json' in files) markSelfWrite('captions.json');
     if (fragmentName) markSelfWrite(fragmentName);
-    await writeProjectFilesGuarded(projectRoot, files, { expectedHashes, requireRecovery: true });
+    await writeProjectFilesGuarded(projectRoot, files, { ...previewWriteOptions, expectedHashes });
   } catch (error) {
     if (materializedCreated) {
       try {
@@ -1503,7 +1510,7 @@ const router = {
           );
           applyPreviewProjection(project, parsed, baseline);
           // 確定時（edit-store のロックの中）にも照合する。ほかのプロセスが間に書いていれば 409。
-          await project.save({ lint: !noLint, expectedHashes: expected, requireRecovery: true });
+          await project.save({ ...previewWriteOptions, lint: !noLint, expectedHashes: expected });
         } else {
           const text = serializeEdit(parsed);
           if (!noLint) {
@@ -1511,20 +1518,14 @@ const router = {
             if (!lintResult.pass) makeLintWriteError(lintResult.findings);
           }
           markSelfWrite();
-          await writeProjectFilesGuarded(projectRoot, { 'edit.json': text }, { expectedHashes: expected, requireRecovery: true });
+          await writeProjectFilesGuarded(projectRoot, { 'edit.json': text }, { ...previewWriteOptions, expectedHashes: expected });
         }
         return taken;
       });
       wss.broadcast(withOpId({ type: 'reload', ts: Date.now() }, req));
       respond(res, 200, { ok: true, snapshot, history: historyStatus({ jsonChanged: true, snapshot }) });
     } catch (e) {
-      if (isWriteConflict(e)) return respondConflict(res, e);
-      if (e?.recoveryFailed) return respond(res, 409, { error: e.message, recoveryFailed: true });
-      if (Array.isArray(e?.findings)) {
-        respond(res, 422, { error: 'Lint failed', findings: e.findings });
-      } else {
-        respond(res, 500, { error: e.message });
-      }
+      respondEditWriteFailure(res, e);
     }
   },
   'GET /api/edit-history': async (req, res) => respond(res, 200, {
@@ -1558,7 +1559,7 @@ const router = {
         markSelfWrite();
         return restoreHistory(projectRoot, id, {
           write: candidates => writeProjectFilesGuarded(projectRoot, candidates, {
-            expectedHashes: current, requireRecovery: true,
+            ...previewWriteOptions, expectedHashes: current,
           }),
         });
       });
@@ -1629,7 +1630,7 @@ const router = {
           }
         }
         markSelfWrite('captions.json');
-        await writeProjectFilesGuarded(projectRoot, { 'captions.json': text }, { expectedHashes: expected, requireRecovery: true });
+        await writeProjectFilesGuarded(projectRoot, { 'captions.json': text }, { ...previewWriteOptions, expectedHashes: expected });
         return taken;
       });
       wss.broadcast(withOpId({ type: 'captions-reload', ts: Date.now() }, req));

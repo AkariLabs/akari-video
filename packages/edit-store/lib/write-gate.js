@@ -26,6 +26,7 @@ exports.assertLintPasses = assertLintPasses;
 exports.setDefaultSavedByAppVersion = setDefaultSavedByAppVersion;
 exports.writeSavedByStamp = writeSavedByStamp;
 exports.projectFileHash = projectFileHash;
+exports.validateWritePaths = validateWritePaths;
 exports.recoverInterruptedProjectWrite = recoverInterruptedProjectWrite;
 exports.recoverInterruptedProjectWriteDetailed = recoverInterruptedProjectWriteDetailed;
 exports.writeProjectFilesTransactional = writeProjectFilesTransactional;
@@ -303,6 +304,17 @@ function safeRelative(root, relative) {
         throw new Error(`書き込み先がプロジェクトの外です: ${relative}`);
     }
     return target;
+}
+function validateWritePaths(validate) {
+    if (!validate)
+        return;
+    for (const name of ['.akari', '.akari/work', '.akari/work/journal', '.akari/write.lock.claim', '.akari/reports']) {
+        validate(name, 'directory');
+    }
+    for (const name of ['.akari/write.lock', '.akari/write.lock.wait', '.akari/write.lock.claim/owner.json',
+        '.akari/write-journal.json', exports.SAVED_BY_PATH, '.akari/lint.json', '.akari/reports/edit-lint-report.html']) {
+        validate(name, 'file');
+    }
 }
 function normalizedWriteNames(files) {
     const seen = new Set();
@@ -686,6 +698,12 @@ async function recoverJournalUnderLock(projectRoot, options = {}) {
         await (0, history_store_1.renameWithRetry)(journalPath, (0, path_1.join)(journalRoot, `broken-${(0, crypto_1.randomUUID)()}.json`)).catch(() => undefined);
         return { restored: [], preserved: [], missing: [], broken: true };
     }
+    options.validatePath?.(`.akari/work/journal/${journal.id}`, 'directory');
+    for (const file of journal.files) {
+        options.validatePath?.(file.path, 'file');
+        if (file.backup)
+            options.validatePath?.(file.backup, 'file');
+    }
     const restored = [];
     const preserved = [];
     const missing = [];
@@ -758,6 +776,7 @@ async function recoverInterruptedProjectWrite(projectRoot) {
 }
 async function recoverInterruptedProjectWriteDetailed(projectRoot, options = {}) {
     // journal が無ければ lock も .akari も作らず、開く処理を待たせない。
+    options.validatePath?.('.akari/write-journal.json', 'file');
     try {
         await retryFs(() => fs_1.promises.stat((0, path_1.join)(projectRoot, '.akari', 'write-journal.json')));
     }
@@ -774,7 +793,9 @@ async function recoverInterruptedProjectWriteDetailed(projectRoot, options = {})
     await previous.catch(() => undefined);
     let release;
     try {
+        validateWritePaths(options.validatePath);
         release = await acquireProjectLock(projectRoot, options);
+        validateWritePaths(options.validatePath);
         return await recoverJournalUnderLock(projectRoot, options);
     }
     finally {
@@ -798,7 +819,9 @@ async function writeProjectFilesTransactional(projectRoot, input, options = {}) 
     await previous.catch(() => undefined);
     let release;
     try {
+        validateWritePaths(options.validatePath);
         release = await acquireProjectLock(projectRoot, options);
+        validateWritePaths(options.validatePath);
         const recoveredDetail = await recoverJournalUnderLock(projectRoot, options);
         const recovered = recoveredDetail && recoveryNotice(recoveredDetail);
         if (options.requireRecovery && (recoveredDetail?.broken || recoveredDetail?.missing.length)) {
@@ -807,6 +830,8 @@ async function writeProjectFilesTransactional(projectRoot, input, options = {}) 
         if (recovered)
             options.onRecovered?.(recovered);
         const entries = normalizedWriteNames(input.files);
+        for (const [name] of entries)
+            options.validatePath?.(name, 'file');
         const compared = entries.some(([, candidate]) => candidate.expectedHash !== undefined);
         const originals = compared || !options.writeUnchanged
             ? await Promise.all(entries.map(async ([name]) => retryFs(() => readBytes(safeRelative(projectRoot, name), fileOps(options)))))
@@ -951,6 +976,7 @@ async function writeProjectFilesGuarded(projectRoot, candidates, options = {}) {
     if (typeof editCandidate === 'string') {
         assertNoCamelCaseTransitionOut(editCandidate);
     }
+    validateWritePaths(options.validatePath);
     await captureProjectLintBaseline(projectRoot);
     const expected = options.expectedHashes ?? {};
     const files = Object.fromEntries(Object.entries(expected).map(([name, expectedHash]) => [name, { next: null, expectedHash }]));
@@ -960,6 +986,7 @@ async function writeProjectFilesGuarded(projectRoot, candidates, options = {}) {
     await writeProjectFilesTransactional(projectRoot, { files, label: 'guarded' }, {
         writeUnchanged: true,
         requireRecovery: options.requireRecovery,
+        validatePath: options.validatePath,
         onRecovered: options.onRecovered ?? (notice => console.warn(notice)),
         onDidWrite: async (_destination, text, name) => {
             if (name === 'edit.json') {

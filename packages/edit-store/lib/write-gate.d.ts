@@ -111,15 +111,18 @@ type TransactionHooks = {
     crashAfterFirstRename?: boolean;
     fs?: Partial<Pick<typeof fs, 'unlink' | 'rm' | 'mkdir' | 'rmdir' | 'writeFile' | 'readFile'>>;
 };
+type WritePathValidator = (name: string, kind: 'file' | 'directory') => void;
 export type TransactionOptions = {
     waitTimeoutMs?: number;
     writeUnchanged?: boolean;
     requireRecovery?: boolean;
+    validatePath?: WritePathValidator;
     onRecovered?: (notice: string) => void;
     onWillWrite?: (destination: string, name: string) => void;
     onDidWrite?: (path: string, content: string, name: string) => void | Promise<void>;
     hooks?: TransactionHooks;
 };
+export declare function validateWritePaths(validate: WritePathValidator | undefined): void;
 export type RecoveryDetail = {
     restored: string[];
     preserved: string[];
@@ -146,6 +149,7 @@ export interface GuardedWriteOptions extends DeferredLintOptions {
      */
     expectedHashes?: Record<string, string | null>;
     requireRecovery?: boolean;
+    validatePath?: WritePathValidator;
 }
 export declare function writeProjectFilesGuarded(projectRoot: string, candidates: LintCandidates, options?: GuardedWriteOptions): Promise<void>;
 export declare function captureProjectLintBaseline(projectRoot: string): Promise<void>;
