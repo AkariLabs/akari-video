@@ -1,3 +1,5 @@
+import { writeCaptionSnapshot } from './caption-snapshot-write';
+import { projectFileContentHash } from '@akari-video/edit-store/lib/caption-hash';
 import { t } from '@akari-video/i18n';
 import type { PlaceTextOptions } from '../common/place-text';
 import { QuickInputService } from '@theia/core/lib/browser';
@@ -307,11 +309,12 @@ export class AkariAnnotationsContribution implements CommandContribution, Fronte
                 read: captionsUri => this.readText(new URI(captionsUri)),
                 write: async (entry, content) => {
                     const editUri = new URI(entry.editUri);
-                    await this.annotationsService.writeEditSnapshot({
+                    await writeCaptionSnapshot(this.annotationsService, {
                         editUri: entry.editUri,
                         projectRootUri: editUri.parent.toString(),
                         captionsUri: entry.captionsUri,
-                        captionsSource: content
+                        captionsSource: content,
+                        expectedHashes: { captions: projectFileContentHash(content === entry.before ? entry.after : entry.before) }
                     });
                     this.previewHandler.refreshCaptionsAfterHistoryWrite(entry.captionsUri);
                 }

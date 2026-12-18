@@ -4,7 +4,7 @@ import { ApplicationServer } from '@theia/core/lib/common/application-protocol';
 import URI from '@theia/core/lib/common/uri';
 import { writeAtomic, writeProjectFilesGuarded, writeProjectFilesTransactional, captureProjectLintBaseline,
     scheduleProjectLint, writeSavedByStamp, recoverInterruptedProjectWriteDetailed, assertNoCamelCaseTransitionOut,
-    ConflictError, type EditLintGateResult } from '@akari-video/edit-store/lib/write-gate';
+    ConflictError, projectFileHash, type EditLintGateResult } from '@akari-video/edit-store/lib/write-gate';
 import { applyCaptionStyle as applyCaptionStyleWrite, clearCaptionStyle as clearCaptionStyleWrite,
     reapplyCaptionStyle as reapplyCaptionStyleWrite, setCaptionSize as setCaptionSizeWrite,
     applyCaptionLookMigration, type CaptionWriteOptions } from '@akari-video/edit-store/lib/caption-style-write';
@@ -23,7 +23,7 @@ import {
 } from '@akari-video/edit-store/lib/cut-ranges';
 import { refreshItemAnchors, type EditableEditV2 } from '@akari-video/edit-store/lib/tree-ops';
 import { toAnchorCaptions, withoutItemAnchors, removeStyleAttachedItems } from '@akari-video/edit-store/lib/item-anchor';
-import { list as listHistory, renameWithRetry, restore as restoreHistory,
+import { list as listHistory, restore as restoreHistory,
     snapshot as snapshotHistory } from '@akari-video/edit-store/lib/history-store';
 import { applyMigration, planMigration, revertMigration } from '@akari-video/edit-store/lib/migrate';
 import { execFile } from 'child_process';
@@ -39,8 +39,25 @@ import { frameSizeFromPng, frameSizeFromResolution } from '../browser/inspector/
 import { visionCandidates, preparePhotoClick, clickPhoto, adoptPhotoCandidate, adoptPhotoCandidates } from './photo-segmentation';
 import { NarrationCliManager } from './narration-cli';
 import { timelineCaptionsPath, timelineEditPath, timelineEditPathForCaptions } from './timeline-target';
-import { CaptionWriteQueue, captionTemporaryPath } from './caption-write-queue';
+import { CaptionWriteQueue } from './caption-write-queue';
+import { rebaseCaptionSource } from './caption-write-conflict';
 import { DeferredLintBaseline } from './deferred-lint-baseline';
+const CAPTION_WRITE_ATTEMPTS = 3;
+const CAPTION_LOCK_WAIT_MS = 1500;
+const EMPTY_CAPTIONS = '{"captions": []}\n';
+type CaptionFileWrite = { expectedHash: string | null; next: string | null };
+type CaptionSnapshotRequest = WriteEditSnapshotRequest & { captionsBaseSource?: string; editBaseSource?: string };
+
+async function readWriteSource(path: string): Promise<string | null> {
+    try { return await fs.readFile(path, 'utf8'); }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        return null;
+    }
+}
+
+const writeHash = (source: string | null): string | null => source === null ? null : projectFileHash(source);
+
 /** Optional JSON-RPC field; the shared protocol file belongs to the timeline-open lane. */
 type TimelineRequest<T> = T & { editUri?: string };
 import { GenerationCandidates, readCandidateMeta, readPreferredModelIds } from './generation-candidates';
@@ -2325,30 +2342,22 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         this.requireWriteRequest(request?.captionsUri, request?.projectRootUri);
         const captionsPath = this.fsPath(request.captionsUri);
         return this.captionWrites.run(captionsPath, async () => {
-            const source = await fs.readFile(captionsPath, 'utf8');
-            const result = updateCaptionFieldsInSourceWithReport(source, request.captionId, {
-                text: request.text,
-                speaker: request.speaker,
-                unrecognized: request.unrecognized,
-                style: request.style,
-                displayTiming: request.displayTiming
-            });
-            const runs = request.text === undefined
-                ? { source: result.source, removedRuns: result.removedRuns }
-                : preserveRunsOutsideTextReplacement(source, result.source, request.captionId);
-            if (request.draft) {
-                this.client?.onWillWrite(URI.fromFilePath(captionsPath).toString());
-                await this.writeCaptionAtomic(captionsPath, runs.source);
-                this.notifyDidWrite(captionsPath, runs.source);
-            } else {
-                await this.writeProjectFileGuarded(captionsPath, runs.source);
-            }
-            const root = JSON.parse(source) as Array<{ id: string; text: string; display_text?: string }>
-                | { captions?: Array<{ id: string; text: string; display_text?: string }> };
-            const caption = (Array.isArray(root) ? root : root.captions)?.find(item => item.id === request.captionId);
-            return { committed: request.draft ? false : await this.commitWrite(this.fsPath(request.projectRootUri), '字幕の内容を変更'),
-                notices: captionEditNotices({ ...result, removedRuns: runs.removedRuns },
+            const { value: notices } = await this.updateCaptionFile(captionsPath, source => {
+                const result = updateCaptionFieldsInSourceWithReport(source, request.captionId, {
+                    text: request.text, speaker: request.speaker, unrecognized: request.unrecognized,
+                    style: request.style, displayTiming: request.displayTiming
+                });
+                const runs = request.text === undefined
+                    ? { source: result.source, removedRuns: result.removedRuns }
+                    : preserveRunsOutsideTextReplacement(source, result.source, request.captionId);
+                const root = JSON.parse(source) as Array<{ id: string; text: string; display_text?: string }>
+                    | { captions?: Array<{ id: string; text: string; display_text?: string }> };
+                const caption = (Array.isArray(root) ? root : root.captions)?.find(item => item.id === request.captionId);
+                return { next: runs.source, value: captionEditNotices({ ...result, removedRuns: runs.removedRuns },
                     caption?.display_text ?? caption?.text ?? '') };
+            }, { draft: request.draft });
+            return { committed: request.draft ? false : await this.commitWrite(this.fsPath(request.projectRootUri), '字幕の内容を変更'),
+                notices };
         }, request.draft ? request.captionId : undefined);
     }
 
@@ -2356,9 +2365,9 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         this.requireWriteRequest(request?.captionsUri, request?.projectRootUri);
         const captionsPath = this.fsPath(request.captionsUri);
         return this.captionWrites.run(captionsPath, async () => {
-            const source = await fs.readFile(captionsPath, 'utf8');
-            const updated = updateCaptionRunsInSource(source, request.captionId, request.edit);
-            await this.writeProjectFileGuarded(captionsPath, updated);
+            await this.updateCaptionFile(captionsPath, source => ({
+                next: updateCaptionRunsInSource(source, request.captionId, request.edit)
+            }));
             return { committed: await this.commitWrite(this.fsPath(request.projectRootUri), '字幕の文字範囲を変更') };
         });
     }
@@ -2367,9 +2376,9 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         this.requireWriteRequest(request?.captionsUri, request?.projectRootUri);
         const captionsPath = this.fsPath(request.captionsUri);
         return this.captionWrites.run(captionsPath, async () => {
-            const source = await fs.readFile(captionsPath, 'utf8');
-            const updated = updateCaptionTextStyleInSource(source, request.captionId, request.textStyle ?? {});
-            await this.writeProjectFileGuarded(captionsPath, updated);
+            await this.updateCaptionFile(captionsPath, source => ({
+                next: updateCaptionTextStyleInSource(source, request.captionId, request.textStyle ?? {})
+            }));
             return { committed: await this.commitWrite(this.fsPath(request.projectRootUri), '字幕のスタイルを変更') };
         });
     }
@@ -2378,20 +2387,21 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         this.requireWriteRequest(request?.captionsUri, request?.projectRootUri);
         const captionsPath = this.fsPath(request.captionsUri);
         return this.captionWrites.run(captionsPath, async () => {
-            const beforeSource = await fs.readFile(captionsPath, 'utf8');
             const editPath = timelineEditPathForCaptions(captionsPath, this.fsPath(request.projectRootUri));
-            const edit = await fs.readFile(editPath, 'utf8')
-                .then(source => JSON.parse(source) as { output?: { width: number; height: number } })
-                .catch(() => ({} as { output?: { width: number; height: number } }));
-            const updated = updateCaptionStylePresetInSource(beforeSource, request.captionIds, request.presetId,
-                { catalog: loadTextstyleCatalogSync({ env: process.env }).catalog, output: edit.output });
-            if (updated.changed === 0) {
-                return { committed: false, changed: 0, beforeSource };
-            }
-            await this.writeProjectFileGuarded(captionsPath, updated.source);
+            const editSource = await readWriteSource(editPath);
+            let output: { width: number; height: number } | undefined;
+            try { output = editSource === null ? undefined : JSON.parse(editSource)?.output; }
+            catch { /* Keep the preset usable when there is no readable output size. */ }
+            const catalog = loadTextstyleCatalogSync({ env: process.env }).catalog;
+            const { beforeSource, value: changed } = await this.updateCaptionFile(captionsPath, source => {
+                const updated = updateCaptionStylePresetInSource(source, request.captionIds, request.presetId,
+                    { catalog, output });
+                return { next: updated.changed ? updated.source : null, value: updated.changed };
+            }, { readDependency: { name: basename(editPath), source: editSource } });
+            if (!changed) return { committed: false, changed: 0, beforeSource };
             const projectRoot = this.fsPath(request.projectRootUri);
             this.queueEditCommit(projectRoot, '字幕スタイルを適用', [captionsPath]);
-            return { committed: false, changed: updated.changed, beforeSource };
+            return { committed: false, changed, beforeSource };
         });
     }
 
@@ -2399,21 +2409,20 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         this.requireWriteRequest(request?.captionsUri, request?.projectRootUri);
         const captionsPath = this.fsPath(request.captionsUri);
         return this.captionWrites.run(captionsPath, async () => {
-            const beforeSource = await fs.readFile(captionsPath, 'utf8');
-            const existingRoot = JSON.parse(beforeSource) as unknown;
-            const existingPolicy = existingRoot && !Array.isArray(existingRoot) && typeof existingRoot === 'object'
-                ? (existingRoot as { display_policy?: { word_style?: unknown } }).display_policy : undefined;
-            const inheritedWordStyle = existingPolicy?.word_style;
-            const policy = validateCaptionDisplayPolicy(request.displayPolicy?.word_style === undefined
-                && (inheritedWordStyle === 'none' || inheritedWordStyle === 'karaoke')
-                ? { ...request.displayPolicy, word_style: inheritedWordStyle }
-                : request.displayPolicy);
-            const updated = this.replaceCaptionDisplayPolicy(beforeSource, policy);
-            if (updated === beforeSource) return { committed: false, changed: 0, beforeSource };
-            await this.writeProjectFileGuarded(captionsPath, updated);
+            const { beforeSource, value: changed } = await this.updateCaptionFile(captionsPath, source => {
+                const root = JSON.parse(source) as { display_policy?: { word_style?: unknown } } | null;
+                const inheritedWordStyle = root?.display_policy?.word_style;
+                const policy = validateCaptionDisplayPolicy(request.displayPolicy?.word_style === undefined
+                    && (inheritedWordStyle === 'none' || inheritedWordStyle === 'karaoke')
+                    ? { ...request.displayPolicy, word_style: inheritedWordStyle }
+                    : request.displayPolicy);
+                const next = this.replaceCaptionDisplayPolicy(source, policy);
+                return { next: next === source ? null : next, value: next === source ? 0 : 1 };
+            });
+            if (!changed) return { committed: false, changed: 0, beforeSource };
             const projectRoot = this.fsPath(request.projectRootUri);
             this.queueEditCommit(projectRoot, '字幕の表示設定を変更', [captionsPath]);
-            return { committed: false, changed: 1, beforeSource };
+            return { committed: false, changed, beforeSource };
         });
     }
 
@@ -2493,10 +2502,9 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         this.requireWriteRequest(request?.captionsUri, request?.projectRootUri);
         const captionsPath = this.fsPath(request.captionsUri);
         return this.captionWrites.run(captionsPath, async () => {
-            const source = await fs.readFile(captionsPath, 'utf8');
-            const updated = shiftCaptionLine(source, request.captionId, request.deltaStart, request.deltaEnd);
-            await this.writeProjectFileGuarded(captionsPath, updated);
-            await this.refreshAnchorsAfterCaptionWrite(captionsPath);
+            await this.updateCaptionFile(captionsPath, source => ({
+                next: shiftCaptionLine(source, request.captionId, request.deltaStart, request.deltaEnd)
+            }), { refreshAnchors: true });
             return { committed: await this.commitWrite(this.fsPath(request.projectRootUri), '字幕のタイミングを調整') };
         });
     }
@@ -2505,17 +2513,9 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         this.requireWriteRequest(request?.captionsUri, request?.projectRootUri);
         const captionsPath = this.fsPath(request.captionsUri);
         return this.captionWrites.run(captionsPath, async () => {
-            const source = await fs.readFile(captionsPath, 'utf8');
-            const updated = setCaptionTimingLine(
-                source,
-                request.captionId,
-                request.start,
-                request.end,
-                request.timeDomain,
-                request.edited
-            );
-            await this.writeProjectFileGuarded(captionsPath, updated);
-            await this.refreshAnchorsAfterCaptionWrite(captionsPath);
+            await this.updateCaptionFile(captionsPath, source => ({
+                next: setCaptionTimingLine(source, request.captionId, request.start, request.end, request.timeDomain, request.edited)
+            }), { refreshAnchors: true });
             return { committed: await this.commitWrite(this.fsPath(request.projectRootUri), '字幕のタイミングを調整') };
         });
     }
@@ -2523,52 +2523,21 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
     async insertCaption(request: InsertCaptionRequest): Promise<WriteBackResult> {
         this.requireWriteRequest(request?.captionsUri, request?.projectRootUri);
         const captionsPath = this.fsPath(request.captionsUri);
-        return this.captionWrites.run(captionsPath, () => this.insertCaptionSerialized(request));
-    }
-
-    private async insertCaptionSerialized(request: InsertCaptionRequest): Promise<WriteBackResult> {
-        this.requireWriteRequest(request?.captionsUri, request?.projectRootUri);
-        const captionsPath = this.fsPath(request.captionsUri);
-        let source: string;
-        try {
-            source = await fs.readFile(captionsPath, 'utf8');
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-            source = '{"captions": []}\n';
-        }
-        const updated = insertCaptionLine(source, request.caption);
-        await this.writeProjectFileGuarded(captionsPath, updated);
-        await this.refreshAnchorsAfterCaptionWrite(captionsPath);
-        return { committed: await this.commitWrite(this.fsPath(request.projectRootUri), request.label ?? '字幕を複製') };
+        return this.captionWrites.run(captionsPath, async () => {
+            await this.updateCaptionFile(captionsPath, source => ({
+                next: insertCaptionLine(source, request.caption)
+            }), { create: true, refreshAnchors: true });
+            return { committed: await this.commitWrite(this.fsPath(request.projectRootUri), request.label ?? '字幕を複製') };
+        });
     }
 
     async removeCaption(request: RemoveCaptionRequest): Promise<WriteBackResult> {
         this.requireWriteRequest(request?.captionsUri, request?.projectRootUri);
         const captionsPath = this.fsPath(request.captionsUri);
         return this.captionWrites.run(captionsPath, async () => {
-            const source = await fs.readFile(captionsPath, 'utf8');
-            const updated = removeCaptionLine(source, request.captionId);
-            const editPath = timelineEditPathForCaptions(captionsPath, this.fsPath(request.projectRootUri));
-            let editSource: string | undefined;
-            try {
-                const current = await fs.readFile(editPath, 'utf8');
-                if (detectEditVersion(current) === 2) {
-                    const parsed = JSON.parse(current);
-                    const next = removeStyleAttachedItems(parsed, request.captionId);
-                    const refreshed = refreshItemAnchors(next as EditableEditV2, toAnchorCaptions(JSON.parse(updated)));
-                    for (const warning of refreshed.warnings) {
-                        console.warn(`[akari-annotations] item anchor ${warning.id}: ${warning.reason}`);
-                    }
-                    if (next !== parsed || refreshed.changes.length) editSource = `${JSON.stringify(refreshed.edit, null, 2)}\n`;
-                }
-            } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-                    console.warn('[akari-annotations] 字幕削除後のアンカー更新をスキップしました。', error);
-                }
-            }
-            await this.writeEditSnapshotUnlocked({ editUri: URI.fromFilePath(editPath).toString(),
-                projectRootUri: request.projectRootUri, captionsUri: request.captionsUri,
-                captionsSource: updated, ...(editSource ? { editSource } : {}) });
+            await this.updateCaptionFile(captionsPath, source => ({
+                next: removeCaptionLine(source, request.captionId)
+            }), { refreshAnchors: true, removedId: request.captionId });
             return { committed: await this.commitWrite(this.fsPath(request.projectRootUri), '字幕の複製を取り消し') };
         });
     }
@@ -2578,10 +2547,9 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         const captionsPath = this.fsPath(request.captionsUri);
         return this.captionWrites.run(captionsPath, async () => {
             const projectRoot = this.fsPath(request.projectRootUri);
-            const source = await fs.readFile(captionsPath, 'utf8');
-            const updated = splitCaptionLine(source, request.captionId, request.wordIndex, request.newCaptionId);
-            await this.writeProjectFileGuarded(captionsPath, updated);
-            await this.refreshAnchorsAfterCaptionWrite(captionsPath);
+            await this.updateCaptionFile(captionsPath, source => ({
+                next: splitCaptionLine(source, request.captionId, request.wordIndex, request.newCaptionId)
+            }), { refreshAnchors: true });
             const label = '字幕を分割';
             this.queueEditCommit(projectRoot, label, [captionsPath]);
             return { committed: false };
@@ -2593,10 +2561,9 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         const captionsPath = this.fsPath(request.captionsUri);
         return this.captionWrites.run(captionsPath, async () => {
             const projectRoot = this.fsPath(request.projectRootUri);
-            const source = await fs.readFile(captionsPath, 'utf8');
-            const updated = mergeCaptionLines(source, request.captionIds);
-            await this.writeProjectFileGuarded(captionsPath, updated);
-            await this.refreshAnchorsAfterCaptionWrite(captionsPath);
+            await this.updateCaptionFile(captionsPath, source => ({
+                next: mergeCaptionLines(source, request.captionIds)
+            }), { refreshAnchors: true });
             const label = '字幕を結合';
             this.queueEditCommit(projectRoot, label, [captionsPath]);
             return { committed: false };
@@ -2774,7 +2741,8 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         candidates[basename(editPath)] = editSource;
         for (const name of Object.keys(candidates)) this.client?.onWillWrite(URI.fromFilePath(join(projectDir, name)).toString());
         try {
-            await this.writeSnapshotCandidates(projectDir, candidates, {
+            await this.deferredLintBaseline.begin(projectDir, Object.keys(candidates));
+            await writeProjectFilesGuarded(projectDir, candidates, {
                 appVersion: await this.shellWriterVersion(),
                 onDidWrite: (filePath, text) => this.notifyDidWrite(filePath, text),
                 onLintResult: result => this.notifyDeferredLint(projectDir, result)
@@ -2896,13 +2864,6 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         return { committed: await this.commitWrite(this.fsPath(request.projectRootUri), '音声クリップを挿入') };
     }
 
-    /**
-     * edit.json（と必要なら captions.json）全文スナップショットの atomic 書き戻し。
-     * widget の FileService 直書き経路（タイムライントラック操作・undo/redo）の置き換え先
-     * 両ファイル同時変更は連続 atomic 保存し、末尾 debounce 後に最新の組を 1 回 lint する。
-     * 従来の FileService 直書きは git commit していなかったため、
-     * この RPC も commit しない（committed は常に false）。
-     */
     private captionCommandPath(request: { projectRootUri: string; editUri?: string; captionsUri?: string }):
         { root: string; captionsName: string; editName: string } {
         const projectRoot = this.fsPath(request.projectRootUri);
@@ -2930,24 +2891,26 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
             expectedHashes[captionsName] = request.expectedHashes.captions ?? null;
         if (request.expectedHashes && Object.prototype.hasOwnProperty.call(request.expectedHashes, 'edit'))
             expectedHashes[editName] = request.expectedHashes.edit ?? null;
-        try {
-            const result = await operation(root, {
-                expectedHashes, files: { captions: captionsName, edit: editName },
-                appVersion: await this.shellWriterVersion(),
-                onWillWrite: path => { this.client?.onWillWrite(URI.fromFilePath(path).toString()); },
-                onDidWrite: (path, text) => this.notifyDidWrite(path, text),
-                onLintResult: lint => this.client?.onLintResult({
-                    projectRootUri: request.projectRootUri, pass: lint.pass, errors: lint.errors,
-                    writtenFiles: [captionsName], findings: lint.findings
-                })
-            });
-            return { ok: true, ...result };
-        } catch (error) {
-            if (error instanceof ConflictError) return { ok: false, conflict: true, files: error.files, message: error.message };
-            if (error instanceof CaptionsInvalidError) return { ok: false, invalid: true,
-                diagnostics: error.diagnostics, message: error.message };
-            throw error;
-        }
+        return this.captionWrites.run(join(root, captionsName), async () => {
+            try {
+                const result = await operation(root, {
+                    expectedHashes, files: { captions: captionsName, edit: editName },
+                    appVersion: await this.shellWriterVersion(),
+                    onWillWrite: path => { this.client?.onWillWrite(URI.fromFilePath(path).toString()); },
+                    onDidWrite: (path, text) => this.notifyDidWrite(path, text),
+                    onLintResult: lint => this.client?.onLintResult({
+                        projectRootUri: request.projectRootUri, pass: lint.pass, errors: lint.errors,
+                        writtenFiles: [captionsName], findings: lint.findings
+                    })
+                });
+                return { ok: true, ...result };
+            } catch (error) {
+                if (error instanceof ConflictError) return { ok: false, conflict: true, files: error.files, message: error.message };
+                if (error instanceof CaptionsInvalidError) return { ok: false, invalid: true,
+                    diagnostics: error.diagnostics, message: error.message };
+                throw error;
+            }
+        });
     }
 
     async applyCaptionStyle(request: ApplyCaptionStyleRequest): Promise<CaptionCommandResult> {
@@ -3007,14 +2970,15 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
             : notices.join(t('annotationscommon.akariAnnotationsService.recovery.sentenceSeparator')) };
     }
 
-    async writeEditSnapshot(request: WriteEditSnapshotRequest): Promise<WriteBackResult> {
+    /** Caption snapshots commit with both expected hashes when the edit file changes with them. */
+    async writeEditSnapshot(request: CaptionSnapshotRequest): Promise<WriteBackResult> {
         if (typeof request.captionsSource !== 'string') return this.writeEditSnapshotUnlocked(request);
         const captionsPath = this.fsPath(request.captionsUri ?? URI.fromFilePath(
             timelineCaptionsPath(this.fsPath(request.editUri))).toString());
         return this.captionWrites.run(captionsPath, () => this.writeEditSnapshotUnlocked(request));
     }
 
-    private async writeEditSnapshotUnlocked(request: WriteEditSnapshotRequest): Promise<WriteBackResult> {
+    private async writeEditSnapshotUnlocked(request: CaptionSnapshotRequest): Promise<WriteBackResult> {
         this.requireWriteRequest(request?.editUri, request?.projectRootUri);
         if (typeof request.editSource !== 'string' && typeof request.captionsSource !== 'string') {
             throw new Error(t('annotationscommon.akariAnnotationsService.error.thereNothingWriteBack'));
@@ -3033,6 +2997,10 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
             }
             timelineEditPathForCaptions(captionsPath, this.fsPath(request.projectRootUri));
             candidates[basename(captionsPath)] = request.captionsSource;
+        }
+        if (typeof request.captionsSource === 'string') {
+            return this.writeCaptionSnapshot(projectDir, basename(editPath), basename(timelineCaptionsPath(editPath)),
+                candidates, request);
         }
         if (request.expectedHashes === undefined) for (const name of Object.keys(candidates)) {
             this.client?.onWillWrite(URI.fromFilePath(join(projectDir, name)).toString());
@@ -3086,37 +3054,127 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
     async restoreEditHistory(request: RestoreEditHistoryRequest): Promise<{ restored: EditHistoryEntry; snapshot: EditHistoryEntry | null }> {
         if (!request?.projectRootUri || !request.id) throw new Error(t('annotationscommon.akariAnnotationsService.error.couldNotIdentifyHistoryEntryRestore'));
         const projectDir = this.fsPath(request.projectRootUri);
-        return this.captionWrites.run(join(projectDir, 'captions.json'), () => restoreHistory(projectDir, request.id, {
-            write: async candidates => {
-                for (const name of Object.keys(candidates)) {
-                    this.client?.onWillWrite(URI.fromFilePath(join(projectDir, name)).toString());
+        return this.captionWrites.run(join(projectDir, 'captions.json'), async () => {
+            const entry = (await listHistory(projectDir)).find(item => item.id === request.id);
+            const originals = new Map(await Promise.all((entry?.files ?? []).map(async name =>
+                [name, writeHash(await readWriteSource(join(projectDir, name)))] as const)));
+            return restoreHistory(projectDir, request.id, {
+                write: async candidates => {
+                    const files = Object.fromEntries(Object.entries(candidates).map(([name, next]) => {
+                        if (!originals.has(name)) throw new ConflictError([name]);
+                        return [name, { next, expectedHash: originals.get(name)! }];
+                    }));
+                    await this.writeCaptionTransaction(projectDir, 'restore-history', files);
                 }
-                await this.writeSnapshotCandidates(projectDir, candidates, {
-                    appVersion: await this.shellWriterVersion(),
-                    onDidWrite: (filePath, text) => this.notifyDidWrite(filePath, text),
-                    onLintResult: result => this.notifyDeferredLint(projectDir, result)
-                });
-            }
-        }));
+            });
+        });
     }
 
-    private async writeSnapshotCandidates(projectDir: string, candidates: Record<string, string>,
-        options: Parameters<typeof writeProjectFilesGuarded>[2]): Promise<void> {
-        await this.deferredLintBaseline.begin(projectDir, Object.keys(candidates));
-        const other = { ...candidates };
-        const captions = Object.entries(candidates).filter(([name]) => this.isCaptionsFileName(name));
-        for (const [name] of captions) delete other[name];
-        if (Object.keys(other).length) await writeProjectFilesGuarded(projectDir, other, options);
-        for (const [name, content] of captions) {
-            const filePath = join(projectDir, name);
-            await this.writeCaptionAtomic(filePath, content);
-            options?.onDidWrite?.(filePath, content);
-            scheduleProjectLint(projectDir, options);
+    private async writeCaptionSnapshot(projectDir: string, editName: string, captionsName: string,
+        candidates: Record<string, string>, request: CaptionSnapshotRequest): Promise<WriteBackResult> {
+        const editHash = request.expectedHashes?.edit !== undefined
+            ? request.expectedHashes.edit
+            : editName in candidates ? writeHash(request.editBaseSource ?? await readWriteSource(join(projectDir, editName))) : undefined;
+        const path = join(projectDir, captionsName);
+        const snapshot = request.captionsBaseSource;
+        let hash = request.expectedHashes?.captions !== undefined ? request.expectedHashes.captions
+            : snapshot === undefined ? writeHash(await readWriteSource(path)) : projectFileHash(snapshot);
+        let next = candidates[captionsName];
+        for (let attempt = 1; ; attempt++) {
+            const files: Record<string, CaptionFileWrite> = { [captionsName]: { expectedHash: hash, next } };
+            if (editHash !== undefined) files[editName] = { expectedHash: editHash, next: candidates[editName] ?? null };
+            try {
+                await this.writeCaptionTransaction(projectDir, 'caption-snapshot', files,
+                    { writeUnchanged: request.expectedHashes === undefined && snapshot === undefined });
+                return { committed: false };
+            } catch (error) {
+                if (!(error instanceof ConflictError)) throw error;
+                if (attempt < CAPTION_WRITE_ATTEMPTS && snapshot !== undefined && !(editName in candidates)
+                    && error.files.every(name => name === captionsName)) {
+                    const latest = await readWriteSource(path);
+                    if (latest !== null) {
+                        try {
+                            next = rebaseCaptionSource(snapshot, candidates[captionsName], latest, captionsName);
+                            hash = projectFileHash(latest);
+                            continue;
+                        } catch (rebaseError) {
+                            if (!(rebaseError instanceof ConflictError || rebaseError instanceof SyntaxError)) throw rebaseError;
+                        }
+                    }
+                }
+                return { committed: false, conflict: true, files: error.files, message: error.message };
+            }
         }
     }
 
-    private isCaptionsFileName(name: string): boolean {
-        return /^captions(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)?\.json$/u.test(name);
+    private async updateCaptionFile<T>(path: string, plan: (source: string) => { next: string | null; value?: T },
+        options: { draft?: boolean; create?: boolean; refreshAnchors?: boolean; removedId?: string;
+            readDependency?: { name: string; source: string | null } } = {}): Promise<{ beforeSource: string; value?: T }> {
+        const name = basename(path);
+        const projectDir = dirname(path);
+        const before = options.create ? await readWriteSource(path) : await fs.readFile(path, 'utf8');
+        const original = plan(before ?? EMPTY_CAPTIONS);
+        let current = before;
+        let result = original;
+        for (let attempt = 1; ; attempt++) {
+            const related = options.refreshAnchors && result.next !== null
+                ? await this.planCaptionAnchorRefresh(path, result.next, options.removedId) : undefined;
+            const dependencies: Record<string, CaptionFileWrite> = {};
+            if (related) dependencies[related.name] = related.file;
+            if (options.readDependency) dependencies[options.readDependency.name] = {
+                expectedHash: writeHash(options.readDependency.source), next: null
+            };
+            const hash = writeHash(current);
+            try {
+                if (result.next === null) {
+                    await this.writeCaptionTransaction(projectDir, 'caption-edit', {
+                        [name]: { expectedHash: hash, next: result.next }, ...dependencies
+                    }, { draft: options.draft });
+                } else {
+                    await this.writeProjectFileGuarded(path, result.next,
+                        { expectedHash: hash, draft: options.draft, dependencies });
+                }
+                return { beforeSource: current ?? EMPTY_CAPTIONS, value: result.value };
+            } catch (error) {
+                if (!(error instanceof ConflictError) || attempt >= CAPTION_WRITE_ATTEMPTS
+                    || options.readDependency && error.files.includes(options.readDependency.name)) throw error;
+                current = await readWriteSource(path);
+                if (current === null) throw error;
+                const base = before ?? EMPTY_CAPTIONS;
+                try {
+                    rebaseCaptionSource(base, original.next ?? base, current, name, true);
+                    result = plan(current);
+                    // An operation can touch a field that was already at the requested value in the first read.
+                    rebaseCaptionSource(current, result.next ?? current, base, name, true);
+                } catch {
+                    throw error;
+                }
+            }
+        }
+    }
+
+    private async writeCaptionTransaction(projectDir: string, label: string, files: Record<string, CaptionFileWrite>,
+        { draft = false, writeUnchanged = true }: { draft?: boolean; writeUnchanged?: boolean } = {}): Promise<void> {
+        const writes = Object.keys(files).filter(name => files[name].next !== null);
+        for (const name of writes) {
+            if (name.startsWith('edit.')) assertNoCamelCaseTransitionOut(files[name].next!);
+        }
+        if (!draft && writes.length) {
+            await this.deferredLintBaseline.begin(projectDir, writes);
+            await captureProjectLintBaseline(projectDir);
+        }
+        const result = await writeProjectFilesTransactional(projectDir, { files, label }, {
+            waitTimeoutMs: CAPTION_LOCK_WAIT_MS, writeUnchanged,
+            onRecovered: notice => console.warn(notice),
+            onWillWrite: path => this.client?.onWillWrite(URI.fromFilePath(path).toString()),
+            onDidWrite: async (path, content, name) => {
+                if (name.startsWith('edit.')) await writeSavedByStamp(projectDir, await this.shellWriterVersion());
+                this.notifyDidWrite(path, content);
+            }
+        });
+        if (!draft && result.written.length) {
+            scheduleProjectLint(projectDir, { onLintResult: lint => this.notifyDeferredLint(projectDir, lint) });
+        }
     }
 
     private async notifyDeferredLint(projectDir: string, result: EditLintGateResult): Promise<void> {
@@ -3146,23 +3204,22 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
     }
 
     /**
-     * edit.json / captions.json への唯一の正規書き込み経路。atomic 保存を先に完了し、
+     * 単一の編集操作を保存してから、
      * packages/edit-store の末尾 debounce でプロセス内 lint を走らせる。lint の失敗は
      * client 通知からフッター警告 + undo 導線として扱い、保存自体は fail-open で維持する。
      */
-    protected async writeProjectFileGuarded(filePath: string, content: string): Promise<void> {
+    protected async writeProjectFileGuarded(filePath: string, content: string,
+        captionWrite?: { expectedHash: string | null; draft?: boolean;
+            dependencies: Record<string, CaptionFileWrite> }): Promise<void> {
         const projectDir = dirname(filePath);
-        await this.deferredLintBaseline.begin(projectDir, [basename(filePath)]);
-        this.client?.onWillWrite(URI.fromFilePath(filePath).toString());
-        if (this.isCaptionsFileName(basename(filePath))) {
-            await this.writeCaptionAtomic(filePath, content);
-            this.notifyDidWrite(filePath, content);
-            scheduleProjectLint(projectDir, {
-                appVersion: await this.shellWriterVersion(),
-                onLintResult: result => this.notifyDeferredLint(projectDir, result)
-            });
+        if (captionWrite) {
+            await this.writeCaptionTransaction(projectDir, 'caption-edit',
+                { [basename(filePath)]: { expectedHash: captionWrite.expectedHash, next: content },
+                    ...captionWrite.dependencies }, { draft: captionWrite.draft });
             return;
         }
+        await this.deferredLintBaseline.begin(projectDir, [basename(filePath)]);
+        this.client?.onWillWrite(URI.fromFilePath(filePath).toString());
         await writeProjectFilesGuarded(projectDir, { [basename(filePath)]: content }, {
             appVersion: await this.shellWriterVersion(),
             onDidWrite: (written, text) => this.notifyDidWrite(written, text),
@@ -3170,27 +3227,25 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         });
     }
 
-    private async refreshAnchorsAfterCaptionWrite(captionsPath: string): Promise<void> {
+    private async planCaptionAnchorRefresh(captionsPath: string, next: string, removedId?: string):
+        Promise<{ name: string; file: CaptionFileWrite } | undefined> {
         const editPath = timelineEditPathForCaptions(captionsPath, dirname(captionsPath));
         try {
-            const editSource = await fs.readFile(editPath, 'utf8');
-            if (detectEditVersion(editSource) !== 2) return;
-            const captionsRaw = JSON.parse(await fs.readFile(captionsPath, 'utf8')) as unknown;
-            const refreshed = refreshItemAnchors(
-                JSON.parse(editSource) as EditableEditV2,
-                toAnchorCaptions(captionsRaw)
-            );
-            for (const warning of refreshed.warnings) {
-                console.warn(`[akari-annotations] item anchor ${warning.id}: ${warning.reason}`);
+            const source = await readWriteSource(editPath);
+            let content: string | null = null;
+            if (source !== null && detectEditVersion(source) === 2) {
+                const parsed = JSON.parse(source);
+                const edit = removedId ? removeStyleAttachedItems(parsed, removedId) : parsed;
+                const refreshed = refreshItemAnchors(edit as EditableEditV2, toAnchorCaptions(JSON.parse(next)));
+                for (const warning of refreshed.warnings) {
+                    console.warn(`[akari-annotations] item anchor ${warning.id}: ${warning.reason}`);
+                }
+                if (edit !== parsed || refreshed.changes.length > 0) content = `${JSON.stringify(refreshed.edit, null, 2)}\n`;
             }
-            if (refreshed.changes.length > 0) {
-                await this.writeProjectFileGuarded(editPath, `${JSON.stringify(refreshed.edit, null, 2)}\n`);
-            }
+            return { name: basename(editPath), file: { expectedHash: writeHash(source), next: content } };
         } catch (error) {
-            const code = error && typeof error === 'object' ? (error as NodeJS.ErrnoException).code : undefined;
-            if (code !== 'ENOENT') {
-                console.warn('[akari-annotations] 字幕保存後のアンカー更新をスキップしました。', error);
-            }
+            console.warn('[akari-annotations] 字幕保存後のアンカー更新をスキップしました。', error);
+            return undefined;
         }
     }
 
@@ -3420,23 +3475,6 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
     /** lint 対象外ファイル（review.json / canvas / events）用。edit.json / captions.json は writeProjectFileGuarded を使うこと。 */
     protected async writeAtomic(destination: string, content: string): Promise<void> {
         await writeAtomic(destination, content);
-    }
-
-    private async writeCaptionAtomic(destination: string, content: string): Promise<void> {
-        const hasAkari = await fs.stat(join(dirname(destination), '.akari'))
-            .then(stat => stat.isDirectory()).catch(error => {
-                if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-                throw error;
-            });
-        const temporary = captionTemporaryPath(destination, hasAkari);
-        await fs.mkdir(dirname(temporary), { recursive: true });
-        try {
-            await fs.writeFile(temporary, content, 'utf8');
-            await renameWithRetry(temporary, destination);
-        } catch (error) {
-            await fs.rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
     }
 
     async listAdjustLuts({ projectRootUri }: ListAdjustLutsRequest): Promise<ListAdjustLutsResult> {

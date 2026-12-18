@@ -1,5 +1,3 @@
-import { dirname, join } from 'path';
-
 type Job<T> = { run: () => Promise<T>; draftKey?: string; listeners: Array<{
     resolve: (value: T) => void; reject: (error: unknown) => void;
 }> };
@@ -45,12 +43,4 @@ export class CaptionWriteQueue {
         state.active = false;
         this.files.delete(file);
     }
-}
-
-let sequence = 0;
-
-export function captionTemporaryPath(destination: string, hasAkari: boolean,
-    pid = process.pid, random = Math.random): string {
-    const folder = hasAkari ? join(dirname(destination), '.akari', 'cache', 'write-tmp') : dirname(destination);
-    return join(folder, `${destination.split(/[\\/]/u).pop()}.${pid}.${++sequence}.${random().toString(36).slice(2)}.tmp`);
 }

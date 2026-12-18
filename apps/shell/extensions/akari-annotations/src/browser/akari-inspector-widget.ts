@@ -1,3 +1,5 @@
+import { writeCaptionSnapshot } from './caption-snapshot-write';
+import { projectFileContentHash } from '@akari-video/edit-store/lib/caption-hash';
 import { pluralCountForDisplay } from '../common/plural-display-count';
 import { t } from '@akari-video/i18n';
 import URI from '@theia/core/lib/common/uri';
@@ -4784,18 +4786,20 @@ export class AkariInspectorWidget extends BaseWidget {
                 const before = await readCaptions();
                 const result = captionWordStyleWrite(before, ids, style, settings);
                 const after = result.source;
-                await this.layerAudioService.writeEditSnapshot({
+                await writeCaptionSnapshot(this.layerAudioService, {
                     editUri: edit.toString(), projectRootUri: root.toString(),
-                    captionsUri: captions.toString(), captionsSource: after
+                    captionsUri: captions.toString(), captionsSource: after,
+                    expectedHashes: { captions: projectFileContentHash(before) }
                 });
                 this.history.pushPreviewCaptionWrite({
                     editUri: edit.toString(), captionsUri: captions.toString(), before, after, label
                 }, {
                     read: async () => (await this.fileService.readFile(captions)).value.toString(),
                     write: async (change, content) => {
-                        await this.layerAudioService.writeEditSnapshot({
+                        await writeCaptionSnapshot(this.layerAudioService, {
                             editUri: change.editUri, projectRootUri: root.toString(),
-                            captionsUri: change.captionsUri, captionsSource: content
+                            captionsUri: change.captionsUri, captionsSource: content,
+                            expectedHashes: { captions: projectFileContentHash(content === change.before ? change.after : change.before) }
                         });
                         if (!this.isDisposed && this.model.snapshot?.kind === 'caption'
                             && this.model.snapshot.id === snapshot.id) this.render();
@@ -4837,9 +4841,9 @@ export class AkariInspectorWidget extends BaseWidget {
                     const { root, captions, edit } = paths();
                     const source = await readCaptions();
                     const captionsSource = upsertCaptionEmphasis(source, snapshot.id, wordIndex, style);
-                    await this.layerAudioService.writeEditSnapshot({
+                    await writeCaptionSnapshot(this.layerAudioService, {
                         editUri: edit.toString(), projectRootUri: root.toString(),
-                        captionsUri: captions.toString(), captionsSource
+                        captionsUri: captions.toString(), captionsSource, captionsBaseSource: source
                     });
                     return { ok: true };
                 } catch (error) {

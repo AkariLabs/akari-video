@@ -1,3 +1,5 @@
+import { writeCaptionSnapshot } from '../lib/browser/caption-snapshot-write.js';
+import { projectFileContentHash } from '@akari-video/edit-store/lib/caption-hash';
 import { setLanguage, t as annotationT, setLanguage as setAnnotationLanguage } from '@akari-video/i18n';
 import * as annotationI18n from '@akari-video/i18n';
 import { readInspectorSource } from './helpers/inspector-source.mjs';
@@ -264,7 +266,9 @@ test('inspector のカラオケは 1 操作 1 履歴で undo/redo でき、外�
         compilerOptions: { target: ts.ScriptTarget.ES2021 }
     }).outputText;
     const Harness = new Function('readCaptionMotionCue', 'readOwnerMotion', 'upsertCaptionEmphasis', 'captionWordStyleWrite',
-        `${compiled}; return Harness;`)(readCaptionMotionCue, readOwnerMotion, upsertCaptionEmphasis, captionWordStyleWrite);
+        'writeCaptionSnapshot', 'projectFileContentHash', `${compiled}; return Harness;`)(
+        readCaptionMotionCue, readOwnerMotion, upsertCaptionEmphasis, captionWordStyleWrite,
+        writeCaptionSnapshot, projectFileContentHash);
     const instance = new Harness();
     const root = { toString: () => 'project', resolve: name => ({ toString: () => `project/${name}` }) };
     let captionSource = JSON.stringify([cue]);
@@ -301,6 +305,7 @@ test('inspector のカラオケは 1 操作 1 履歴で undo/redo でき、外�
     const before = captionSource;
     assert.deepEqual(await services.setKaraoke({ done_color: '#fb923c', fill: 'char' }, true), { ok: true });
     assert.equal(calls.length, 3);
+    assert.equal(calls[2][1].expectedHashes.captions, projectFileContentHash(before));
     assert.deepEqual(JSON.parse(calls[2][1].captionsSource).captions[0].text_style.karaoke,
         { done_color: '#fb923c', fill: 'char' });
     assert.equal(JSON.parse(calls[2][1].captionsSource).captions[0].style, 'karaoke');
@@ -336,7 +341,9 @@ test('複数行と袋の語表示は時刻なしを除外して件数を通知�
         compilerOptions: { target: ts.ScriptTarget.ES2021 }
     }).outputText;
     const Harness = new Function('readCaptionMotionCue', 'readOwnerMotion', 'upsertCaptionEmphasis', 'captionWordStyleWrite',
-        `${compiled}; return Harness;`)(readCaptionMotionCue, readOwnerMotion, upsertCaptionEmphasis, captionWordStyleWrite);
+        'writeCaptionSnapshot', 'projectFileContentHash', `${compiled}; return Harness;`)(
+        readCaptionMotionCue, readOwnerMotion, upsertCaptionEmphasis, captionWordStyleWrite,
+        writeCaptionSnapshot, projectFileContentHash);
     const instance = new Harness();
     const root = { toString: () => 'project', resolve: name => ({ toString: () => `project/${name}` }) };
     let captionSource = JSON.stringify({ captions: [

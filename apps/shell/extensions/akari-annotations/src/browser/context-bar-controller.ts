@@ -1,3 +1,5 @@
+import { writeCaptionSnapshot } from './caption-snapshot-write';
+import type { AkariAnnotationsService } from '../common/akari-annotations-protocol';
 import { t } from '@akari-video/i18n';
 import { CommandRegistry, Disposable, DisposableCollection, MessageService } from '@theia/core/lib/common';
 import type { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
@@ -255,7 +257,7 @@ export class ContextBarController implements Disposable {
                     const access = widget as unknown as {
                         location?: { captionsUri?: { toString(): string }; editUri?: { toString(): string }; root: { toString(): string } };
                         fileService: { readFile(uri: unknown): Promise<{ value: { toString(): string } }> };
-                        annotationsService: { writeEditSnapshot(value: Record<string, unknown>): Promise<unknown> };
+                        annotationsService: Pick<AkariAnnotationsService, 'writeEditSnapshot'>;
                         pushHistory(entry: { label: string; undo(): Promise<void>; redo(): Promise<void> }): void;
                         reloadCaptionStyles(): Promise<void>;
                         reloadCaptions(): Promise<void>;
@@ -275,9 +277,9 @@ export class ContextBarController implements Disposable {
                             },
                             writeSource: async captionsSource => {
                                 paintOnly = captionPaintOnlyChange(currentSource, captionsSource);
+                                await writeCaptionSnapshot(access.annotationsService, {
+                                    editUri, projectRootUri, captionsUri, captionsSource, captionsBaseSource: currentSource });
                                 currentSource = captionsSource;
-                                await access.annotationsService.writeEditSnapshot({
-                                    editUri, projectRootUri, captionsUri, captionsSource });
                             },
                             recordHistory: entry => access.pushHistory(entry),
                             reload: () => paintOnly ? access.reloadCaptionStyles() : access.reloadCaptions()

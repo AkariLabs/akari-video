@@ -554,6 +554,7 @@ import { AkariAnnotationsClientImpl } from './akari-annotations-client';
 import { AkariEditHistoryService, HistoryEntry, HistoryExecution } from './akari-edit-history-service';
 import { projectFileContentHash } from '@akari-video/edit-store';
 import { captionCommandHistory } from './caption-command-history';
+import { captionTextSnapshot, writeCaptionSnapshot } from './caption-snapshot-write';
 import { offerCaptionLookMigration } from './caption-look-migration-offer';
 import { ReviewModel } from './review-model';
 import {
@@ -1384,7 +1385,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
     protected scriptLines: ScriptLines | undefined;
     protected scriptReloadGeneration = 0;
     protected captions: CaptionRecord[] = [];
-    protected readonly captionTextSessions = new Map<string, { before: string }>();
+    protected readonly captionTextSessions = new Map<string, { before: string; saved: string }>();
     protected captionDisplayLocale = 'ja';
     protected hasCaptionDisplayPolicy = false;
     protected lastAppliedCaptionsSource: string | undefined;
@@ -3817,10 +3818,15 @@ export class AkariAnnotationsWidget extends BaseWidget {
                         const key = `${captionsUri}\0${request.id}`;
                         if (request.phase === 'draft') {
                             if (!request.value.trim()) return { ok: true };
-                            if (!this.captionTextSessions.has(key)) this.captionTextSessions.set(key, { before: await read() });
+                            if (!this.captionTextSessions.has(key)) {
+                                const before = await read();
+                                this.captionTextSessions.set(key, { before, saved: before });
+                            }
                             const reloadGeneration = this.captionReloadGeneration;
                             await this.annotationsService.setCaptionFields({ captionsUri, projectRootUri,
                                 captionId: request.id, text: request.value, draft: true });
+                            const session = this.captionTextSessions.get(key);
+                            if (session) session.saved = await read();
                             if (reloadGeneration === this.captionReloadGeneration) {
                                 await this.reloadCaptionsFromSource(undefined, true);
                             }
@@ -3830,20 +3836,21 @@ export class AkariAnnotationsWidget extends BaseWidget {
                         this.captionTextSessions.delete(key);
                         if (request.phase === 'cancel' && !session) return { ok: true };
                         if (session) {
-                            const restore = async (captionsSource: string): Promise<void> => {
-                                await this.annotationsService.writeEditSnapshot({ editUri: location.editUri.toString(),
-                                    projectRootUri, captionsUri, captionsSource });
+                            const restore = async (captionsSource: string, captionsBaseSource: string): Promise<void> => {
+                                await writeCaptionSnapshot(this.annotationsService, { editUri: location.editUri.toString(),
+                                    projectRootUri, captionsUri, captionsSource: captionTextSnapshot(captionsSource, request.id),
+                                    captionsBaseSource: captionTextSnapshot(captionsBaseSource, request.id) });
                                 await this.reloadCaptions();
                             };
                             if (request.phase === 'cancel') {
-                                await restore(session.before);
+                                await restore(session.before, session.saved);
                                 return { ok: true };
                             }
                             await this.annotationsService.setCaptionFields({
                                 captionsUri, projectRootUri, captionId: request.id, text: request.value });
                             const after = await read();
                             if (after !== session.before) this.pushHistory({ label: t('annotations.annotationsWidget.ui.captionTextChangedLabel'),
-                                undo: () => restore(session.before), redo: () => restore(after) });
+                                undo: () => restore(session.before, after), redo: () => restore(after, session.before) });
                             await this.reloadCaptions();
                             this.hideNotice();
                             this.footer.textContent = t('annotations.annotationsWidget.ui.captionUpdatedMessage');
@@ -5345,7 +5352,8 @@ export class AkariAnnotationsWidget extends BaseWidget {
         this.placingText = true;
         try {
             const editSource = (await this.fileService.readFile(location.editUri)).value.toString();
-            const source = await this.fileService.exists(location.captionsUri)
+            const hasCaptions = await this.fileService.exists(location.captionsUri);
+            const source = hasCaptions
                 ? (await this.fileService.readFile(location.captionsUri)).value.toString() : '{"captions": []}';
             const parsedCaptions = parseCaptions(source);
             const captions = parsedCaptions.captions;
@@ -5408,21 +5416,29 @@ export class AkariAnnotationsWidget extends BaseWidget {
                     const editAfter = placeTreeV2CaptionIntoCanvas(anchored as unknown as EditV2Document,
                         { id: caption.id, at: this.frameAt(caption.start),
                             duration: Math.max(1, this.frameAt(caption.end - caption.start)) }, canvas.id).document;
-                    await this.annotationsService.writeEditSnapshot({
+                    const request = {
                         editUri: location.editUri!.toString(), projectRootUri: location.root.toString(),
                         captionsUri: location.captionsUri.toString(), captionsSource,
+                        editBaseSource: editSource,
+                        ...(hasCaptions ? { captionsBaseSource: source } : { expectedHashes: { captions: null } }),
                         editSource: `${JSON.stringify(editAfter, null, 2)}\n`
-                    });
+                    };
+                    const result = await this.annotationsService.writeEditSnapshot(request);
+                    if (result?.conflict) throw new Error(result.message);
                 } else if (attachedParts.length && options.myStyle?.uid) {
                     const captionsSource = insertCaptionLine(source, caption);
                     const next = applyMyStyleAttachedParts(JSON.parse(editSource), toAnchorCaptions(JSON.parse(captionsSource)),
                         [caption.id], options.myStyle.uid, attachedParts);
                     const editAfter = resolveItemAnchors(next as unknown as EditV2, toAnchorCaptions(JSON.parse(captionsSource))).edit;
-                    await this.annotationsService.writeEditSnapshot({
+                    const request = {
                         editUri: location.editUri!.toString(), projectRootUri: location.root.toString(),
                         captionsUri: location.captionsUri.toString(), captionsSource,
+                        editBaseSource: editSource,
+                        ...(hasCaptions ? { captionsBaseSource: source } : { expectedHashes: { captions: null } }),
                         editSource: `${JSON.stringify(editAfter, null, 2)}\n`
-                    });
+                    };
+                    const result = await this.annotationsService.writeEditSnapshot(request);
+                    if (result?.conflict) throw new Error(result.message);
                 } else {
                     await this.annotationsService.insertCaption({
                         captionsUri: location.captionsUri.toString(), projectRootUri: location.root.toString(),
@@ -5569,18 +5585,24 @@ export class AkariAnnotationsWidget extends BaseWidget {
         await operation();
         const after = await read();
         if (before.edit === after.edit && before.captions === after.captions) return;
-        const restore = async (snapshot: typeof before): Promise<void> => {
-            await this.annotationsService.writeEditSnapshot({
+        const restore = async (snapshot: typeof before, expected: typeof before): Promise<void> => {
+            const request = {
                 editUri: editUri.toString(), projectRootUri: location.root.toString(), editSource: snapshot.edit,
-                captionsUri: location.captionsUri.toString(), captionsSource: snapshot.captions
-            });
+                captionsUri: location.captionsUri.toString(), captionsSource: snapshot.captions,
+                ...(snapshot.captions === undefined ? {} : {
+                    captionsBaseSource: expected.captions, editBaseSource: expected.edit,
+                    ...(expected.captions === undefined ? { expectedHashes: { captions: null } } : {})
+                })
+            };
+            const result = await this.annotationsService.writeEditSnapshot(request);
+            if (result?.conflict) throw new Error(result.message);
             if (snapshot.captions === undefined && await this.fileService.exists(location.captionsUri)) {
                 await this.fileService.delete(location.captionsUri);
             }
             await this.reloadEdit();
             await this.reloadCaptions();
         };
-        this.pushHistory({ label, undo: () => restore(before), redo: () => restore(after) });
+        this.pushHistory({ label, undo: () => restore(before, after), redo: () => restore(after, before) });
     }
 
     async openReadAloud(options: { captionIds: readonly string[]; replaceIds?: string[] }): Promise<void> {
@@ -5853,12 +5875,19 @@ export class AkariAnnotationsWidget extends BaseWidget {
         const captionsUri = location.captionsUri.toString();
         const projectRootUri = location.root.toString();
         const editUri = location.editUri.toString();
+        let currentSource = '';
         return applyCaptionContextPreset(id, presetId, targetIds, {
-            readSource: async () => (await this.fileService.readFile(location.captionsUri)).value.toString(),
+            readSource: async () => {
+                currentSource = (await this.fileService.readFile(location.captionsUri)).value.toString();
+                return currentSource;
+            },
             setPreset: (ids, value) => this.annotationsService.setCaptionStylePreset({
                 captionsUri, projectRootUri, captionIds: ids, presetId: value }),
-            writeSource: async source => { await this.annotationsService.writeEditSnapshot({
-                editUri, projectRootUri, captionsUri, captionsSource: source }); },
+            writeSource: async source => {
+                await writeCaptionSnapshot(this.annotationsService, { editUri, projectRootUri, captionsUri,
+                    captionsSource: source, expectedHashes: { captions: projectFileContentHash(currentSource) } });
+                currentSource = source;
+            },
             recordHistory: entry => this.pushHistory(entry),
             reload: () => this.reloadCaptions()
         });
@@ -7170,17 +7199,20 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 return;
             }
             let editAfter = `${JSON.stringify(value, undefined, 2)}\n`;
-            await this.writeTimelineSnapshots(editAfter, captionsAfter);
+            await this.writeTimelineSnapshots(editAfter, captionsAfter,
+                { edit: editBefore, captions: captionsBefore });
             await this.reloadAll();
             editAfter = (await this.fileService.readFile(location.editUri)).value.toString();
             this.pushHistory({
                 label: t('annotations.timeline.text.deleteMultipleItems'),
                 undo: async () => {
-                    await this.writeTimelineSnapshots(editBefore, captionsBefore);
+                    await this.writeTimelineSnapshots(editBefore, captionsBefore,
+                        { edit: editAfter, captions: captionsAfter });
                     await this.reloadAll();
                 },
                 redo: async () => {
-                    await this.writeTimelineSnapshots(editAfter, captionsAfter);
+                    await this.writeTimelineSnapshots(editAfter, captionsAfter,
+                        { edit: editBefore, captions: captionsBefore });
                     await this.reloadAll();
                 }
             });
@@ -16055,15 +16087,18 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 : undefined;
             const editAfter = stringifyEditV2(removeV2Track(JSON.parse(editBefore) as EditV2Document, trackId));
             const captionsAfter = track.kind === 'captions' ? '[]\n' : undefined;
-            await this.writeTimelineSnapshots(editAfter, captionsAfter);
+            await this.writeTimelineSnapshots(editAfter, captionsAfter,
+                { edit: editBefore, captions: captionsBefore });
             this.pushHistory({
                 label: t('annotations.timeline.text.deleteTrack'),
                 undo: async () => {
-                    await this.writeTimelineSnapshots(editBefore, captionsBefore);
+                    await this.writeTimelineSnapshots(editBefore, captionsBefore,
+                        { edit: editAfter, captions: captionsAfter });
                     await this.reloadAll();
                 },
                 redo: async () => {
-                    await this.writeTimelineSnapshots(editAfter, captionsAfter);
+                    await this.writeTimelineSnapshots(editAfter, captionsAfter,
+                        { edit: editBefore, captions: captionsBefore });
                     await this.reloadAll();
                 }
             });
@@ -16076,12 +16111,13 @@ export class AkariAnnotationsWidget extends BaseWidget {
         }
     }
 
-    protected async writeTimelineSnapshots(editSource: string, captionsSource?: string): Promise<void> {
+    protected async writeTimelineSnapshots(editSource: string, captionsSource?: string,
+        expected?: { edit: string; captions?: string }): Promise<void> {
         if (!this.location?.editUri) {
             return;
         }
         // edit.json と captions.json の同時変更は保存後 debounce で最新の組だけ検証される。
-        await this.writeEditSnapshotGuarded(editSource, captionsSource);
+        await this.writeEditSnapshotGuarded(editSource, captionsSource, expected);
     }
 
     protected cutItemId(index: number): string {
@@ -16220,7 +16256,8 @@ export class AkariAnnotationsWidget extends BaseWidget {
         await this.writeMotionChanges(motionChanges, 'after');
         if (options?.optimistic && options.reload !== false) await this.reloadEdit(after);
         try {
-            await this.writeEditSnapshotGuarded(after, options?.captions?.after);
+            await this.writeEditSnapshotGuarded(after, options?.captions?.after,
+                options?.captions && { captions: options.captions.before, edit: diskBefore });
         } catch (error) {
             await this.writeMotionChanges(motionChanges, 'before');
             if (options?.optimistic) await this.reloadEdit();
@@ -16232,13 +16269,15 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 ...(options?.trial ? { before, after } : {}),
                 undo: async () => {
                     await this.writeMotionChanges(motionChanges, 'before');
-                    await this.writeEditSnapshotGuarded(before, options?.captions?.before);
+                    await this.writeEditSnapshotGuarded(before, options?.captions?.before,
+                        options?.captions && { captions: options.captions.after, edit: after });
                     await this.reloadEdit();
                     if (options?.captions) await this.reloadCaptions();
                 },
                 redo: async () => {
                     await this.writeMotionChanges(motionChanges, 'after');
-                    await this.writeEditSnapshotGuarded(after, options?.captions?.after);
+                    await this.writeEditSnapshotGuarded(after, options?.captions?.after,
+                        options?.captions && { captions: options.captions.before, edit: before });
                     await this.reloadEdit();
                     if (options?.captions) await this.reloadCaptions();
                 }
@@ -16338,18 +16377,24 @@ export class AkariAnnotationsWidget extends BaseWidget {
      * FileService 直書きの置き換え: 全文スナップショットも RPC 経由で atomic 保存し、
      * lint は保存後 debounce で実行する。失敗時は client 通知が undo 導線を表示する。
      */
-    protected async writeEditSnapshotGuarded(editSource?: string, captionsSource?: string): Promise<void> {
+    protected async writeEditSnapshotGuarded(editSource?: string, captionsSource?: string,
+        expected?: { edit: string; captions?: string }): Promise<void> {
         const location = this.location;
         if (!location?.editUri) {
             throw new Error(t('annotations.timeline.text.editJsonIsMissing'));
         }
-        await this.annotationsService.writeEditSnapshot({
+        const result = await this.annotationsService.writeEditSnapshot({
             editUri: location.editUri.toString(),
             projectRootUri: location.root.toString(),
             ...(editSource !== undefined ? { editSource } : {}),
             ...(captionsSource !== undefined
-                ? { captionsUri: location.captionsUri.toString(), captionsSource } : {})
+                ? { captionsUri: location.captionsUri.toString(), captionsSource } : {}),
+            ...(captionsSource !== undefined && expected ? { expectedHashes: {
+                captions: expected.captions === undefined ? null : projectFileContentHash(expected.captions),
+                edit: projectFileContentHash(expected.edit)
+            } } : {})
         });
+        if (result?.conflict) throw new Error(result.message);
     }
 
     protected trackHeaderButton(
