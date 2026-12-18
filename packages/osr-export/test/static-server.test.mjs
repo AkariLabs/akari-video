@@ -109,6 +109,11 @@ test("file reference tables require the inherited token", async (t) => {
     ["malformed JSON", { AKARI_RENDER_MEDIA_REFERENCES_TOKEN: token }, `{"token":"${token}",`, 404],
     ["matching token", { AKARI_RENDER_MEDIA_REFERENCES_TOKEN: token }, { token, references }, 200],
   ];
+  for (const pid of ["0", "-1", "1.5", `${process.ppid}e0`, sidecar]) {
+    cases.push([`invalid owner PID ${pid}`, {
+      AKARI_RENDER_MEDIA_REFERENCES_TOKEN: token, AKARI_RENDER_MEDIA_REFERENCES_PID: pid,
+    }, { token, references }, 404]);
+  }
   for (const [label, env, table, expected] of cases) {
     await t.test(label, async () => {
       await writeFile(sidecar, typeof table === "string" ? table : JSON.stringify(table));

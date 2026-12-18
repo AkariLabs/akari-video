@@ -724,12 +724,13 @@ test("AKARI_EXPORT_SKIP_GUI_SESSION_CHECK=1 は GUI 判定を飛ばす", async (
   }
 });
 
-test("electronChildEnvironment は ELECTRON_RUN_AS_NODE だけを外し、他の変数と元の env は保つ（#27）", () => {
-  const env = { ELECTRON_RUN_AS_NODE: "1", PATH: "/usr/bin", AKARI_OSR_SOFT: "1" };
+test("electronChildEnvironment は Node モードと継承した素材参照表の PID を外し、他の変数と元の env は保つ", () => {
+  const env = { ELECTRON_RUN_AS_NODE: "1", AKARI_RENDER_MEDIA_REFERENCES_PID: "42", PATH: "/usr/bin", AKARI_OSR_SOFT: "1" };
   const child = electronChildEnvironment(env);
   assert.deepEqual(child, { PATH: "/usr/bin", AKARI_OSR_SOFT: "1" });
   assert.equal(env.ELECTRON_RUN_AS_NODE, "1");
-  assert.deepEqual([...ELECTRON_CHILD_ENV_BLOCKLIST], ["ELECTRON_RUN_AS_NODE"]);
+  assert.equal(env.AKARI_RENDER_MEDIA_REFERENCES_PID, "42");
+  assert.deepEqual([...ELECTRON_CHILD_ENV_BLOCKLIST], ["ELECTRON_RUN_AS_NODE", "AKARI_RENDER_MEDIA_REFERENCES_PID"]);
 });
 
 test("electronChildEnvironment は Windows の大文字小文字違いも外す（#27）", () => {
