@@ -16,6 +16,7 @@ import { ensureMask, probeAlphaSource } from "../../../skills/analyze-footage/bi
 import { MASK_CRF, MASK_FORMAT } from "../../../skills/analyze-footage/bin/person-matte/mask-format.mjs";
 import { hasProjectAkariDirectory } from "../../asset-resolver/src/project-root.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "./index.mjs";
+import { canonicalIntakePath, inspectTerminalFile, intakeMetaPath, isProtectedIntakeTarget } from "./intake-target.mjs";
 import { inspectColorIntakeCacheDirectory } from "./color-intake.mjs";
 
 // ベイク部品（telop.baked など、ベイク由来のレイヤー）のアルファ取り込み失敗の理由コード。
@@ -141,32 +142,8 @@ function verifyPair(source, colorPath, maskPath, ffprobe) {
   return { color, mask };
 }
 
-// 派生物・メタデータの末端を lstat で見る。シンボリックリンクや通常ファイル以外
-// （FIFO・ディレクトリ・デバイス等）は開かず、待たずに拒否する。
-function inspectTerminalFile(filePath) {
-  try {
-    const info = fs.lstatSync(filePath);
-    if (info.isSymbolicLink()) {
-      return { state: "unsafe", info, reason: `シンボリックリンクです: ${filePath}` };
-    }
-    if (!info.isFile()) {
-      return { state: "unsafe", info, reason: `通常ファイルではありません: ${filePath}` };
-    }
-    return { state: "file", info, reason: null };
-  } catch (error) {
-    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
-      return { state: "missing", info: null, reason: null };
-    }
-    return { state: "unsafe", info: null, reason: `末端を確認できません: ${filePath}: ${error?.message ?? error}` };
-  }
-}
-
-function alphaMetaPathFor(output) {
-  return `${output}.json`;
-}
-
 function readAlphaMeta(output) {
-  const metaPath = alphaMetaPathFor(output);
+  const metaPath = intakeMetaPath(output);
   const status = inspectTerminalFile(metaPath);
   if (status.state === "missing") return { status: "missing", meta: null, metaPath };
   if (status.state === "unsafe") return { status: "unsafe", meta: null, metaPath, reason: status.reason };
@@ -189,10 +166,10 @@ function alphaMetaMatches({ meta, kind, input, output }) {
 }
 
 function writeAlphaMeta(output, { kind, input, inputStat, extra = {} }) {
-  const metaPath = alphaMetaPathFor(output);
-  const metaTerminal = inspectTerminalFile(metaPath);
-  if (metaTerminal.state === "unsafe") {
-    throw new Error(`alpha 取り込みのメタデータの末端が安全ではありません: ${metaTerminal.reason}`);
+  const metaPath = intakeMetaPath(output);
+  const existing = readAlphaMeta(output);
+  if (existing.status !== "missing" && !alphaMetaMatches({ meta: existing.meta, kind, input, output })) {
+    throw new Error(`alpha 取り込みのメタデータを置き換えられません: ${metaPath}`);
   }
   const temporary = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -396,6 +373,7 @@ function addAlphaProtectedPath(set, value, projectRoot, env = process.env) {
     ? path.resolve(projectRoot, value)
     : path.resolve(value);
   set.add(resolved);
+  set.add(canonicalIntakePath(resolved));
   try {
     const real = fs.realpathSync(resolved);
     if (real !== resolved) set.add(real);
@@ -574,19 +552,6 @@ function normalizeAlphaProtectedPaths(options, projectRoot) {
   return set;
 }
 
-function isProtectedAlphaTarget(target, protectedPaths) {
-  if (protectedPaths.size === 0) return false;
-  const resolved = path.resolve(target);
-  if (protectedPaths.has(resolved)) return true;
-  try {
-    const real = fs.realpathSync(resolved);
-    if (real !== resolved && protectedPaths.has(real)) return true;
-  } catch {
-    // 存在しない派生物は字句パスだけで判定する。
-  }
-  return false;
-}
-
 function alphaCachePathVariant(input, cacheDir, name, attempt) {
   const paths = alphaCacheOutputPaths(input, cacheDir);
   const base = name === "mask" ? paths.maskOut : paths.colorOut;
@@ -604,7 +569,11 @@ function inspectAlphaCandidate(filePath, kind, input) {
   if (metaRead.status === "unsafe") {
     throw new Error(`alpha 取り込みのメタデータの末端が安全ではありません: ${metaRead.reason}`);
   }
-  if (terminal.state === "missing") return { state: "missing", info: null };
+  if (terminal.state === "missing") {
+    const compatible = metaRead.status === "missing"
+      || alphaMetaMatches({ meta: metaRead.meta, kind, input, output: filePath });
+    return { state: compatible ? "missing" : "occupied", info: null };
+  }
   if (metaRead.status === "ok" && alphaMetaMatches({ meta: metaRead.meta, kind, input, output: filePath })) {
     return { state: "owned", info: terminal.info };
   }
@@ -696,31 +665,31 @@ function ensureAlphaIntakeSync(inputPath, options) {
       }
       for (let attempt = 1; attempt <= 16; attempt += 1) {
         const candidatePath = alphaCachePathVariant(input, cacheDir, name, attempt);
-        if (isProtectedAlphaTarget(candidatePath, protectedPaths)) continue;
+        if (isProtectedIntakeTarget(candidatePath, protectedPaths)) continue;
         const candidate = inspectAlphaCandidate(candidatePath, ALPHA_DERIVATIVE_KINDS[name], input);
         if (candidate.state === "missing") {
-          return { path: candidatePath, writable: true, owned: false, legacy: false, exists: false };
+          return { path: candidatePath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: true, owned: false, legacy: false, exists: false };
         }
         if (candidate.state === "owned") {
-          return { path: candidatePath, writable: true, owned: true, legacy: false, exists: true };
+          return { path: candidatePath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: true, owned: true, legacy: false, exists: true };
         }
         if (!forceRequested && legacyUsable(name, candidatePath, candidate.info)) {
-          return { path: candidatePath, writable: false, owned: false, legacy: true, exists: true };
+          return { path: candidatePath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: false, owned: false, legacy: true, exists: true };
         }
       }
       throw new Error("alpha 取り込みの代替キャッシュ先を確保できません");
     };
     const chooseTarget = (name, defaultPath) => {
-      if (isProtectedAlphaTarget(defaultPath, protectedPaths)) return chooseCacheTarget(name);
+      if (isProtectedIntakeTarget(defaultPath, protectedPaths)) return chooseCacheTarget(name);
       const candidate = inspectAlphaCandidate(defaultPath, ALPHA_DERIVATIVE_KINDS[name], input);
       if (candidate.state === "missing") {
-        return { path: defaultPath, writable: true, owned: false, legacy: false, exists: false };
+        return { path: defaultPath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: true, owned: false, legacy: false, exists: false };
       }
       if (candidate.state === "owned") {
-        return { path: defaultPath, writable: true, owned: true, legacy: false, exists: true };
+        return { path: defaultPath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: true, owned: true, legacy: false, exists: true };
       }
       if (!forceRequested && legacyUsable(name, defaultPath, candidate.info)) {
-        return { path: defaultPath, writable: false, owned: false, legacy: true, exists: true };
+        return { path: defaultPath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: false, owned: false, legacy: true, exists: true };
       }
       return chooseCacheTarget(name);
     };
@@ -745,16 +714,17 @@ function ensureAlphaIntakeSync(inputPath, options) {
     try {
       const readTargetInfo = (target) => {
         if (!target) return null;
-        const status = inspectTerminalFile(target.path);
-        if (status.state === "unsafe") {
-          throw new Error(`alpha 取り込みの派生物の末端が安全ではありません: ${status.reason}`);
+        if (isProtectedIntakeTarget(target.path, protectedPaths)) {
+          throw new Error(`alpha 取り込みの出力先が宣言済み入力です: ${target.path}`);
         }
-        const metaStatus = inspectTerminalFile(alphaMetaPathFor(target.path));
-        if (metaStatus.state === "unsafe") {
-          throw new Error(`alpha 取り込みのメタデータの末端が安全ではありません: ${metaStatus.reason}`);
+        const candidate = inspectAlphaCandidate(target.path, target.kind, input);
+        if (candidate.state === "occupied" || (target.writable && candidate.state === "unconfirmed")) {
+          throw new Error(`alpha 取り込みの出力先を置き換えられません: ${target.path}`);
         }
-        return status.state === "file" ? status.info : null;
+        return candidate.info;
       };
+      readTargetInfo(colorTarget);
+      readTargetInfo(maskTarget);
       const maskFresh = () => {
         if (skipMask) return true;
         const info = readTargetInfo(maskTarget);

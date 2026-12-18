@@ -784,3 +784,27 @@ test("alpha intake: ロック解放時も中身のあるロックディレクト
   assert.equal((await lstat(lockPath)).isDirectory(), true);
   assert.equal(await readFile(inside, "utf8"), "keep-me");
 });
+
+for (const declaration of ["keyframes", "undeclared", "missing-keyframes"]) {
+  test(`alpha intake preserves a ${declaration} JSON at the color sidecar path`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "akari-alpha-sidecar-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, "motion"));
+    generateAlphaMov(join(root, "motion/person.mov"));
+    const sidecar = "motion/person.color.mp4.json";
+    const original = '{"keyframes":[]}\n';
+    if (declaration !== "missing-keyframes") await writeFile(join(root, sidecar), original);
+    const result = await prepareAlphaLayers({
+      layers: [{ id: "person", src: "motion/person.mov" }],
+      tracks: declaration === "undeclared" ? [] : [{ items: [{ keyframes: { path: sidecar } }] }],
+    }, { projectRoot: root });
+    assert.deepEqual(result.warnings, []);
+    if (declaration === "missing-keyframes") {
+      await assert.rejects(stat(join(root, sidecar)), { code: "ENOENT" });
+    } else {
+      assert.equal(await readFile(join(root, sidecar), "utf8"), original);
+    }
+    assert.match(result.edit.layers[0].src, /^\.akari\/cache\/media\/person\.[^.]+\.color\.mp4$/u);
+    await assert.rejects(stat(join(root, "motion/person.color.mp4")), { code: "ENOENT" });
+  });
+}
