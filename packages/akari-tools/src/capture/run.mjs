@@ -38,6 +38,7 @@ export async function runCapture(argv, options = {}) {
   if (parsed.help) return { help: true, records: [], manifestPath: null };
   const now = options.now ?? new Date();
   const projectRoot = parsed.projectRoot;
+  const explicitEditPath = parsed.editExplicit ? parsed.edit : undefined;
   const editText = await readFile(parsed.edit, "utf8");
   const parsedEdit = JSON.parse(editText);
   const compatibility = readRenderEdit(editText, join(projectRoot, ".akari", "render-tmp"));
@@ -67,7 +68,7 @@ export async function runCapture(argv, options = {}) {
         planOnly: true,
         force: true,
         engine: parsed.engine,
-        editPath: parsed.edit,
+        editPath: explicitEditPath,
         writeState: false,
         platform: options.platform,
         env,
@@ -142,7 +143,7 @@ export async function runCapture(argv, options = {}) {
       // render-cut と同じ媒体表で子を走らせる。無いとプロジェクト内に実体の無い素材ライブラリ参照が
       // 静的サーバーで 404 になり、その層が描けない（書き出し同様、capture も層を抜かずに失敗する）。
       const declaredInputs = captureMedia?.declaredInputs
-        ?? await enumerateProjectRenderInputs({ projectRoot, editPath: parsed.edit, env });
+        ?? await enumerateProjectRenderInputs({ projectRoot, editPath: explicitEditPath, env });
       const execution = await withRenderMediaReferences(projectRoot, declaredInputs, () => runCaptureV2WithRuntimeFallback({
         requested: parsed.engine,
         engine,

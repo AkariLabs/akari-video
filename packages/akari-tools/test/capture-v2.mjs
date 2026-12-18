@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -170,6 +170,33 @@ test("capture v2 manifest records the resolved OSR renderer and one multi-frame 
   } finally {
     await rm(project, { recursive: true, force: true });
   }
+});
+
+test("Linux capture keeps the default edit inside the project and accepts an explicitly selected external edit", async t => {
+  const root = await mkdtemp(join(tmpdir(), "capture-linux-edit-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = join(root, "project");
+  const externalEdit = join(root, "selected.json");
+  await mkdir(project);
+  await writeFile(join(project, "title.html"), "<div>Title</div>");
+  await writeFile(externalEdit, JSON.stringify({
+    version: 2, output: { width: 96, height: 64, fps: 10 }, sources: [],
+    tracks: [{ id: "v", lane: "visual", items: [
+      { id: "title", at: 0, duration: 10, source: { kind: "html", path: "title.html" } },
+    ] }],
+  }));
+  await symlink(externalEdit, join(project, "edit.json"));
+  const args = ["-p", project, "-t", "0", "--engine", "osr"];
+  const stopped = new Error("stop at capture launch");
+  const options = {
+    platform: "linux",
+    env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "auto" },
+    resolveOsrLauncher: async () => ({ tier: 2 }),
+    osrLauncherRunner: async () => { throw stopped; },
+  };
+  await assert.rejects(runCapture(args, options), /edit is not a regular project file/u);
+  await assert.rejects(runCapture([...args, "--edit", externalEdit], options), error => error === stopped);
+  await assert.rejects(runCapture([...args, "--edit", "edit.json"], options), error => error === stopped);
 });
 
 test("Linux capture launches with the same HEVC intermediate as render-cut", async t => {

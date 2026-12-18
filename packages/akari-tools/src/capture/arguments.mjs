@@ -20,6 +20,7 @@ export function parseCaptureArguments(argv, { cwd = process.cwd() } = {}) {
     perSheet: CONTACT_SHEET_MAX_FRAMES,
     out: null,
     edit: null,
+    editExplicit: false,
     help: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -38,7 +39,10 @@ export function parseCaptureArguments(argv, { cwd = process.cwd() } = {}) {
       index += 1;
       if (argument === "-p") result.projectRoot = resolve(cwd, value);
       else if (argument === "--out") result.out = value;
-      else if (argument === "--edit") result.edit = value;
+      else if (argument === "--edit") {
+        result.edit = value;
+        result.editExplicit = true;
+      }
       else if (argument === "--engine") result.engine = parseEngine(value);
       else result.perSheet = parsePerSheet(value);
     } else if (argument.startsWith("--engine=")) {
