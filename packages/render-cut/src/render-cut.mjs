@@ -95,6 +95,7 @@ const {
   toAnchorCaptions,
 } = packageRequire("../../edit-store/lib/index.js");
 const activeMediaReferencePaths = new Set();
+const LINT_REFUSAL = ".akari/lint.json is missing or not PASS";
 const USAGE = `Usage: render-cut <project-root> [--plan-only] [--out <path>] [--force]
   [--quality master|high|standard|light] [--encoder auto|videotoolbox|nvenc|qsv|amf|mf|x264]
   [--codec h264|hevc|prores422|png] [--fps <number>] [--scale-to <width>x<height>] [--engine auto|gpu|osr]
@@ -200,6 +201,14 @@ export async function runCli(argv, io = console, deps = {}) {
     if (error instanceof RefusalError) {
       if (options.progress) io.log(formatRefusedLine(error));
       io.error(`render-cut refused: ${error.message}`);
+      if (process.env.AKARI_RENDER_VIA_LAUNCHER === "1" && error.message.includes(LINT_REFUSAL)) {
+        const path = options.projectRoot;
+        const windows = process.platform === "win32";
+        const safe = /^[A-Za-z0-9 ._:/\\-]+$/u.test(path) && !(windows && path.endsWith("\\"));
+        const quote = windows ? '"' : "'";
+        const project = safe ? `${quote}${path}${quote}` : "<project>";
+        io.error(renderText('render.cli.refusal.lintRequired', { project }));
+      }
       return error.exitCode;
     }
     io.error(`render-cut execution error: ${messageOf(error)}`);
@@ -212,7 +221,7 @@ export function formatEngineLine(engine, reasons = []) {
 }
 
 export function formatRefusedLine(error) {
-  const code = error.message.includes(".akari/lint.json is missing or not PASS") ? "lint-not-pass" : "render-refused";
+  const code = error.message.includes(LINT_REFUSAL) ? "lint-not-pass" : "render-refused";
   return `REFUSED code=${code} detail=${JSON.stringify({ message: error.message })}`;
 }
 
@@ -1298,7 +1307,7 @@ async function validateLint(projectRoot, force) {
   }
   const verdict = lint?.verdict ?? "missing";
   if (verdict !== "pass" && !force) {
-    throw new RefusalError(".akari/lint.json is missing or not PASS; run edit-lint first (or use --force with explicit approval)");
+    throw new RefusalError(`${LINT_REFUSAL}; run edit-lint first (or use --force with explicit approval)`);
   }
   return {
     verdict,

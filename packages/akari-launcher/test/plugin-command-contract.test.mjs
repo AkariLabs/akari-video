@@ -11,7 +11,7 @@ test("/akari keeps canonical status routing and delegates CreatorRoot consent gu
   const entrySkill = await readFile(entrySkillPath, "utf8");
   assert.match(command, /session-start\.mjs" --status-json/u);
   assert.match(command, /状態の正本である/u);
-  // `Bash(akari:*)` の全面許可は禁止 — `akari` は未知引数を claude へ丸ごと転送するため、
+  // `Bash(akari:*)` の全面許可は禁止 — `akari` は依頼文や `--` 以降の引数をエージェントへ転送するため、
   // `akari -y` 一発で「acceptEdits の入れ子セッション起動」となり外側の確認ゲートを迂回できる。
   // 本文が使うサブコマンド（status / capability / init）だけを許可する。
   assert.doesNotMatch(command, /Bash\(akari:\*\)/u);

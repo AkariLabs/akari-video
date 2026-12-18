@@ -378,6 +378,11 @@ Running `akari` with no arguments opens a project and launches the AI agent. It 
 The default is Claude Code. To use opencode, run `akari --opencode` (`--claude` selects Claude Code explicitly).
 If you work straight from a repository checkout, `./akari.sh` (or `./akari.sh --opencode`) does the same.
 
+- `akari --help` lists commands such as `capture`, `media`, and `tools install whisper`.
+- `akari lint --write [<project>]` (alias: `akari edit-lint`) saves the lint record and reports for export. Plain `akari lint` is read-only.
+- After lint passes and the export is approved, run `akari render [<project>]` (alias: `akari render-cut`). Both lint and render default to the current directory.
+- Unknown command names exit with status 2. Use `akari -- mcp` or `akari -- <args...>` to send arguments directly to the AI agent.
+
 ### B. From inside an opencode, Claude Code, or Codex session
 
 If you already use an AI agent CLI, this is the natural entrance.

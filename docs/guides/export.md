@@ -17,6 +17,10 @@ Renders the final MP4 from an approved `edit.json`. The skill is `render-cut`.
 In the app you can also start from the export button ("Export") in the top bar. It opens
 the export screen and shows progress while it runs. If it can't export, it tells you why.
 
+From the terminal, run `akari lint --write [<project>]` to save `.akari/lint.json` and the lint reports.
+Once lint passes and the export is approved, run `akari render [<project>]`.
+Omit the project to use the current directory. See `akari render --help` for export options.
+
 ## Flow — approve, then run
 
 1. **validate** — confirm the inputs are valid
