@@ -29,7 +29,7 @@ const ALPHA_CONTAINER_PATTERN = /\.(?:webm|mov)$/iu;
 const LOCK_STALE_MS = 30 * 60 * 1000;
 const LOCK_WAIT_MS = 10 * 60 * 1000;
 const ALPHA_CACHE_VERSION = "alpha-intake-v1";
-const ALPHA_DERIVATIVE_KINDS = Object.freeze({ color: "alpha-color", mask: "alpha-mask" });
+export const ALPHA_DERIVATIVE_KINDS = Object.freeze({ color: "alpha-color", mask: "alpha-mask" });
 
 function summarize(value, fallback) {
   const text = String(value ?? "").replace(/\s+/gu, " ").trim();
@@ -138,7 +138,7 @@ function verifyPair(source, colorPath, maskPath, ffprobe, verifyOrigins) {
   return { color, mask };
 }
 
-function alphaMetaMatches({ meta, kind, input, output }) {
+export function alphaMetaMatches({ meta, kind, input, output }) {
   return meta?.cache_version === ALPHA_CACHE_VERSION
     && meta?.kind === kind
     && Number.isFinite(meta.input_size) && Number.isFinite(meta.input_mtime_ms)

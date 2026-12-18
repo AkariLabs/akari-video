@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test from "node:test";
 
 import { preparePartBake } from "../src/part-bake.mjs";
@@ -812,17 +812,52 @@ test("preparePartBake returns bakes on every early exit so callers can read .len
   assert.match(tier3.reason, /OSR launcher unavailable/u);
 });
 
+async function seedAlphaMarker(root, key, kind, overrides = {}) {
+  const { directory, movPath } = bakeCachePaths(root, key);
+  const output = join(directory, `${key}.${kind}.mp4`);
+  const path = `${output}.json`;
+  const { size, mtimeMs } = await stat(movPath);
+  const contents = `${JSON.stringify({
+    cache_version: "alpha-intake-v1", kind: `alpha-${kind}`, input: movPath, output,
+    input_size: size, input_mtime_ms: mtimeMs, ...overrides,
+  })}\n`;
+  await writeFile(path, contents);
+  return { path, contents };
+}
+
 test("pruneBakeCache counts and removes the alpha sidecars with their bake entry", async (t) => {
   const root = await scratchProject(t);
   await seedEntry(root, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z", color: true, mask: true });
-  const { directory } = bakeCachePaths(root, KEY_A);
   const mediaBytes = (await pruneBakeCache({ projectRoot: root, maxBytes: 0 })).before;
-  const sidecars = ["color", "mask"].map(kind => join(directory, `${KEY_A}.${kind}.mp4.json`));
-  const marker = '{"cache_version":"alpha-intake-v1"}\n';
-  for (const sidecar of sidecars) await writeFile(sidecar, marker);
+  const sidecars = await Promise.all(["color", "mask"].map(kind => seedAlphaMarker(root, KEY_A, kind)));
   const result = await pruneBakeCache({ projectRoot: root, maxBytes: mediaBytes });
-  assert.equal(result.before, mediaBytes + 2 * Buffer.byteLength(marker));
+  assert.equal(result.before, mediaBytes + sidecars.reduce((bytes, file) => bytes + Buffer.byteLength(file.contents), 0));
   assert.equal(result.after, 0);
   assert.equal(result.removed[0].bytes, result.before);
-  for (const sidecar of sidecars) await assert.rejects(stat(sidecar), { code: "ENOENT" });
+  for (const { path } of sidecars) await assert.rejects(stat(path), { code: "ENOENT" });
+});
+
+test("pruneBakeCache leaves foreign alpha sidecars and declared JSON untouched", async (t) => {
+  const root = await scratchProject(t);
+  const overrides = [
+    { cache_version: "unrelated" },
+    { kind: "alpha-mask" },
+    { input: join(root, "another.mov") },
+    { output: join(root, "another.mp4") },
+    {},
+  ];
+  const keys = overrides.map((_, index) => String(index).repeat(64));
+  for (const key of keys) await seedEntry(root, key, { color: true });
+  const mediaBytes = (await pruneBakeCache({ projectRoot: root, maxBytes: 0 })).before;
+  const sidecars = await Promise.all(keys.map((key, index) => seedAlphaMarker(root, key, "color", overrides[index])));
+  const declared = relative(root, sidecars.at(-1).path);
+  const edit = structuredClone(EDIT);
+  edit.tracks[0].items[0].keyframes = { path: declared };
+  await writeFile(join(root, "edit.json"), JSON.stringify(edit));
+
+  const result = await pruneBakeCache({ projectRoot: root, maxBytes: 1 });
+  for (const { path, contents } of sidecars) assert.equal(await readFile(path, "utf8"), contents);
+  assert.equal(result.before, mediaBytes);
+  assert.equal(result.after, 0);
+  assert.equal(result.removed.length, keys.length);
 });
