@@ -22,6 +22,7 @@ import { DOM_LAYER_UNAVAILABLE_REASON } from "./dom-capability-probe.js";
 import {
   ensureOutputDoesNotReplaceInput,
   loadOutputSafetyInputs,
+  resolveOutputDestination,
   writePngOutputReceipt,
 } from "../../osr-export/src/output-safety.mjs";
 
@@ -62,7 +63,7 @@ export function assertNoSkippedLayers(run) {
 
 export async function exportWithGpu({
   projectRoot,
-  out,
+  out: requestedOutput,
   audioSourcePath = null,
   fps,
   width,
@@ -107,6 +108,7 @@ export async function exportWithGpu({
   finalVerifier = verifyFinalVideoWithDecode,
   declaredInputs,
 } = {}) {
+  const out = resolveOutputDestination(requestedOutput);
   if (eligibility?.eligible !== true && !(force && eligibility?.summary?.unsupported === 0)) {
     throw new Error(`GPU eligibility failed: ${formatEligibilityFailures(eligibility)}`);
   }

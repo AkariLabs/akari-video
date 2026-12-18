@@ -206,3 +206,20 @@ test("GPU PNG はマスクとしてだけ参照される連番内の素材を起
     assert.equal(await readFile(join(out, "frame-00001.png"), "utf8"), "mask");
   }
 });
+
+test("GPU PNG は --out のリンクをたどった実体側で衝突を検査する", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const root = await makeProject({
+    "edit.json": JSON.stringify({ version: 2, output: { width: 64, height: 36, fps: 30 }, sources: [], tracks: [] }),
+    "actual/subdir/keep": "subdirectory",
+    "actual/frames/keep": "existing file",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(join(root, "actual/subdir"), join(root, "linked"));
+  await assert.rejects(exportWithGpu(baseOptions(root, root + "/linked/../frames", {
+    codec: "png", sink: "readback",
+    launcherRunner: async () => { throw new Error("launcher must not run"); },
+  })), /non-empty directory/u);
+  assert.equal(await readFile(join(root, "actual/frames/keep"), "utf8"), "existing file");
+});

@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 import { RefusalError } from "../../render-cut/src/errors.mjs";
 import { enumerateProjectRenderInputs } from "../../render-cut/src/render-cut.mjs";
@@ -12,6 +12,23 @@ const PNG_OUTPUT_RECEIPT_BYTES = `${JSON.stringify({ schema: PNG_OUTPUT_RECEIPT_
 
 export async function writePngOutputReceipt(directory) {
   await writeFile(join(directory, PNG_OUTPUT_RECEIPT_FILE), PNG_OUTPUT_RECEIPT_BYTES, "utf8");
+}
+
+// Preserve the OS's traversal of symlinks before "..". Resolve only the parent
+// so the PNG leaf can still be checked for an existing or dangling symlink.
+export function resolveOutputDestination(path, base = process.cwd()) {
+  const absolute = isAbsolute(path) ? path
+    : parse(path).root ? resolve(base, path) : `${base}${sep}${path}`;
+  return join(resolveOutputParent(dirname(absolute)), basename(absolute));
+}
+
+function resolveOutputParent(path) {
+  try {
+    return realpathSync.native(path);
+  } catch (error) {
+    if (error?.code !== "ENOENT" || lstatSync(path, { throwIfNoEntry: false })) throw error;
+    return join(resolveOutputParent(dirname(path)), basename(path));
+  }
 }
 
 export async function loadOutputSafetyInputs({ projectRoot, editPath = join(projectRoot, "edit.json"), declaredInputs, env }) {
@@ -226,7 +243,7 @@ function isCaseInsensitiveFileSystem(probePath) {
 function isSameOrAncestorPath(directory, target, caseInsensitive) {
   const key = (value) => caseInsensitive ? value.toLowerCase() : value;
   const value = relative(key(directory), key(target));
-  return value === "" || (!value.startsWith("..") && !isAbsolute(value));
+  return value === "" || (value !== ".." && !value.startsWith(`..${sep}`) && !isAbsolute(value));
 }
 
 function isReplaceablePngOutputDirectory(directory) {

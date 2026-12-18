@@ -9,6 +9,7 @@ import { launchElectronExport, resolveElectronLauncher } from "./runner.mjs";
 import {
   ensureOutputDoesNotReplaceInput,
   loadOutputSafetyInputs,
+  resolveOutputDestination,
   writePngOutputReceipt,
 } from "./output-safety.mjs";
 
@@ -16,7 +17,7 @@ export async function exportWithOsr({
   projectRoot,
   // 焼き器の派生 edit（契約 §14）を子プロセスへ渡す。null は projectRoot/edit.json。
   editPath = null,
-  out,
+  out: requestedOutput,
   audioSourcePath = null,
   fps,
   width,
@@ -44,6 +45,7 @@ export async function exportWithOsr({
   launcher: suppliedLauncher = null,
   declaredInputs,
 } = {}) {
+  const out = resolveOutputDestination(requestedOutput);
   const baked = bake !== null && bake !== undefined;
   if (baked && (!bake.overlayId || String(bake.overlayId) === "")) {
     throw new Error("OSR bake requires bake.overlayId");

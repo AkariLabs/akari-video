@@ -215,3 +215,20 @@ test("OSR PNG の相対 --edit は起動元からの絶対パスを子に渡す"
     },
   })), /reached renderer/u);
 });
+
+test("OSR PNG の相対 --out はリンクをたどった実体側で衝突を検査する", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const root = await makeProject({
+    "edit.json": JSON.stringify(EMPTY_EDIT),
+    "actual/subdir/keep": "subdirectory",
+    "actual/frames/keep": "existing file",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(join(root, "actual/subdir"), join(root, "linked"));
+  const out = relative(process.cwd(), root) + "/linked/../frames";
+  await assert.rejects(exportWithOsr(pngExportOptions(root, out, {
+    launcherRunner: async () => { throw new Error("launcher must not run"); },
+  })), /non-empty directory/u);
+  assert.equal(await readFile(join(root, "actual/frames/keep"), "utf8"), "existing file");
+});
