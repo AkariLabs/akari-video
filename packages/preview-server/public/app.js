@@ -4514,7 +4514,8 @@ function computeSelectionHintText({
       ? `${fmtRange(caption.start)}〜${fmtRange(caption.end)}` : '範囲不明';
     let trailerKey = 'preview.captionSelect.hint.editOn';
     if (outputOnly) trailerKey = 'preview.captionSelect.hint.output';
-    else if (caption.editBlocked) trailerKey = caption.editBlockMessageKey ?? 'preview.captionSelect.hint.markup';
+    else if (caption.editBlocked) trailerKey = caption.editBlockMessageKey === 'preview.captionSelect.error.sourceUnavailable'
+      ? caption.editBlockMessageKey : 'preview.captionSelect.hint.markup';
     else if (!isEdit) trailerKey = 'preview.captionSelect.hint.editOff';
     return captionMessage('preview.captionSelect.hint.selected', {
       index, range, text: caption.text ?? '', trailer: captionMessage(trailerKey),
