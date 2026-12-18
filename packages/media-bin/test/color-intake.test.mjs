@@ -168,6 +168,40 @@ test("color intake preserves a file that appears before exclusive publication", 
   assert.equal(await readFile(out, "utf8"), "foreign video");
 });
 
+for (const [codec, filename, intake] of [
+  ["untagged", "clip.mp4", ensureTaggedSidecar],
+  ["prores", "clip.mov", ensureBrowserProxy],
+]) {
+  test(`color intake reuses the ${codec} derivative in a read-only cache`, {
+    skip: !hasFfmpeg,
+  }, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "akari-color-read-only-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const input = await makeFixture(root, filename, codec);
+    const cacheDir = join(root, ".akari", "cache", "media");
+    const options = { projectRoot: root, cacheDir, ffmpeg: "ffmpeg", ffprobe: "ffprobe" };
+    const first = await intake(input, options);
+    assert.equal(first.applied, true, first.reason);
+    const lockError = Object.assign(new Error("read-only cache"), { code: "EROFS" });
+    const mkdirSync = fs.mkdirSync;
+    t.mock.method(fs, "mkdirSync", (directory, ...args) => {
+      if (directory.endsWith(".intake.lock")) throw lockError;
+      return mkdirSync(directory, ...args);
+    });
+
+    const cached = await intake(input, options);
+    assert.equal(cached.reason, "cached");
+    assert.equal(cached.outputPath, first.outputPath);
+    assert.equal(cached.inputSha256, first.inputSha256);
+    const forced = await intake(input, { ...options, force: true });
+    assert.equal(forced.ok, false);
+    assert.match(forced.reason, /read-only cache/u);
+    const protectedResult = await intake(input, { ...options, protectedPaths: [first.outputPath] });
+    assert.equal(protectedResult.ok, false);
+    assert.match(protectedResult.reason, /read-only cache/u);
+  });
+}
+
 test("classifyVideoColor: 0-c の S1〜S5 の probe を分類する", () => {
   const cases = [
     {

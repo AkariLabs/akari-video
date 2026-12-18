@@ -554,6 +554,39 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
     const targets = maskTarget ? [colorTarget, maskTarget] : [colorTarget];
     const locks = targets.filter((target) => target.writable)
       .map((target) => `${canonicalIntakePath(target.path)}.intake.lock`).sort();
+    const readStates = () => new Map(targets.map((target) => [
+      target, inspectAlphaCandidate(target.path, target.kind, input, protectedPaths),
+    ]));
+    const stillOwned = (target) => {
+      const current = inspectAlphaCandidate(target.path, target.kind, input, protectedPaths);
+      return target.writable ? current.state === "owned" : current.state === "legacy";
+    };
+    const verifyOrigins = () => {
+      if (!targets.every(stillOwned)) throw new Error("alpha 取り込みの色とマスクの入力を確認できません");
+    };
+    const needsRefresh = ({ meta }) => Boolean(meta && (meta.pending === true
+      || meta.input_size !== inputStat.size || meta.input_mtime_ms !== inputStat.mtimeMs));
+    const targetFresh = (target, candidate) => candidate.state === (target.writable ? "owned" : "legacy")
+      && candidate.info.mtimeMs >= inputStat.mtimeMs && !needsRefresh(candidate);
+    const pairFresh = (states) => {
+      if (forceRequested || !targets.every((target) => targetFresh(target, states.get(target)))) return false;
+      if (!colorTarget.writable || !/\.mov$/iu.test(input)) return true;
+      const source = probedSource ?? (options.probe ?? probeAlphaSource)(input, { ffprobe: getFfprobe(), countFrames: false });
+      if (colorPixelFormatFor(source) !== "yuv444p") return true;
+      try {
+        return probeVideo(colorTarget.path, getFfprobe(), { countFrames: false }).pix_fmt === "yuv444p";
+      } catch {
+        return false;
+      }
+    };
+    const cachedPair = () => ({
+      ok: true, alpha: true, skipped: true, input, colorPath, maskPath,
+      maskFormat: MASK_FORMAT, reason: null, elapsedMs: performance.now() - startedAt,
+    });
+    const unlocked = () => locks.every((lock) => fs.lstatSync(lock, { throwIfNoEntry: false }) === undefined);
+    if (!forceRequested && unlocked() && pairFresh(readStates()) && targets.every(stillOwned) && unlocked()) {
+      return cachedPair();
+    }
     const acquired = [];
     let joinedAnotherProcess = false;
     try {
@@ -562,9 +595,7 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
         joinedAnotherProcess = acquireFileLock(lock) || joinedAnotherProcess;
         acquired.push(lock);
       }
-      const states = new Map(targets.map((target) => [
-        target, inspectAlphaCandidate(target.path, target.kind, input, protectedPaths),
-      ]));
+      const states = readStates();
       const compatible = (target) => {
         const state = states.get(target).state;
         return target.writable ? (state === "missing" || state === "owned") : state === "legacy";
@@ -574,42 +605,9 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
         for (const lock of acquired.splice(0).reverse()) releaseFileLock(lock);
         return ensureAlphaIntakeSync(inputPath, options, retry + 1);
       }
-      const readTargetInfo = (target) => states.get(target)?.info;
-      const stillOwned = (target) => {
-        const current = inspectAlphaCandidate(target.path, target.kind, input, protectedPaths);
-        return target.writable ? current.state === "owned" : current.state === "legacy";
-      };
-      const verifyOrigins = () => {
-        if (!targets.every(stillOwned)) throw new Error("alpha 取り込みの色とマスクの入力を確認できません");
-      };
-      const needsRefresh = (target) => {
-        const { meta } = states.get(target);
-        return Boolean(meta && (meta.pending === true
-          || meta.input_size !== inputStat.size || meta.input_mtime_ms !== inputStat.mtimeMs));
-      };
-      const maskFresh = () => {
-        if (skipMask) return true;
-        const info = readTargetInfo(maskTarget);
-        return Boolean(info && info.mtimeMs >= inputStat.mtimeMs && !needsRefresh(maskTarget));
-      };
-      const colorFresh = () => {
-        const info = readTargetInfo(colorTarget);
-        if (!info || info.mtimeMs < inputStat.mtimeMs || needsRefresh(colorTarget)) return false;
-        if (!colorTarget.writable || !/\.mov$/iu.test(input)) return true;
-        const source = probedSource ?? (options.probe ?? probeAlphaSource)(input, { ffprobe: getFfprobe(), countFrames: false });
-        if (colorPixelFormatFor(source) !== "yuv444p") return true;
-        try {
-          return probeVideo(colorTarget.path, getFfprobe(), { countFrames: false }).pix_fmt === "yuv444p";
-        } catch {
-          return false;
-        }
-      };
-      if (!forceRequested && maskFresh() && colorFresh()) {
+      if (pairFresh(states)) {
         verifyOrigins();
-        return {
-          ok: true, alpha: true, skipped: true, input, colorPath, maskPath,
-          maskFormat: MASK_FORMAT, reason: null, elapsedMs: performance.now() - startedAt,
-        };
+        return cachedPair();
       }
       const source = getSourceFresh();
       if (!source.has_alpha) {
@@ -637,12 +635,12 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
       let maskResult = { ok: true, skipped: true, path: skipMask ? null : maskPath };
       if (!skipMask && maskTarget.writable) {
         maskResult = (options.ensureMask ?? ensureMask)(input, {
-          out: maskPath, force: force || needsRefresh(maskTarget), ffmpeg, ffprobe,
+          out: maskPath, force: force || needsRefresh(states.get(maskTarget)), ffmpeg, ffprobe,
         });
         if (!maskResult.ok) throw new Error(maskResult.reason);
       }
       const colorResult = colorTarget.writable
-        ? ensureColor(input, source, { output: colorPath, ffmpeg, ffprobe, force: force || needsRefresh(colorTarget) })
+        ? ensureColor(input, source, { output: colorPath, ffmpeg, ffprobe, force: force || needsRefresh(states.get(colorTarget)) })
         : { skipped: true };
       const probe = verifyPair(source, colorPath, skipMask ? null : maskPath, ffprobe, verifyOrigins);
       if (!maskResult.skipped) mark(maskTarget);

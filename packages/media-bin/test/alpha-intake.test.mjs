@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -109,6 +110,37 @@ test("alpha intake creates a synchronized color/mask pair, coalesces calls, and 
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("alpha intake reuses a fresh pair in a read-only cache", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akari-alpha-read-only-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, "person.mov");
+  const cache = join(root, ".akari", "cache", "media");
+  generateAlphaMov(input);
+  const options = {
+    projectRoot: root, ffmpeg, ffprobe,
+    colorOut: join(cache, "person.color.mp4"),
+    maskOut: join(cache, "person.mask.mp4"),
+  };
+  const first = await ensureAlphaIntake(input, options);
+  assert.equal(first.ok, true, first.reason);
+  assert.equal(first.skipped, false);
+  const mkdirSync = fs.mkdirSync;
+  t.mock.method(fs, "mkdirSync", (directory, ...args) => {
+    if (directory.endsWith(".intake.lock")) {
+      throw Object.assign(new Error("read-only cache"), { code: "EROFS" });
+    }
+    return mkdirSync(directory, ...args);
+  });
+  const cached = await ensureAlphaIntake(input, options);
+  assert.equal(cached.ok, true, cached.reason);
+  assert.equal(cached.skipped, true);
+  assert.equal(cached.colorPath, first.colorPath);
+  assert.equal(cached.maskPath, first.maskPath);
+  const forced = await ensureAlphaIntake(input, { ...options, force: true });
+  assert.equal(forced.ok, false);
+  assert.match(forced.reason, /read-only cache/u);
 });
 
 test("alpha intake returns a non-throwing failure and layer preparation skips only that layer", async () => {
