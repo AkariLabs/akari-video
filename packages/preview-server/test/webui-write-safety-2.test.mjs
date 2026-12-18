@@ -751,3 +751,39 @@ test('表示文字が残っても部分装飾が消える字幕編集は拒否�
   assert.equal(res.status, 422, await res.text());
   assert.equal(await readFile(captionsPath, 'utf8'), before);
 });
+
+test('入れ子のライブラリ断片を実体化して対象の参照だけを差し替える', async (t) => {
+  const { project, cleanupRoot } = await makeProject();
+  t.after(() => rm(cleanupRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const libraryHome = path.join(cleanupRoot, 'library');
+  const libPath = 'assets/overlay/sample-fragment/fragment.html';
+  const originalHtml = '<div class="plain">ライブラリ</div>';
+  const libraryFile = path.join(libraryHome, libPath);
+  await mkdir(path.dirname(libraryFile), { recursive: true });
+  await writeFile(libraryFile, originalHtml);
+  await mkdir(path.join(project, '.akari'), { recursive: true });
+  await writeFile(path.join(project, '.akari', 'asset-references.json'),
+    JSON.stringify({ version: 0, references: [{ category: 'overlay', id: 'sample-fragment' }] }));
+  const edit = await readEdit(project);
+  const track = edit.tracks.find(entry => entry.items.some(item => item.id === 'overlay-edit'));
+  const child = track.items[0];
+  child.source.path = libPath;
+  track.items = [
+    { id: 'group-nested', at: 0, duration: 90, source: { kind: 'group' }, items: [child] },
+    { ...child, id: 'same-library' },
+  ];
+  await writeFile(path.join(project, 'edit.json'), JSON.stringify(edit));
+
+  const env = await startServer(t, project, { env: { AKARI_HOME: libraryHome }, lint: false });
+  if (!env) return;
+  const result = await post(env.base, '/api/item-write', {
+    itemId: child.id, patch: { html: '<div class="plain">編集後</div>' },
+  });
+  assert.equal(result.status, 200, await result.text());
+  const saved = await readEdit(project);
+  const editedPath = findItem(saved, child.id).source.path;
+  assert.notEqual(editedPath, libPath);
+  assert.match(await readFile(path.join(project, editedPath), 'utf8'), /編集後/u);
+  assert.equal(findItem(saved, 'same-library').source.path, libPath);
+  assert.equal(await readFile(libraryFile, 'utf8'), originalHtml);
+});
