@@ -1063,19 +1063,21 @@ function checkExportIntermediateMetadata(source, output, tags, frameCount) {
   const duration = source.streamDuration === undefined ? source.duration : source.streamDuration;
   const outputDuration = output.streamDuration === undefined ? output.duration : output.streamDuration;
   if (!Number.isFinite(duration) || !Number.isFinite(outputDuration)) return undefined;
-  const truncationThreshold = Math.max(1, duration * 0.05);
-  if (outputDuration <= duration - truncationThreshold) {
-    throw new Error(`export intermediate duration mismatch: expected ${duration}, got ${outputDuration}, shortened by at least ${truncationThreshold} s`);
+  const microsPerSecond = 1_000_000;
+  const sourceMicros = Math.round(duration * microsPerSecond);
+  const differenceMicros = Math.round(outputDuration * microsPerSecond) - sourceMicros;
+  const truncationThresholdMicros = Math.max(microsPerSecond, Math.ceil(sourceMicros / 20));
+  if (-differenceMicros >= truncationThresholdMicros) {
+    throw new Error(`export intermediate duration mismatch: expected ${duration}, got ${outputDuration}, shortened by at least ${truncationThresholdMicros / microsPerSecond} s`);
   }
   const rates = [source.avg_frame_rate, source.r_frame_rate]
     .map(parseFrameRate).filter(rate => rate !== undefined);
   const frameDuration = rates.length > 0 ? 1 / Math.min(...rates) : (frameCount ? duration / frameCount : 1 / 30);
-  const difference = outputDuration - duration;
-  if (Math.abs(difference) <= frameDuration) return undefined;
+  if (Math.abs(differenceMicros) <= Math.round(frameDuration * microsPerSecond)) return undefined;
   return {
     source_seconds: duration,
     intermediate_seconds: outputDuration,
-    difference_seconds: difference,
+    difference_seconds: outputDuration - duration,
   };
 }
 
@@ -1139,7 +1141,7 @@ function ensureExportIntermediate(input, source, classification, selectionReason
     if (!stat.size || !fs.lstatSync(metaPath, { throwIfNoEntry: false })?.isFile()) return null;
     const meta = readMeta(metaPath);
     if (meta?.identity !== cacheIdentity(stat) || !["copy", "alac", "none"].includes(meta.audio)
-      || typeof meta.rotationRemuxed !== "boolean") return null;
+      || typeof meta.rotationRemuxed !== "boolean" || !Object.hasOwn(meta, "sourceFrames")) return null;
     try {
       const output = outputProbe(outputPath);
       if (!compatible(output)) return null;

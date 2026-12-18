@@ -630,6 +630,27 @@ export async function renderProject(input, options = {}, io = console) {
   const platform = options.platform ?? process.platform;
   const captureMedia = typeof options.onCaptureMediaPrepared === "function"
     && exportIntermediatePolicy({ platform, env }) !== "never";
+
+  async function writePreparationFailure(error, plannedOutput) {
+    if (error instanceof RefusalError || options.writeState === false) return;
+    // Preparation can fail before the command plan and input hashes are available.
+    const output = plannedOutput ?? explicitOutput ?? selectDefaultOutput(projectRoot, original.edit, existsSync, codec);
+    const state = {
+      version: 1,
+      validation: { lint },
+      plan: {
+        output: relativeOrAbsolute(projectRoot, output),
+        predicted_duration_seconds: timelineDurationSeconds(original.internal).seconds,
+        preset: original.edit.output,
+        rasterizer: { selected: resolvedEngine },
+        intermediates: [],
+        commands: {},
+      },
+      ...renderExecutionFailure(error),
+    };
+    await writeState(state, statePath, reportPath, projectRoot);
+  }
+
   let colorIntake = { edit: normalizedEdit, results: [], warnings: [] };
   // --plan-only は観察だけ。capture は同じ門と衝突検査を通してから素材を準備する。
   if (options.planOnly !== true || captureMedia) {
@@ -645,23 +666,7 @@ export async function renderProject(input, options = {}, io = console) {
         logger: warning => io.log?.(`[color-intake] ${warning}`),
       });
     } catch (error) {
-      if (!(error instanceof RefusalError) && options.writeState !== false) {
-        // Intake can fail before the command plan and input hashes are available.
-        const state = {
-          version: 1,
-          validation: { lint },
-          plan: {
-            output: relativeOrAbsolute(projectRoot, plannedOutput),
-            predicted_duration_seconds: timelineDurationSeconds(original.internal).seconds,
-            preset: original.edit.output,
-            rasterizer: { selected: resolvedEngine },
-            intermediates: [],
-            commands: {},
-          },
-          ...renderExecutionFailure(error),
-        };
-        await writeState(state, statePath, reportPath, projectRoot);
-      }
+      await writePreparationFailure(error, plannedOutput);
       throw error;
     }
   }
@@ -671,7 +676,12 @@ export async function renderProject(input, options = {}, io = console) {
   let edit = renderRead.edit;
   const internalEdit = renderRead.internal;
 
-  let { capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, colorIntake });
+  let { capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({
+    options, codec, env, projectRoot, editText, edit, internalEdit, colorIntake,
+  }).catch(async error => {
+    if (platform === "linux" && options.planOnly !== true) await writePreparationFailure(error);
+    throw error;
+  });
   // 出力形式に依らず、エンジンの判定は edit-lint の予告と同じ関数を通す。
   const gate = await evaluateExportGate({
     projectRoot,

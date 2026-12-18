@@ -344,6 +344,47 @@ for (const variable of ["AKARI_FFMPEG_BIN", "FFMPEG_PATH", "AKARI_FFPROBE_BIN", 
   });
 }
 
+for (const variable of ["FFPROBE", "AKARI_FFPROBE_BIN"]) {
+  test(`Linux export replaces previous diagnostics when ffprobe cannot start via ${variable}`, {
+    skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  }, async t => {
+    const { root } = await makeProject({ tagged: true });
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const tool = join(root, "unstartable-ffprobe.exe");
+    if (variable === "AKARI_FFPROBE_BIN") await writeFile(tool, "not executable", { mode: 0o644 });
+    const spawnError = spawnSync(tool, ["-version"]).error;
+    assert.ok(spawnError);
+    const expectedError = new RegExp(`spawnSync .*unstartable-ffprobe\\.exe ${spawnError.code}`, "u");
+
+    const statePath = join(root, ".akari", "render.json");
+    const reportPath = join(root, ".akari", "reports", "render-report.html");
+    const previous = JSON.stringify({ phase: "verified", verify: { verdict: "pass" } });
+    await mkdir(join(root, ".akari", "reports"), { recursive: true });
+    await writeFile(join(root, ".akari", "lint.json"), '{"verdict":"pass"}');
+    await writeFile(statePath, previous);
+    await writeFile(reportPath, "previous successful report");
+
+    const env = process.env;
+    process.env = { ...env, AKARI_EXPORT_INTERMEDIATE: "auto", FFMPEG: "ffmpeg" };
+    t.after(() => { process.env = env; });
+    delete process.env.FFPROBE;
+    delete process.env.AKARI_FFPROBE_BIN;
+    process.env[variable] = tool;
+    const errors = [];
+    const io = { log() {}, error: message => errors.push(message) };
+    const deps = { renderProject: (input, options, sink) => renderProject(input, { ...options, platform: "linux" }, sink) };
+    const code = await runCli([root], io, deps);
+    assert.equal(code, 2);
+    assert.match(errors.join("\n"), expectedError);
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    assert.equal(state.phase, "error");
+    assert.equal(state.verify.verdict, "fail");
+    assert.equal(state.verify.findings[0].check, "render.execution");
+    assert.match(state.verify.findings[0].message, expectedError);
+    assert.match(await readFile(reportPath, "utf8"), expectedError);
+  });
+}
+
 test("Linux prepares single-cut ProRes 4444 and records alpha loss", { skip: !hasFfmpeg }, async t => {
   const { root, edit } = await makeProject({ tagged: true });
   t.after(() => rm(root, { recursive: true, force: true }));
