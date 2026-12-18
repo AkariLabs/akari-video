@@ -898,3 +898,23 @@ process.exitCode = result.status ?? 1;
   assert.equal(await readFile(first.maskPath, "utf8"), "no longer a valid mask");
   assert.ok((await readFile(probeLog, "utf8")).includes(first.maskPath));
 });
+
+test("a foreign alpha marker leaves its unmarked companion in place", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "akari-alpha-legacy-origin-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const mov = join(root, "person.mov");
+  const webm = join(root, "person.webm");
+  generateAlphaMov(mov);
+  generateAlphaWebm(webm);
+  const previous = await ensureAlphaIntake(mov, { ffmpeg, ffprobe });
+  assert.equal(previous.ok, true, previous.reason);
+  const foreignMask = await readFile(previous.maskPath);
+  await rm(mov);
+  await rm(`${previous.maskPath}.json`);
+
+  const next = await ensureAlphaIntake(webm, { ffmpeg, ffprobe });
+  assert.equal(next.ok, true, next.reason);
+  assert.notEqual(next.maskPath, previous.maskPath);
+  assert.deepEqual(await readFile(previous.maskPath), foreignMask);
+  assert.equal(JSON.parse(await readFile(`${next.maskPath}.json`, "utf8")).input, webm);
+});

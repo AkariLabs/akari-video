@@ -485,6 +485,21 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
       rememberLegacyConfirmation(confirmation);
       return true;
     };
+    let ambiguousLegacySource;
+    const legacyHasConflict = (name, output) => {
+      ambiguousLegacySource ??= hasAmbiguousLegacySource(input);
+      if (ambiguousLegacySource) return true;
+      if (skipMask) return false;
+      const match = name === "color" ? "mask" : "color";
+      const adjacent = output === (name === "color" ? defaultColorPath : defaultMaskPath);
+      const companion = adjacent
+        ? (name === "color" ? defaultMaskPath : defaultColorPath)
+        : output.replace(new RegExp(`\\.${name}(\\.v[0-9]+)?\\.mp4$`, "u"), `.${match}$1.mp4`);
+      if (companion === output) return false;
+      const { meta } = inspectIntakeTarget(companion, { protectedPaths, ownsMeta: () => false });
+      return meta?.cache_version === ALPHA_CACHE_VERSION && typeof meta.input === "string"
+        && canonicalIntakePath(meta.input) !== canonicalIntakePath(input);
+    };
     const chooseTarget = (name, defaultPath) => {
       const kind = ALPHA_DERIVATIVE_KINDS[name];
       const inspect = (output) => inspectAlphaCandidate(output, kind, input, protectedPaths);
@@ -494,7 +509,7 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
           return { path: output, kind, writable: true };
         }
         if (candidate.state === "legacy" && !forceRequested
-          && !hasAmbiguousLegacySource(input) && legacyUsable(name, output, candidate.info)) {
+          && !legacyHasConflict(name, output) && legacyUsable(name, output, candidate.info)) {
           return { path: output, kind, writable: false };
         }
         return null;
@@ -518,8 +533,9 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
     colorPath = colorTarget.path;
     const maskTarget = skipMask ? null : chooseTarget("mask", defaultMaskPath);
     maskPath = maskTarget?.path ?? null;
-    if (maskPath && canonicalIntakePath(maskPath) === canonicalIntakePath(colorPath)) {
-      throw new Error("alpha 取り込みの色とマスクの出力先が同じです");
+    const colorFiles = [colorPath, intakeMetaPath(colorPath)].map(canonicalIntakePath);
+    if (maskPath && [maskPath, intakeMetaPath(maskPath)].some(file => colorFiles.includes(canonicalIntakePath(file)))) {
+      throw new Error("alpha 取り込みの色とマスクの出力先が重複しています");
     }
     const targets = maskTarget ? [colorTarget, maskTarget] : [colorTarget];
     const locks = targets.filter((target) => target.writable)

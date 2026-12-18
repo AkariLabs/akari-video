@@ -65,7 +65,7 @@ export function inspectIntakeTarget(output, { protectedPaths, ownsMeta, metaPath
   } catch {
     return { state: "occupied" };
   }
-  if (!ownsMeta(meta)) return { state: "occupied" };
+  if (!ownsMeta(meta)) return { state: "occupied", meta };
   return { state: terminal.state === "missing" ? "missing" : "owned", info: terminal.info, meta };
 }
 
