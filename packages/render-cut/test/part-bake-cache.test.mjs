@@ -811,3 +811,18 @@ test("preparePartBake returns bakes on every early exit so callers can read .len
   assert.deepEqual(tier3.failures, []);
   assert.match(tier3.reason, /OSR launcher unavailable/u);
 });
+
+test("pruneBakeCache counts and removes the alpha sidecars with their bake entry", async (t) => {
+  const root = await scratchProject(t);
+  await seedEntry(root, KEY_A, { createdAt: "2026-01-01T00:00:00.000Z", color: true, mask: true });
+  const { directory } = bakeCachePaths(root, KEY_A);
+  const mediaBytes = (await pruneBakeCache({ projectRoot: root, maxBytes: 0 })).before;
+  const sidecars = ["color", "mask"].map(kind => join(directory, `${KEY_A}.${kind}.mp4.json`));
+  const marker = '{"cache_version":"alpha-intake-v1"}\n';
+  for (const sidecar of sidecars) await writeFile(sidecar, marker);
+  const result = await pruneBakeCache({ projectRoot: root, maxBytes: mediaBytes });
+  assert.equal(result.before, mediaBytes + 2 * Buffer.byteLength(marker));
+  assert.equal(result.after, 0);
+  assert.equal(result.removed[0].bytes, result.before);
+  for (const sidecar of sidecars) await assert.rejects(stat(sidecar), { code: "ENOENT" });
+});
