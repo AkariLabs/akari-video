@@ -7,6 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, normalize } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { applyColorIntakeToEdit } from "../../media-bin/src/color-intake.mjs";
 import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
@@ -523,7 +524,7 @@ test("Linux export identifies storage, permission, codec, color and dimension fa
 
 const quietIo = { log() {}, error() {} };
 
-async function makeAlphaProject(t, suffix) {
+async function makeAlphaProject(t, suffix, explicitMask = false) {
   const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
   if (!/\blibvpx-vp9\b/u.test(encoders.stdout ?? "")) {
     t.skip("ffmpeg has no libvpx-vp9 encoder");
@@ -534,18 +535,22 @@ async function makeAlphaProject(t, suffix) {
   const source = `assets/${suffix ? `top.${suffix}.mp4` : "base.mp4"}`;
   await rename(join(root, "assets", "tagged.mp4"), join(root, source));
   await utimes(join(root, source), new Date(0), new Date(0));
-  const top = "assets/top.webm";
-  runFfmpeg([
+  const top = explicitMask ? "assets/top.mov" : "assets/top.webm";
+  runFfmpeg(explicitMask ? [
+    "-f", "lavfi", "-i", "color=c=red@0.5:s=160x90:r=30:d=1,format=yuva444p10le",
+    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", join(root, top),
+  ] : [
     "-f", "lavfi", "-i", "color=c=red@0.5:s=160x90:r=30:d=1,format=yuva420p",
     "-c:v", "libvpx-vp9", "-threads", "1", "-pix_fmt", "yuva420p", join(root, top),
   ]);
   edit.sources[0].path = source;
   edit.sources.push({ id: "top", path: top });
   edit.tracks.push({ id: "v2", lane: "visual", items: [{
-    id: "top-layer", at: 0, duration: 30, source: { kind: "media", src: "top", in: 0, out: 1 },
+    id: "top-layer", at: 0, duration: 30, ...(explicitMask ? { mask: "t" } : {}),
+    source: { kind: "media", src: "top", in: 0, out: 1 },
   }] });
   await writeFile(join(root, "edit.json"), JSON.stringify(edit));
-  return { root, source };
+  return { root, source, edit };
 }
 
 const alphaRenderOptions = {
@@ -653,29 +658,56 @@ test("export preparation keeps an opaque MOV layer and its declared mask on ever
       assert.deepEqual((await readdir(join(root, "assets"))).sort(), ["tagged.mp4", "top.mask.mp4", "top.mov"]);
     });
   }
-  await t.test("a failed alpha probe explains the potential mask collision", async () => {
-    await writeFile(join(root, src), "invalid MOV");
-    await assert.rejects(prepareRenderColorIntake(edit, options),
-      /alpha intake would replace a declared input: .*top\.mask\.mp4.*could not determine alpha for .*top\.mov/u);
-    assert.deepEqual(await readFile(join(root, mask)), originalMask);
-  });
 });
 
-for (const suffix of ["color", "mask"]) {
-  test(`render refuses an alpha ${suffix} output that would overwrite an original before writing`, {
+for (const [suffix, explicitMask] of [["color", false], ["mask", false], ["mask", true]]) {
+  test(`render preserves the original beside the alpha layer (${explicitMask ? "explicit mask" : suffix})`, {
     skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
   }, async t => {
-    const project = await makeAlphaProject(t, suffix);
+    const project = await makeAlphaProject(t, suffix, explicitMask);
     if (!project) return;
-    const { root, source } = project;
+    const { root, source, edit } = project;
     await mkdir(join(root, ".akari"));
     await writeFile(join(root, ".akari", "lint.json"), '{"verdict":"pass"}');
     const digest = async () => createHash("sha256").update(await readFile(join(root, source))).digest("hex");
     const original = await digest();
-    await assert.rejects(renderProject(root, alphaRenderOptions, quietIo), /alpha.*top\.(?:color|mask)\.mp4/iu);
+    if (explicitMask) {
+      const originalEdit = readRenderEdit(edit, join(root, ".akari", "render-tmp")).edit;
+      await assert.rejects(prepareRenderColorIntake(edit, {
+        ...alphaRenderOptions, projectRoot: root, originalEdit, outputPath: join(root, "assets", "top.color.mp4"),
+      }), /--out must not replace an input file/u);
+      assert.deepEqual((await readdir(join(root, "assets"))).sort(), ["top.mask.mp4", "top.mov"]);
+    }
+    const cli = fileURLToPath(new URL("../bin/render-cut.mjs", import.meta.url));
+    const launcher = new URL("./fixtures/linux-export-electron.mjs", import.meta.url).href;
+    const calls = join(root, "renderer-calls.jsonl");
+    const result = spawnSync(process.execPath, ["--import", launcher, cli, root, "--engine", "osr",
+      "--no-verify-blank", "--no-settle", "--out", "exports/final.mp4"], {
+      encoding: "utf8",
+      env: {
+        ...process.env, AKARI_EXPORT_INTERMEDIATE: "always", AKARI_OSR_ELECTRON: process.execPath,
+        AKARI_EXPORT_ALLOW_DESKTOP: "1", AKARI_EXPORT_SKIP_GUI_SESSION_CHECK: "1",
+        ELECTRON_OVERRIDE_DIST_PATH: root, AKARI_TEST_ELECTRON_CALLS: calls, FFMPEG: "ffmpeg", FFPROBE: "ffprobe",
+      },
+      timeout: 30_000,
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.ok((await readFile(calls)).length > 0);
+    const state = JSON.parse(await readFile(join(root, ".akari", "render.json"), "utf8"));
+    assert.equal(state.verify.verdict, "pass");
+    assert.ok((await readFile(join(root, "exports", "final.mp4"))).length > 0);
     assert.equal(await digest(), original);
-    assert.deepEqual((await readdir(join(root, "assets"))).sort(), [basename(source), "top.webm"]);
-    assert.deepEqual(await readdir(join(root, ".akari")), ["lint.json"]);
+    const assets = await readdir(join(root, "assets"));
+    const cache = await readdir(join(root, ".akari", "cache", "media")).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return [];
+    });
+    if (explicitMask) {
+      assert.ok(assets.includes("top.color.mp4"));
+      assert.ok(!cache.some(name => name.endsWith(".mask.mp4")));
+    } else {
+      assert.ok(cache.some(name => name.endsWith(`.${suffix}.mp4`)));
+    }
   });
 }
 

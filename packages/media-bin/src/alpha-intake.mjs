@@ -401,7 +401,7 @@ function rememberLegacyConfirmation(confirmation) {
   }
 }
 
-function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
+function ensureAlphaIntakeSync(inputPath, options, retry = 0, inspectOnly = false) {
   const startedAt = performance.now();
   const input = path.resolve(inputPath);
   const defaultColorPath = path.resolve(options.colorOut ?? colorPathFor(input));
@@ -482,7 +482,7 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
         && Math.abs(probe.duration - source.duration) > 1 / source.fps + 1e-9) {
         return false;
       }
-      rememberLegacyConfirmation(confirmation);
+      if (!inspectOnly) rememberLegacyConfirmation(confirmation);
       return true;
     };
     const alias = typeof options.legacyAlias === "string" ? path.resolve(options.legacyAlias) : null;
@@ -552,6 +552,7 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
       throw new Error("alpha 取り込みの色とマスクの出力先が重複しています");
     }
     const targets = maskTarget ? [colorTarget, maskTarget] : [colorTarget];
+    if (inspectOnly) return { ok: true, colorPath, maskPath };
     const locks = targets.filter((target) => target.writable)
       .map((target) => `${canonicalIntakePath(target.path)}.intake.lock`).sort();
     const readStates = () => new Map(targets.map((target) => [
@@ -691,6 +692,13 @@ export function ensureAlphaIntake(inputPath, options = {}) {
   inFlight.set(key, pending);
   void pending.finally(() => inFlight.delete(key));
   return pending;
+}
+
+// Use the same selection rules as intake, without recording ownership or acquiring locks.
+export function inspectAlphaIntakeTargets(inputPath, options = {}) {
+  const result = ensureAlphaIntakeSync(inputPath, options, 0, true);
+  if (!result.ok) return [];
+  return result.maskPath === null ? [result.colorPath] : [result.colorPath, result.maskPath];
 }
 
 function resolveLayerPath(projectRoot, value) {

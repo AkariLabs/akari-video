@@ -54,12 +54,12 @@ import { buildAudioQc, measurementErrorAudioQc, probeToolVersion } from "./audio
 import { runSyncCapturingStderrTail } from "./audio-capture.mjs";
 import { countAudioItems, prepareAudioMixExecution } from "./audio-command.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
-import { alphaMaskPathFor, colorPathFor, prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
+import { inspectAlphaIntakeTargets, prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
 import {
   applyColorIntakeToEdit, collectUsedSourceIds, ensureColorIntake, exportIntermediatePolicy, exportSourceLayerUsage,
   hasVideoAlpha, probeVideoColor,
 } from "../../media-bin/src/color-intake.mjs";
-import { canonicalIntakePath, resolveIntakeProtectedPaths } from "../../media-bin/src/intake-target.mjs";
+import { canonicalIntakePath } from "../../media-bin/src/intake-target.mjs";
 import { resolveCanonicalCaptionFontAsset } from "./caption-font.mjs";
 import { exportWithOsr, resolveOsrLauncher, warnExport } from "../../osr-export/src/index.mjs";
 import { launchElectronExport } from "../../osr-export/src/runner.mjs";
@@ -513,18 +513,13 @@ export async function prepareRenderColorIntake(normalizedEdit, {
       [...outputAliases].some(output => candidate.startsWith(output + sep))))
   );
   const intakeInputs = editPath ? [...declaredInputs, { lexical_path: editPath }] : declaredInputs;
-  if (original) {
-    if (outputPath) {
-      ensureOutputDoesNotReplaceInput(projectRoot, original, outputPath, intakeInputs, { directory: directoryOutput });
-    }
-    const protectedPaths = pathAliases(await resolveIntakeProtectedPaths({
-      projectRoot, edit: normalizedEdit, declaredInputs: intakeInputs, env,
-    }));
+  if (original && outputPath) {
+    ensureOutputDoesNotReplaceInput(projectRoot, original, outputPath, intakeInputs, { directory: directoryOutput });
     // Use the alpha resolver to find the actual destinations, including library cache paths.
     // Probe only metadata here so the batch can be checked before intake writes anything.
     await prepareAlphaLayers(original, {
-      projectRoot, env, resolveInput,
-      ensure(input, { colorOut = colorPathFor(input), maskOut = alphaMaskPathFor(input) }) {
+      projectRoot, env, resolveInput, declaredInputs: intakeInputs,
+      ensure(input, alphaOptions) {
         let probeFailure;
         try {
           const video = probeVideoColor(input, { ffprobe: env.FFPROBE ?? resolveFfprobe(), includeAlpha: true });
@@ -538,10 +533,7 @@ export async function prepareRenderColorIntake(normalizedEdit, {
         // With an inconclusive probe, refuse only a potential overwrite. Otherwise let the
         // existing alpha intake handle the probe failure as it normally would.
         const detail = probeFailure ? ` (could not determine alpha for ${relative(projectRoot, input)}: ${probeFailure})` : "";
-        for (const path of [colorOut, maskOut]) {
-          if (pathOverlapsInputs(path, protectedPaths)) {
-            throw new RefusalError(`alpha intake would replace a declared input: ${relative(projectRoot, path)}${detail}`);
-          }
+        for (const path of inspectAlphaIntakeTargets(input, alphaOptions)) {
           if (overlapsOutput(path)) {
             throw new RefusalError(`--out must not replace an input file${detail}`);
           }
