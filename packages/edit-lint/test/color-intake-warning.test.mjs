@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { access, chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -146,13 +146,7 @@ test("Linux export advisory skips rejected, missing and invalid paths", async t 
   const outside = join(dir, "outside.mp4");
   await writeFile(outside, "fixture");
   await symlink(outside, join(project, "linked.mp4"));
-  const probe = join(dir, "ffprobe");
-  const calls = join(dir, "calls");
-  await writeFile(probe, `#!/bin/sh
-printf '%s\n' "$*" >> '${calls}'
-printf '{"streams":[{"codec_type":"video","codec_name":"hevc","pix_fmt":"yuv420p"}]}'
-`);
-  await chmod(probe, 0o755);
+  let calls = 0;
   for (const path of ["../outside.mp4", outside, "linked.mp4", "folder", "missing.mp4", "bad\0.mp4"]) {
     await t.test(JSON.stringify(path), async () => {
       await writeFile(join(project, "edit.json"), JSON.stringify({
@@ -164,19 +158,26 @@ printf '{"streams":[{"codec_type":"video","codec_name":"hevc","pix_fmt":"yuv420p
       }));
       for (const media of [false, true]) {
         const result = await lintProject(project, {
-          platform: "linux", media, env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "always" }, ffprobeCommand: probe,
+          platform: "linux", media, env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "always" },
+          ffprobeCommand: join(dir, "unavailable-ffprobe"),
+          exportAdvisorySpawnImpl: () => {
+            calls += 1;
+            return { status: 0, stdout: '{"streams":[{"codec_type":"video","codec_name":"hevc"}]}' };
+          },
         });
         assert.equal(result.findings.some(finding => finding.check === "media.export-intermediate"), false);
         if (path === "bad\0.mp4") {
           assert.ok(result.findings.some(finding => finding.check === "references.files"));
         }
-        await assert.rejects(access(calls), { code: "ENOENT" });
+        assert.equal(calls, 0);
       }
     });
   }
 });
 
-test("Linux export advisory reports odd source dimensions with a remedy without failing lint", async t => {
+test("Linux export advisory reports odd source dimensions with a remedy without failing lint", {
+  skip: !hasMediaTools && "ffmpeg/ffprobe are required",
+}, async t => {
   const root = await makeProject();
   t.after(() => rm(root, { recursive: true, force: true }));
   runFfmpeg([
@@ -190,4 +191,47 @@ test("Linux export advisory reports odd source dimensions with a remedy without 
     assert.match(odd?.message ?? "", /prores\.mov.*161.*91.*(?:even|偶数)/iu);
     assert.equal(odd.severity, "warning");
   }
+});
+
+test("Linux lint uses a bounded advisory probe and keeps the reference verdict when it times out", async t => {
+  // Use a command that only the injected spawn can run. The advisory must not run a separate version probe.
+  const probeCommand = join(tmpdir(), "injected-ffprobe");
+  const previousProbe = process.env.AKARI_FFPROBE_BIN;
+  process.env.AKARI_FFPROBE_BIN = probeCommand;
+  t.after(() => {
+    if (previousProbe === undefined) delete process.env.AKARI_FFPROBE_BIN;
+    else process.env.AKARI_FFPROBE_BIN = previousProbe;
+  });
+  const project = await mkdtemp(join(tmpdir(), "lint-export-probe-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await writeFile(join(project, "odd.mov"), "fixture");
+  await writeFile(join(project, "edit.json"), JSON.stringify({
+    version: 2, output: { width: 160, height: 90, fps: 10 },
+    sources: [{ id: "clip", path: "odd.mov" }],
+    tracks: [{ id: "v", lane: "visual", items: [
+      { id: "cut", at: 0, duration: 10, source: { kind: "media", src: "clip", in: 0, out: 1 } },
+    ] }],
+  }));
+  let calls = 0;
+  for (const timedOut of [false, true]) {
+    const result = await lintProject(project, {
+      platform: "linux", env: {},
+      exportAdvisorySpawnImpl: (command, args, options) => {
+        calls += 1;
+        assert.equal(command, process.env.FFPROBE ?? probeCommand);
+        assert.equal(options.timeout, 5000);
+        assert.equal(options.killSignal, "SIGKILL");
+        assert.ok(args.includes("v:0"));
+        if (timedOut) return { error: Object.assign(new Error("ffprobe timed out"), { code: "ETIMEDOUT" }) };
+        return { status: 0, stdout: JSON.stringify({ streams: [
+          { codec_type: "video", codec_name: "prores", pix_fmt: "yuv444p10le", width: 161, height: 91 },
+        ] }) };
+      },
+    });
+    const odd = result.findings.find(finding => finding.check === "media.export-intermediate-odd-dimensions");
+    assert.equal(result.verdict, "pass");
+    if (timedOut) assert.equal(odd, undefined);
+    else assert.match(odd?.message ?? "", /odd\.mov.*161.*91.*(?:even|偶数)/iu);
+  }
+  assert.equal(calls, 2);
 });

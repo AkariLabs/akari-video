@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -176,19 +176,23 @@ test("default execution probes only the visual file on Linux and skips audio ana
     await t.test(platform, async t => {
       const project = await makeProject();
       t.after(() => rm(project, { recursive: true, force: true }));
-      const media = await makeInvocationLoggingMediaStubs(project);
+      const calls = [];
       const result = await lintProject(project, {
         platform, env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "auto" },
-        ffprobeCommand: media.FFPROBE, ffmpegCommand: media.FFMPEG,
+        ffprobeCommand: "ffprobe",
+        exportAdvisorySpawnImpl: (command, args) => {
+          calls.push({ command, args });
+          return { status: 0, stdout: '{"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p"}]}' };
+        },
       });
       assert.equal(result.verdict, "pass");
       assert.ok(result.skipped.some(item => item.check === "media" && item.reason === "media checks require --media"));
+      assert.equal(calls.length, platform === "linux" ? 1 : 0);
       if (platform === "linux") {
-        const calls = (await readFile(media.invocationLog, "utf8")).trim().split("\n");
-        assert.equal(calls.length, 1, calls.join("\n"));
-        assert.match(calls[0], /^ffprobe .* -select_streams v:0 .*assets\/clip\.mp4$/u);
-      } else {
-        await assert.rejects(access(media.invocationLog), { code: "ENOENT" });
+        const [{ command, args }] = calls;
+        assert.equal(command, "ffprobe");
+        assert.equal(args[args.indexOf("-select_streams") + 1], "v:0");
+        assert.equal(basename(args.at(-1)), "clip.mp4");
       }
     });
   }

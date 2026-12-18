@@ -172,7 +172,9 @@ test("capture v2 manifest records the resolved OSR renderer and one multi-frame 
 
 test("Linux capture launches with the same HEVC intermediate as render-cut", async t => {
   const { spawnSync } = await import("node:child_process");
-  const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
+  const probe = spawnSync("ffprobe", ["-version"], { stdio: "ignore", timeout: 10_000 });
+  const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 10_000 });
+  if (probe.status !== 0 || encoders.status !== 0) return t.skip("ffmpeg/ffprobe are required");
   if (!/\blibx265\b/u.test(encoders.stdout ?? "")) return t.skip("ffmpeg has no libx265 HEVC encoder");
   const project = await mkdtemp(join(tmpdir(), "capture-linux-hevc-"));
   t.after(() => rm(project, { recursive: true, force: true }));
