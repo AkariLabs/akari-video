@@ -21,7 +21,7 @@ import { writeCapabilityCache } from "./capability-cache.mjs";
 import { DOM_LAYER_UNAVAILABLE_REASON } from "./dom-capability-probe.js";
 import {
   ensureOutputDoesNotReplaceInput,
-  loadProjectEditForOutputSafety,
+  loadOutputSafetyInputs,
   writePngOutputReceipt,
 } from "../../osr-export/src/output-safety.mjs";
 
@@ -105,7 +105,7 @@ export async function exportWithGpu({
   audioMuxer = muxSourceAudio,
   videoTagger = tagVideoOnly,
   finalVerifier = verifyFinalVideoWithDecode,
-  declaredInputs = [],
+  declaredInputs,
 } = {}) {
   if (eligibility?.eligible !== true && !(force && eligibility?.summary?.unsupported === 0)) {
     throw new Error(`GPU eligibility failed: ${formatEligibilityFailures(eligibility)}`);
@@ -122,9 +122,13 @@ export async function exportWithGpu({
     throw new Error(`GPU codec must be h264|hevc for the webcodecs sink, got: ${codec}`);
   }
   if (sinkMode && trapReadback) throw new Error("--trap-readback cannot be combined with the readback sink");
-  const outputEdit = codec === "png" ? await loadProjectEditForOutputSafety(projectRoot) : null;
+  let checkPngOutput;
   if (codec === "png") {
-    ensureOutputDoesNotReplaceInput(projectRoot, outputEdit, out, declaredInputs, { directory: true });
+    const { edit, inputs, enumerationError } = await loadOutputSafetyInputs({ projectRoot, declaredInputs, env });
+    checkPngOutput = () => ensureOutputDoesNotReplaceInput(projectRoot, edit, out, inputs, {
+      directory: true, enumerationError,
+    });
+    checkPngOutput();
   }
   const encoding = sinkMode
     ? { quality, bitrate: null, quantizer: null }
@@ -209,9 +213,7 @@ export async function exportWithGpu({
         codec,
         out,
         videoOnlyPath,
-        projectRoot,
-        edit: outputEdit,
-        declaredInputs,
+        checkPngOutput,
         audioSourcePath,
         ffmpegCommand: ffmpegCommand ?? resolveFfmpeg({ env }),
         ffprobeCommand: resolvedFfprobe,
@@ -347,9 +349,7 @@ async function finalizeReadbackSink({
   codec,
   out,
   videoOnlyPath,
-  projectRoot,
-  edit,
-  declaredInputs,
+  checkPngOutput,
   audioSourcePath,
   ffmpegCommand,
   ffprobeCommand,
@@ -362,7 +362,7 @@ async function finalizeReadbackSink({
   io,
 }) {
   if (codec === "png") {
-    ensureOutputDoesNotReplaceInput(projectRoot, edit, out, declaredInputs, { directory: true });
+    checkPngOutput();
     await writePngOutputReceipt(videoOnlyPath);
     await rm(out, { recursive: true, force: true });
     await rename(videoOnlyPath, out);

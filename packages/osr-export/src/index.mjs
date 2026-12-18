@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
 import { verifyBakedAlphaVideo, verifyFinalVideo, verifyPngSequence } from "./ffprobe.mjs";
@@ -8,7 +8,7 @@ import { buildOsrReceipt, normalizeOsrWarmUp } from "./receipt.mjs";
 import { launchElectronExport, resolveElectronLauncher } from "./runner.mjs";
 import {
   ensureOutputDoesNotReplaceInput,
-  loadProjectEditForOutputSafety,
+  loadOutputSafetyInputs,
   writePngOutputReceipt,
 } from "./output-safety.mjs";
 
@@ -42,7 +42,7 @@ export async function exportWithOsr({
   launcherResolver = resolveElectronLauncher,
   launcherRunner = launchElectronExport,
   launcher: suppliedLauncher = null,
-  declaredInputs = [],
+  declaredInputs,
 } = {}) {
   const baked = bake !== null && bake !== undefined;
   if (baked && (!bake.overlayId || String(bake.overlayId) === "")) {
@@ -53,11 +53,17 @@ export async function exportWithOsr({
   const runtime = resolveOsrRuntimeOptions({ env, soft, verify });
   const effectiveVerify = runtime.verify;
   const pngOutput = effectiveCodec === "png";
-  let outputEdit = null;
+  const resolvedEditPath = editPath === null ? resolve(projectRoot, "edit.json") : resolve(editPath);
+  let checkPngOutput;
   if (pngOutput) {
     // 単体 CLI も render-cut と同じ規則で出力先を確かめてから書く。
-    outputEdit = await loadProjectEditForOutputSafety(projectRoot, editPath);
-    ensureOutputDoesNotReplaceInput(projectRoot, outputEdit, out, declaredInputs, { directory: true });
+    const { edit, inputs, enumerationError } = await loadOutputSafetyInputs({
+      projectRoot, editPath: resolvedEditPath, declaredInputs, env,
+    });
+    checkPngOutput = () => ensureOutputDoesNotReplaceInput(projectRoot, edit, out, inputs, {
+      directory: true, enumerationError,
+    });
+    checkPngOutput();
   }
   const launcher = suppliedLauncher ?? await launcherResolver({ env });
   if (launcher.tier === 3) {
@@ -83,7 +89,7 @@ export async function exportWithOsr({
       // OSR 出口: auto では Windows の GPU 設定を書かない（force のときだけ・契約 §11.7 裁定 1 改訂）
       exit: "osr",
       extraArgs: [
-        ...(editPath ? ["--edit", editPath] : []),
+        "--edit", resolvedEditPath,
         "--output-width", String(outputWidth), "--output-height", String(outputHeight),
         ...(effectiveCodec === "h264" ? [] : ["--codec", effectiveCodec]),
         ...(baked ? ["--bake-overlay", String(bake.overlayId)] : []),
@@ -97,7 +103,7 @@ export async function exportWithOsr({
       // ベイク mov は音声を持たない（断片内の音声は捨てる・契約 §14）。
       await copyFile(videoOnlyPath, out);
     } else if (pngOutput) {
-      ensureOutputDoesNotReplaceInput(projectRoot, outputEdit, out, declaredInputs, { directory: true });
+      checkPngOutput();
       await writePngOutputReceipt(videoOnlyPath);
       await rm(out, { recursive: true, force: true });
       await rename(videoOnlyPath, out);

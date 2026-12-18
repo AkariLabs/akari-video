@@ -78,7 +78,7 @@ test("GPU PNG 出力は印の無い既存の非空ディレクトリを拒否し
 
 test("GPU PNG 出力は前回の印がある連番ディレクトリを置き換え、新しい印を付ける", async (t) => {
   const root = await makeProject({
-    "edit.json": `${JSON.stringify({ version: 1, cuts: [], sources: [], overlays: [], audio: {} })}\n`,
+    "edit.json": `${JSON.stringify({ version: 2, output: { width: 64, height: 36, fps: 30 }, sources: [], tracks: [] })}\n`,
   });
   t.after(() => rm(root, { recursive: true, force: true }));
   const { ffprobe, ffmpeg } = await writeFixtures(root);
@@ -172,4 +172,37 @@ test("GPU 動画出力は成功時も既存の固定名ディレクトリを残�
   assert.notEqual(videoOnlyPath, preexisting);
   assert.equal(await readFile(join(preexisting, "keep.txt"), "utf8"), "precious");
   await assert.rejects(readFile(videoOnlyPath), { code: "ENOENT" });
+});
+
+test("GPU PNG はマスクとしてだけ参照される連番内の素材を起動前に保護する", async (t) => {
+  const root = await makeProject({
+    "edit.json": JSON.stringify({
+      version: 2, output: { width: 64, height: 36, fps: 30 },
+      sources: [
+        { id: "main", path: "main.mp4" },
+        { id: "mask", path: "frames/frame-00001.png" },
+        { id: "region", path: "regions/frame-00001.png" },
+      ],
+      tracks: [{ id: "visual", lane: "visual", items: [
+        { id: "clip", at: 0, duration: 30, source: { kind: "media", src: "main", in: 0, out: 30 },
+          mask: "mask", regions: [{ id: "region-1", maskRef: "region" }] },
+      ] }],
+    }),
+    "main.mp4": "video",
+    ...Object.fromEntries(["frames", "regions"].flatMap((folder) => [
+      [folder + "/frame-00001.png", "mask"],
+      [folder + "/.akari-render-receipt.json", JSON.stringify({
+        schema: "akari-render-cut-png-output/v1", format: "png-sequence",
+      })],
+    ])),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const folder of ["frames", "regions"]) {
+    const out = join(root, folder);
+    await assert.rejects(exportWithGpu(baseOptions(root, out, {
+      codec: "png", sink: "readback",
+      launcherRunner: async () => { throw new Error("launcher must not run"); },
+    })), /directory containing one/u, folder);
+    assert.equal(await readFile(join(out, "frame-00001.png"), "utf8"), "mask");
+  }
 });

@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { RefusalError } from "../../render-cut/src/errors.mjs";
+import { enumerateProjectRenderInputs } from "../../render-cut/src/render-cut.mjs";
 export { RefusalError };
 
 export const PNG_OUTPUT_RECEIPT_FILE = ".akari-render-receipt.json";
@@ -13,13 +14,21 @@ export async function writePngOutputReceipt(directory) {
   await writeFile(join(directory, PNG_OUTPUT_RECEIPT_FILE), PNG_OUTPUT_RECEIPT_BYTES, "utf8");
 }
 
-export async function loadProjectEditForOutputSafety(projectRoot, editPath = null) {
-  const path = editPath ? resolve(projectRoot, editPath) : join(projectRoot, "edit.json");
-  try {
-    return JSON.parse(await readFile(path, "utf8"));
-  } catch {
-    return null;
+export async function loadOutputSafetyInputs({ projectRoot, editPath = join(projectRoot, "edit.json"), declaredInputs, env }) {
+  const edit = await readFile(editPath, "utf8").then(JSON.parse).catch(() => null);
+  let enumerationError = null;
+  if (declaredInputs === undefined) {
+    try {
+      declaredInputs = await enumerateProjectRenderInputs({ projectRoot, editPath, env });
+    } catch (error) {
+      enumerationError = error;
+    }
   }
+  return {
+    edit,
+    inputs: [...(declaredInputs ?? []), { lexical_path: editPath }],
+    enumerationError,
+  };
 }
 
 export function ensureOutputDoesNotReplaceInput(
@@ -27,11 +36,11 @@ export function ensureOutputDoesNotReplaceInput(
   edit,
   outputPath,
   declaredInputs = [],
-  { directory = false } = {},
+  { directory = false, enumerationError = null } = {},
 ) {
   const inputs = collectOutputInputPaths(projectRoot, edit, declaredInputs);
   if (directory) {
-    assertDirectoryOutputDoesNotReplaceInput(projectRoot, outputPath, inputs);
+    assertDirectoryOutputDoesNotReplaceInput(projectRoot, outputPath, inputs, enumerationError);
   }
   const resolvedInputs = new Set(inputs.map((value) => resolve(value)));
   for (const value of inputs) {
@@ -126,7 +135,7 @@ function collectOutputInputPaths(projectRoot, edit, declaredInputs) {
 // (1) 宣言済み入力の祖先・同一（実体基準・大文字小文字を区別しない FS も考慮）、
 // (2) プロジェクト root とその祖先、edit.json があるディレクトリ、
 // (3) 前回の書き出しが書いたと確認できる空でない既存ディレクトリだけ、を許可する。
-function assertDirectoryOutputDoesNotReplaceInput(projectRoot, outputPath, inputPaths) {
+function assertDirectoryOutputDoesNotReplaceInput(projectRoot, outputPath, inputPaths, enumerationError) {
   const lexicalOutput = resolve(outputPath);
   let existing = null;
   try {
@@ -154,6 +163,9 @@ function assertDirectoryOutputDoesNotReplaceInput(projectRoot, outputPath, input
   }
   if (existing?.isDirectory() && !isReplaceablePngOutputDirectory(lexicalOutput)) {
     throw new RefusalError("--out must not replace a non-empty directory that is not a previous render-cut PNG sequence");
+  }
+  if (existing?.isDirectory() && enumerationError !== null) {
+    throw new RefusalError(`--out must not replace an existing PNG directory: could not enumerate render inputs (${enumerationError.message})`);
   }
 }
 
