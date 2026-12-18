@@ -208,18 +208,20 @@ BT.709 と解釈し、`direct` でも 6.0 ずれる。ProRes 422 は WebCodecs �
   `-c copy` で当てた `<name>.<hash>.tagged.mp4`。画の NAL は変えず VUI だけを書く（SPS/PPS を除いた NAL の
   sha256 一致で確認する）。ただし **`color_range` が `tv` と分かっている素材だけ**を対象にし、`pc`（フルレンジ）
   または不明の素材には limited の印を書かない（`video_full_range_flag` は元の range を保つ）。
-- **書き出し（`proxyPolicy: "never"`）**: 非可逆の proxy に `sources[].path` を差し替えない。許すのは上の
-  タグ付きサイドカー（再圧縮なし）だけ。HEVC・ProRes・10bit H.264 などは分岐点と同じく**元素材のまま**
-  OSR / GPU へ渡し、復号可否は各出口の codec プローブに任せる。receipt の `provenance.color_intake` は
-  実際に使ったパス（サイドカーだけ）と一致する。
+- **書き出し（`proxyPolicy: "never"`）**: タグ付きサイドカーと、[Linux の書き出し用中間ファイル](./contract-2026-08-28-osr-export-v0.md#119-linux-での書き出し)を
+  実行時の `sources[].path` に使う。中間ファイルは libx264 の CRF 12 で符号化し、解像度、可変フレーム間隔、
+  回転、色域・伝達特性・マトリクス・レンジのタグを引き継ぐ。音声は全トラックをコピーし、MP4 に格納できない
+  コーデックは ALAC に変換する。宣言済みのプレビュー用 proxy がある素材も Linux の書き出し判定に含む。
+  内容と変換設定が一致する中間ファイルは `.akari/cache/media/` から再利用する。10bit や 4:4:4 などから
+  8bit 4:2:0 に変換した場合の変更点は `provenance.color_intake` に記録する。
 - **プレビュー（`proxyPolicy: "probe-aware"`）**: HEVC・10bit H.264・VP9 / AV1 は分岐点どおり**元素材のまま**
   frame-engine の codec プローブに任せる。分岐点で既に proxy 経路だった形式（ProRes / DNxHR など）だけ、
   既存 proxy レシピ（GOP 1 秒）で H.264 yuv420p BT.709 limited の
   `<name>.<hash>.color-proxy.mp4` を作り、`sources[].proxy` に入れる（`path` は変えない）。
-- どちらも mtime + 入力 sha256 でキャッシュし、temp → rename の atomic write。**元ファイルは一切変更しない**。
-- 既にタグ付きの素材・既に `proxy` を宣言した素材・画像は対象外（既存の経路と出力は byte 不変）。
+- タグ付きサイドカーとプレビュー用 proxy は mtime + 入力 sha256 でキャッシュし、temp → rename の atomic write。
+  既にタグ付きの素材・既に `proxy` を宣言した素材・画像は従来の色取り込みの対象外。派生物は原本と別ファイルに保存する。
 - `edit-lint` は描く前に `media.color-untagged` / `media.color.browserUndecodable` を warning で知らせる。
-- receipt / render.json には消費した派生物を role `media-tagged:<id>` / `proxy:<id>`、元ファイルを
+- receipt / render.json には消費した派生物を role `media-tagged:<id>` / `proxy:<id>` / `media-intermediate:<id>`、元ファイルを
   `source:<id>` として残す（`provenance.color_intake`）。
 - **素材ライブラリの参照も同じ**（2026-10-22 追加・Station 10-c）。`sources[].path` が project 内に実体を
   持たず `scope: "library"` で解決される素材は、「実体の解決（`projectResolvedMediaPaths` /

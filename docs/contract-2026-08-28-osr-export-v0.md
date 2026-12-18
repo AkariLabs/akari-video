@@ -313,6 +313,13 @@ RTX 上でも同型。更新後のインストール済みアプリ v0.1.32 の 
 - Linux の GPU 経路から OSR へ切り替える条件と理由コードは [GPU 書き出し契約 §12.3](./contract-2026-08-28-gpu-export-v0.md#123-要求-b--実行時フォールバック必須) に従う。
 - Linux の OSR は既定で ffmpeg の libx264 で符号化する。ソフトウェア描画は画面がある場合も
   `AKARI_OSR_SOFT=1` か、OSR 単体 CLI の `--soft` で指定できる。
+- `render-cut` は Linux の Electron で復号できない形式と画素形式の組み合わせ（HEVC、ProRes、DNxHR、
+  10bit や 4:4:4 の H.264 など）を、OSR / GPU に渡す前に書き出し用の H.264 中間ファイルに変換する。
+  `AKARI_EXPORT_INTERMEDIATE=auto` が既定。 `always` は対象の映像素材を常に変換し、`never` は変換を無効にする。
+  この設定は Linux の書き出しに適用し、変換には素材のデコーダーと libx264 を備えた ffmpeg が必要。
+  アルファ付き映像のレイヤーは、専用の色・マスク取り込みに渡す。
+  `edit-lint` の `media.export-intermediate`、書き出しの警告、`render.json` の `provenance.color_intake` で
+  対象と 8bit 4:2:0 への変換の影響を確認できる。
 
 `AKARI_EXPORT_LINUX_DISPLAY` の既定値 `auto` は、`DISPLAY` と `WAYLAND_DISPLAY` が両方空なら headless を選ぶ。
 `headless` は headless 固定、`xvfb` は最初から `xvfb-run -a` で起動する。

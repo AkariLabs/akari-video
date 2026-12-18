@@ -3,7 +3,7 @@ import { lintText } from '../i18n.mjs';
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { resolveFfmpeg, resolveFfprobe } from "../../../media-bin/src/index.mjs";
-import { classifyVideoColor, probeVideoColor } from "../../../media-bin/src/color-intake.mjs";
+import { classifyVideoColor, collectUsedSourceIds, exportIntermediatePolicy, exportIntermediateReason, probeVideoColor } from "../../../media-bin/src/color-intake.mjs";
 import { EPSILON, addFinding, addSkipped, effectiveSourceOut, formatDb, formatNumber, isFiniteNumber, isNonEmptyString, isPositiveNumber, isRecord, messageOf, relativePath, resolveReference } from "./shared.mjs";
 import { parseSilenceIntervals, parseVolumeLevels, probeMediaAudio, probeProxyGop, probeVideoDimensions, runCommand } from "./media-probe.mjs";
 
@@ -108,6 +108,7 @@ export function runReferencedMediaChecks(rawEdit, projectedEdit, findings, skipp
       sourceIndex >= 0 ? `edit.json#sources[${sourceIndex}].path` : "edit.json#source.path",
       probe,
       findings,
+      options,
     );
   }
 
@@ -119,6 +120,7 @@ export function runReferencedMediaChecks(rawEdit, projectedEdit, findings, skipp
     if (!source || !isNonEmptyString(source.path)) continue;
     probeBySourceId.set(sourceId, probeForPath(resolveReference(paths.editPath, source.path, paths)));
   }
+  checkExportIntermediates(rawEdit, findings, paths, options, probeForPath);
 
   const fps = projectedEdit?.output?.fps;
   validateVisualAudioDuration(
@@ -655,6 +657,12 @@ function proxyDimensionRatio(source, paths, command) {
 }
 
 export async function validateProxyGops(rawEdit, findings, paths, options) {
+  // Codec compatibility is a pre-export advisory even without the optional audio/media checks.
+  // With --media, reuse the existing per-path probe instead.
+  if (!options.media) {
+    checkExportIntermediates(rawEdit, findings, paths, options,
+      file => probeMediaAudio(file, options.ffprobeCommand));
+  }
   const declarations = [];
   if (isRecord(rawEdit?.source) && isNonEmptyString(rawEdit.source.proxy)) {
     declarations.push({ value: rawEdit.source.proxy, path: "edit.json#source.proxy" });
@@ -742,6 +750,28 @@ export async function validateProxyGops(rawEdit, findings, paths, options) {
 
 const STILL_IMAGE_PATTERN = /\.(?:png|jpe?g|webp|bmp|gif|avif)(?:$|[?#])/iu;
 
+function checkExportIntermediates(rawEdit, findings, paths, options, probeForPath) {
+  if (exportIntermediatePolicy(options) === "never") return;
+  const used = collectUsedSourceIds(rawEdit);
+  const sources = Array.isArray(rawEdit?.sources) ? rawEdit.sources
+    : isRecord(rawEdit?.source) ? [{ id: "default", ...rawEdit.source }] : [];
+  for (const [index, source] of sources.entries()) {
+    if (!isNonEmptyString(source?.path) || STILL_IMAGE_PATTERN.test(source.path)) continue;
+    const id = source.id ?? "default";
+    if (used && !used.has(id)) continue;
+    const video = probeForPath(resolveReference(paths.editPath, source.path, paths)).video;
+    if (!exportIntermediateReason(video, options)) continue;
+    addFinding(findings, {
+      severity: "info",
+      check: "media.export-intermediate",
+      message: lintText('lint-messages.media.color.exportIntermediate', {
+        sourceId: id, source: source.path, codec: video.codec_name, pixFmt: video.pix_fmt ?? "unknown",
+      }),
+      path: Array.isArray(rawEdit.sources) ? `edit.json#sources[${index}].path` : "edit.json#source.path",
+    });
+  }
+}
+
 /**
  * 取り込み時の色の揃え方を、描く前に lint で知らせる（task 2026-10-22-intake-color-tag）。
  *
@@ -752,7 +782,7 @@ const STILL_IMAGE_PATTERN = /\.(?:png|jpe?g|webp|bmp|gif|avif)(?:$|[?#])/iu;
  * 直させる門にはしない。既に `proxy` を宣言している素材は既存 proxy 検査の担当なので触れない。
  * 映像の probe は `probeMediaAudio` が音声と同じ 1 回で返す（ffprobe を二重に呼ばない）。
  */
-function addColorIntakeFindings(sourceId, source, declarationPath, probe, findings) {
+function addColorIntakeFindings(sourceId, source, declarationPath, probe, findings, options) {
   if (isNonEmptyString(source?.proxy)) return;
   if (STILL_IMAGE_PATTERN.test(String(source?.path ?? ""))) return;
   const classification = classifyVideoColor(probe?.video);
@@ -770,7 +800,7 @@ function addColorIntakeFindings(sourceId, source, declarationPath, probe, findin
       path: declarationPath,
     });
   }
-  if (classification.reason === "browser-undecodable") {
+  if (classification.reason === "browser-undecodable" && !exportIntermediateReason(probe?.video, options)) {
     addFinding(findings, {
       severity: "warning",
       check: "media.browser-undecodable",

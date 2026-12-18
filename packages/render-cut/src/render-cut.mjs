@@ -453,10 +453,11 @@ export async function renderProject(input, options = {}, io = console) {
     ? { edit: normalizedEdit, results: [], warnings: [] }
     : await applyColorIntakeToEdit(normalizedEdit, {
       projectRoot,
-      // 書き出しは非可逆の proxy に `sources[].path` を差し替えない。許すのはタグなし H.264 に
-      // VUI だけを書いたサイドカー（再圧縮なし）だけ。HEVC / ProRes / 10bit H.264 などは
-      // 分岐点と同じく元素材から書き出す（復号の可否は OSR / GPU の codec プローブが決める）。
+      // プレビュー用 proxy は作らず、Linux だけ書き出し品質の中間ファイルを使う。
       proxyPolicy: "never",
+      exportIntermediate: true,
+      platform: options.platform ?? process.platform,
+      env,
       // 宣言済み入力と同じ規則で実体を解決してから分類する（ライブラリ参照は project の外）。
       resolveInput: createDeclaredMediaResolver(projectRoot, { env }),
       ...(env.FFMPEG ? { ffmpeg: env.FFMPEG } : {}),
@@ -465,6 +466,14 @@ export async function renderProject(input, options = {}, io = console) {
         if (typeof io?.log === "function") io.log(`[color-intake] ${warning}`);
       },
     });
+  const failedIntermediate = colorIntake.results.find(result => result.action === "intermediate" && !result.ok);
+  if (failedIntermediate) {
+    throw new ExecutionError(renderText('render.intake.error.intermediate', {
+      source: failedIntermediate.originalPath,
+      codec: failedIntermediate.classification.codec,
+      detail: failedIntermediate.reason,
+    }));
+  }
   const renderEdit = colorIntake.edit;
   // 門と receipt は宣言どおりの v2 tracks[] を見る（互換ビューには tracks が無い）。
   const storyboardSlots = collectStoryboardSlots(renderEdit);
@@ -697,6 +706,16 @@ export async function renderProject(input, options = {}, io = console) {
   for (const warning of plannedCaptions.warnings) addWarning(state, warning);
   for (const warning of colorIntake.warnings) addWarning(state, warning);
   const colorApplied = (colorIntake.results ?? []).filter(result => result?.role);
+  const intermediates = colorApplied.filter(result => result.action === "intermediate");
+  for (const result of intermediates) {
+    const { classification, conversion } = result;
+    addWarning(state, renderText('render.intake.warning.intermediate', {
+      id: result.id, source: result.originalPath, codec: classification.codec,
+      pixFmt: classification.pixFmt ?? "unknown",
+      reason: renderText(conversion.selectionReason === "forced"
+        ? 'render.intake.reason.forced' : 'render.intake.reason.linuxDecoder'),
+    }));
+  }
   if (colorApplied.length > 0) {
     state.provenance.color_intake = colorApplied.map(result => ({
       id: result.id,
@@ -705,6 +724,20 @@ export async function renderProject(input, options = {}, io = console) {
       source: relativeOrAbsolute(projectRoot, result.input),
       path: relativeOrAbsolute(projectRoot, result.outputPath),
       input_sha256: result.inputSha256 ?? null,
+      ...(result.conversion ? {
+        reason: result.conversion.selectionReason,
+        input_codec: result.classification.codec,
+        input_pixel_format: result.classification.pixFmt,
+        settings: {
+          recipe: result.conversion.recipe,
+          ffmpeg_input_args: result.conversion.inputArgs,
+          ffmpeg_output_args: result.conversion.outputArgs,
+          rotation_remux_args_if_needed: result.conversion.rotationRemuxArgs,
+          audio: result.conversion.audio,
+          pixel_format_changes: result.conversion.pixelFormatChanges,
+        },
+        cached: result.skipped,
+      } : {}),
       // ライブラリ参照は実体が project の外にある。receipt だけが scope と読み取り root を持つ。
       ...(result.scope === "library" ? {
         scope: "library",
@@ -805,7 +838,8 @@ export async function renderProject(input, options = {}, io = console) {
     if (progressEnabled && colorApplied.length > 0) {
       const tagged = colorApplied.filter(result => result.action === "tagged").length;
       const proxied = colorApplied.filter(result => result.action === "proxy").length;
-      io.log(`PROGRESS stage=prepare color-intake tagged=${tagged} proxy=${proxied}`);
+      const converted = intermediates.length ? ` intermediate=${intermediates.length}` : "";
+      io.log(`PROGRESS stage=prepare color-intake tagged=${tagged} proxy=${proxied}${converted}`);
     }
     reporter.stageEnd("prepare");
     const audioSourcePath = await runCutAudioStage({ state, plan, capabilities, projectRoot, temporaryDirectory, progressEnabled, reporter });

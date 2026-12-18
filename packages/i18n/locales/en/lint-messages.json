@@ -95,6 +95,7 @@
   "lint-messages.media.proxyGop.longInterval": "The proxy’s maximum keyframe interval is {seconds} seconds, which slows cut switching in preview. Re-encode with a GOP of at most 1 second: ffmpeg -i <input> … -g <fps> -keyint_min <fps> -sc_threshold 0 -bf 0 <output>",
   "lint-messages.media.color.untagged": "Source {sourceId} ({codec}/{pixFmt}) has no color tags. Chromium reads it as BT.601 while ffmpeg reads it as BT.709, so the colors diverge. Render / preview intake creates a BT.709 limited tagged sidecar automatically (the original file is unchanged).",
   "lint-messages.media.color.browserUndecodable": "Source {sourceId} ({codec}/{pixFmt}) cannot be decoded by the browser. Preview and GPU export stop at this source. Intake creates an H.264 yuv420p BT.709 limited proxy automatically (the original file is unchanged).",
+  "lint-messages.media.color.exportIntermediate": "Linux export will prepare an H.264 intermediate for {sourceId} ({source}, {codec}/{pixFmt}). Conversion to 8-bit 4:2:0 can reduce color precision and chroma resolution.",
   "lint-messages.worldScene.shape.objectRequired": "Declaration must be a JSON object",
   "lint-messages.worldScene.shape.unknownKey": "Unknown key: {key}",
   "lint-messages.worldScene.shape.schemaVersion": "schemaVersion must be 1",

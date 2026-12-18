@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { lintProject } from "../src/edit-lint.mjs";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const cliPath = join(packageRoot, "bin", "edit-lint.mjs");
@@ -88,11 +89,12 @@ test("lint: タグなし H.264 は media.color-untagged、ProRes は media.brows
   assert.equal(untagged[0].severity, "warning");
   assert.equal(untagged[0].path, "edit.json#sources[0].path");
   assert.match(untagged[0].message, /BT\.709/u);
-  const undecodable = findings.filter(finding => finding.check === "media.browser-undecodable");
+  const linux = process.platform === "linux";
+  const undecodable = findings.filter(finding => finding.check === (linux ? "media.export-intermediate" : "media.browser-undecodable"));
   assert.equal(undecodable.length, 1);
-  assert.equal(undecodable[0].severity, "warning");
+  assert.equal(undecodable[0].severity, linux ? "info" : "warning");
   assert.equal(undecodable[0].path, "edit.json#sources[2].path");
-  assert.match(undecodable[0].message, /proxy/u);
+  assert.match(undecodable[0].message, linux ? /4:2:0/u : /proxy/u);
   // 既にタグ付きの素材には出さない。
   assert.equal(findings.some(finding => finding.path === "edit.json#sources[1].path"
     && finding.check.startsWith("media.color")), false);
@@ -110,4 +112,28 @@ test("lint: 既存 proxy を宣言した素材は色の warning を重ねない"
   assert.equal(findings.some(finding => finding.path === "edit.json#sources[3].path"
     && finding.check.startsWith("media.color")), false);
   assert.equal(findings.filter(finding => finding.check === "media.color-untagged").length, 1);
+});
+
+test("lint: only Linux reports the export intermediate and its pixel format impact", {
+  skip: !hasMediaTools && "ffmpeg/ffprobe are required",
+}, async t => {
+  const project = await makeProject();
+  t.after(() => rm(project, { recursive: true, force: true }));
+  for (const [platform, mode, media, expected] of [
+    ["linux", "auto", false, 1], ["linux", "auto", true, 1],
+    ["darwin", "auto", true, 0], ["win32", "auto", true, 0], ["linux", "never", false, 0],
+  ]) {
+    const result = await lintProject(project, {
+      platform, env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: mode },
+      media, ffprobeCommand: "ffprobe",
+    });
+    const findings = result.findings.filter(finding => finding.check === "media.export-intermediate");
+    assert.equal(findings.length, expected, `${platform}/${mode}`);
+    assert.equal(result.verdict, "pass");
+    if (expected) {
+      assert.equal(findings[0].path, "edit.json#sources[2].path");
+      assert.match(findings[0].message, /prores.*(?:4:2:0|yuv420p)/iu);
+      assert.notEqual(findings[0].severity, "error");
+    }
+  }
 });

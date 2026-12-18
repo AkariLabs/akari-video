@@ -9,6 +9,7 @@ import { applyColorIntakeToEdit } from "../../media-bin/src/color-intake.mjs";
 import {
   applyColorIntakeDeclaredInputs,
   ensureOutputDoesNotReplaceInput,
+  renderProject,
   writeColorIntakeRuntimeEdit,
 } from "../src/render-cut.mjs";
 import { enumerateDeclaredRenderInputs } from "../src/render-inputs.mjs";
@@ -246,4 +247,21 @@ test("render-cut の色の取り込みは proxy を作らない（proxyPolicy=ne
   const source = await readFile(new URL("../src/render-cut.mjs", import.meta.url), "utf8");
   const call = source.slice(source.indexOf("applyColorIntakeToEdit(normalizedEdit"));
   assert.match(call.slice(0, 600), /proxyPolicy: "never"/u);
+});
+
+test("Linux export fails with an actionable ffmpeg error before launching Electron", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+}, async t => {
+  const { root, edit } = await makeProject({ tagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  runFfmpeg([
+    "-i", join(root, "assets", "tagged.mp4"), "-c:v", "prores_ks", "-pix_fmt", "yuv422p10le",
+    join(root, "assets", "prores.mov"),
+  ]);
+  edit.sources[0] = { id: "t", path: "assets/prores.mov", proxy: "assets/tagged.mp4" };
+  await writeFile(join(root, "edit.json"), JSON.stringify(edit));
+  await assert.rejects(renderProject(root, {
+    engine: "osr", force: true, platform: "linux",
+    env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "auto", FFMPEG: join(root, "missing-ffmpeg") },
+  }, { log() {}, error() {} }), /prores\.mov.*prores.*libx264/iu);
 });

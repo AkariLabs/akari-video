@@ -7,8 +7,9 @@
 //    書いたサイドカー（`-c copy`）。画の NAL は変えない（`nalPayloadSha256` で確認できる）。
 // 2. ブラウザ（WebCodecs）が復号できない形式（ProRes / DNxHR / HEVC 等）→ 既存の proxy レシピ
 //    （GOP 1 秒・`proxy-recipe.json`）で H.264 yuv420p BT.709 limited（タグ付き）へ変換。
+// 3. Linux の書き出し → 画質と入力のタイムスタンプを優先する別レシピで中間ファイルを作る。
 //
-// どちらも mtime + 入力 sha256 でキャッシュし、atomic write（temp → rename）で置く。
+// 派生物は入力 sha256 でキャッシュし、変換完了後に公開する。
 
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
@@ -53,6 +54,8 @@ const BROWSER_PIX_FMTS = new Map([
 // プレビューは分岐点どおり元素材を渡し、復号できないときだけ frame-engine / preview-server の
 // 既存 proxy 経路へ落とす（color-intake が先回りして非可逆 proxy に差し替えない）。
 const PROBE_CODECS = new Set(["h264", "hevc", "vp8", "vp9", "av1"]);
+const EXPORT_INTERMEDIATE_SUFFIX = ".export-intermediate.mp4";
+const EXPORT_INTERMEDIATE_RECIPE = "h264-export-v1";
 
 // `proxyPolicy`:
 // - "always"（既定・従来）: ブラウザが復号できない形式は color-intake の H.264 proxy にする。
@@ -164,6 +167,32 @@ function isBrowserDecodable(codec, pixFmt) {
   const formats = BROWSER_PIX_FMTS.get(codec);
   if (formats === null) return true;
   return pixFmt !== null && formats.has(pixFmt);
+}
+
+export function exportIntermediatePolicy({ platform = process.platform, env = process.env } = {}) {
+  if (platform !== "linux") return "never";
+  const mode = env.AKARI_EXPORT_INTERMEDIATE;
+  return mode === "always" || mode === "never" ? mode : "auto";
+}
+
+/** Linux Electron のソフトウェア復号で扱える組み合わせを基準にする。 */
+export function exportIntermediateReason(probe, options) {
+  const policy = exportIntermediatePolicy(options);
+  const color = classifyVideoColor(probe);
+  if (policy === "never" || !color.codec) return null;
+  // アルファ付き映像のレイヤーは専用の color + mask 取り込みに渡す。
+  if (/^(?:yuva|gbrap|rgba|bgra|argb|abgr|ayuv|vuya)/u.test(color.pixFmt ?? "")) return null;
+  if (policy === "always") return "forced";
+  return color.browserDecodable ? null : "linux-decoder-unsupported";
+}
+
+function exportPixelFormatChanges(pixFmt) {
+  const changes = [];
+  if (/(?:9|10|12|14|16)(?:le|be)$/u.test(pixFmt) || /^(?:p0[013][026]|rgb48|bgr48)/u.test(pixFmt)) {
+    changes.push("bit-depth");
+  }
+  if (!/^yuvj?420|^(?:nv12|nv21|p0)/u.test(pixFmt)) changes.push("chroma-subsampling");
+  return changes;
 }
 
 export function taggedSidecarPathFor(input, cacheDir) {
@@ -360,13 +389,15 @@ function probeJson(args, ffprobe) {
  * 映像ストリーム 1 本の色・形式・時間情報を ffprobe で読む。
  * 返す形は `classifyVideoColor` にそのまま渡せる（`codec_type` を含む）。
  */
-export function probeVideoColor(filePath, { ffprobe } = {}) {
+export function probeVideoColor(filePath, { ffprobe, includeRotation = false } = {}) {
   const command = ffprobe ?? resolveFfprobe();
+  const rotationEntries = includeRotation ? ":stream_side_data=rotation:stream_tags=rotate" : "";
   const parsed = probeJson([
     "-v", "error",
     "-select_streams", "v:0",
     "-show_entries",
-    "stream=codec_name,pix_fmt,width,height,r_frame_rate,avg_frame_rate,nb_frames,duration,color_space,color_transfer,color_primaries,color_range:format=duration",
+    "stream=codec_name,pix_fmt,width,height,r_frame_rate,avg_frame_rate,nb_frames,duration,color_space,color_transfer,color_primaries,color_range"
+      + rotationEntries + ":format=duration",
     "-of", "json",
     filePath,
   ], command);
@@ -937,6 +968,112 @@ function ensureBrowserProxySync(input, output, options) {
   }
 }
 
+function ensureExportIntermediate(input, source, classification, selectionReason, options) {
+  const { ffmpeg, ffprobe, probeVideo, runFfmpegImpl = runFfmpeg } = options;
+  const colorArgs = [
+    ["-colorspace", classification.matrix],
+    ["-color_primaries", classification.primaries],
+    ["-color_trc", classification.trc],
+    ["-color_range", classification.range],
+  ].filter(([, value]) => value && value !== "unknown" && value !== "unspecified").flat();
+  const range = classification.range;
+  const rangeArgs = range === "pc" || range === "tv"
+    ? ["-vf", `scale=in_range=${range}:out_range=${range}`] : [];
+  const inputArgs = ["-copyts", "-start_at_zero", "-noautorotate"];
+  const outputArgs = [
+    "-map", "0:v:0", "-map", "0:a?",
+    "-c:v", "libx264", "-preset", "slow", "-crf", "12", "-pix_fmt", "yuv420p", "-bf", "0",
+    "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
+    ...rangeArgs, ...colorArgs, "-movflags", "+faststart",
+  ];
+  const rotation = videoRotation(source);
+  const rotationRemuxArgs = rotation === 0 ? [] : [
+    "-display_rotation:v:0", String(rotation),
+    "-map", "0", "-c", "copy", "-movflags", "+faststart",
+  ];
+  const conversion = {
+    recipe: EXPORT_INTERMEDIATE_RECIPE,
+    selectionReason,
+    inputArgs,
+    outputArgs,
+    rotationRemuxArgs,
+    audio: "copy, with ALAC fallback for codecs that MP4 cannot carry",
+    pixelFormatChanges: exportPixelFormatChanges(classification.pixFmt ?? ""),
+  };
+  const inputStat = fs.statSync(input);
+  const inputSha256 = sha256FileSync(input);
+  const cacheDir = path.resolve(options.cacheDir ?? defaultCacheDir(input));
+  const key = sha256(JSON.stringify([inputSha256, conversion.recipe, inputArgs, outputArgs, rotationRemuxArgs, conversion.audio]));
+  const outputPath = path.join(cacheDir, `${key}${EXPORT_INTERMEDIATE_SUFFIX}`);
+  const cached = () => {
+    // Do not adopt a symlink or an incomplete file as a cache hit.
+    const stat = fs.lstatSync(outputPath, { throwIfNoEntry: false });
+    if (!stat) return false;
+    if (stat.isFile() && stat.size > 0) return true;
+    throw new Error(`invalid export intermediate cache entry: ${outputPath}`);
+  };
+  const assertInputUnchanged = () => {
+    const current = fs.statSync(input);
+    if (["size", "mtimeMs", "ctimeMs", "ino", "dev"].some(field => current[field] !== inputStat[field])) {
+      throw new Error("source changed while preparing its export intermediate");
+    }
+  };
+  assertInputUnchanged();
+  const result = { ok: true, action: "intermediate", input, outputPath, inputSha256, classification, conversion };
+  if (cached()) return { ...result, applied: false, skipped: true, reason: "cached" };
+
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const work = fs.mkdtempSync(path.join(cacheDir, ".export-intermediate-"));
+  const temporary = path.join(work, "intermediate.mp4");
+  const encode = audioCodec => runFfmpegImpl([
+    "-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", ...inputArgs, "-i", input,
+    ...outputArgs, "-c:a", audioCodec, "-y", temporary,
+  ], ffmpeg, "export intermediate");
+  try {
+    try {
+      encode("copy");
+    } catch (error) {
+      if (!/Could not find tag for codec .* in stream #[1-9]\d*, codec not currently supported in container/iu.test(error.message)) {
+        throw error;
+      }
+      encode("alac");
+    }
+    let preparedPath = temporary;
+    let output = probeVideo(preparedPath, { ffprobe, includeRotation: true });
+    // FFmpeg versions that drop the display matrix during encoding can carry it in stream copy.
+    if (rotation !== 0 && videoRotation(output) !== rotation) {
+      const [flag, angle, ...muxArgs] = rotationRemuxArgs;
+      preparedPath = path.join(work, "rotated.mp4");
+      runFfmpegImpl([
+        "-hide_banner", "-nostdin", "-loglevel", "error", "-copyts",
+        flag, angle, "-i", temporary, ...muxArgs, "-y", preparedPath,
+      ], ffmpeg, "export intermediate rotation");
+      output = probeVideo(preparedPath, { ffprobe, includeRotation: true });
+    }
+    if (output?.codec_name !== "h264" || !isBrowserDecodable("h264", output.pix_fmt)
+      || output.width !== source.width || output.height !== source.height || videoRotation(output) !== rotation) {
+      throw new Error("export intermediate has an unexpected video format, dimensions or rotation");
+    }
+    assertInputUnchanged();
+    // 同じ素材を並行して変換しても、最初に完成したファイルを全員が使う。
+    try {
+      fs.linkSync(preparedPath, outputPath);
+    } catch (error) {
+      if (error.code !== "EEXIST" || !cached()) throw error;
+      return { ...result, applied: false, skipped: true, reason: "cached" };
+    }
+    return { ...result, applied: true, skipped: false, reason: null };
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+function videoRotation(probe) {
+  const angle = Number(probe?.side_data_list?.find(sideData => sideData.rotation !== undefined)?.rotation
+    ?? probe?.tags?.rotate ?? 0);
+  return Number.isFinite(angle) ? ((angle % 360) + 360) % 360 : 0;
+}
+
 /**
  * 1 本の入力に対して必要な取り込みだけを行う。
  * - ブラウザが復号できない → proxy
@@ -981,9 +1118,12 @@ export async function ensureColorIntake(inputPath, options = {}) {
   // ライブラリ参照でも実体が解決できたものは、呼び出し側がその絶対パスを渡してくる。
   // 実体の不在は呼び出し側の解決（または既存のエラー）が扱う。
   if (!fs.existsSync(input)) return noop("missing-input");
+  const probeVideo = options.probeVideo ?? probeVideoColor;
+  let probe;
   let classification;
   try {
-    const probe = probeVideoColor(input, { ffprobe });
+    const includeRotation = options.exportIntermediate && exportIntermediatePolicy(options) !== "never";
+    probe = probeVideo(input, { ffprobe, includeRotation });
     if (probe === null) return noop("no-video-stream");
     classification = classifyVideoColor(probe);
   } catch (error) {
@@ -994,6 +1134,24 @@ export async function ensureColorIntake(inputPath, options = {}) {
       reason: summarize(error?.message, "映像の色を判定できませんでした"),
     };
   }
+  const selectionReason = options.exportIntermediate ? exportIntermediateReason(probe, options) : null;
+  if (selectionReason) {
+    try {
+      const result = ensureExportIntermediate(input, probe, classification, selectionReason, {
+        ...options, ffmpeg, ffprobe, probeVideo,
+      });
+      return { ...result, elapsedMs: performance.now() - startedAt };
+    } catch (error) {
+      return {
+        ...noop(summarize(error.message, "ffmpeg failed"), classification),
+        ok: false,
+        action: "intermediate",
+        skipped: false,
+        elapsedMs: performance.now() - startedAt,
+      };
+    }
+  }
+  if (options.skipTaggedSidecar) return noop("declared-proxy", classification);
   if (!classification.browserDecodable) {
     const proxyPolicy = normalizeProxyPolicy(options.proxyPolicy);
     // 書き出しは非可逆 proxy を作らない。プレビューも codec プローブに任せられる形式
@@ -1036,6 +1194,7 @@ export async function ensureColorIntake(inputPath, options = {}) {
 export function colorIntakeRole(result) {
   if (result?.action === "tagged") return `media-tagged:${result.id}`;
   if (result?.action === "proxy") return `proxy:${result.id}`;
+  if (result?.action === "intermediate" && result.ok) return `media-intermediate:${result.id}`;
   return null;
 }
 
@@ -1080,6 +1239,9 @@ export async function applyColorIntakeToEdit(edit, {
   target = "path",
   resolveInput = null,
   proxyPolicy = "always",
+  exportIntermediate = false,
+  platform = process.platform,
+  env = process.env,
 } = {}) {
   const copy = structuredClone(edit);
   const root = path.resolve(projectRoot);
@@ -1149,7 +1311,9 @@ export async function applyColorIntakeToEdit(edit, {
     const scopeFields = libraryScope
       ? { scope: "library", ...(libraryRoot ? { libraryRoot } : {}) }
       : {};
-    if (typeof source.proxy === "string" && source.proxy !== "") {
+    const declaredProxy = typeof source.proxy === "string" && source.proxy !== "";
+    // 書き出しの復号器は path を使う。Linux の中間ファイル判定には proxy の宣言を使わない。
+    if (declaredProxy && (!exportIntermediate || exportIntermediatePolicy({ platform, env }) === "never")) {
       results.push({ id, action: "none", applied: false, skipped: true, input, originalPath: declaredPath, outputPath: input, reason: "declared-proxy", role: null, ...scopeFields });
       continue;
     }
@@ -1164,6 +1328,7 @@ export async function applyColorIntakeToEdit(edit, {
       ...(ffprobe ? { ffprobe } : {}),
       force,
       proxyPolicy,
+      ...(exportIntermediate ? { exportIntermediate, platform, env, skipTaggedSidecar: declaredProxy } : {}),
     });
     const record = {
       ...result,
@@ -1174,6 +1339,7 @@ export async function applyColorIntakeToEdit(edit, {
     };
     results.push(record);
     if (record.ok !== true) {
+      if (record.action === "intermediate") continue; // render-cut が実行エラーとして扱う。
       const warning = `source ${id}: 色の取り込みに失敗したため元の素材を使います: ${record.reason}`;
       warnings.push(warning);
       if (logger) logger(warning);
@@ -1205,7 +1371,7 @@ function resolveProjectPath(root, value) {
 }
 
 /** タイムライン（v2 `tracks[]` / v1 `cuts[]`）が参照する source ID。時間軸情報が無ければ null。 */
-function collectUsedSourceIds(edit) {
+export function collectUsedSourceIds(edit) {
   if (!Array.isArray(edit?.tracks) && !Array.isArray(edit?.cuts)) return null;
   const ids = new Set();
   const visit = (items) => {
