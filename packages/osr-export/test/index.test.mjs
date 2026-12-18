@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
 import test from "node:test";
@@ -93,7 +93,7 @@ test("音声 mux は短い・長い・音声なしの全てで 90 コマを維�
       const result = await exportWithOsr({
         projectRoot,
         out,
-        audioSourcePath: audioSource === "intermediate" ? `${out}.osr-video.mp4` : audioSource,
+        audioSourcePath: audioSource,
         fps,
         width,
         height,
@@ -114,7 +114,7 @@ test("音声 mux は短い・長い・音声なしの全てで 90 コマを維�
             shortBaselineVideo = join(projectRoot, "baseline-video.mp4");
             await copyFile(options.out, shortBaselineVideo);
           }
-          await writeFile(join(renderDirectory, "run.json"), JSON.stringify({
+          await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({
             status: "completed",
             framesRequested: frames,
             framesCompleted: frames,
@@ -138,7 +138,7 @@ test("音声 mux は短い・長い・音声なしの全てで 90 コマを維�
       const persistentRun = JSON.parse(await readFile(join(projectRoot, ".akari", "osr-run.json"), "utf8"));
       assert.equal(persistentRun.status, "completed");
       assert.equal(persistentRun.finalVerify.matched, true);
-      await assert.rejects(access(`${out}.osr-video.mp4`));
+      await assert.rejects(access(dirname(launchedOptions.out)), { code: "ENOENT" });
       return { out, result };
     };
 
@@ -149,7 +149,7 @@ test("音声 mux は短い・長い・音声なしの全てで 90 コマを維�
       await runCase({ name: "long", audioSource: longAudio });
     });
     await t.test("音声ストリームがない source には要求尺の無音を付ける", async () => {
-      await runCase({ name: "silent", audioSource: "intermediate" });
+      await runCase({ name: "silent", audioSource: shortBaselineVideo });
     });
     await t.test("従来の shortest 引数列は短い AAC で 90 コマ未満になる", async () => {
       const baselineOut = join(projectRoot, "baseline-shortest.mp4");
@@ -166,6 +166,7 @@ test("音声 mux は短い・長い・音声なしの全てで 90 コマを維�
       const renderDirectory = join(projectRoot, "render-mismatch");
       const out = join(renderDirectory, "composite.mp4");
       await mkdir(renderDirectory, { recursive: true });
+      let videoOnlyPath;
       await assert.rejects(exportWithOsr({
         projectRoot,
         out,
@@ -177,14 +178,15 @@ test("音声 mux は短い・長い・音声なしの全てで 90 コマを維�
         ffprobeCommand: ffprobe,
         launcherResolver: async () => ({ tier: 2, kind: "npm-electron", executable: "/electron" }),
         launcherRunner: async (_launcher, options) => {
+          videoOnlyPath = options.out;
           await copyFile(shortResult.out, options.out);
-          await writeFile(join(renderDirectory, "run.json"), JSON.stringify({ status: "completed", framesRequested: 91 }));
+          await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({ status: "completed", framesRequested: 91 }));
         },
       }), /final ffprobe verification failed/);
       const failedRun = JSON.parse(await readFile(join(renderDirectory, "run.json"), "utf8"));
       assert.equal(failedRun.finalVerify.matched, false);
       assert.equal(failedRun.finalVerify.checks.frames, false);
-      await assert.rejects(access(`${out}.osr-video.mp4`));
+      await assert.rejects(access(dirname(videoOnlyPath)), { code: "ENOENT" });
     });
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
@@ -232,7 +234,7 @@ test("60 fps・196 コマ・音声 3.4 秒の copy mux を許容する", async (
           "-frames:v", String(frames), "-c:v", "libx264", "-pix_fmt", "yuv420p", options.out,
         ]);
         await copyFile(options.out, baselineVideo);
-        await writeFile(join(renderDirectory, "run.json"), JSON.stringify({
+        await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({
           status: "completed",
           framesRequested: frames,
           framesCompleted: frames,
@@ -354,7 +356,7 @@ test("exportWithOsr は run.json の warm_up（起動直後の空 paint の warm
           "-f", "lavfi", "-i", `testsrc=size=${width}x${height}:rate=${fps}`,
           "-frames:v", String(frames), "-c:v", "libx264", "-pix_fmt", "yuv420p", options.out,
         ]);
-        await writeFile(join(renderDirectory, "run.json"), JSON.stringify({
+        await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({
           status: "completed", framesRequested: frames, framesCompleted: frames, memory: { peakBytes: 10 }, emptyPaints: [], ...runExtra,
         }));
       },

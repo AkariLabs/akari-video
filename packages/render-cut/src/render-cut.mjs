@@ -607,7 +607,7 @@ export async function renderProject(input, options = {}, io = console) {
   }
   resolvedEngine = resolveEngineChoice(engineRequested, process.platform, effectiveGpuEligibility);
   const explicitOutput = options.out ? resolveOutputDestination(options.out, projectRoot) : null;
-  const outputPath = explicitOutput ?? resolveOutputDestination(selectDefaultOutput(projectRoot, edit, existsSync, codec));
+  const outputPath = explicitOutput ?? resolveOutputDestination(selectDefaultOutput(requestedProjectRoot, edit, existsSync, codec));
   // 原本（宣言済み入力）と派生物の両方を、出力の削除より前に衝突検査へ入れる（E4）。
   ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, declaredInputs, { directory: codec === "png" });
 

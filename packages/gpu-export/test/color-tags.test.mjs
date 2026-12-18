@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,7 +12,7 @@ import { COLOR_ARGS, H264_COLOR_TAG_BSF, HEVC_COLOR_TAG_BSF } from "../../render
 import { exportWithGpu } from "../src/index.mjs";
 
 async function runCase({ codec, withAudio, soft, defaultTagger = false, defaultMuxer = false }) {
-  const projectRoot = await mkdtemp(join(tmpdir(), "gpu-color-tags-"));
+  const projectRoot = await mkdtemp(join(await realpath(tmpdir()), "gpu-color-tags-"));
   const renderDirectory = join(projectRoot, "render");
   const out = join(renderDirectory, "composite.mp4");
   await mkdir(renderDirectory);
@@ -92,7 +92,7 @@ test("default video tagger streams a video-only MP4 through ffmpeg", async () =>
 });
 
 test("default video tagger reports ffmpeg failure without copying the untagged video", async () => {
-  const projectRoot = await mkdtemp(join(tmpdir(), "gpu-color-tags-"));
+  const projectRoot = await mkdtemp(join(await realpath(tmpdir()), "gpu-color-tags-"));
   const renderDirectory = join(projectRoot, "render");
   const out = join(renderDirectory, "composite.mp4");
   let videoOnlyPath;

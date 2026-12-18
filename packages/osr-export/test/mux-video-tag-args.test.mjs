@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
@@ -83,25 +83,27 @@ test("exportWithOsr keeps the baseline audio mux arguments", async () => {
       for (const sourceHasAudio of [true, false]) {
         setHasAudio(sourceHasAudio);
         calls.length = 0;
-        const projectRoot = await mkdtemp(join(tmpdir(), "osr-color-tags-"));
+        const projectRoot = await mkdtemp(join(await realpath(tmpdir()), "osr-color-tags-"));
         try {
           const renderDirectory = join(projectRoot, "render");
           const out = join(renderDirectory, "composite.mp4");
           const audioPath = join(projectRoot, "source.mp4");
           await mkdir(renderDirectory);
+          let videoOnlyPath;
           await exportWithOsr({
             projectRoot, out, audioSourcePath: audioPath, codec,
             fps: 30, frames: 30, width: 320, height: 180, duration: 1,
             ffmpegCommand: "ffmpeg-fixture", ffprobeCommand: "ffprobe-fixture",
             launcher: { tier: 2, kind: "fixture", executable: "electron-fixture" },
             launcherRunner: async (_launcher, options) => {
+              videoOnlyPath = options.out;
               await writeFile(options.out, "encoded-video");
-              await writeFile(join(renderDirectory, "run.json"), JSON.stringify({ status: "completed", memory: {} }));
+              await writeFile(join(dirname(options.out), "run.json"), JSON.stringify({ status: "completed", memory: {} }));
             },
           });
           const inputs = sourceHasAudio
-            ? ["-i", `${out}.osr-video.mp4`, "-i", audioPath]
-            : ["-i", `${out}.osr-video.mp4`, "-f", "lavfi", "-t", "1", "-i", "anullsrc=r=48000:cl=stereo"];
+            ? ["-i", videoOnlyPath, "-i", audioPath]
+            : ["-i", videoOnlyPath, "-f", "lavfi", "-t", "1", "-i", "anullsrc=r=48000:cl=stereo"];
           assert.deepEqual(calls.map(({ command }) => command), ["ffprobe-fixture", "ffmpeg-fixture", "ffprobe-fixture"]);
           assert.deepEqual(calls.find((call) => call.command === "ffmpeg-fixture")?.args, [
             ...prefix, ...inputs, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",

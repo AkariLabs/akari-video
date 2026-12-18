@@ -107,7 +107,6 @@ export async function exportWithGpu({
   finalVerifier = verifyFinalVideoWithDecode,
   declaredInputs,
 } = {}) {
-  const out = resolveOutputDestination(requestedOutput);
   if (eligibility?.eligible !== true && !(force && eligibility?.summary?.unsupported === 0)) {
     throw new Error(`GPU eligibility failed: ${formatEligibilityFailures(eligibility)}`);
   }
@@ -123,11 +122,6 @@ export async function exportWithGpu({
     throw new Error(`GPU codec must be h264|hevc for the webcodecs sink, got: ${codec}`);
   }
   if (sinkMode && trapReadback) throw new Error("--trap-readback cannot be combined with the readback sink");
-  const { checkOutput, checkRunArtifacts } = await prepareOutputSafety({
-    projectRoot, declaredInputs, env, out, pngOutput: codec === "png", audioSourcePath,
-    rawNames: dumpFrames.filter((frame) => Number.isInteger(frame) && frame >= 0 && frame < frames)
-      .map((frame) => `frame-${frame}.rgba`),
-  });
   const encoding = sinkMode
     ? { quality, bitrate: null, quantizer: null }
     : resolveGpuEncoding({
@@ -140,6 +134,12 @@ export async function exportWithGpu({
       });
   const launcher = suppliedLauncher ?? await launcherResolver({ env });
   if (launcher?.tier === 3) throw new Error(`GPU export unavailable: ${launcher.reason ?? "Electron unavailable"}`);
+  const out = resolveOutputDestination(requestedOutput);
+  const { checkOutput, checkRunArtifacts } = await prepareOutputSafety({
+    projectRoot, declaredInputs, env, out, pngOutput: codec === "png", audioSourcePath,
+    rawNames: (dumpFrames ?? []).filter((frame) => Number.isInteger(frame) && frame >= 0 && frame < frames)
+      .map((frame) => `frame-${frame}.rgba`),
+  });
   await mkdir(dirname(out), { recursive: true });
   const workDirectory = await mkdtemp(join(dirname(out), ".akari-gpu-export-"));
   const videoOnlyPath = sinkMode
