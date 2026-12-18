@@ -135,6 +135,34 @@ test('preview: サーバーの URL を 1 行目に出し、--open のときだ�
   });
 });
 
+test('preview: --allow-origin は中継越しの外部 origin としてサーバーへそのまま渡す', async () => {
+  const parsed = parsePreviewArguments(['--allow-origin', 'https://box.example.ts.net', '--allow-origin=http://192.0.2.1:8080'], '/work');
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.allowOrigins, ['https://box.example.ts.net', 'http://192.0.2.1:8080']);
+  assert.deepEqual(parsePreviewArguments([], '/work').allowOrigins, []);
+
+  await withProject(async (root) => {
+    const output = collect();
+    let child;
+    let spawnArgs;
+    const promise = runPreviewCommand([root, '--allow-origin', 'https://box.example.ts.net'], {
+      ...output,
+      assets: { previewServerScript: process.execPath, repoRoot: root },
+      spawn: (command, args) => {
+        spawnArgs = { command, args };
+        child = createFakeChild();
+        return child;
+      },
+      openBrowser: () => {},
+    });
+    await Promise.resolve();
+    assert.deepEqual(spawnArgs.args.slice(1), [root, '--port', String(PREVIEW_DEFAULT_PORT),
+      '--allow-origin=https://box.example.ts.net']);
+    child.emit('exit', 0);
+    assert.equal((await promise).exitCode, 0);
+  });
+});
+
 test('preview: --open が無ければブラウザを開かない', async () => {
   await withProject(async (root) => {
     const output = collect();

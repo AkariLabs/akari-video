@@ -82,12 +82,25 @@ let port = 3000;
 let projectRoot = process.cwd();
 let noLint = false;
 let host = '127.0.0.1';
+// 中継（Tailscale Serve などの HTTPS → localhost）越しに開くときの外部 origin。
+// `--allow-origin <origin>`（繰り返し・カンマ区切り可）と環境変数 AKARI_PREVIEW_ALLOWED_ORIGINS で渡す。
+const allowOriginArgs = [];
+if (process.env.AKARI_PREVIEW_ALLOWED_ORIGINS) allowOriginArgs.push(process.env.AKARI_PREVIEW_ALLOWED_ORIGINS);
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--port' && args[i + 1]) {
     port = Number(args[++i]);
   } else if (args[i] === '--host' && args[i + 1]) {
     host = args[++i];
+  } else if (args[i] === '--allow-origin') {
+    const value = args[i + 1];
+    if (value === undefined || value.startsWith('-')) {
+      console.error('--allow-origin には origin（例: https://machine.tailnet.ts.net）を続けてください');
+      process.exit(2);
+    }
+    allowOriginArgs.push(args[++i]);
+  } else if (args[i].startsWith('--allow-origin=')) {
+    allowOriginArgs.push(args[i].slice('--allow-origin='.length));
   } else if (args[i] === '--no-lint') {
     noLint = true;
   } else if (!args[i].startsWith('-')) {
@@ -396,7 +409,29 @@ function hostnameOfHostHeader(hostHeader) {
   return match ? match[1].replace(/\.$/u, '') : null;
 }
 
-function allowedHostPolicy(bindHost) {
+/**
+ * 起動時に明示した外部 origin（`--allow-origin` / AKARI_PREVIEW_ALLOWED_ORIGINS）を正規化する。
+ * scheme（http / https）と host（と port）だけを持つ origin に限る。パス・資格情報・`*` は受けない。
+ */
+function parseAllowedOrigins(values) {
+  const origins = new Set();
+  for (const value of values) {
+    for (const part of String(value ?? '').split(',')) {
+      const raw = part.trim();
+      if (!raw) continue;
+      let url = null;
+      try { url = new URL(raw); } catch { /* 下で形式違いとして止める */ }
+      if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || raw.includes('*')
+        || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+        throw new Error(`許可する origin の形式が違います（scheme://host[:port] で指定してください）: ${raw}`);
+      }
+      origins.add(url.origin.toLowerCase());
+    }
+  }
+  return origins;
+}
+
+function allowedHostPolicy(bindHost, allowedOrigins = new Set()) {
   const names = new Set(['localhost', '127.0.0.1', '[::1]']);
   const wildcard = WILDCARD_BIND_HOSTS.has(String(bindHost ?? '').trim());
   if (!wildcard) names.add(normalizeHostname(bindHost));
@@ -407,7 +442,10 @@ function allowedHostPolicy(bindHost) {
       if (!machine.includes('.')) names.add(`${machine}.local`);
     }
   }
-  return { names, wildcard };
+  // 中継が元の Host（例: machine.tailnet.ts.net）をそのまま渡す構成でも通るよう、
+  // 明示した origin のホスト名も Host として受ける。
+  for (const origin of allowedOrigins) names.add(normalizeHostname(new URL(origin).hostname));
+  return { names, wildcard, origins: allowedOrigins };
 }
 
 function isAllowedHostHeader(hostHeader, policy) {
@@ -418,11 +456,38 @@ function isAllowedHostHeader(hostHeader, policy) {
   return policy.wildcard && net.isIP(name.replace(/^\[|\]$/gu, '')) !== 0;
 }
 
-function isAllowedOrigin(headers) {
+function originOf(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 書き込みと WebSocket の Origin 検査。通すのは次のどれか:
+ * - Origin が無い（CLI・テスト・エージェント）
+ * - 起動時に明示した origin のどれかと一致（中継が Host を localhost に書き換える構成）
+ * - 同じ origin: Origin の scheme://host:port が、Host ヘッダと接続の scheme から組んだ origin と一致。
+ *   scheme は http に決め打ちせず、中継が付けた X-Forwarded-Proto（http / https）も見る
+ *   （別サイトのページは独自ヘッダを付けると preflight で止まるので、この値を偽れない）
+ */
+function isAllowedOrigin(headers, policy = hostPolicy) {
   const origin = headers.origin;
   if (origin === undefined) return true;
-  if (typeof origin !== 'string' || typeof headers.host !== 'string') return false;
-  return origin.trim().toLowerCase() === `http://${headers.host.trim().toLowerCase()}`;
+  if (typeof origin !== 'string') return false;
+  const requested = originOf(origin.trim());
+  if (!requested) return false;
+  if (policy?.origins?.has(requested)) return true;
+  if (typeof headers.host !== 'string' || !headers.host.trim()) return false;
+  const schemes = new Set(['http']);
+  const forwarded = String(headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase();
+  if (forwarded === 'http' || forwarded === 'https') schemes.add(forwarded);
+  for (const scheme of schemes) {
+    if (originOf(`${scheme}://${headers.host.trim()}`) === requested) return true;
+  }
+  return false;
 }
 
 function requestMediaType(headers) {
@@ -450,14 +515,21 @@ function rejectRequest(method, pathname, headers, policy) {
     return { status: 403, error: 'このホスト名からの要求は受け付けません' };
   }
   if (!WRITE_METHODS.has(method)) return null;
-  if (!isAllowedOrigin(headers)) {
+  if (!isAllowedOrigin(headers, policy)) {
     return { status: 403, error: '別のサイトからの書き込みは受け付けません' };
   }
   if (!pathname.startsWith('/api/')) return null;
   const typeError = writeContentTypeError(method, pathname, headers);
   return typeError ? { status: 415, error: typeError } : null;
 }
-const hostPolicy = allowedHostPolicy(host);
+let allowedOrigins;
+try {
+  allowedOrigins = parseAllowedOrigins(allowOriginArgs);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(2);
+}
+const hostPolicy = allowedHostPolicy(host, allowedOrigins);
 
 // mtime + サイズの検証子。中身のハッシュではないので編集は必ず検知でき、
 // かつ stat 1 回で済む（効果音のような多数の小ファイルでも安い）。
@@ -1875,7 +1947,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 const wss = new MiniWSServer(server, {
-  verifyUpgrade: req => isAllowedHostHeader(req.headers.host, hostPolicy) && isAllowedOrigin(req.headers),
+  verifyUpgrade: req => isAllowedHostHeader(req.headers.host, hostPolicy) && isAllowedOrigin(req.headers, hostPolicy),
 });
 const unsubscribePreviewAudio = subscribePreviewAudioSidecarEvents(({ key, state }) => {
   wss.broadcast(JSON.stringify({ type: 'preview-audio', key, state, ts: Date.now() }));

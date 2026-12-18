@@ -14,6 +14,7 @@
 | 2026-09-02 | v2.2 | §2.8 に字幕時計の規約（active cue の判定は両プレビューとも出力秒。共有カーネル `caption-clock`）を追記。Web UI を shell に揃えた 4 点（字幕時計・字幕フォント名・`slot-params.js` の差し込み・最下段 cut の track 規則）の記録 |
 | 2026-09-10 | v2.3 | §5.8 に shell 合成面の内部解像度（auto / 手動倍率・停止時等倍）と構図一致の許容差を追加 |
 | 2026-12-18 | v2.4 | §5.3 に Web UI プレビューサーバーの書き込み口の規則（受け付ける Host / Origin・JSON の Content-Type・CORS・同時保存の排他と競合検出・断片 HTML と edit.json の一括検証と一括保存・書き込み先の実体検査）を追記 |
+| 2026-12-18 | v2.5 | §5.3 に中継越しの外部 origin の明示（`--allow-origin` / `AKARI_PREVIEW_ALLOWED_ORIGINS`）と、期待ハッシュ・起動時の中断回復・`.akari` 配下の実体検査・履歴の整理の規則を追記 |
 
 ## 1. 役割分担
 
@@ -419,7 +420,12 @@ Web UI のプレビューサーバー（`packages/preview-server`）の書き込
   指定した名前）に限る。`--host` がワイルドカード（`0.0.0.0` / `::`）のときは IP アドレスの直書きと
   このマシンのホスト名も通す（DNS rebinding はドメイン名を使うため）。書き込み（PUT・POST・PATCH・DELETE）と
   WebSocket の接続は、Origin ヘッダが無い（CLI・テスト・エージェント）か、Host と同じ origin（Web UI 自身）の
-  ときだけ通し、それ以外は 403。JSON を受ける API は `Content-Type: application/json` 必須（415）。
+  ときだけ通し、それ以外は 403。同じ origin の判定は scheme を http に決め打ちせず、中継が付けた
+  `X-Forwarded-Proto`（http / https）の scheme でも比べる。中継（`tailscale serve` の HTTPS → localhost）越しに
+  開くときは、起動時に外部 origin を明示する（`--allow-origin <origin>`・繰り返し可、または環境変数
+  `AKARI_PREVIEW_ALLOWED_ORIGINS` にカンマ区切り。`akari preview --allow-origin` からも渡せる）。明示した origin は
+  Origin として通し、そのホスト名を Host としても受ける（中継が Host を保つ構成・localhost へ書き換える構成の両方）。
+  形は `scheme://host[:port]` だけで、パス・`*` は起動時に拒否する。明示しなければ外部 origin は通さない（2026-12-18 追記）JSON を受ける API は `Content-Type: application/json` 必須（415）。
   録音音声は音声の Content-Type 必須。API の応答とプロジェクトの中身に `Access-Control-Allow-Origin` は
   付けない（付けるのはリポ所有の固定ルート＝字幕フォント・3D ランタイムなどだけ）
 - **保存先はサーバーが決める**: 注釈・録音の API は本文から許可した項目だけを取り出し、

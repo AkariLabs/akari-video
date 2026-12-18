@@ -1,10 +1,34 @@
 # Expose the preview server only within the tailnet
 
-## 1. Check that the preview server is running
+## 1. Start the preview server with the tailnet origin allowed
 
-- If doctor's `preview.listening` is false, start it with `./akari.sh --preview`
-  (or `npx akari-video --preview`). Default port: 4567.
+The preview server only accepts saves and live updates (WebSocket) from origins it knows. By default that is
+`http://localhost:<port>` and the other loopback names. Opened through `tailscale serve`, the page origin is
+`https://<マシン名>.<tailnet 名>.ts.net`, so the server must be told about it **when it starts**. Without this,
+the page still displays, but every save and live update is refused (HTTP 403).
+
+- Read `tailscale.dnsName` from doctor (for example `box.example-tailnet.ts.net`; drop a trailing `.`).
+  The allowed origin is `https://<dnsName>`. If `dnsName` is null, finish login first (doctor-and-install.md).
+- Start the server with that origin (default port: 4567). Pick the form that matches how it is launched:
+  ```
+  AKARI_PREVIEW_ALLOWED_ORIGINS=https://<dnsName> ./akari.sh --preview
+  akari preview --port 4567 --allow-origin https://<dnsName>
+  ```
+  `AKARI_PREVIEW_ALLOWED_ORIGINS` takes a comma-separated list and works with every launcher.
+  `--allow-origin` can be repeated. Give `scheme://host[:port]` only: no path, no `*`.
+  An origin in the wrong form stops the server at startup with a message.
+- If a server is already running without the origin (doctor's `preview.listening` is true), stop it and start
+  it again as above. The origin cannot be added to a running server.
+- Do not use `--host 0.0.0.0` for this. `tailscale serve` forwards to `localhost`, so the default bind is enough.
 - Rerun doctor and verify `preview.listening: true`.
+
+What the server accepts with the origin allowed (both `tailscale serve` behaviours work):
+
+- Host: the loopback names, plus the host name of each allowed origin (when the relay keeps the original
+  `Host: <dnsName>`)
+- Origin on writes and WebSocket: no Origin (CLI, agents), an allowed origin (also when the relay rewrites
+  `Host` to `localhost`), or the same origin as `Host` with the scheme from `X-Forwarded-Proto`
+- Anything else gets 403, as before
 
 ## 2. Configure serve (approval required — hard rule 4)
 
@@ -26,6 +50,10 @@ tailscale serve --bg 4567
 
 - Rerun doctor → verify `serve.configured: true` and `serveUrl`.
 - Ask the user to open `serveUrl` on the phone (Tailscale on) and verify that the preview appears.
+  Also ask for one small edit (for example move a caption) and confirm on the Mac that `edit.json` or
+  `captions.json` changed. Displaying alone does not prove that saves pass.
+- If the preview shows but saves fail (403, or the page keeps reconnecting), the server was started without
+  the origin, or with a different one. `serveUrl` and the allowed origin must match exactly. Restart as in step 1.
 - If it cannot open, troubleshoot in this order:
   1. Is phone-side Tailscale on? (Most frequent cause.)
   2. **If it stalls at the TLS handshake, check certificates.** Verify HTTPS Certificates is enabled in the admin console.
