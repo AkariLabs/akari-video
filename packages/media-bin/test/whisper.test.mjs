@@ -92,6 +92,7 @@ test("Linux whisper-only acquisition verifies the archive and installs the execu
   const manifest = { [target]: { entries: { ...BINARY_MANIFEST[target].entries, "whisper-cli": entry } } };
   const downloadFile = async (url, destination) => {
     assert.equal(url, entry.url);
+    assert.equal(path.dirname(path.dirname(destination)), vendorRoot);
     await writeFile(destination, archive);
   };
   const options = { target, vendorRoot, manifest, linuxWhisperOnly: true, platform: "linux", downloadFile };
@@ -106,6 +107,7 @@ test("Linux whisper-only acquisition verifies the archive and installs the execu
       assert.equal(command, "tar");
       assert.ok(args.includes("--no-same-owner"));
       const extract = args[args.indexOf("-C") + 1];
+      assert.equal(path.dirname(path.dirname(extract)), vendorRoot);
       writeFileSync(path.join(extract, entry.member), "binary");
       writeFileSync(path.join(extract, license), "MIT license");
       return { status: 0 };

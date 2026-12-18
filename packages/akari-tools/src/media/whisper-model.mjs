@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, statSync } from "node:fs";
+import fs, { createReadStream, createWriteStream, existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
@@ -34,6 +34,27 @@ async function sha256OfFile(file) {
   return hash.digest("hex");
 }
 
+class ModelSaveError extends Error {
+  constructor(cause) {
+    super("Could not save the model", { cause });
+  }
+}
+
+// Mark filesystem errors at their source. Pipeline also forwards body errors to the writable.
+function modelSaveOperation(method) {
+  return (...args) => {
+    const callback = args.pop();
+    fs[method](...args, (error, ...values) => callback(error ? new ModelSaveError(error) : null, ...values));
+  };
+}
+
+const modelSaveFs = {
+  open: modelSaveOperation("open"),
+  write: modelSaveOperation("write"),
+  writev: modelSaveOperation("writev"),
+  close: modelSaveOperation("close"),
+};
+
 async function downloadVerifiedModel(url, temporary, { env, fetchImpl, model, onProgress }) {
   const hash = createHash("sha256");
   await downloadModel(url, { env, fetchImpl }, async (response) => {
@@ -47,7 +68,7 @@ async function downloadVerifiedModel(url, temporary, { env, fetchImpl, model, on
         onProgress?.({ downloadedBytes: downloaded, totalBytes: total });
         yield chunk;
       }
-    }, createWriteStream(temporary));
+    }, createWriteStream(temporary, { fs: modelSaveFs }));
   });
   if (hash.digest("hex") !== model.sha256) throw new Error(toolsText("tools.whisper.cli.verifyFailed"));
 }
@@ -84,15 +105,18 @@ export async function installWhisperModel({ homeDir = os.homedir(), env = proces
       source = model.mirrorUrl;
       await downloadVerifiedModel(source, temporary, options);
     }
-    try {
-      await rename(temporary, destination);
-    } catch (error) {
-      const code = errorCodes.has(error.code) ? ` (${error.code})` : "";
+    await rename(temporary, destination).catch(error => { throw new ModelSaveError(error); });
+    const message = primaryFailure
+      ? toolsText("tools.whisper.cli.installedFromMirror", { path: destination, host: sourceHost(source) })
+      : toolsText("tools.whisper.cli.installed", { path: destination });
+    return { outcome: "installed", message, path: destination };
+  } catch (error) {
+    if (error instanceof ModelSaveError) {
+      const causeCode = error.cause.code;
+      const code = errorCodes.has(causeCode) || timeoutCodes.has(causeCode) ? ` (${causeCode})` : "";
       const message = toolsText("tools.whisper.cli.modelSaveFailed", { path: destination, code });
       return { outcome: "failed", message, path: destination };
     }
-    return { outcome: "installed", message: toolsText("tools.whisper.cli.installed", { path: destination, host: sourceHost(source) }), path: destination };
-  } catch (error) {
     const failure = modelDownloadFailure(error, { sourceUrl: primaryFailure ? source : undefined });
     const verifyFailed = toolsText("tools.whisper.cli.verifyFailed");
     let message = failure
@@ -270,6 +294,7 @@ export async function downloadModel(url, { env = process.env, fetchImpl = fetch 
       }
     }
   } catch (error) {
+    if (error instanceof ModelSaveError) throw error;
     throw new ModelDownloadError(target, proxied, error);
   }
 }

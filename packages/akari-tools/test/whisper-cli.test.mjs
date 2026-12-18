@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, readdir, readFile, readlink, symlink, unlink, writeFile, mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -10,6 +10,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build, version as esbuildVersion } from "esbuild";
 
+import { t as toolsText } from "../../i18n/index.mjs";
+import { fetchVendorBinaries } from "../../media-bin/scripts/fetch-binaries.mjs";
+import { BINARY_MANIFEST } from "../../media-bin/src/binary-manifest.mjs";
 import { runMediaCli } from "../bin/media.mjs";
 import { runToolsCli } from "../bin/tools.mjs";
 import { WHISPER_MODEL, installWhisperModel } from "../src/media/whisper-model.mjs";
@@ -79,6 +82,9 @@ test("Whisper model mirror is used only for source access failures", async t => 
     ["HTTP 404", response(404), null, null],
     ["both hosts return HTTP 403", response(403), response(403), null],
     ["mirror checksum mismatch", response(403), () => new Response("corrupted"), null],
+    ["body timeout", () => new Response(new ReadableStream({
+      pull: controller => controller.error(Object.assign(new Error("body timed out"), { code: "ETIMEDOUT" })),
+    })), ok, model.mirrorUrl],
     ["primary success", ok, null, model.url],
   ]) {
     await t.test(name, async t => {
@@ -94,7 +100,13 @@ test("Whisper model mirror is used only for source access failures", async t => 
       if (expectedSource) {
         assert.equal(result.outcome, "installed");
         assert.deepEqual(await readFile(result.path), body);
-        assert.ok(result.message.includes(new URL(expectedSource).host));
+        if (expectedSource === model.url) {
+          assert.equal(result.message, toolsText("tools.whisper.cli.installed", { path: result.path }));
+          assert.doesNotMatch(result.message, /example\.invalid|mirror\.invalid/);
+        } else {
+          assert.match(result.message, /mirror\.invalid/);
+          assert.doesNotMatch(result.message, /example\.invalid/);
+        }
         assert.equal(result.message.split("\n").length, 1);
       } else {
         assert.equal(result.outcome, "failed");
@@ -109,6 +121,22 @@ test("Whisper model mirror is used only for source access failures", async t => 
       }
     });
   }
+});
+
+test("Whisper model write timeout reports a save failure without retrying the download", async t => {
+  const homeDir = await tempHome(t);
+  const body = Buffer.from("verified model");
+  const model = { ...fakeModel(body), mirrorUrl: "https://mirror.invalid/ggml-fake.bin" };
+  const calls = [];
+  const write = t.mock.method(fs, "write", (_fd, _buffer, _offset, _length, _position, callback) => {
+    callback(Object.assign(new Error("destination write timed out"), { code: "ETIMEDOUT" }));
+  });
+  const result = await installWhisperModel({ homeDir, env: {}, model, fetchImpl: fakeFetch(body, calls) });
+  assert.deepEqual(calls, [model.url]);
+  assert.equal(write.mock.callCount(), 1);
+  assert.equal(result.outcome, "failed");
+  assert.equal(result.message, toolsText("tools.whisper.cli.modelSaveFailed", { path: result.path, code: " (ETIMEDOUT)" }));
+  assert.deepEqual(await readdir(path.dirname(result.path)), []);
 });
 
 test("install whisper --json reports a model directory creation failure as one JSON line", async t => {
@@ -256,7 +284,7 @@ test("Linux install whisper builds into AKARI_HOME before installing the model",
     assert.deepEqual(options.env, { ...env, PATH: safePath });
     assert.equal(args[0], path.join(homeDir, "packages", "media-bin", "scripts", "build-whisper.mjs"));
     const bin = path.join(env.AKARI_HOME, "tools", "bin");
-    assert.deepEqual(args.slice(1), ["--out", bin]);
+    assert.deepEqual(args.slice(1), ["--out", bin, "--report-skip"]);
     mkdirSync(bin, { recursive: true });
     writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     return { status: 0 };
@@ -317,7 +345,7 @@ test("Linux install whisper tries the pinned download before probing the build t
           calls.push("model");
           return new Response(body);
         },
-        spawn: (command, args) => {
+        spawn: (command, args, options) => {
           if (command === stagedBin) {
             assert.deepEqual(args, ["--help"]);
             calls.push("prebuilt --help");
@@ -329,9 +357,10 @@ test("Linux install whisper tries the pinned download before probing the build t
             return { status: 0 };
           }
           assert.equal(command, process.execPath);
-          assert.deepEqual(args, [buildScript, "--out", binDir]);
+          assert.deepEqual(args, [buildScript, "--out", binDir, "--report-skip"]);
+          assert.deepEqual(options.stdio, ["inherit", 2, "inherit", "pipe"]);
           calls.push("build");
-          if (buildFails) return { status: null, error: new Error("CMake failed to start") };
+          if (buildFails) return { status: 0, output: [null, null, null, Buffer.from("cmake-missing")] };
           assert.ok(downloadFails || helpFails, "the source build must not run after a working download");
           mkdirSync(binDir, { recursive: true });
           writeFileSync(bin, "built", { mode: 0o755 });
@@ -343,7 +372,7 @@ test("Linux install whisper tries the pinned download before probing the build t
       const result = JSON.parse(stdout.chunks.join(""));
       if (buildFails) {
         assert.match(result.message, /release\.invalid.*403/s);
-        assert.match(result.message, /CMake failed to start/);
+        assert.ok(result.message.includes(toolsText("tools.whisper.cli.cmakeMissingLinux")));
       } else {
         assert.equal(await readFile(bin, "utf8"), downloadFails || helpFails ? "built" : "prebuilt");
         if (!downloadFails && !helpFails) {
@@ -353,6 +382,51 @@ test("Linux install whisper tries the pinned download before probing the build t
         assert.deepEqual(await readFile(result.path), body);
       }
     });
+  }
+});
+
+test("Linux install whisper localizes archive failures and isolates tar from JSON output", async t => {
+  const homeDir = await tempHome(t);
+  const target = "linux-x64";
+  const bytes = "fixture archive";
+  const entries = BINARY_MANIFEST[target].entries;
+  const entry = { ...entries["whisper-cli"], sha256: createHash("sha256").update(bytes).digest("hex") };
+  const manifest = { [target]: { entries: { ...entries, "whisper-cli": entry } } };
+  for (const [name, response, tarResult, en, ja] of [
+    ["checksum", "corrupted archive", undefined, /SHA-256 checksum does not match/, /SHA-256 が一致しません/],
+    ["tar could not start", bytes, { error: Object.assign(new Error("missing tar"), { code: "ENOENT" }) }, /could not start tar/i, /tar を起動できません/],
+    ["tar could not extract", bytes, { status: 2 }, /tar could not extract/i, /tar でアーカイブを展開できません/],
+  ]) {
+    for (const AKARI_LANG of ["en", "ja"]) {
+      await t.test(`${name} (${AKARI_LANG})`, async () => {
+        const stdout = sink();
+        const tarCalls = [];
+        const env = { AKARI_HOME: path.join(homeDir, "workspace"), PATH: path.join(homeDir, "empty"), TAR_OPTIONS: "-v", AKARI_LANG };
+        const code = await runToolsCli(["install", "whisper", "--json"], {
+          platform: "linux", arch: "x64", homeDir, repoRoot: homeDir, appBin: null, env, stdout, stderr: sink(),
+          fetchWhisperVendor: options => fetchVendorBinaries({ ...options, manifest }),
+          fetchImpl: async url => {
+            assert.equal(url, entry.url);
+            return new Response(response);
+          },
+          spawn: (command, _args, options) => {
+            if (command !== "tar") return { status: 0 };
+            tarCalls.push(options);
+            return tarResult;
+          },
+        });
+        assert.equal(code, 1);
+        assert.equal(stdout.chunks.length, 1);
+        const { message } = JSON.parse(stdout.chunks[0]);
+        assert.match(message, AKARI_LANG === "en" ? en : ja);
+        if (AKARI_LANG === "en") assert.doesNotMatch(message, /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u);
+        assert.equal(tarCalls.length, tarResult ? 1 : 0);
+        if (tarResult) {
+          assert.equal(Object.hasOwn(tarCalls[0].env, "TAR_OPTIONS"), false);
+          assert.deepEqual(tarCalls[0].stdio, ["inherit", 2, "inherit"]);
+        }
+      });
+    }
   }
 });
 
@@ -409,7 +483,7 @@ test("Linux install whisper rebuilds an executable whose help command fails", as
   assert.equal(code, 0);
   assert.deepEqual(calls, [
     [bin, ["--help"]],
-    [process.execPath, [path.join(homeDir, "packages", "media-bin", "scripts", "build-whisper.mjs"), "--out", binDir]],
+    [process.execPath, [path.join(homeDir, "packages", "media-bin", "scripts", "build-whisper.mjs"), "--out", binDir, "--report-skip"]],
     [bin, ["--help"]],
   ]);
   assert.equal(await readFile(bin, "utf8"), "rebuilt");
