@@ -17,7 +17,7 @@
 // 失敗した場合は実際の不具合なのでエラーを投げる。
 
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, realpathSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, realpathSync, writeSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readdir, rename, rm, stat } from "node:fs/promises";
 import https from "node:https";
 import os from "node:os";
@@ -320,12 +320,14 @@ export function parseBuildArgs(args, env = process.env) {
     portable: { type: "boolean" },
     out: { type: "string" },
     "work-dir": { type: "string" },
+    "report-skip": { type: "boolean" },
   } });
   return {
     force: values.force ?? false,
     portable: values.portable ?? env.AKARI_WHISPER_PORTABLE === "1",
     outDir: values.out,
     workDir: values["work-dir"],
+    reportSkip: values["report-skip"] ?? false,
   };
 }
 
@@ -342,9 +344,11 @@ function isDirectRun() {
 const isMainModule = isDirectRun();
 if (isMainModule) {
   Promise.resolve()
-    .then(() => buildWhisperCli({ ...parseBuildArgs(process.argv.slice(2)), log: (msg) => console.log(msg) }))
-    .then((result) => {
+    .then(async () => {
+      const { reportSkip, ...options } = parseBuildArgs(process.argv.slice(2));
+      const result = await buildWhisperCli({ ...options, log: (msg) => console.log(msg) });
       if (result.supported === false) {
+        if (reportSkip) writeSync(3, result.reason);
         console.log(`build-whisper: スキップしました（reason: ${result.reason}）。`);
         return;
       }

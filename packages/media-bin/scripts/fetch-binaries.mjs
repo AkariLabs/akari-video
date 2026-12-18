@@ -25,6 +25,8 @@ const VERSION_TIMEOUT_MS = 5_000;
 const PYTHON_INVALID_MEMBER_EXIT = 3;
 const ERR_SHA256_MISMATCH = "AKARI_MEDIA_BIN_SHA256_MISMATCH";
 const ERR_MANIFEST_INCONSISTENT = "AKARI_MEDIA_BIN_MANIFEST_INCONSISTENT";
+const ERR_TAR_START = "AKARI_MEDIA_BIN_TAR_START";
+const ERR_TAR_EXTRACT = "AKARI_MEDIA_BIN_TAR_EXTRACT";
 const VENDOR_PLACEMENT_IO_CODES = new Set(["EROFS", "EACCES", "ENOSPC"]);
 
 const PYTHON_EXTRACT_XZ_SCRIPT = `
@@ -190,13 +192,15 @@ export function buildTarExtractArgs(archivePath, destDir, { platform = process.p
 export function extractArchive(
   archivePath,
   destDir,
-  { platform = process.platform, members = [], spawn = spawnSync, log = () => {} } = {},
+  { platform = process.platform, members = [], spawn = spawnSync, log = () => {}, linuxWhisperOnly = false, env = process.env } = {},
 ) {
   // martin-riedl.de は .zip、BtbN は .tar.xz を配布する。両方とも system `tar` で展開できる
   // （macOS/Windows の tar は bsdtar = libarchive ベースで zip も読める。Linux の GNU tar は
   // xz 経由で展開）。新規 npm 依存（zip/xz パーサ）を増やさないための選択。
   const tarArgs = buildTarExtractArgs(archivePath, destDir, { platform });
-  const result = spawn("tar", tarArgs, { stdio: "inherit" });
+  const options = linuxWhisperOnly ? { stdio: ["inherit", 2, "inherit"], env: { ...env } } : { stdio: "inherit" };
+  if (linuxWhisperOnly) delete options.env.TAR_OPTIONS;
+  const result = spawn("tar", tarArgs, options);
   if (!result.error && result.status === 0) {
     return;
   }
@@ -204,6 +208,13 @@ export function extractArchive(
   const tarFailure = result.error
     ? `tar の起動に失敗しました（${archivePath} の展開に必要です）: ${result.error.message}`
     : `tar ${tarArgs.join(" ")} が失敗しました（exit ${result.status}）`;
+  if (linuxWhisperOnly) {
+    const failure = new VendorAcquisitionError(tarFailure, { cause: result.error });
+    failure.code = result.error ? ERR_TAR_START : ERR_TAR_EXTRACT;
+    failure.status = result.status;
+    failure.signal = result.signal;
+    throw failure;
+  }
   if (platform !== "linux" || !archivePath.endsWith(".tar.xz")) {
     throw new VendorAcquisitionError(tarFailure);
   }
@@ -246,13 +257,14 @@ function isRelativeMember(member) {
     member.split("/").every((part) => part && !/[. ]$/u.test(part));
 }
 
-function groupManifestEntries(target, entries) {
+function groupManifestEntries(target, entries, names) {
   if (!entries || !Object.hasOwn(entries, "ffmpeg") || !Object.hasOwn(entries, "ffprobe")) {
     throw manifestError(target, "entries に ffmpeg / ffprobe が必要です");
   }
 
   const byUrl = new Map();
-  for (const [name, entry] of Object.entries(entries)) {
+  for (const name of names) {
+    const entry = entries[name];
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name) || name === "supported") {
       throw manifestError(target, `バイナリ名が不正です: ${name}`);
     }
@@ -304,14 +316,24 @@ export async function fetchVendorBinaries({
   platform = process.platform,
   downloadFile = download,
   spawn = spawnSync,
+  linuxWhisperOnly = false,
+  env = process.env,
 } = {}) {
+  const linux = target.startsWith("linux-");
+  if (linuxWhisperOnly && (!linux || !manifest[target]?.entries?.["whisper-cli"])) {
+    return { supported: false };
+  }
   if (!Object.hasOwn(manifest, target)) {
     log(`media-bin: ${target} 向けの取得先ピン留めが manifest にありません。PATH の ffmpeg/ffprobe に委ねます。`);
     return { ffmpeg: null, ffprobe: null, supported: false };
   }
 
   const targetEntries = manifest[target]?.entries;
-  const byUrl = groupManifestEntries(target, targetEntries);
+  // On Linux the CLI requests Whisper explicitly, with a proxy-aware downloader.
+  // The regular vendor setup still gets ffmpeg/ffprobe independently of Whisper.
+  const names = linuxWhisperOnly ? ["whisper-cli"]
+    : Object.keys(targetEntries ?? {}).filter(name => !linux || name !== "whisper-cli");
+  const byUrl = groupManifestEntries(target, targetEntries, names);
   if ((target === "linux-x64" || target === "linux-arm64") && !targetEntries["whisper-cli"]) {
     log("media-bin: No pinned Linux whisper-cli archive. To build it locally, run akari tools install whisper.");
   }
@@ -335,7 +357,7 @@ export async function fetchVendorBinaries({
       ...new Set(entries.flatMap(([, entry]) => [entry.member, ...(entry.extraMembers ?? [])])),
     ];
 
-    const tmpDir = await mkdtemp(path.join(tmpdir(), "akari-media-bin-")).catch((cause) => {
+    const tmpDir = await mkdtemp(path.join(linuxWhisperOnly ? vendorRoot : tmpdir(), "akari-media-bin-")).catch((cause) => {
       throw new VendorAcquisitionError(cause.message, { cause });
     });
     let failed = false;
@@ -362,6 +384,8 @@ export async function fetchVendorBinaries({
         members: requiredMembers,
         spawn,
         log,
+        linuxWhisperOnly,
+        env,
       });
 
       // 必須 member がすべて通常ファイルであることを確認してから vendor に配置する。
@@ -408,7 +432,7 @@ export async function fetchVendorBinaries({
   }
 
   const result = { supported: true };
-  for (const name of Object.keys(targetEntries)) {
+  for (const name of names) {
     result[name] = resolveVendorBinaryPath(name, target, vendorRoot);
   }
   return result;

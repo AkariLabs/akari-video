@@ -99,11 +99,12 @@ OSR になったときは書き出しの画面に理由が出ます。`--engine 
 ### Linux CLI で文字起こし
 
 対象は Linux x64 または arm64 で、`install.sh` で導入した CLI またはリポジトリのチェックアウトを使う場合です。
-CMake、make、C/C++ コンパイラを使えるようにします
-（Debian と Ubuntu のパッケージ名は `cmake` と `build-essential`）。
-`akari tools install whisper` を一度実行すると、必要に応じて whisper-cli をビルドし、認識モデルを取得します。
+`akari tools install whisper` を実行すると、認識モデルを取得し、必要に応じてビルド済みの whisper-cli を取得します。
+ビルド済みの whisper-cli を取得または実行できない場合は、CMake、make、C/C++ コンパイラでソースビルドを試します（Debian と Ubuntu では `cmake` と `build-essential`）。
+Hugging Face に接続できない場合は、[AKARI Video の GitHub リリース](https://github.com/AkariLabs/akari-video/releases/tag/tools-whisper-linux-1.9.2)を予備の配布元として試します。
+ビルド済みの whisper-cli と認識モデルは、どちらも MIT ライセンスです。
 画面のないコンテナでも実行でき、既定の置き場は `~/.akari/tools/` の `bin/` と `models/` です。
-認識モデルの取得には `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`（小文字の変数名も可）が反映されます。
+どちらの取得にも `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`（小文字の変数名も可）が反映されます。
 取得を拒否された場合は、入手した `ggml-large-v3-turbo-q5_0.bin` を `~/.akari/tools/models/`（または `$AKARI_HOME/tools/models/`）に置きます。
 手元の ggml モデルを使う場合は、文字起こしの前に `WHISPER_CPP_MODEL` にファイルの絶対パスを設定します。
 ホームが読み取り専用の場合は、導入と文字起こしの前に書き込み可能なディレクトリを `AKARI_HOME` に設定します。

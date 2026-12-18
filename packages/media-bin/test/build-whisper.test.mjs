@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import * as builder from "../scripts/build-whisper.mjs";
 
 const payload = "fixture archive";
@@ -147,9 +148,24 @@ test("native and portable builds use the requested output directory and distinct
 test("CLI flags and environment select portable mode, --out, and --work-dir", () => {
   assert.deepEqual(builder.parseBuildArgs(["--portable", "--out", "/custom/bin", "--work-dir", "/custom/build", "--force"],
     { AKARI_WHISPER_WORK_DIR: "/environment/build" }),
-    { portable: true, outDir: "/custom/bin", workDir: "/custom/build", force: true });
+    { portable: true, outDir: "/custom/bin", workDir: "/custom/build", force: true, reportSkip: false });
   assert.equal(builder.parseBuildArgs([], { AKARI_WHISPER_PORTABLE: "1" }).portable, true);
   assert.throws(() => builder.parseBuildArgs(["--out"], {}), /--out/);
+});
+
+test("the builder reports missing CMake to its parent and exits successfully", {
+  skip: !["linux", "darwin"].includes(process.platform) || !["arm64", "x64"].includes(process.arch),
+}, async t => {
+  const f = await fixture(t);
+  const script = fileURLToPath(new URL("../scripts/build-whisper.mjs", import.meta.url));
+  const missing = path.join(f.root, "empty-path");
+  const result = spawnSync(process.execPath, [script, "--out", f.outDir, "--report-skip"], {
+    env: { PATH: missing, AKARI_LANG: "en" }, stdio: ["ignore", "pipe", "pipe", "pipe"], encoding: "utf8",
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.output[3], "cmake-missing");
+  assert.match(result.stdout, /cmake-missing/);
 });
 
 test("Linux extracts as the current user in the selected work directory and cleans it up", async t => {
