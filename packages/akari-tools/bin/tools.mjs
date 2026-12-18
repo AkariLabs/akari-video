@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { isMainModule } from '../src/common/main-module.mjs';
 import { findWhisperBin, whisperBinOverride, whisperModelCandidates, isWhisperModelExcluded, whisperToolsDir } from '../src/media/whisper-model-candidates.mjs';
-import { WHISPER_MODEL, downloadModel, installWhisperModel, modelDownloadFailure } from '../src/media/whisper-model.mjs';
+import { WHISPER_MODEL, downloadModel, installWhisperModel, modelDownloadFailure, whisperModelsDir } from '../src/media/whisper-model.mjs';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { spawnSync as spawnChildProcess } from 'node:child_process';
@@ -334,12 +334,19 @@ async function runWhisperCli(verb, json, { env, homeDir, stdout, stderr, fetchIm
         const model = whisperModelCandidates({ ...search, bin: bin ?? '' })
             .find(candidate => existsSync(candidate) && !isWhisperModelExcluded(candidate)) ?? null;
         const ready = Boolean(model && (!linux || bin));
+        const modelPath = model ? null : join(whisperModelsDir(homeDir, env), whisperModel.file);
         const result = { state: ready ? 'ready' : 'missing', model, ...(linux ? { bin } : {}),
+            ...(modelPath ? { model_path: modelPath } : {}),
             ...(overrideError ? { message: overrideError } : {}) };
         const modelStatus = model ? toolsText('tools.whisper.cli.statusReady', { path: model }) : toolsText('tools.whisper.cli.statusMissing');
         const message = linux && !bin ? overrideError ?? toolsText('tools.whisper.cli.statusBinMissing')
             : bin ? `${modelStatus}\n${toolsText('tools.whisper.cli.statusBinFound', { path: bin })}` : modelStatus;
-        stdout.write(`${json ? JSON.stringify(result) : message}\n`);
+        const lines = [message];
+        if (modelPath) {
+            if (overrideError) lines.push(modelStatus);
+            lines.push(toolsText('tools.whisper.cli.placeModel', { path: modelPath }));
+        }
+        stdout.write(`${json ? JSON.stringify(result) : lines.join('\n')}\n`);
         return ready ? 0 : 1;
     }
     if (overrideError) {

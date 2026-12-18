@@ -135,7 +135,10 @@ Exit codes: 0 verified pass (or plan complete), 1 refusal/verify fail, 2 executi
 const GPU_FALLBACK_MESSAGE_MAX = 200;
 
 export function shortGpuFallbackMessage(error) {
-  const text = messageOf(error).replace(/\s+/gu, " ").trim();
+  const text = messageOf(error)
+    // Drop the OSR retry sentence and keep any parenthesized diagnostic details.
+    .replace(/([.。])[^.。()（）\r\n]*--engine osr\b[^.。()（）\r\n]*/gu, "$1")
+    .replace(/\s+/gu, " ").trim();
   if (text === "") return null;
   return text.length <= GPU_FALLBACK_MESSAGE_MAX
     ? text
@@ -199,16 +202,11 @@ export async function runCli(argv, io = console, deps = {}) {
     return logVerificationResult(state, io);
   } catch (error) {
     if (error instanceof RefusalError) {
-      if (options.progress) io.log(formatRefusedLine(error));
-      io.error(`render-cut refused: ${error.message}`);
-      if (process.env.AKARI_RENDER_VIA_LAUNCHER === "1" && error.message.includes(LINT_REFUSAL)) {
-        const path = options.projectRoot;
-        const windows = process.platform === "win32";
-        const safe = /^[A-Za-z0-9 ._:/\\-]+$/u.test(path) && !(windows && path.endsWith("\\"));
-        const quote = windows ? '"' : "'";
-        const project = safe ? `${quote}${path}${quote}` : "<project>";
-        io.error(renderText('render.cli.refusal.lintRequired', { project }));
-      }
+      const refusal = process.env.AKARI_RENDER_VIA_LAUNCHER === "1" && error.message.includes(LINT_REFUSAL)
+        ? launcherLintRefusal(options.projectRoot)
+        : error;
+      if (options.progress) io.log(formatRefusedLine(refusal));
+      io.error(`render-cut refused: ${refusal.message}`);
       return error.exitCode;
     }
     io.error(`render-cut execution error: ${messageOf(error)}`);
@@ -218,6 +216,14 @@ export async function runCli(argv, io = console, deps = {}) {
 
 export function formatEngineLine(engine, reasons = []) {
   return engine === "gpu" ? "ENGINE gpu" : `ENGINE osr reasons=${JSON.stringify(reasons)}`;
+}
+
+function launcherLintRefusal(path) {
+  const windows = process.platform === "win32";
+  const safe = /^[A-Za-z0-9 ._:/\\-]+$/u.test(path) && !(windows && path.endsWith("\\"));
+  const quote = windows ? '"' : "'";
+  const project = safe ? `${quote}${path}${quote}` : "<project>";
+  return new RefusalError(`${LINT_REFUSAL}; ${renderText('render.cli.refusal.lintRequired', { project })}`);
 }
 
 export function formatRefusedLine(error) {

@@ -158,7 +158,13 @@ const fakeTools = {
       echo 'tar (GNU tar) fixture'
       exit 0
     fi
-    if [[ "$TEST_TAR_FAIL" == 1 ]]; then cat >/dev/null; exit 2; fi
+    if [[ "$TEST_TAR_FAIL" == 1 ]]; then
+      cat >/dev/null
+      echo 'gzip: stdin: unexpected end of file' >&2
+      echo 'tar: Child returned status 1' >&2
+      echo 'tar: Error is not recoverable: exiting now' >&2
+      exit 2
+    fi
     if [[ "$TEST_BSD_TAR" == 1 && "$TEST_TAR_KIND" == gnu ]]; then
       # Translate GNU's root-only exclusions for the macOS fixture tar.
       args=()
@@ -412,6 +418,9 @@ for (const [mode, env, args, expected] of [
     const quickStart = result.stdout.split('Quick start:')[1];
     assert.ok(quickStart);
     assert.deepEqual([...quickStart.matchAll(/^    (\d+)\. /gm)].map((match) => Number(match[1])), expected);
+    const commands = quickStart.replace(/\x1b\[[0-9;]*m/g, '').split('\n').map(line => line.trim());
+    assert.ok(commands.includes('akari preview'));
+    assert.ok(!commands.includes('akari --preview'));
   });
 }
 
@@ -442,14 +451,24 @@ test('the reported entry point uses the installed Node and keeps all arguments w
   });
   assert.equal(fromPath.status, 0, fromPath.stderr);
   assert.equal(fromPath.stdout.trim(), installed.akari);
-  const previewHint = result.stdout.replace(/\x1b\[[0-9;]*m/g, '').split('\n')
-    .map(line => line.trim()).find(line => line === 'akari --preview');
-  assert.ok(previewHint, 'Quick start should use the preview command supported by the old release');
-  const preview = spawnSync('/bin/bash', ['-c', '. "$HOME/.bashrc"; ' + previewHint + ' --help'], {
+  const preview = spawnSync('/bin/bash', ['-c', '. "$HOME/.bashrc"; akari --preview --help'], {
     env, encoding: 'utf8', timeout: 20_000,
   });
   assert.equal(preview.status, 0, preview.stderr);
   assert.match(preview.stdout, /Usage: akari\.sh --preview/);
+});
+
+test('the generated entry point hands its invocation path to doctor', async t => {
+  const f = await fixture(t, {
+    launcherSource: 'if (process.argv[2] !== "skills") console.log(JSON.stringify({ pid: process.pid, shim: process.env.AKARI_INSTALLER_SHIM ?? null }));',
+  });
+  const installed = resultLine(f.run());
+  for (const [command, expected] of [['doctor', installed.akari], ['--version', null]]) {
+    const launch = spawnSync(installed.akari, [command], { env: f.env, encoding: 'utf8', timeout: 20_000 });
+    assert.equal(launch.status, 0, launch.stderr);
+    const { pid, shim } = JSON.parse(launch.stdout);
+    assert.equal(shim, expected ? `${pid}:${expected}` : null);
+  }
 });
 
 test('rejects a PATH Node with unusable npm and uses the portable pair', async t => {
@@ -659,11 +678,12 @@ test('reports the failed archive URL and HTTP status before falling back to git'
   await writeFile(script, source.replace('url="$base/$path"', () => `url="${privateUrl}"`));
   const result = f.run({
     ...gitFallback, AKARI_REF: ref, TEST_CURL_TRAILING_DIAGNOSTIC: '1',
-    TEST_CURL_URL_DIAGNOSTIC: 'https://example.invalid/archive?token=fixture-curl-token',
+    TEST_CURL_URL_DIAGNOSTIC: 'https://example.invalid/archive?token=fixture-curl-token', TEST_TAR_FAIL: '1',
   }, undefined, script);
   resultLine(result);
   assert.ok((await requestedUrls(f)).includes(privateUrl));
   assert.equal(result.stderr.split('\n').filter((line) => line.includes(url) && line.includes('HTTP 403')).length, 1);
+  assert.doesNotMatch(result.stderr, /^(?:gzip:|tar:)/mu);
   assert.doesNotMatch(result.stderr, /fixture-user|fixture-password|fixture-token|fixture-fragment|fixture-curl-token/);
 });
 

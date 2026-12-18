@@ -114,6 +114,32 @@ test("status whisper reports a model under ~/.akari/tools/models", async (t) => 
   assert.equal(JSON.parse(ready.chunks.join("")).state, "ready");
 });
 
+test("missing Whisper model status gives the same destination as a refused install", async (t) => {
+  const homeDir = await tempHome(t);
+  const env = { AKARI_HOME: path.join(homeDir, "custom home"), PATH: "" };
+  const fetchImpl = async () => new Response(null, { status: 403 });
+  const options = { env, homeDir, fetchImpl, repoRoot: homeDir, appBin: null, stderr: sink() };
+  const install = sink();
+  assert.equal(await runToolsCli(["install", "whisper", "--json"], { ...options, platform: "darwin", stdout: install }), 1);
+  const failure = JSON.parse(install.chunks.join(""));
+  assert.match(failure.path, /ggml-large-v3-turbo-q5_0\.bin$/u);
+  assert.ok(failure.message.includes(failure.path));
+  for (const platform of ["darwin", "linux"]) {
+    const json = sink();
+    assert.equal(await runToolsCli(["status", "whisper", "--json"], { ...options, platform, stdout: json }), 1);
+    assert.deepEqual(JSON.parse(json.chunks.join("")), {
+      state: "missing", model: null, ...(platform === "linux" ? { bin: null } : {}), model_path: failure.path,
+    });
+    const plain = sink();
+    assert.equal(await runToolsCli(["status", "whisper"], { ...options, platform, stdout: plain }), 1);
+    const lines = plain.chunks.join("").trimEnd().split("\n");
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], /akari tools install whisper/u);
+    assert.ok(lines[1].includes(failure.path));
+    assert.match(lines[1], /WHISPER_CPP_MODEL/u);
+  }
+});
+
 test("tools usage mentions install whisper", async () => {
   const out = sink();
   assert.equal(await runToolsCli(["--help"], { stdout: out }), 0);

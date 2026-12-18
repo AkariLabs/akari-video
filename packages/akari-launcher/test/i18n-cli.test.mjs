@@ -8,6 +8,17 @@ import { cliText } from '../src/i18n.mjs';
 const entry = fileURLToPath(new URL('../bin/akari.mjs', import.meta.url));
 const japanese = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
 
+test('top-level help lists clean with a single command prefix in both languages', () => {
+  for (const language of ['en', 'ja']) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [entry, '--help'], {
+      encoding: 'utf8', env: { ...process.env, AKARI_LANG: language }, timeout: 30_000,
+    });
+    assert.equal(status, 0, stderr);
+    assert.match(stdout, /^  clean \[dir\] /mu);
+    assert.doesNotMatch(stdout, /^  akari clean \[dir\] /mu);
+  }
+});
+
 test('English launcher help, diagnosis, version, and delegated help contain no Japanese', () => {
   for (const args of [
     ['--help'], ['--version'], ['doctor'], ['new', '--help'],

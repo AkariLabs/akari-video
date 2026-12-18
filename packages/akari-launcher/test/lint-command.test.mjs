@@ -106,6 +106,7 @@ test('--fix rewrites the project and prints the change summary first', async (t)
   assert.match(lines[0], /^修正しました（--fix）: 1 ファイル$/u);
   assert.match(stdout, /^--- a\/edit\.json$/mu);
   assert.match(stdout, /バックアップ: \.akari\/work\/tmp\/lint-fix-/u);
+  assert.doesNotMatch(stdout, /akari lint --write/u);
   assert.notEqual(await readFile(join(root, 'edit.json'), 'utf8'), before);
   assert.equal(existsSync(join(root, '.akari', 'lint.json')), true);
 });
@@ -150,7 +151,7 @@ test('--write enables edit-lint reports without forwarding the launcher flag', a
   assert.deepEqual(calls[0].args, [EDIT_LINT, '--engine', 'osr', '.']);
 });
 
-for (const args of [['lint'], ['lint', '--write'], ['edit-lint']]) {
+for (const args of [['lint'], ['lint', '--json'], ['lint', '--write'], ['edit-lint']]) {
   test(`akari ${args.join(' ')} checks the current directory with the expected report behavior`, async (t) => {
     const root = await makeProject(t);
     const track = EDIT.tracks[1];
@@ -164,7 +165,19 @@ for (const args of [['lint'], ['lint', '--write'], ['edit-lint']]) {
     assert.equal(await readFile(join(root, 'edit.json'), 'utf8'), editText);
     const lintPath = join(root, '.akari', 'lint.json');
     const reportPath = join(root, '.akari', 'reports', 'edit-lint-report.html');
-    const writes = args.length > 1 || args[0] === 'edit-lint';
+    const writes = args.includes('--write') || args[0] === 'edit-lint';
+    const notice = /書き出し用の検査記録は保存していません。.*akari lint --write/u;
+    if (writes) {
+      assert.doesNotMatch(result.stdout, notice);
+    } else if (args.includes('--json')) {
+      assert.equal(JSON.parse(result.stdout).verdict, 'pass');
+      assert.doesNotMatch(result.stderr, notice);
+    } else {
+      const lines = result.stdout.trimEnd().split('\n');
+      assert.match(lines[0], /^PASS:/u);
+      assert.match(lines.at(-1), notice);
+      assert.equal(lines.filter((line) => notice.test(line)).length, 1);
+    }
     assert.equal(existsSync(lintPath), writes);
     assert.equal(existsSync(reportPath), writes);
     if (writes) assert.equal(JSON.parse(await readFile(lintPath, 'utf8')).verdict, 'pass');

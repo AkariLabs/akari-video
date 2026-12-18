@@ -57,8 +57,8 @@ test('lint refusal guidance omits paths with shell expansion, quotes, or control
         const exit = await runCli([input], { error: line => errors.push(line) },
             { renderProject: async () => { throw new RefusalError(message); } });
         assert.equal(exit, 1);
-        assert.equal(errors.length, 2);
-        assert.ok(errors[1].includes('`akari lint --write ' + display + '`'), JSON.stringify(errors[1]));
-        assert.doesNotMatch(errors[1], /[\r\n]/u);
+        assert.equal(errors.length, 1);
+        assert.ok(errors[0].includes('`akari lint --write ' + display + '`'), JSON.stringify(errors[0]));
+        assert.doesNotMatch(errors[0], /[\r\n]|run edit-lint first/u);
     }
 });
