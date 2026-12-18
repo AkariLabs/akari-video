@@ -647,3 +647,41 @@ test('未展開の部品袋は Web UI では 1 つの部品として選べて枠
     await context.close();
   }
 });
+
+test('カットの無い（HTML だけの）動画でも保存済みの注釈を一覧から選んで移動し、映像上に再表示できる', { timeout: 120_000 }, async () => {
+  const edit = {
+    version: 2,
+    output: { width: 1280, height: 720, fps: 30 },
+    sources: [],
+    tracks: [
+      { id: 'v1', lane: 'visual', items: [
+        { id: 'card', at: 0, duration: 300, source: { kind: 'html', path: 'overlays/card.html' } },
+      ] },
+    ],
+  };
+  const project = await startProject({ edit, captions: null, files: {
+    'overlays/card.html': '<div style="position:absolute;inset:0;background:#123;color:#fff;font:48px sans-serif">HTML だけの動画</div>',
+  } });
+  const created = await fetch(`${project.baseUrl}/api/annotations`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sourceT: 4, point: [0.5, 0.5], text: '4 秒の注釈' }),
+  });
+  assert.equal(created.status, 200, await created.text());
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  try {
+    await page.goto(`${project.baseUrl}/?frameEngine=0`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => Number(document.getElementById('seek')?.max) > 5);
+    await page.waitForSelector('[data-annotation-row="a-0001"]', { state: 'attached' });
+    await page.evaluate(() => {
+      const panel = document.getElementById('annotation-panel');
+      if (panel) panel.hidden = false;
+    });
+    await page.evaluate(() => document.querySelector('[data-annotation-select="a-0001"]').click());
+    await page.waitForFunction(() => Math.abs(Number(document.getElementById('seek').value) - 4) < 0.1, null, { timeout: 5000 });
+    // 4 秒の位置で注釈の印が映像上に出る（作成時と同じ時刻の持ち方で逆変換できる）
+    await page.waitForFunction(() => Boolean(document.querySelector('#annotation-marks [data-annotation-mark="a-0001"]')), null, { timeout: 5000 });
+  } finally {
+    await context.close();
+  }
+});

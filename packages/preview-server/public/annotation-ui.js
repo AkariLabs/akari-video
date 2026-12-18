@@ -1,5 +1,6 @@
 import {
   annotationFrameAt,
+  annotationSourceRange,
   annotationOutputTime,
   annotationRenderItems,
   annotationStatusAction,
@@ -67,6 +68,11 @@ export function createAnnotationController(options = {}) {
     if (typeof options.getDuration === 'function') return options.getDuration();
     const segments = getSegments();
     return segments.reduce((max, segment) => Math.max(max, Number(segment?.outEnd) || 0), 0);
+  }
+
+  function translateOr(key, fallback) {
+    const value = t(key);
+    return value === key ? fallback : value;
   }
 
   function currentFrame() {
@@ -362,16 +368,25 @@ export function createAnnotationController(options = {}) {
   }
 
   function beginRangeDraft(startFrame, endFrame) {
-    if (!startFrame || !endFrame
-      || !Number.isFinite(startFrame.sourceT) || !Number.isFinite(endFrame.sourceT)
-      || startFrame.sourceT === endFrame.sourceT) return null;
-    const sourceRange = [Math.min(startFrame.sourceT, endFrame.sourceT),
-      Math.max(startFrame.sourceT, endFrame.sourceT)];
+    const range = annotationSourceRange(getSegments(), startFrame, endFrame);
+    if (!range) {
+      if (startFrame && endFrame && startFrame.sourceT !== endFrame.sourceT) {
+        showHint(translateOr('preview.previewAnnotations.ui.rangeNoSource',
+          '範囲の始まりが素材の無いところ（つなぎ目の隙間）にあるため、範囲の注釈を作れません'));
+      }
+      return null;
+    }
+    const { sourceRange } = range;
+    const anchor = range.clipped ? range.frame : startFrame;
     draft = {
-      ...baseMark(startFrame, 'range'),
-      timeEnd: endFrame.timelineT,
+      ...baseMark(anchor, 'range'),
+      timeEnd: range.clipped ? range.outputEnd : endFrame.timelineT,
       sourceRange,
     };
+    if (range.clipped) {
+      showHint(translateOr('preview.previewAnnotations.ui.rangeClippedToSource',
+        '範囲が別の素材にまたがるため、開始側の素材の終わりまでにしました'));
+    }
     tool = null;
     rangeStartFrame = null;
     updateRangeUi();

@@ -291,3 +291,39 @@ test('Web UI の選択の木では未展開の部品袋を 1 つの部品にし�
   assert.equal(summary.tree.find(node => node.id === 'bag').kind, 'leaf');
   assert.equal(summary.tree.some(node => node.id === 'bag#A'), false);
 });
+
+// --- 注釈の時刻（カットの無い動画・素材をまたぐ範囲） ---
+
+test('カットの無い動画では注釈の素材秒＝出力秒で作り、一覧からの移動と再表示もできる', async () => {
+  const { annotationFrameAt, annotationOutputTime, annotationOutputRange } = await import('../public/annotations.js');
+  for (const segments of [[], [{ kind: 'gap', outStart: 0, outEnd: 10 }]]) {
+    const frame = annotationFrameAt(segments, 3.5);
+    assert.equal(frame.sourceT, 3.5);
+    assert.equal(annotationOutputTime(segments, { sourceT: 3.5 }), 3.5);
+    assert.deepEqual(annotationOutputRange(segments, { sourceT: 2, sourceRange: [2, 4] }).start, 2);
+    assert.ok(Math.abs(annotationOutputRange(segments, { sourceT: 2, sourceRange: [2, 4] }).end - 4) < 1e-5);
+  }
+});
+
+test('素材をまたぐ範囲の注釈は開始側の素材の終わりで切り、同じ素材なら従来どおり', async () => {
+  const { annotationSourceRange, annotationFrameAt } = await import('../public/annotations.js');
+  const segments = [
+    { outStart: 0, outEnd: 5, in: 10, out: 15, speed: 1, src: 'a', index: 0 },
+    { outStart: 5, outEnd: 10, in: 100, out: 105, speed: 1, src: 'b', index: 1 },
+    { outStart: 10, outEnd: 12, in: 20, out: 22, speed: 1, src: 'a', index: 2 },
+  ];
+  const at = time => annotationFrameAt(segments, time);
+  // a(12s) → b(102s): 開始側 a の区間の終わり（15s）で切る
+  const crossed = annotationSourceRange(segments, at(2), at(7));
+  assert.deepEqual(crossed.sourceRange, [12, 15]);
+  assert.equal(crossed.clipped, true);
+  assert.equal(crossed.outputEnd, 5);
+  // 終点を先に置いても、出力時刻の早い方が開始側
+  assert.deepEqual(annotationSourceRange(segments, at(7), at(2)).sourceRange, [12, 15]);
+  // 同じ素材 a のカット 1 と 3 は従来どおり [小, 大]（アプリ版と同じ）
+  const same = annotationSourceRange(segments, at(2), at(11));
+  assert.deepEqual(same.sourceRange, [12, 21]);
+  assert.equal(same.clipped, false);
+  // 同じ点は作らない
+  assert.equal(annotationSourceRange(segments, at(2), at(2)), null);
+});

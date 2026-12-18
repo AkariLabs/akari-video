@@ -136,7 +136,8 @@ export function toAnnotationSegments(segments) {
  */
 export function annotationFrameAt(segments, outputTime) {
   const list = toAnnotationSegments(segments);
-  if (!list.length) {
+  // 素材の区間が無い動画（HTML だけ・カット無し）は、アプリ版と同じく出力秒をそのまま素材秒とする
+  if (!list.some(segment => segment.kind === 'src')) {
     return { timelineT: outputTime, sourceT: outputTime, cutIndex: null };
   }
   let chosen = list[list.length - 1];
@@ -175,9 +176,10 @@ function annotationSourceStart(annotation) {
 export function annotationOutputTime(segments, annotation) {
   const list = toAnnotationSegments(segments)
     .filter(segment => segment.kind === 'src' && Number.isFinite(segment.in) && Number.isFinite(segment.out));
-  if (!list.length) return null;
   const sourceT = annotationSourceStart(annotation);
   if (!Number.isFinite(sourceT)) return null;
+  // 素材の区間が無い動画は、作成時と同じく素材秒＝出力秒（逆変換も恒等）
+  if (!list.length) return Math.max(0, sourceT);
   const src = typeof annotation?.src === 'string' && annotation.src ? annotation.src : null;
   let candidates = src ? list.filter(segment => segment.src === src) : list;
   if (!candidates.length) candidates = list;
@@ -191,6 +193,40 @@ export function annotationOutputTime(segments, annotation) {
   const last = candidates[candidates.length - 1];
   const clamped = Math.max(last.in, Math.min(sourceT, last.out));
   return last.outStart + (clamped - last.in) / last.speed;
+}
+
+function segmentAtOutput(list, outputTime) {
+  for (let index = 0; index < list.length; index += 1) {
+    if (outputTime < list[index].outEnd || index === list.length - 1) return list[index];
+  }
+  return null;
+}
+
+/**
+ * 範囲の注釈の素材区間。始点と終点が同じ素材なら [小さい方, 大きい方]（アプリ版と同じ）。
+ * 別の素材（またはつなぎ目の隙間）をまたぐときは、素材秒の範囲が別の素材を指してしまうので、
+ * 開始側（出力時刻の早い方）の素材の区間の終わりで切る（clipped: true）。開始側が隙間なら作れない（null）。
+ */
+export function annotationSourceRange(segments, startFrame, endFrame) {
+  if (!startFrame || !endFrame || !Number.isFinite(startFrame.sourceT) || !Number.isFinite(endFrame.sourceT)) return null;
+  const list = toAnnotationSegments(segments);
+  const [first, last] = Number(startFrame.timelineT) <= Number(endFrame.timelineT)
+    ? [startFrame, endFrame] : [endFrame, startFrame];
+  if (!list.some(segment => segment.kind === 'src')) {
+    if (first.sourceT === last.sourceT) return null;
+    return { sourceRange: [Math.min(first.sourceT, last.sourceT), Math.max(first.sourceT, last.sourceT)], clipped: false };
+  }
+  const firstSegment = segmentAtOutput(list, Number(first.timelineT));
+  const lastSegment = segmentAtOutput(list, Number(last.timelineT));
+  if (!firstSegment || firstSegment.kind !== 'src') return null;
+  const sameSource = lastSegment?.kind === 'src' && (firstSegment.src ?? null) === (lastSegment.src ?? null);
+  if (sameSource) {
+    if (first.sourceT === last.sourceT) return null;
+    return { sourceRange: [Math.min(first.sourceT, last.sourceT), Math.max(first.sourceT, last.sourceT)], clipped: false };
+  }
+  const end = firstSegment.out;
+  if (!(end > first.sourceT)) return null;
+  return { sourceRange: [first.sourceT, end], clipped: true, frame: first, outputEnd: firstSegment.outEnd };
 }
 
 export function annotationOutputRange(segments, annotation) {
