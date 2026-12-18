@@ -8,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { applySelectionPayload, collapseLazyBags } from '../public/selection-data.js';
 
 const packageRoot = path.resolve(import.meta.dirname, '..');
 const fixtureRoot = path.join(packageRoot, 'fixtures', 'v2-object-tree-put');
@@ -266,4 +267,27 @@ test('ロック中の対象（とロックしたグループ・部品袋の中�
   // ロックしていない部品は従来どおり動かせる
   const move = await post(env.base, '/api/item-write', { kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 9, y: 9 } } });
   assert.equal(move.status, 200, await move.text());
+});
+
+// --- 未展開の部品袋 ---
+
+test('Web UI の選択の木では未展開の部品袋を 1 つの部品にし、その子を外す（グループと展開済みの袋はそのまま）', () => {
+  const tree = [
+    { id: 'bag', parentId: null, kind: 'bag', lazy: true, label: '部品袋', transform: { x: 1 } },
+    { id: 'bag#A', parentId: 'bag', kind: 'leaf', lazy: true, label: 'A', transform: { x: 1 } },
+    { id: 'bag#B', parentId: 'bag', kind: 'leaf', lazy: true, label: 'B', transform: { x: 1 } },
+    { id: 'open', parentId: null, kind: 'bag', label: '展開済み', transform: {} },
+    { id: 'open.B', parentId: 'open', kind: 'leaf', label: 'B', transform: {} },
+    { id: 'g', parentId: null, kind: 'group', label: 'グループ', transform: {} },
+    { id: 'g-a', parentId: 'g', kind: 'leaf', label: 'a', transform: {} },
+  ];
+  assert.deepEqual(collapseLazyBags(tree).map(node => [node.id, node.kind, node.lazy ?? null]), [
+    ['bag', 'leaf', null], ['open', 'bag', null], ['open.B', 'leaf', null], ['g', 'group', null], ['g-a', 'leaf', null],
+  ]);
+  // 葉しか残らなければ木は空（従来の単純な選択）
+  assert.deepEqual(collapseLazyBags(tree.slice(0, 3)), []);
+  const summary = { overlays: [] };
+  applySelectionPayload(summary, { tree });
+  assert.equal(summary.tree.find(node => node.id === 'bag').kind, 'leaf');
+  assert.equal(summary.tree.some(node => node.id === 'bag#A'), false);
 });

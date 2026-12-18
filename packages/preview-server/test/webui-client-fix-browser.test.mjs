@@ -585,3 +585,65 @@ test('編集 OFF ではカットの変更・追加・移動・削除ができな
     await context.close();
   }
 });
+
+test('未展開の部品袋は Web UI では 1 つの部品として選べて枠が出て動かせ、子だけが選ばれて枠も移動先も無い状態を作らない', { timeout: 120_000 }, async () => {
+  const edit = baseEdit();
+  edit.tracks.push({ id: 'v3', lane: 'visual', items: [
+    { id: 'bag', name: '部品袋', at: 0, duration: 300, source: { kind: 'html', path: 'overlays/card.html' } },
+  ] }, { id: 'v4', lane: 'visual', items: [
+    { id: 'group-main', name: 'グループ', at: 0, duration: 300, transform: { x: 0, y: 0 }, source: { kind: 'group' },
+      items: [{ id: 'group-a', at: 0, duration: 300, source: { kind: 'html', path: 'overlays/group-a.html' } }] },
+  ] });
+  const project = await startProject({ edit, files: {
+    'overlays/card.html': '<div class="card" style="position:absolute;inset:0">'
+      + '<style>.card .heading,.card .body{position:absolute;color:#fff;background:#235;font:28px sans-serif;padding:8px}</style>'
+      + '<h1 class="heading" data-akari-part="A" style="left:80px;top:80px;margin:0">見出し</h1>'
+      + '<p class="body" data-akari-part="B" style="left:80px;top:200px;margin:0">本文</p>'
+      + '</div>',
+    'overlays/group-a.html': LOCK_FILES['overlays/group-a.html'],
+  } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  try {
+    await page.goto(`${project.baseUrl}/?frameEngine=0`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => Boolean(window.akari?.interaction && window.akari?.state?.summary?.tree?.length > 0
+      && document.querySelector('[data-overlay-id="bag"] [data-akari-part="A"]')));
+    await setEditMode(page, true);
+    const partPoint = await centerOf(page, '[data-overlay-id="bag"] [data-akari-part="A"]');
+    await page.mouse.click(partPoint.x, partPoint.y);
+    await page.waitForFunction(() => Boolean(window.akari.interaction?.selectedId));
+    // 中へ入る操作（Enter）でも、描画先の無い子だけが選ばれた状態にならない
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(400);
+    const state = await page.evaluate(() => {
+      const id = window.akari.interaction.selectedId;
+      const frame = document.querySelector('.akari-interaction-selection-frame');
+      return {
+        id,
+        container: Boolean(document.querySelector(`[data-overlay-id="${CSS.escape(String(id))}"]`)),
+        frameVisible: Boolean(frame && !frame.hidden && frame.getBoundingClientRect().width > 4),
+      };
+    });
+    assert.equal(state.container, true, `選んだ対象 ${state.id} の描画先がある`);
+    assert.equal(state.frameVisible, true, `選んだ対象 ${state.id} に枠が出る`);
+    assert.equal(state.id, 'bag', '未展開の部品袋は 1 つの部品として選ぶ');
+    // 1 つの部品なので Enter は文字の編集に入る。抜けてから動かす
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('[data-akari-interaction-editing="true"]'));
+    await page.mouse.click(partPoint.x, partPoint.y);
+    await page.waitForFunction(() => window.akari.interaction?.selectedId === 'bag');
+    const write = page.waitForResponse(r => r.url().endsWith('/api/item-write'));
+    await dragAt(page, partPoint, 30, 20);
+    assert.equal((await write).status(), 200);
+    await waitForCheck(() => {
+      const bag = project.readJson('edit.json').tracks.find(track => track.id === 'v3').items[0];
+      return Number(bag.transform?.x) !== 0 && bag.transform?.x !== undefined;
+    }, 5000, 'bag moved');
+    // グループは従来どおりグループとして選べる
+    const groupPoint = await centerOf(page, '[data-overlay-id="group-a"] .ga');
+    await page.mouse.click(groupPoint.x, groupPoint.y);
+    await page.waitForFunction(() => window.akari.interaction?.selectedId === 'group-main');
+  } finally {
+    await context.close();
+  }
+});
