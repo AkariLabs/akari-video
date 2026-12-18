@@ -505,7 +505,7 @@ window.akari.reportFragmentConflict = () => showWriteError(previewConflictError(
 window.akari.onFragmentEditFinished = finishFragmentReload;
 window.akari.showMovementBlocker = blocker => showHint(movementBlockerMessage(blocker), 2600);
     window.akari.engine = {
-      overlayWrite: overlayWriteViaPut, overlayWriteBatch: overlayWriteBatchViaApi, queueWrite: queueHistoryOperation,
+      overlayWrite: overlayWriteViaPut, overlayWriteBatch: overlayWriteBatchViaApi, queueWrite: queueOverlayWrite,
     };
     if (!frameEngineEnabled) setupVideoFx();
 
@@ -4730,10 +4730,10 @@ async function deleteOverlayViaPut(overlayId) {
   }
 }
 
-async function overlayWriteViaPut(editPath, overlayId, patch, fragmentHash, queued = false) {
+async function overlayWriteViaPut(editPath, overlayId, patch, fragmentHash, queued = false, queuedPlayhead) {
   try {
     assertPreviewWritable();
-    const playhead = currentItemWritePlayhead();
+    const playhead = queued ? queuedPlayhead : currentItemWritePlayhead();
     const normalizedPatch = patch && typeof patch === 'object' ? { ...patch } : {};
     if (normalizedPatch.html !== undefined && !fragmentHash) throw previewConflictError();
     await postItemWrite('/api/item-write', {
@@ -4750,12 +4750,12 @@ async function overlayWriteViaPut(editPath, overlayId, patch, fragmentHash, queu
   }
 }
 
-async function overlayWriteBatchViaApi(writes, queued = false) {
+async function overlayWriteBatchViaApi(writes, queued = false, queuedPlayhead) {
   try {
     assertPreviewWritable();
     const list = Array.isArray(writes) ? writes : [];
     if (!list.length) throw new Error('保存する変更がありません');
-    const playhead = currentItemWritePlayhead();
+    const playhead = queued ? queuedPlayhead : currentItemWritePlayhead();
     const commands = list.map((write) => {
       const itemId = write?.overlayId ?? write?.itemId;
       if (typeof itemId !== 'string' || !itemId) throw new Error('動く部品の対象がありません');
@@ -5187,6 +5187,10 @@ function queueHistoryOperation(operation) {
   const result = historyTail.then(operation);
   historyTail = result.catch(() => {});
   return result;
+}
+function queueOverlayWrite(write) {
+  const playhead = currentItemWritePlayhead();
+  return queueHistoryOperation(() => write(playhead));
 }
 function previewConflictError() {
   keepCutConflictDraft();

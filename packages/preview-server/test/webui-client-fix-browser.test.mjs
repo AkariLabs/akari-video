@@ -527,7 +527,7 @@ function twoCutEdit() {
 function watchWrites(page) {
   const writes = [];
   page.on('request', request => {
-    if (['POST', 'PUT'].includes(request.method()) && /\/api\/(edit\.json|item-write|edit-history\/restore|caption-write)$/u.test(request.url())) {
+    if (['POST', 'PUT'].includes(request.method()) && /\/api\/(edit\.json|item-write(?:-batch)?|edit-history\/restore|caption-write)$/u.test(request.url())) {
       writes.push(new URL(request.url()).pathname);
     }
   });
@@ -944,6 +944,72 @@ test('同じ断片の別の文字を二つのタブで編集すると後の保�
     await context.close();
   }
 });
+
+for (const [count, endpoint] of [[1, '/api/item-write'], [2, '/api/item-write-batch']]) {
+  test(`字幕の保存待ち中に動かした部品 ${count} 件は、ドラッグ確定時の位置キーを保存する`, { timeout: 60000 }, async () => {
+    const edit = lockEdit();
+    const files = { ...LOCK_FILES };
+    const ids = ['a', 'b'].slice(0, count).map(letter => {
+      const id = `motion-${letter}`;
+      const fragment = `overlays/${id}.html`;
+      files[fragment] = LOCK_FILES[`overlays/group-${letter}.html`].replace('700px', '400px');
+      edit.tracks[2].items.push({
+        id, at: 0, duration: 300, source: { kind: 'html', path: fragment },
+        keyframes: [{ t: 0, transform: { x: 0 } }, { t: 240, transform: { x: 0 } }],
+      });
+      return id;
+    });
+    const project = await startProject({ edit, files });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    try {
+      const page = await context.newPage();
+      await openOverlayPreview(page, project.baseUrl);
+      await seekTo(page, 1, '最初の字幕');
+      await setEditMode(page, true);
+      const { promise: held, resolve: markHeld } = Promise.withResolvers();
+      const { promise: released, resolve: release } = Promise.withResolvers();
+      await page.route('**/api/caption-write', async route => {
+        const response = await route.fetch();
+        markHeld();
+        await released;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      const saving = editCaptionText(page, '最初の字幕', '保存待ちの字幕');
+      try {
+        assert.equal(await Promise.race([held.then(() => true), saving.then(() => false)]), true);
+        const first = await centerOf(page, '[data-overlay-id="motion-a"] .ga');
+        if (count === 2) {
+          await page.mouse.click(first.x, first.y);
+          const second = await centerOf(page, '[data-overlay-id="motion-b"] .gb');
+          await page.keyboard.down('Shift');
+          try { await page.mouse.click(second.x, second.y); } finally { await page.keyboard.up('Shift'); }
+          assert.deepEqual(await page.evaluate(() => window.akari.interaction.selectedIds), ids);
+        }
+        const writes = watchWrites(page);
+        await dragAt(page, first, 45, 15);
+        await seekTo(page, 5, '二番目の字幕');
+        assert.deepEqual(writes, [], '字幕の保存が応答するまで部品を送信しない');
+      } finally {
+        release();
+      }
+      const saved = await page.waitForResponse(r => r.url().endsWith(endpoint));
+      assert.equal((await saving).status(), 200);
+      assert.equal(saved.status(), 200, await saved.text());
+      const body = saved.request().postDataJSON();
+      const commands = count === 1 ? [body] : body.writes;
+      assert.deepEqual(commands.map(command => [command.itemId, command.playheadSeconds]),
+        ids.map(id => [id, 1]));
+      const persisted = project.readJson('edit.json');
+      for (const id of ids) {
+        const keys = findVisualItem(persisted, id).keyframes;
+        assert.deepEqual(keys.map(key => key.t), [0, 30, 240]);
+        assert.ok(keys[1].transform.x > 0);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 test('他タブの変更は履歴の境界になり、通知が届かなくても期待ハッシュで復元を止める', { timeout: 60000 }, async () => {
   const project = await startProject();

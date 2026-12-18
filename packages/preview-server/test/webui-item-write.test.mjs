@@ -142,7 +142,7 @@ test('動く部品の移動・params・text・html・位置リセットはすべ
     || call.url === '/api/edit.json'), false);
   assert.equal(h.windowObj.akari.engine, undefined);
   assert.match(appSource,
-    /window\.akari\.engine = \{\s*overlayWrite: overlayWriteViaPut, overlayWriteBatch: overlayWriteBatchViaApi, queueWrite: queueHistoryOperation,\s*\}/u);
+    /window\.akari\.engine = \{\s*overlayWrite: overlayWriteViaPut, overlayWriteBatch: overlayWriteBatchViaApi, queueWrite: queueOverlayWrite,\s*\}/u);
 });
 
 test('複数選択の一括書き込みは 1 回の batch API で送る', async () => {
