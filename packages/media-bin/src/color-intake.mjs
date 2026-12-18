@@ -55,7 +55,7 @@ const BROWSER_PIX_FMTS = new Map([
 // プレビューは分岐点どおり元素材を渡し、復号できないときだけ frame-engine / preview-server の
 // 既存 proxy 経路へ落とす（color-intake が先回りして非可逆 proxy に差し替えない）。
 const PROBE_CODECS = new Set(["h264", "hevc", "vp8", "vp9", "av1"]);
-const EXPORT_INTERMEDIATE_SUFFIX = ".export-intermediate.mp4";
+const ALPHA_CAPABLE_CONTAINER = /\.(?:webm|mov)$/iu;
 const EXPORT_INTERMEDIATE_RECIPE = "h264-export-v2";
 
 // `proxyPolicy`:
@@ -204,7 +204,7 @@ export function exportSourceLayerUsage(projectedEdit, id, sourcePath, maskIds) {
     typeof layer?.src === "string" && path.normalize(layer.src) === declared);
   const layer = matchingLayers.length > 0;
   const hasCut = (projectedEdit.cuts ?? []).some(cut => cut?.src === id);
-  const alphaLayer = layer && /\.(?:webm|mov)$/iu.test(sourcePath) && !hasCut;
+  const alphaLayer = layer && ALPHA_CAPABLE_CONTAINER.test(sourcePath) && !hasCut;
   return { alphaLayer, alphaLayerConflict: maskIds?.has(id) || (layer && !alphaLayer) };
 }
 
@@ -1100,17 +1100,23 @@ function ensureExportIntermediate(input, source, classification, selectionReason
     });
   }
   const color = exportColorSettings(classification);
+  // The timeline projection treats an overlapping upper MOV/WebM as a layer.
+  // Use a real H.264 MOV for either declaration so the child projects it the same way.
+  const useMov = ALPHA_CAPABLE_CONTAINER.test(options.declaredSourcePath ?? input);
+  const extension = useMov ? ".mov" : ".mp4";
+  // Include the MOV muxer in the hashed arguments and keep existing MP4 cache keys.
+  const muxArgs = ["-movflags", "+faststart", ...(useMov ? ["-f", "mov"] : [])];
   const inputArgs = ["-copyts", "-start_at_zero", "-noautorotate"];
   const outputArgs = [
     "-map", "0:v:0", "-map", "0:a?",
     "-c:v", "libx264", "-preset", "slow", "-crf", "12", "-pix_fmt", "yuv420p", "-bf", "0",
     "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
-    ...color.args, "-movflags", "+faststart",
+    ...color.args, ...muxArgs,
   ];
   const rotation = videoRotation(source);
   const rotationArgs = [
     "-display_rotation:v:0", String(rotation),
-    "-map", "0", "-c", "copy", "-movflags", "+faststart",
+    "-map", "0", "-c", "copy", ...muxArgs,
   ];
   const pixelFormatChanges = exportPixelFormatChanges(classification.pixFmt ?? "");
   if (hasVideoAlpha(source)) pixelFormatChanges.push("alpha");
@@ -1118,7 +1124,7 @@ function ensureExportIntermediate(input, source, classification, selectionReason
   const inputSha256 = sha256FileSync(input);
   const cacheDir = path.resolve(options.cacheDir ?? defaultCacheDir(input));
   const key = sha256(JSON.stringify([inputSha256, EXPORT_INTERMEDIATE_RECIPE, inputArgs, outputArgs, rotationArgs]));
-  const outputPath = path.join(cacheDir, `${key}${EXPORT_INTERMEDIATE_SUFFIX}`);
+  const outputPath = path.join(cacheDir, `${key}.export-intermediate${extension}`);
   const metaPath = metaPathFor(outputPath);
   const lockPath = `${outputPath}.intake.lock`;
   const outputProbe = file => probeVideo(file, { ffprobe, includeRotation: true, includeAudio: true });
@@ -1182,7 +1188,7 @@ function ensureExportIntermediate(input, source, classification, selectionReason
     return result(hit, true);
   }
   const work = fs.mkdtempSync(path.join(cacheDir, ".export-intermediate-"));
-  const temporary = path.join(work, "intermediate.mp4");
+  const temporary = path.join(work, `intermediate${extension}`);
   const encode = audio => runFfmpegImpl([
     "-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", ...inputArgs, "-i", input,
     ...outputArgs, ...(audio === "none" ? [] : ["-c:a", audio]), "-y", temporary,
@@ -1192,8 +1198,9 @@ function ensureExportIntermediate(input, source, classification, selectionReason
     try {
       encode(audio);
     } catch (error) {
-      if (audio !== "copy"
-        || !/Could not find tag for codec .* in stream #[1-9]\d*, codec not currently supported in container/iu.test(error.message)) {
+      const unsupportedAudio = /Could not find tag for codec .* in stream #[1-9]\d*, codec not currently supported in container/iu.test(error.message)
+        || (useMov && /\b(?:opus|flac) only supported in MP4\b/iu.test(error.message));
+      if (audio !== "copy" || !unsupportedAudio) {
         throw error;
       }
       audio = "alac";
@@ -1204,11 +1211,11 @@ function ensureExportIntermediate(input, source, classification, selectionReason
     // FFmpeg versions that drop the display matrix during encoding can carry it in stream copy.
     const rotationRemuxed = rotation !== 0 && videoRotation(output) !== rotation;
     if (rotationRemuxed) {
-      const [flag, angle, ...muxArgs] = rotationArgs;
-      preparedPath = path.join(work, "rotated.mp4");
+      const [flag, angle, ...remuxArgs] = rotationArgs;
+      preparedPath = path.join(work, `rotated${extension}`);
       runFfmpegImpl([
         "-hide_banner", "-nostdin", "-loglevel", "error", "-copyts",
-        flag, angle, "-i", temporary, ...muxArgs, "-y", preparedPath,
+        flag, angle, "-i", temporary, ...remuxArgs, "-y", preparedPath,
       ], ffmpeg, "export intermediate rotation");
       output = outputProbe(preparedPath);
     }
@@ -1510,7 +1517,7 @@ export async function applyColorIntakeToEdit(edit, {
       force,
       proxyPolicy,
       ...(exportIntermediate ? { exportIntermediate, platform, env, skipTaggedSidecar: declaredProxy } : {}),
-      ...(exportingIntermediate ? exportSourceUsage?.(id, source) : {}),
+      ...(exportingIntermediate ? { ...exportSourceUsage?.(id, source), declaredSourcePath: source.path } : {}),
     });
     const record = {
       ...result,

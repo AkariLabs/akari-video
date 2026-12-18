@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -138,6 +139,22 @@ test("lint: only Linux reports the export intermediate and its pixel format impa
   }
 });
 
+test("Linux forced export leaves the untagged H.264 sidecar advice to preview", {
+  skip: !hasMediaTools && "ffmpeg/ffprobe are required",
+}, async t => {
+  const project = await makeProject();
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const result = await lintProject(project, {
+    platform: "linux", media: true, ffprobeCommand: "ffprobe",
+    env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "always" },
+  });
+  const findings = result.findings.filter(finding => finding.path === "edit.json#sources[0].path");
+  const message = findings.find(finding => finding.check === "media.color-untagged")?.message ?? "";
+  assert.match(message, /preview|プレビュー/u);
+  assert.doesNotMatch(message, /render|書き出し/iu);
+  assert.ok(findings.some(finding => finding.check === "media.export-intermediate"));
+});
+
 test("Linux export advisory skips rejected, missing and invalid paths", async t => {
   const dir = await mkdtemp(join(tmpdir(), "lint-export-paths-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -146,6 +163,14 @@ test("Linux export advisory skips rejected, missing and invalid paths", async t 
   const outside = join(dir, "outside.mp4");
   await writeFile(outside, "fixture");
   await symlink(outside, join(project, "linked.mp4"));
+  const ffprobeCommand = join(dir, "unavailable-ffprobe");
+  const spawn = spawnSync;
+  const mediaProbe = t.mock.method(childProcess, "spawnSync", (command, ...args) => {
+    assert.notEqual(command, ffprobeCommand, "a rejected path reached ffprobe");
+    return spawn(command, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mediaProbe.mock.restore(); syncBuiltinESMExports(); });
   let calls = 0;
   for (const path of ["../outside.mp4", outside, "linked.mp4", "folder", "missing.mp4", "bad\0.mp4"]) {
     await t.test(JSON.stringify(path), async () => {
@@ -159,7 +184,7 @@ test("Linux export advisory skips rejected, missing and invalid paths", async t 
       for (const media of [false, true]) {
         const result = await lintProject(project, {
           platform: "linux", media, env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "always" },
-          ffprobeCommand: join(dir, "unavailable-ffprobe"),
+          ffprobeCommand,
           exportAdvisorySpawnImpl: () => {
             calls += 1;
             return { status: 0, stdout: '{"streams":[{"codec_type":"video","codec_name":"hevc"}]}' };

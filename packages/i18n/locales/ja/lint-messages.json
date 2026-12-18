@@ -94,6 +94,7 @@
   "lint-messages.media.proxyScale.legacyValue": "素材 {sourceId} の crop を持つ item {count} 件の transform.scale {scale} が、原本 ÷ プロキシの寸法比（{originalWidth}x{originalHeight} ÷ {proxyWidth}x{proxyHeight} = {ratio}）と一致します。プレビューがプロキシを復号していた時期の回避策の値である可能性が高く、原本を復号する現在は構図が約 {ratio} 倍に拡大します。意図したズームでなければ transform.scale を原本基準（通常 1）へ戻してください。",
   "lint-messages.media.proxyGop.longInterval": "プロキシの最大キーフレーム間隔が {seconds} 秒のため、プレビューのカット切り替えが遅くなります。GOP 1 秒以下で焼き直してください: ffmpeg -i <input> … -g <fps> -keyint_min <fps> -sc_threshold 0 -bf 0 <output>",
   "lint-messages.media.color.untagged": "素材 {sourceId}（{codec}/{pixFmt}）は色タグがありません。このままだと Chromium は BT.601、ffmpeg は BT.709 と解釈して色が割れます。書き出し / プレビューの取り込みで BT.709 limited のタグ付きサイドカーが自動で作られます（元ファイルは変わりません）。",
+  "lint-messages.media.color.untaggedPreview": "素材 {sourceId}（{codec}/{pixFmt}）は色タグがありません。このままだと Chromium は BT.601、ffmpeg は BT.709 と解釈して色が割れます。プレビューの取り込みで BT.709 limited のタグ付きサイドカーが自動で作られます（元ファイルは変わりません）。",
   "lint-messages.media.color.browserUndecodable": "素材 {sourceId}（{codec}/{pixFmt}）はブラウザが復号できません。このままだとプレビューと GPU 書き出しが止まります。取り込みで H.264 yuv420p BT.709 limited の proxy が自動で作られます（元ファイルは変わりません）。",
   "lint-messages.media.color.exportIntermediate": "Linux での書き出し時に、素材 {sourceId}（{source}、{codec}/{pixFmt}）を H.264 の中間ファイルに変換します。8bit 4:2:0 への変換により、色の階調や色差の解像度が下がる場合があります。",
   "lint-messages.media.color.exportIntermediateOdd": "Linux では素材 {source}（{width}×{height}）の書き出し用中間ファイルを作れません。偶数の寸法に変換してから使ってください。",
