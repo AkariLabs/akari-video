@@ -169,3 +169,66 @@ test("capture v2 manifest records the resolved OSR renderer and one multi-frame 
     await rm(project, { recursive: true, force: true });
   }
 });
+
+test("Linux capture launches with the same HEVC intermediate as render-cut", async t => {
+  const { spawnSync } = await import("node:child_process");
+  const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
+  if (!/\blibx265\b/u.test(encoders.stdout ?? "")) return t.skip("ffmpeg has no libx265 HEVC encoder");
+  const project = await mkdtemp(join(tmpdir(), "capture-linux-hevc-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const source = join(project, "source.mp4");
+  const encoded = spawnSync("ffmpeg", [
+    "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=10:d=1",
+    "-c:v", "libx265", "-x265-params", "log-level=error:pools=1:frame-threads=1",
+    "-tag:v", "hvc1", source,
+  ], { encoding: "utf8" });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  const edit = {
+    version: 2, output: { width: 96, height: 64, fps: 10 },
+    sources: [{ id: "clip", path: "source.mp4" }],
+    tracks: [{ id: "v", lane: "visual", items: [
+      { id: "cut", at: 0, duration: 10, source: { kind: "media", src: "clip", in: 0, out: 1 } },
+    ] }],
+  };
+  const original = JSON.stringify(edit);
+  await writeFile(join(project, "edit.json"), original);
+  const env = { ...process.env, AKARI_EXPORT_INTERMEDIATE: "auto" };
+  const { prepareRenderColorIntake } = await import("../../render-cut/src/render-cut.mjs");
+  const options = {
+    projectRoot: project, platform: "linux", env,
+  };
+  const exported = await prepareRenderColorIntake(edit, options);
+  assert.equal(exported.results[0].ok, true, exported.results[0].reason);
+  const intermediate = exported.edit.sources[0].path;
+  assert.match(intermediate, /\.export-intermediate\.mp4$/u);
+
+  let launches = 0;
+  const warnings = [];
+  const result = await runCapture(["-p", project, "-t", "0", "--engine", "osr", "--full"], {
+    platform: "linux", env, warn: warning => warnings.push(warning),
+    resolveOsrLauncher: async () => ({ tier: 2, executable: "/electron" }),
+    osrLauncherRunner: async (_launcher, options) => {
+      launches += 1;
+      const args = options.extraArgs;
+      const runtimeEdit = JSON.parse(await readFile(args[args.indexOf("--edit") + 1], "utf8"));
+      assert.equal(runtimeEdit.sources[0].path, intermediate);
+      const probed = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0", join(project, intermediate)],
+      { encoding: "utf8" });
+      assert.equal(probed.status, 0, probed.stderr);
+      assert.equal(probed.stdout.trim(), "h264,yuv420p");
+      const directory = args[args.indexOf("--capture-output-dir") + 1];
+      const path = join(directory, "frame-0.png");
+      await writeFile(path, encodeRgbaPng(new Uint8Array(96 * 64 * 4), 96, 64));
+      await writeFile(options.out, JSON.stringify({
+        status: "completed", operation: "capture", outputs: [{ frameNumber: 0, path }],
+        verify: { mode: "stamp", matched: true, frames: [{ frameNumber: 0, matched: true }] },
+      }));
+    },
+  });
+  assert.equal(launches, 1);
+  assert.equal(result.records.length, 1);
+  assert.ok(warnings.some(warning => warning.includes("source.mp4")));
+  assert.ok(result.manifest.materials.some(item => item.path === intermediate));
+  assert.equal(await readFile(join(project, "edit.json"), "utf8"), original);
+});

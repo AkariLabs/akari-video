@@ -3,9 +3,11 @@ import { lintText } from '../i18n.mjs';
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { resolveFfmpeg, resolveFfprobe } from "../../../media-bin/src/index.mjs";
-import { classifyVideoColor, collectUsedSourceIds, exportIntermediatePolicy, exportIntermediateReason, probeVideoColor } from "../../../media-bin/src/color-intake.mjs";
-import { EPSILON, addFinding, addSkipped, effectiveSourceOut, formatDb, formatNumber, isFiniteNumber, isNonEmptyString, isPositiveNumber, isRecord, messageOf, relativePath, resolveReference } from "./shared.mjs";
+import { classifyVideoColor, collectUsedSourceIds, exportIntermediatePolicy, exportIntermediateReason, exportSourceLayerUsage, hasOddVideoDimensions, hasVideoAlpha, probeVideoColor } from "../../../media-bin/src/color-intake.mjs";
+import { EPSILON, addFinding, addSkipped, effectiveSourceOut, formatDb, formatNumber, isFiniteNumber, isNonEmptyString, isPositiveNumber, isRecord, messageOf, relativePath, resolveProbeReference, resolveReference } from "./shared.mjs";
 import { parseSilenceIntervals, parseVolumeLevels, probeMediaAudio, probeProxyGop, probeVideoDimensions, runCommand } from "./media-probe.mjs";
+
+import { projectLegacyEdit, readInternalEdit } from "./external.mjs";
 
 export function runReferencedMediaChecks(rawEdit, projectedEdit, findings, skipped, paths, options, captionsRoot) {
   const declaredSources = Array.isArray(rawEdit?.sources)
@@ -72,6 +74,7 @@ export function runReferencedMediaChecks(rawEdit, projectedEdit, findings, skipp
 
   const probeByPath = new Map();
   const probeForPath = (filePath) => {
+    if (!filePath) return { hasAudio: null, containerDuration: null, reason: "source cannot be probed" };
     if (!probeByPath.has(filePath)) {
       probeByPath.set(filePath, probeMediaAudio(filePath, options.ffprobeCommand));
     }
@@ -89,11 +92,12 @@ export function runReferencedMediaChecks(rawEdit, projectedEdit, findings, skipp
       addSkipped(skipped, "media", `source ${sourceId}: source path is unavailable`);
       continue;
     }
-    const sourcePath = resolveReference(paths.editPath, source.path, paths);
+    const sourcePath = resolveProbeReference(source.path, paths);
+    if (!sourcePath) continue;
     const probe = probeForPath(sourcePath);
     probeBySourceId.set(sourceId, probe);
     runMediaChecks(
-      { id: sourceId, path: sourcePath },
+      { id: sourceId, path: sourcePath, displayPath: resolveReference(paths.editPath, source.path, paths) },
       probe,
       findings,
       skipped,
@@ -118,9 +122,9 @@ export function runReferencedMediaChecks(rawEdit, projectedEdit, findings, skipp
     if (probeBySourceId.has(sourceId)) continue;
     const source = sourcesById.get(sourceId);
     if (!source || !isNonEmptyString(source.path)) continue;
-    probeBySourceId.set(sourceId, probeForPath(resolveReference(paths.editPath, source.path, paths)));
+    probeBySourceId.set(sourceId, probeForPath(resolveProbeReference(source.path, paths)));
   }
-  checkExportIntermediates(rawEdit, findings, paths, options, probeForPath);
+  checkExportIntermediates(rawEdit, findings, paths, options, file => probeForPath(file).video, projectedEdit);
 
   const fps = projectedEdit?.output?.fps;
   validateVisualAudioDuration(
@@ -138,7 +142,7 @@ export function runReferencedMediaChecks(rawEdit, projectedEdit, findings, skipp
     for (const [index, item] of rawEdit.audio.narration.entries()) {
       if (!isRecord(item) || !isNonEmptyString(item.path) || !isFiniteNumber(item.in)
         || item.in < 0) continue;
-      const filePath = resolveReference(paths.editPath, item.path, paths);
+      const filePath = resolveProbeReference(item.path, paths);
       const probe = probeForPath(filePath);
       addNarrationStartWarning(
         item.id ?? `narration-${index + 1}`,
@@ -156,7 +160,7 @@ export function runReferencedMediaChecks(rawEdit, projectedEdit, findings, skipp
     if (!Array.isArray(entries)) continue;
     for (const [index, item] of entries.entries()) {
       if (!isRecord(item) || !isNonEmptyString(item.path)) continue;
-      const probe = probeForPath(resolveReference(paths.editPath, item.path, paths));
+      const probe = probeForPath(resolveProbeReference(item.path, paths));
       if (!isPositiveNumber(probe?.containerDuration)) continue;
       addSourceRangeFindings({
         label: isNonEmptyString(item.id) ? item.id : `${key}-${index + 1}`,
@@ -171,7 +175,7 @@ export function runReferencedMediaChecks(rawEdit, projectedEdit, findings, skipp
   }
   const declaredBgm = rawEdit?.audio?.bgm;
   if (isRecord(declaredBgm) && isNonEmptyString(declaredBgm.path)) {
-    const probe = probeForPath(resolveReference(paths.editPath, declaredBgm.path, paths));
+    const probe = probeForPath(resolveProbeReference(declaredBgm.path, paths));
     if (isPositiveNumber(probe?.containerDuration)) {
       addSourceRangeFindings({
         label: "bgm",
@@ -425,7 +429,7 @@ function addNarrationStartWarning(itemId, inSeconds, probe, path, findings) {
 
 function runMediaChecks(source, audioStream, findings, skipped, paths, options, captions) {
   const sourcePath = source.path;
-  const sourceRelative = `${relativePath(paths.projectRoot, sourcePath)}#source=${source.id}`;
+  const sourceRelative = `${relativePath(paths.projectRoot, source.displayPath)}#source=${source.id}`;
   let command = null;
   let silenceIntervals = [];
   if (audioStream.hasAudio === true) {
@@ -644,8 +648,11 @@ function proxyDimensionRatio(source, paths, command) {
   if (!isRecord(source) || !isNonEmptyString(source.path) || !isNonEmptyString(source.proxy)) {
     return null;
   }
-  const original = probeVideoDimensions(resolveReference(paths.editPath, source.path, paths), command);
-  const proxy = probeVideoDimensions(resolveReference(paths.editPath, source.proxy, paths), command);
+  const originalPath = resolveProbeReference(source.path, paths);
+  const proxyPath = resolveProbeReference(source.proxy, paths);
+  if (!originalPath || !proxyPath) return null;
+  const original = probeVideoDimensions(originalPath, command);
+  const proxy = probeVideoDimensions(proxyPath, command);
   if (original === null || proxy === null) return null;
   const widthRatio = original.width / proxy.width;
   const heightRatio = original.height / proxy.height;
@@ -660,8 +667,16 @@ export async function validateProxyGops(rawEdit, findings, paths, options) {
   // Codec compatibility is a pre-export advisory even without the optional audio/media checks.
   // With --media, reuse the existing per-path probe instead.
   if (!options.media) {
-    checkExportIntermediates(rawEdit, findings, paths, options,
-      file => probeMediaAudio(file, options.ffprobeCommand));
+    checkExportIntermediates(rawEdit, findings, paths, options, file => {
+      try {
+        return probeVideoColor(file, {
+          ffprobe: options.ffprobeCommand ?? process.env.FFPROBE,
+          includeAlpha: true,
+        });
+      } catch {
+        return null;
+      }
+    });
   }
   const declarations = [];
   if (isRecord(rawEdit?.source) && isNonEmptyString(rawEdit.source.proxy)) {
@@ -695,7 +710,8 @@ export async function validateProxyGops(rawEdit, findings, paths, options) {
   const probeByPath = new Map();
 
   for (const declaration of declarations) {
-    const filePath = resolveReference(paths.editPath, declaration.value, paths);
+    const filePath = resolveProbeReference(declaration.value, paths);
+    if (!filePath) continue;
     let fileStat;
     try {
       fileStat = await stat(filePath);
@@ -750,24 +766,46 @@ export async function validateProxyGops(rawEdit, findings, paths, options) {
 
 const STILL_IMAGE_PATTERN = /\.(?:png|jpe?g|webp|bmp|gif|avif)(?:$|[?#])/iu;
 
-function checkExportIntermediates(rawEdit, findings, paths, options, probeForPath) {
+function checkExportIntermediates(rawEdit, findings, paths, options, probeForPath, projectedEdit) {
   if (exportIntermediatePolicy(options) === "never") return;
-  const used = collectUsedSourceIds(rawEdit);
+  const used = collectUsedSourceIds(rawEdit, { visualOnly: true });
+  const masks = collectUsedSourceIds(rawEdit, { visualOnly: true, masksOnly: true });
   const sources = Array.isArray(rawEdit?.sources) ? rawEdit.sources
     : isRecord(rawEdit?.source) ? [{ id: "default", ...rawEdit.source }] : [];
+  const videos = new Map();
   for (const [index, source] of sources.entries()) {
     if (!isNonEmptyString(source?.path) || STILL_IMAGE_PATTERN.test(source.path)) continue;
     const id = source.id ?? "default";
     if (used && !used.has(id)) continue;
-    const video = probeForPath(resolveReference(paths.editPath, source.path, paths)).video;
-    if (!exportIntermediateReason(video, options)) continue;
-    addFinding(findings, {
-      severity: "info",
-      check: "media.export-intermediate",
-      message: lintText('lint-messages.media.color.exportIntermediate', {
+    const file = resolveProbeReference(source.path, paths);
+    if (!file) continue;
+    if (!videos.has(file)) videos.set(file, probeForPath(file));
+    const video = videos.get(file);
+    if (!video) continue;
+    const alpha = hasVideoAlpha(video);
+    if (alpha) projectedEdit ??= projectLegacyEdit(readInternalEdit(rawEdit, { allowCutAudioSplit: true }));
+    const usage = alpha ? exportSourceLayerUsage(projectedEdit, id, source.path, masks) : {};
+    const path = Array.isArray(rawEdit.sources) ? `edit.json#sources[${index}].path` : "edit.json#source.path";
+    if (usage.alphaLayerConflict) {
+      addFinding(findings, {
+        severity: "warning", check: "media.export-intermediate-alpha",
+        message: lintText("lint-messages.media.color.exportIntermediateAlphaConflict", { source: source.path }),
+        path,
+      });
+      continue;
+    }
+    if (!exportIntermediateReason(video, { ...options, ...usage })) continue;
+    const odd = hasOddVideoDimensions(video);
+    const message = odd
+      ? lintText("lint-messages.media.color.exportIntermediateOdd", { source: source.path, width: video.width, height: video.height })
+      : lintText("lint-messages.media.color.exportIntermediate", {
         sourceId: id, source: source.path, codec: video.codec_name, pixFmt: video.pix_fmt ?? "unknown",
-      }),
-      path: Array.isArray(rawEdit.sources) ? `edit.json#sources[${index}].path` : "edit.json#source.path",
+      }) + (alpha ? ` ${lintText("lint-messages.media.color.exportIntermediateAlphaLoss")}` : "");
+    addFinding(findings, {
+      severity: odd ? "warning" : "info",
+      check: odd ? "media.export-intermediate-odd-dimensions" : "media.export-intermediate",
+      message,
+      path,
     });
   }
 }

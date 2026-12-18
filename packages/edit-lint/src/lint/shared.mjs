@@ -1,4 +1,4 @@
-import { constants as fsConstants, statSync } from "node:fs";
+import { constants as fsConstants, lstatSync, realpathSync, statSync } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { resolveLibraryFallback } from "../library-reference.mjs";
@@ -53,6 +53,33 @@ export function resolveReferenceBinding(editPath, reference, paths = null) {
     return { path: fallback.path, libraryReference: true, scope: "library" };
   }
   return { path: projectPath, libraryReference: fallback.matched, scope: "project" };
+}
+
+export function resolveProbeReference(reference, paths) {
+  if (typeof reference !== "string" || reference.includes("\0")) return null;
+  try {
+    const root = realpathSync(paths.projectRoot);
+    const declared = resolve(root, reference);
+    const withinRoot = file => {
+      const local = relative(root, file);
+      return !local.startsWith("..") && !isAbsolute(local);
+    };
+    if (!withinRoot(declared)) return null;
+    let actual;
+    try {
+      actual = realpathSync(declared);
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return null;
+      // The shared library resolver checks containment of both the lexical and real paths.
+      return resolveLibraryFallback({
+        projectRoot: root, declaredPath: declared,
+        references: paths.assetReferences, libraryRoots: paths.libraryRoots,
+      }).path;
+    }
+    return withinRoot(actual) && lstatSync(actual).isFile() ? actual : null;
+  } catch {
+    return null;
+  }
 }
 
 export function unfetchedLibraryNote(binding) {

@@ -22,7 +22,7 @@ export function probeMediaAudio(sourcePath, configuredCommand) {
       // warning が ffprobe を二重に呼ばないため）。
       "-show_entries",
       "format=duration:stream=index,codec_type,codec_name,pix_fmt,width,height,duration,"
-        + "r_frame_rate,avg_frame_rate,color_space,color_transfer,color_primaries,color_range",
+        + "r_frame_rate,avg_frame_rate,color_space,color_transfer,color_primaries,color_range:stream_tags",
       "-of",
       "json",
       sourcePath,

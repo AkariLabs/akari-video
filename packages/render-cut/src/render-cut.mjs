@@ -54,7 +54,9 @@ import { runSyncCapturingStderrTail } from "./audio-capture.mjs";
 import { countAudioItems, prepareAudioMixExecution } from "./audio-command.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
 import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
-import { applyColorIntakeToEdit } from "../../media-bin/src/color-intake.mjs";
+import {
+  applyColorIntakeToEdit, collectUsedSourceIds, exportIntermediatePolicy, exportSourceLayerUsage,
+} from "../../media-bin/src/color-intake.mjs";
 import { resolveCanonicalCaptionFontAsset } from "./caption-font.mjs";
 import { exportWithOsr, resolveOsrLauncher } from "../../osr-export/src/index.mjs";
 import { launchElectronExport } from "../../osr-export/src/runner.mjs";
@@ -426,6 +428,73 @@ async function collectRenderInputs({ options, codec, env, projectRoot, editText,
   return { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts };
 }
 
+export async function prepareRenderColorIntake(normalizedEdit, {
+  projectRoot, platform = process.platform, env = process.env, captions, logger,
+}) {
+  const exportingIntermediate = exportIntermediatePolicy({ platform, env }) !== "never";
+  const resolveInput = createDeclaredMediaResolver(projectRoot, { env });
+  const original = exportingIntermediate
+    ? readRenderEdit(normalizedEdit, join(projectRoot, ".akari", "render-tmp"), { captions, expandParts: false }).edit
+    : null;
+  const masks = original ? collectUsedSourceIds(normalizedEdit, { visualOnly: true, masksOnly: true }) : null;
+  const intake = await applyColorIntakeToEdit(normalizedEdit, {
+    projectRoot,
+    proxyPolicy: "never",
+    exportIntermediate: true,
+    platform,
+    env,
+    resolveInput,
+    ...(env.FFMPEG ? { ffmpeg: env.FFMPEG } : {}),
+    ...(env.FFPROBE ? { ffprobe: env.FFPROBE } : {}),
+    ...(original ? { exportSourceUsage: (id, source) => exportSourceLayerUsage(original, id, source.path, masks) } : {}),
+    logger,
+  });
+  for (const result of intake.results) {
+    if (result.action !== "intermediate") continue;
+    if (!result.ok) {
+      const params = {
+        source: result.originalPath, codec: result.classification.codec, detail: result.reason,
+        width: result.dimensions?.[0], height: result.dimensions?.[1],
+      };
+      const key = {
+        codec: "render.intake.error.intermediate",
+        oddDimensions: "render.intake.error.oddDimensions",
+        storage: "render.intake.error.storage",
+        permissions: "render.intake.error.permissions",
+        color: "render.intake.error.color",
+        dimensions: "render.intake.error.dimensions",
+        alpha: "render.intake.error.alpha",
+      }[result.failure] ?? "render.intake.error.general";
+      throw new ExecutionError(renderText(key, params));
+    }
+    const { classification, conversion } = result;
+    const warning = renderText("render.intake.warning.intermediate", {
+      id: result.id, source: result.originalPath, codec: classification.codec,
+      pixFmt: classification.pixFmt ?? "unknown",
+      reason: renderText(conversion.selectionReason === "forced"
+        ? "render.intake.reason.forced" : "render.intake.reason.linuxDecoder"),
+    });
+    intake.warnings.push(warning + (conversion.pixelFormatChanges.includes("alpha")
+      ? ` ${renderText("render.intake.warning.alphaLoss")}` : ""));
+  }
+
+  const alphaSources = new Set(intake.results.filter(result => result.reason === "alpha-layer").map(result => result.id));
+  if (alphaSources.size > 0) {
+    const sources = normalizedEdit.sources ?? [{ id: "default", ...normalizedEdit.source }];
+    const paths = sources.filter(source => alphaSources.has(source.id)).map(source => source.path);
+    const layers = original.layers.filter(layer => typeof layer.src === "string"
+      && paths.some(sourcePath => resolve(projectRoot, sourcePath) === resolve(projectRoot, layer.src)));
+    const alpha = await prepareAlphaLayers({ layers }, { projectRoot, env, resolveInput });
+    const failure = alpha.layerResults.find(result => !result.intake?.ok || !result.intake.alpha);
+    if (failure) {
+      throw new ExecutionError(renderText("render.intake.error.alphaLayer", {
+        source: failure.layer.src, detail: failure.intake?.reason ?? "",
+      }));
+    }
+  }
+  return intake;
+}
+
 export async function renderProject(input, options = {}, io = console) {
   const engineRequested = options.engine ?? "auto";
   const codec = options.codec ?? "h264";
@@ -449,31 +518,15 @@ export async function renderProject(input, options = {}, io = console) {
   // 取り込み時の色の揃え方（media-bin `color-intake`）。元の edit.json は書き換えず、
   // 描く側へ渡す写しの `sources[].path` だけを派生物へ差し替える。
   // `--plan-only` は prepare 段を実行しないので、派生物も作らない（計画の観察だけ）。
-  const colorIntake = options.planOnly === true
+  const platform = options.platform ?? process.platform;
+  const captureMedia = typeof options.onCaptureMediaPrepared === "function"
+    && exportIntermediatePolicy({ platform, env }) !== "never";
+  const colorIntake = options.planOnly === true && !captureMedia
     ? { edit: normalizedEdit, results: [], warnings: [] }
-    : await applyColorIntakeToEdit(normalizedEdit, {
-      projectRoot,
-      // プレビュー用 proxy は作らず、Linux だけ書き出し品質の中間ファイルを使う。
-      proxyPolicy: "never",
-      exportIntermediate: true,
-      platform: options.platform ?? process.platform,
-      env,
-      // 宣言済み入力と同じ規則で実体を解決してから分類する（ライブラリ参照は project の外）。
-      resolveInput: createDeclaredMediaResolver(projectRoot, { env }),
-      ...(env.FFMPEG ? { ffmpeg: env.FFMPEG } : {}),
-      ...(env.FFPROBE ? { ffprobe: env.FFPROBE } : {}),
-      logger: warning => {
-        if (typeof io?.log === "function") io.log(`[color-intake] ${warning}`);
-      },
+    : await prepareRenderColorIntake(normalizedEdit, {
+      projectRoot, platform, env, captions,
+      logger: warning => io.log?.(`[color-intake] ${warning}`),
     });
-  const failedIntermediate = colorIntake.results.find(result => result.action === "intermediate" && !result.ok);
-  if (failedIntermediate) {
-    throw new ExecutionError(renderText('render.intake.error.intermediate', {
-      source: failedIntermediate.originalPath,
-      codec: failedIntermediate.classification.codec,
-      detail: failedIntermediate.reason,
-    }));
-  }
   const renderEdit = colorIntake.edit;
   // 門と receipt は宣言どおりの v2 tracks[] を見る（互換ビューには tracks が無い）。
   const storyboardSlots = collectStoryboardSlots(renderEdit);
@@ -707,15 +760,6 @@ export async function renderProject(input, options = {}, io = console) {
   for (const warning of colorIntake.warnings) addWarning(state, warning);
   const colorApplied = (colorIntake.results ?? []).filter(result => result?.role);
   const intermediates = colorApplied.filter(result => result.action === "intermediate");
-  for (const result of intermediates) {
-    const { classification, conversion } = result;
-    addWarning(state, renderText('render.intake.warning.intermediate', {
-      id: result.id, source: result.originalPath, codec: classification.codec,
-      pixFmt: classification.pixFmt ?? "unknown",
-      reason: renderText(conversion.selectionReason === "forced"
-        ? 'render.intake.reason.forced' : 'render.intake.reason.linuxDecoder'),
-    }));
-  }
   if (colorApplied.length > 0) {
     state.provenance.color_intake = colorApplied.map(result => ({
       id: result.id,
@@ -732,7 +776,7 @@ export async function renderProject(input, options = {}, io = console) {
           recipe: result.conversion.recipe,
           ffmpeg_input_args: result.conversion.inputArgs,
           ffmpeg_output_args: result.conversion.outputArgs,
-          rotation_remux_args_if_needed: result.conversion.rotationRemuxArgs,
+          rotation_remux_args: result.conversion.rotationRemuxArgs,
           audio: result.conversion.audio,
           pixel_format_changes: result.conversion.pixelFormatChanges,
         },
@@ -750,6 +794,14 @@ export async function renderProject(input, options = {}, io = console) {
   const reportPath = join(projectRoot, ".akari", "reports", "render-report.html");
   if (options.writeState !== false) await writeState(state, statePath, reportPath, projectRoot);
   if (options.planOnly) {
+    if (captureMedia) {
+      let runtimeEditPath = editPath;
+      if (colorApplied.length > 0) {
+        await mkdir(temporaryDirectory, { recursive: true });
+        runtimeEditPath = await writeColorIntakeRuntimeEdit(renderEdit, temporaryDirectory);
+      }
+      options.onCaptureMediaPrepared({ edit, editPath: runtimeEditPath, declaredInputs, warnings: colorIntake.warnings });
+    }
     if (options.progress && gate.engineReason) io.log(formatEngineLine(resolvedEngine, selectionReasons));
     return state;
   }

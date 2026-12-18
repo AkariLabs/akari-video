@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -135,5 +135,59 @@ test("lint: only Linux reports the export intermediate and its pixel format impa
       assert.match(findings[0].message, /prores.*(?:4:2:0|yuv420p)/iu);
       assert.notEqual(findings[0].severity, "error");
     }
+  }
+});
+
+test("Linux export advisory skips rejected, missing and invalid paths", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "lint-export-paths-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const project = join(dir, "project");
+  await mkdir(join(project, "folder"), { recursive: true });
+  const outside = join(dir, "outside.mp4");
+  await writeFile(outside, "fixture");
+  await symlink(outside, join(project, "linked.mp4"));
+  const probe = join(dir, "ffprobe");
+  const calls = join(dir, "calls");
+  await writeFile(probe, `#!/bin/sh
+printf '%s\n' "$*" >> '${calls}'
+printf '{"streams":[{"codec_type":"video","codec_name":"hevc","pix_fmt":"yuv420p"}]}'
+`);
+  await chmod(probe, 0o755);
+  for (const path of ["../outside.mp4", outside, "linked.mp4", "folder", "missing.mp4", "bad\0.mp4"]) {
+    await t.test(JSON.stringify(path), async () => {
+      await writeFile(join(project, "edit.json"), JSON.stringify({
+        version: 2, output: { width: 96, height: 64, fps: 10 },
+        sources: [{ id: "clip", path }],
+        tracks: [{ id: "v", lane: "visual", items: [
+          { id: "cut", at: 0, duration: 10, source: { kind: "media", src: "clip", in: 0, out: 1 } },
+        ] }],
+      }));
+      for (const media of [false, true]) {
+        const result = await lintProject(project, {
+          platform: "linux", media, env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "always" }, ffprobeCommand: probe,
+        });
+        assert.equal(result.findings.some(finding => finding.check === "media.export-intermediate"), false);
+        if (path === "bad\0.mp4") {
+          assert.ok(result.findings.some(finding => finding.check === "references.files"));
+        }
+        await assert.rejects(access(calls), { code: "ENOENT" });
+      }
+    });
+  }
+});
+
+test("Linux export advisory reports odd source dimensions with a remedy without failing lint", async t => {
+  const root = await makeProject();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  runFfmpeg([
+    "-f", "lavfi", "-i", "testsrc=s=161x91:r=10:d=1", "-c:v", "prores_ks", "-pix_fmt", "yuv444p10le",
+    join(root, "assets", "prores.mov"),
+  ]);
+  for (const media of [false, true]) {
+    const result = await lintProject(root, { platform: "linux", media });
+    assert.equal(result.verdict, "pass");
+    const odd = result.findings.find(finding => finding.check === "media.export-intermediate-odd-dimensions");
+    assert.match(odd?.message ?? "", /prores\.mov.*161.*91.*(?:even|偶数)/iu);
+    assert.equal(odd.severity, "warning");
   }
 });

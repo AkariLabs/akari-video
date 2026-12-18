@@ -209,11 +209,12 @@ BT.709 と解釈し、`direct` でも 6.0 ずれる。ProRes 422 は WebCodecs �
   sha256 一致で確認する）。ただし **`color_range` が `tv` と分かっている素材だけ**を対象にし、`pc`（フルレンジ）
   または不明の素材には limited の印を書かない（`video_full_range_flag` は元の range を保つ）。
 - **書き出し（`proxyPolicy: "never"`）**: タグ付きサイドカーと、[Linux の書き出し用中間ファイル](./contract-2026-08-28-osr-export-v0.md#119-linux-での書き出し)を
-  実行時の `sources[].path` に使う。中間ファイルは libx264 の CRF 12 で符号化し、解像度、可変フレーム間隔、
-  回転、色域・伝達特性・マトリクス・レンジのタグを引き継ぐ。音声は全トラックをコピーし、MP4 に格納できない
-  コーデックは ALAC に変換する。宣言済みのプレビュー用 proxy がある素材も Linux の書き出し判定に含む。
-  内容と変換設定が一致する中間ファイルは `.akari/cache/media/` から再利用する。10bit や 4:4:4 などから
-  8bit 4:2:0 に変換した場合の変更点は `provenance.color_intake` に記録する。
+  実行時の `sources[].path` に使う。中間ファイルは libx264 の CRF 12 を使い、偶数の解像度、可変フレーム間隔、
+  回転、色タグを引き継ぐ。RGB は BT.709 マトリクスで YUV に変換し、入力の色域・伝達特性を引き継ぐ。
+  音声は全トラックをコピーし、MP4 に格納できない場合は ALAC に変換する。音声にだけ使う素材の映像は変換しない。
+  プレビュー用 proxy の宣言があっても原本を判定する。書き出しと静止画の取り出しで中間ファイルを共有する。
+  入力の内容と変換設定で `.akari/cache/media/` を引き、形式・寸法・回転を確認してから再利用する。
+  符号化設定、実際の音声処理と回転の再多重化、8bit 4:2:0 への変換やアルファの消失を `provenance.color_intake` に記録する。
 - **プレビュー（`proxyPolicy: "probe-aware"`）**: HEVC・10bit H.264・VP9 / AV1 は分岐点どおり**元素材のまま**
   frame-engine の codec プローブに任せる。分岐点で既に proxy 経路だった形式（ProRes / DNxHR など）だけ、
   既存 proxy レシピ（GOP 1 秒）で H.264 yuv420p BT.709 limited の
