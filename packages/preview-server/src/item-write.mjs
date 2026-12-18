@@ -172,7 +172,7 @@ function visualItemLists(doc) {
       if (track?.lane === 'visual' && Array.isArray(track.items)) collect(track.items);
     }
   } else if (isRecord(doc)) {
-    for (const key of ['overlays', 'layers']) {
+    for (const key of ['overlays', 'layers', 'cuts']) {
       if (Array.isArray(doc[key])) lists.push(doc[key]);
     }
   }
@@ -256,9 +256,7 @@ function internalCollectionOf(editText, itemId) {
 }
 
 /**
- * 削除・複製の対象が、指定された種類（動く部品 / 追加映像）であることを確かめる。
- * 共有 resolver を通らない操作なので、ID だけで映像トラック全体を探すと
- * kind: 'overlay' で本編映像を消せてしまう。
+ * 正本のアイテムの種類を、リクエストに指定された種類と照合する。
  */
 function assertItemKind(editText, doc, kind, itemId, entry) {
   const item = entry.item;
@@ -267,14 +265,13 @@ function assertItemKind(editText, doc, kind, itemId, entry) {
     const sourceKind = item?.source?.kind;
     if (kind === 'overlay') {
       matches = OVERLAY_SOURCE_KINDS.has(sourceKind);
-    } else if (kind === 'layer') {
-      matches = sourceKind === 'media' && internalCollectionOf(editText, itemId) === 'layers';
     } else {
-      matches = false;
+      matches = sourceKind === 'media'
+        && internalCollectionOf(editText, itemId) === (kind === 'layer' ? 'layers' : 'cuts');
     }
   } else {
-    const key = kind === 'overlay' ? 'overlays' : kind === 'layer' ? 'layers' : null;
-    matches = key !== null && entry.list === doc?.[key];
+    const key = kind === 'overlay' ? 'overlays' : kind === 'layer' ? 'layers' : 'cuts';
+    matches = entry.list === doc?.[key];
   }
   if (!matches) {
     const label = kind === 'overlay' ? '動く部品' : kind === 'layer' ? '追加映像' : kind;
@@ -410,6 +407,15 @@ function resolverCommandFor(command, patch) {
   };
 }
 
+function assertItemPatchAllowed(editText, doc, { kind, itemId, patch }) {
+  const entry = findItemEntry(doc, itemId);
+  if (entry) assertItemKind(editText, doc, kind, itemId, entry);
+  if (doc.version !== 2) {
+    const unsupported = ['text', 'element', 'xyKeyframes', 'varsAt'].filter(key => key in patch);
+    if (unsupported.length) throw failure(`この変更には edit.json version 2 が必要です: ${unsupported.join(', ')}`);
+  }
+}
+
 export function planPreviewItemWrite({ projectRoot, editText, command }) {
   const parsed = JSON.parse(editText);
   if (!isRecord(parsed)) throw failure('edit.json が object ではありません');
@@ -425,17 +431,12 @@ export function planPreviewItemWrite({ projectRoot, editText, command }) {
     const candidateText = duplicateItemSource(editText, command.kind, command.itemId, command.patch.transform);
     return { candidateText, changed: candidateText !== editText };
   }
+  assertItemPatchAllowed(editText, parsed, command);
   if (command.itemId !== undefined) assertNotLocked(parsed, command.itemId);
   const patch = { ...command.patch };
   delete patch.duplicate;
   const transformReset = Object.prototype.hasOwnProperty.call(patch, 'transform') && patch.transform === null;
   if (transformReset) delete patch.transform;
-  if (parsed.version !== 2) {
-    const unsupported = ['text', 'element', 'xyKeyframes', 'varsAt'].filter((key) => key in patch);
-    if (unsupported.length > 0) {
-      throw failure(`この変更には edit.json version 2 が必要です: ${unsupported.join(', ')}`);
-    }
-  }
   if (patch.element !== undefined) {
     if (!isRecord(patch.element)) throw failure('内部要素の指定が不正です');
     validateElementTarget(projectRoot, editText, command.itemId, patch.element);
@@ -508,6 +509,7 @@ export function planPreviewItemWriteBatch({ editText, commands }) {
   const transformResets = [];
   const doc = JSON.parse(editText);
   for (const command of commands) {
+    assertItemPatchAllowed(editText, doc, command);
     if (command.itemId !== undefined) assertNotLocked(doc, command.itemId);
     if (command.delete) throw failure('一括では削除できません');
     if (command.patch.duplicate === true) throw failure('一括では複製できません');

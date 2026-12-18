@@ -654,3 +654,26 @@ test('lint で拒否された全体 PUT は履歴を残さず、成功時は元�
   assert.equal(dirCount(history), 1);
   assert.equal(await readFile(path.join(history, snapshot.id, 'edit.json'), 'utf8'), before);
 });
+
+test('通常の項目変更と一括変更は本編・追加映像・動く部品の種類を照合する', async (t) => {
+  const env = await makeServer(t, { lint: false, mutateEdit: edit => { delete findItem(edit, 'layer-edit').locked; } });
+  if (!env) return;
+  const before = await readFile(path.join(env.project, 'edit.json'), 'utf8');
+  for (const [kind, itemId] of [['layer', 'cut-edit'], ['cut', 'layer-edit'], ['layer', 'overlay-edit']]) {
+    const command = { kind, itemId, patch: { transform: { x: 51, y: 2 } } };
+    for (const [route, body] of [['/api/item-write', command], ['/api/item-write-batch', { writes: [command] }]]) {
+      const res = await post(env.base, route, body);
+      assert.equal(res.status, 422, await res.text());
+    }
+  }
+  assert.equal(await readFile(path.join(env.project, 'edit.json'), 'utf8'), before);
+});
+
+test('旧形式では未対応のキーフレームと移動の一括指定を拒否する', async () => {
+  const { normalizeItemWriteBatchRequest, planPreviewItemWriteBatch } = await import('../src/item-write.mjs');
+  const editText = JSON.stringify({ overlays: [{ id: 'overlay-edit', html: 'overlays/plain.html' }] });
+  const commands = normalizeItemWriteBatchRequest({ writes: [{
+    kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 51, y: 2 }, xyKeyframes: [] },
+  }] });
+  assert.throws(() => planPreviewItemWriteBatch({ editText, commands }), /version 2/u);
+});
