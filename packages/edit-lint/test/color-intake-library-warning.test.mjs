@@ -77,7 +77,7 @@ function run(projectRoot, env) {
   return spawnSync(
     process.execPath,
     [cliPath, projectRoot, "--json", "--media", "--ffprobe", "ffprobe"],
-    { encoding: "utf8", env },
+    { encoding: "utf8", env: { ...env, AKARI_EXPORT_INTERMEDIATE: "auto" } },
   );
 }
 

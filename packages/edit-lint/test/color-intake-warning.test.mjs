@@ -73,6 +73,7 @@ async function makeProject({ includeProxy = false } = {}) {
 function run(project) {
   return spawnSync(process.execPath, [cliPath, project, "--json", "--media", "--ffprobe", "ffprobe"], {
     encoding: "utf8",
+    env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "auto" },
   });
 }
 
@@ -150,7 +151,7 @@ test("Linux forced export leaves the untagged H.264 sidecar advice to preview", 
   });
   const findings = result.findings.filter(finding => finding.path === "edit.json#sources[0].path");
   const message = findings.find(finding => finding.check === "media.color-untagged")?.message ?? "";
-  assert.match(message, /preview|プレビュー/u);
+  assert.match(message, /preview|プレビュー/iu);
   assert.doesNotMatch(message, /render|書き出し/iu);
   assert.ok(findings.some(finding => finding.check === "media.export-intermediate"));
 });
@@ -210,7 +211,9 @@ test("Linux export advisory reports odd source dimensions with a remedy without 
     join(root, "assets", "prores.mov"),
   ]);
   for (const media of [false, true]) {
-    const result = await lintProject(root, { platform: "linux", media });
+    const result = await lintProject(root, {
+      platform: "linux", media, env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "auto" },
+    });
     assert.equal(result.verdict, "pass");
     const odd = result.findings.find(finding => finding.check === "media.export-intermediate-odd-dimensions");
     assert.match(odd?.message ?? "", /prores\.mov.*161.*91.*(?:even|偶数)/iu);

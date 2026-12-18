@@ -21,6 +21,7 @@ import {
   writeColorIntakeRuntimeEdit,
 } from "../src/render-cut.mjs";
 import { enumerateDeclaredRenderInputs } from "../src/render-inputs.mjs";
+import { generateFrozenCutFixture } from "./fixtures/capture-parity/generate.mjs";
 
 function commandExists(command) {
   const result = spawnSync(command, ["-version"], { stdio: "ignore" });
@@ -519,60 +520,55 @@ const alphaRenderOptions = {
   platform: "linux", engine: "osr", env: { AKARI_EXPORT_INTERMEDIATE: "always" },
 };
 
-for (const [extension, encoder, mode, audio] of [
+for (const [extension, encoder, mode, audio, partialColorTags = false] of [
   ["mov", "libx265", "auto", "aac"],
   ["mov", "libx264", "always", "aac"],
   ["webm", "libvpx-vp9", "always", "libopus"],
+  ["mov", "libx264", "auto", "aac", true],
 ]) {
-  test(`export and capture keep the ${encoder} ${extension} above a frozen cut in ${mode}`, {
+  test(`capture planning keeps the ${encoder} ${extension} above a frozen cut in ${mode}`, {
     skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
   }, async t => {
     const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" }).stdout ?? "";
     if (![encoder, audio].every(name => encoders.includes(` ${name} `))) {
       return t.skip(`ffmpeg needs ${encoder} and ${audio}`);
     }
-    const { root, edit } = await makeProject();
+    const root = await mkdtemp(join(tmpdir(), "akari-render-frozen-cut-"));
     t.after(() => rm(root, { recursive: true, force: true }));
-    const topPath = `assets/top.${extension}`;
-    const color = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
-    for (const [file, codec, audioCodec, duration] of [
-      ["assets/base.mp4", "libx264", "aac", 2],
-      [topPath, encoder, audio, 1],
-    ]) {
-      runFfmpeg([
-        "-f", "lavfi", "-i", `testsrc2=s=160x90:r=30:d=${duration}`,
-        "-f", "lavfi", "-i", `sine=duration=${duration}`,
-        "-c:v", codec, "-c:a", audioCodec, "-pix_fmt", "yuv420p", ...color,
-        ...(codec === "libx265" ? ["-tag:v", "hvc1", "-x265-params", "log-level=error:pools=1:frame-threads=1"] : []),
-        join(root, file),
-      ]);
-    }
-    edit.sources.push({ id: "base", path: "assets/base.mp4" }, { id: "top", path: topPath });
-    edit.tracks[0].items.push({
-      id: "base-cut", at: 0, duration: 60,
-      source: { kind: "media", src: "base", in: 0, out: 1.5, freeze: { at_sec: 0.5, duration_sec: 0.5 } },
-    });
-    edit.tracks.push({ id: "v2", lane: "visual", items: [{
-      id: "top-layer", at: 30, duration: 15,
-      source: { kind: "media", src: "top", in: 0, out: 0.5 },
-    }] });
-    await writeFile(join(root, "edit.json"), JSON.stringify(edit));
+    const edit = await generateFrozenCutFixture(root, { extension, encoder, audio, partialColorTags });
     const tmp = join(root, ".akari", "render-tmp");
     const projection = ({ cuts, layers }) => [cuts.map(cut => cut.id), layers.map(layer => layer.id)];
     const original = readRenderEdit(edit, tmp).edit;
     assert.deepEqual(projection(original), [["base-cut"], ["top-layer"]]);
-    const options = { platform: "linux", engine: "osr", planOnly: true, force: true, writeState: false };
-    const baseline = await renderProject(root, { ...options, env: { AKARI_EXPORT_INTERMEDIATE: "never" } }, quietIo);
-    assert.equal(baseline.plan.predicted_duration_seconds, 2);
+    const env = { AKARI_EXPORT_INTERMEDIATE: mode };
+    const options = { platform: "linux", env, engine: "osr", planOnly: true, force: true, writeState: false };
+    // Plain plan-only skips media preparation, as capture did before it shared export intermediates.
+    const planOnly = await renderProject(root, options, quietIo);
+    assert.equal(planOnly.plan.predicted_duration_seconds, 2);
     let prepared;
-    const capture = await renderProject(root, {
-      ...options, env: { AKARI_EXPORT_INTERMEDIATE: mode },
+    const captureOptions = {
+      ...options,
       onCaptureMediaPrepared: value => { prepared = value; },
-    }, quietIo);
+    };
+    const capture = await renderProject(root, captureOptions, quietIo);
     assert.deepEqual(projection(prepared.edit), projection(original));
     const runtimeText = await readFile(prepared.editPath, "utf8");
-    // Export's Electron child reads the same serialized edit and projects it again.
+    // Electron reads the serialized edit and projects it again.
     assert.deepEqual(projection(readRenderEdit(runtimeText, tmp).edit), projection(original));
+    if (partialColorTags) {
+      const originalEditPath = join(root, "edit.json");
+      assert.equal(prepared.editPath, originalEditPath);
+      assert.deepEqual(capture.plan, planOnly.plan);
+      assert.equal(fs.existsSync(join(root, ".akari", "cache", "media")), false);
+
+      // Normal export preparation still generates a tagged sidecar. Capture also ignores cached ones.
+      const exportIntake = await prepareRenderColorIntake(edit, { projectRoot: root, platform: "linux", env });
+      assert.match(exportIntake.edit.sources[1].path, /\.tagged\.mp4$/u);
+      const captureWithCache = await renderProject(root, captureOptions, quietIo);
+      assert.equal(prepared.editPath, originalEditPath);
+      assert.deepEqual(captureWithCache.plan, planOnly.plan);
+      return;
+    }
     const { src } = prepared.edit.layers[0];
     assert.match(src, /\.export-intermediate\.mov$/u);
     const probe = spawnSync("ffprobe", [
@@ -586,7 +582,7 @@ for (const [extension, encoder, mode, audio] of [
       value.replaceAll(normalize(source.path), normalize(edit.sources[index].path)), arg);
     const capturePlan = JSON.parse(JSON.stringify(capture.plan, (_key, value) =>
       typeof value === "string" ? restoreOriginalPaths(value) : value));
-    assert.deepEqual(capturePlan, baseline.plan);
+    assert.deepEqual(capturePlan, planOnly.plan);
   });
 }
 

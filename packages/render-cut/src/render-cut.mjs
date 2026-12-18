@@ -452,7 +452,7 @@ export function applyColorIntakeDeclaredInputs(declaredInputs, colorIntake, { pr
 
 export async function prepareRenderColorIntake(normalizedEdit, {
   projectRoot, platform = process.platform, env = process.env, captions, logger,
-  originalEdit, declaredInputs = [], outputPath, editPath, runFfmpegImpl, probeVideo,
+  originalEdit, declaredInputs = [], outputPath, editPath, runFfmpegImpl, probeVideo, intermediateOnly = false,
 }) {
   const exportingIntermediate = exportIntermediatePolicy({ platform, env }) !== "never";
   const resolveInput = createDeclaredMediaResolver(projectRoot, { env });
@@ -517,7 +517,7 @@ export async function prepareRenderColorIntake(normalizedEdit, {
     async ensure(input, options) {
       let refusal;
       const result = await ensureColorIntake(input, {
-        ...options, runFfmpegImpl, probeVideo,
+        ...options, runFfmpegImpl, probeVideo, intermediateOnly,
         checkOutputPaths(paths) {
           const collision = paths.find(path => pathOverlapsInputs(path, protectedPaths));
           if (collision) {
@@ -628,7 +628,7 @@ export async function renderProject(input, options = {}, io = console) {
   const statePath = join(projectRoot, ".akari", "render.json");
   const reportPath = join(projectRoot, ".akari", "reports", "render-report.html");
   const platform = options.platform ?? process.platform;
-  const captureMedia = typeof options.onCaptureMediaPrepared === "function"
+  const captureMedia = options.planOnly === true && typeof options.onCaptureMediaPrepared === "function"
     && exportIntermediatePolicy({ platform, env }) !== "never";
 
   async function writePreparationFailure(error, plannedOutput) {
@@ -652,7 +652,7 @@ export async function renderProject(input, options = {}, io = console) {
   }
 
   let colorIntake = { edit: normalizedEdit, results: [], warnings: [] };
-  // --plan-only は観察だけ。capture は同じ門と衝突検査を通してから素材を準備する。
+  // --plan-only は観察だけ。capture は同じ門と衝突検査を通して中間ファイルだけを準備する。
   if (options.planOnly !== true || captureMedia) {
     for (const source of usedSources(original.edit)) resolveRenderSource(projectRoot, source, env);
     const originals = await collectDeclaredRenderInputs({
@@ -661,7 +661,7 @@ export async function renderProject(input, options = {}, io = console) {
     const plannedOutput = explicitOutput ?? selectDefaultOutput(projectRoot, original.edit, existsSync, codec);
     try {
       colorIntake = await prepareRenderColorIntake(normalizedEdit, {
-        projectRoot, platform, env, captions, editPath,
+        projectRoot, platform, env, captions, editPath, intermediateOnly: captureMedia,
         originalEdit: original.edit, declaredInputs: originals, outputPath: plannedOutput,
         logger: warning => io.log?.(`[color-intake] ${warning}`),
       });

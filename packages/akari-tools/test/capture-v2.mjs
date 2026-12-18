@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { copyFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
@@ -8,7 +9,8 @@ import test from "node:test";
 import { launchGpuExport } from "../../gpu-export/src/runner.mjs";
 import { encodeRgbaPng } from "../../osr-export/src/png.mjs";
 import { launchElectronExport } from "../../osr-export/src/runner.mjs";
-import { generateCaptureFixture } from "../../render-cut/test/fixtures/capture-parity/generate.mjs";
+import { readRenderEdit } from "../../render-cut/src/internal-render.mjs";
+import { generateCaptureFixture, generateFrozenCutFixture } from "../../render-cut/test/fixtures/capture-parity/generate.mjs";
 import { assertCaptureEngineParity, runCapture, runCaptureV2WithRuntimeFallback } from "../src/capture/run.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -171,7 +173,6 @@ test("capture v2 manifest records the resolved OSR renderer and one multi-frame 
 });
 
 test("Linux capture launches with the same HEVC intermediate as render-cut", async t => {
-  const { spawnSync } = await import("node:child_process");
   const probe = spawnSync("ffprobe", ["-version"], { stdio: "ignore", timeout: 10_000 });
   const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 10_000 });
   if (probe.status !== 0 || encoders.status !== 0) return t.skip("ffmpeg/ffprobe are required");
@@ -233,4 +234,31 @@ test("Linux capture launches with the same HEVC intermediate as render-cut", asy
   assert.ok(warnings.some(warning => warning.includes("source.mp4")));
   assert.ok(result.manifest.materials.some(item => normalize(item.path) === normalize(intermediate)));
   assert.equal(await readFile(join(project, "edit.json"), "utf8"), original);
+});
+
+test("Linux capture in auto keeps the partially tagged H.264 MOV above a frozen cut", async t => {
+  const probe = spawnSync("ffprobe", ["-version"], { stdio: "ignore", timeout: 10_000 });
+  const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 10_000 });
+  if (probe.status !== 0 || encoders.status !== 0) return t.skip("ffmpeg/ffprobe are required");
+  if (!["libx264", "aac"].every(name => encoders.stdout.includes(` ${name} `))) {
+    return t.skip("ffmpeg needs libx264 and aac");
+  }
+  const project = await mkdtemp(join(tmpdir(), "capture-linux-frozen-cut-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await generateFrozenCutFixture(project, { partialColorTags: true });
+  const stopAtLaunch = new Error("stop at Electron launch");
+  await assert.rejects(runCapture(["-p", project, "-t", "1.2", "--engine", "osr", "--full"], {
+    platform: "linux", env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "auto" },
+    resolveOsrLauncher: async () => ({ tier: 2, executable: "/electron" }),
+    osrLauncherRunner: async (_launcher, { extraArgs }) => {
+      const editPath = extraArgs[extraArgs.indexOf("--edit") + 1];
+      assert.equal(editPath, join(project, "edit.json"));
+      const { edit } = readRenderEdit(await readFile(editPath, "utf8"), join(project, ".akari", "render-tmp"));
+      assert.deepEqual(edit.cuts.map(cut => cut.id), ["base-cut"]);
+      assert.deepEqual(edit.layers.map(layer => layer.id), ["top-layer"]);
+      assert.equal(edit.layers[0].src, "assets/top.mov");
+      assert.equal(extraArgs[extraArgs.indexOf("--capture-frames") + 1], "36");
+      throw stopAtLaunch;
+    },
+  }), error => error === stopAtLaunch);
 });

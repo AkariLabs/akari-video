@@ -1337,6 +1337,7 @@ export async function ensureColorIntake(inputPath, options = {}) {
       };
     }
   }
+  if (options.intermediateOnly) return noop("intermediate-not-needed", classification);
   if (options.skipTaggedSidecar) return noop("declared-proxy", classification);
   if (!classification.browserDecodable) {
     const proxyPolicy = normalizeProxyPolicy(options.proxyPolicy);
