@@ -248,8 +248,7 @@ import {
     insertCaptionLine,
     removeCaptionLine
 } from '../common/caption-store';
-import { captionCueOriginalStylePatch, captionCueStylePresetId, captionPresetAwareStylePatch } from './inspector/caption-style-effects';
-import { captionMotionOriginalAnimation } from './inspector/caption-motion-cards';
+import { captionCueStylePresetId, captionPresetAwareStylePatch } from './inspector/caption-style-effects';
 import { commitCaptionStyleBatch } from './inspector/caption-style-batch';
 import { captionPaintOnlyChange } from '../common/caption-paint-only-change';
 import { withCaptionSelectionDomain, type CaptionMotionDelta } from './inspector/caption-multi-targets';
@@ -3855,7 +3854,6 @@ export class AkariAnnotationsWidget extends BaseWidget {
                     if (!caption) {
                         throw new Error(t('annotations.timeline.text.subtitleNotFound', { id: request.id }));
                     }
-                    const originalSpeaker = caption.speaker;
                     const nextText = request.kind === 'caption-text' ? request.value : undefined;
                     const nextSpeaker = request.kind === 'caption-speaker' ? request.value : undefined;
                     const result = await this.annotationsService.setCaptionFields({
@@ -3864,27 +3862,18 @@ export class AkariAnnotationsWidget extends BaseWidget {
                         captionId: request.id,
                         text: nextText,
                         speaker: nextSpeaker,
-                        ...(nextText !== undefined ? { captionSnapshot: true } : {})
+                        captionSnapshot: true
                     });
                     for (const notice of result.notices ?? []) {
                         if (this.lastCaptionRunNotice !== notice) void this.messages.info(notice, { timeout: 4000 });
                         this.lastCaptionRunNotice = notice;
                     }
                     const snapshot = result.captionSnapshot;
-                    if (request.kind === 'caption-text') {
-                        if (snapshot && snapshot.before !== snapshot.after) {
-                            const { before, after } = snapshot;
-                            this.pushHistory({ label: t('annotations.timeline.text.changeSubtitleText'),
-                                undo: () => restore(before, after), redo: () => restore(after, before) });
-                        }
-                    } else {
-                        const setSpeaker = async (speaker: string | null | undefined): Promise<void> => {
-                            await this.annotationsService.setCaptionFields({ captionsUri, projectRootUri,
-                                captionId: request.id, speaker });
-                            await this.reloadCaptions();
-                        };
-                        this.pushHistory({ label: t('annotations.timeline.text.changeSubtitleSpeaker'),
-                            undo: () => setSpeaker(originalSpeaker), redo: () => setSpeaker(nextSpeaker) });
+                    if (snapshot && snapshot.before !== snapshot.after) {
+                        const { before, after } = snapshot;
+                        const label = request.kind === 'caption-text'
+                            ? t('annotations.timeline.text.changeSubtitleText') : t('annotations.timeline.text.changeSubtitleSpeaker');
+                        this.pushHistory({ label, undo: () => restore(before, after), redo: () => restore(after, before) });
                     }
                     await this.reloadCaptions();
                     this.hideNotice();
@@ -4096,39 +4085,26 @@ export class AkariAnnotationsWidget extends BaseWidget {
                         style: captionPresetAwareStylePatch(nextStyle,
                             captionCueStylePresetId(captionsSource, caption.id))
                     }));
-                    const originalStyles = nextStyles.map(entry => ({
-                        id: entry.id,
-                        style: { ...captionCueOriginalStylePatch(captionsSource, entry.id, entry.style),
-                            ...(entry.style.animation !== undefined
-                                ? { animation: captionMotionOriginalAnimation(captionsSource, entry.id) } : {}) }
-                    }));
-                    const applyStyles = async (
-                        styles: ReadonlyArray<{ id: string; style: CaptionTextStylePatch }>,
-                        source?: string
-                    ): Promise<string> => {
-                        if (!location.editUri) throw new Error(t('annotations.annotationsWidget.ui.missingEditJsonError'));
-                        const before = source ?? (await this.fileService.readFile(location.captionsUri)).value.toString();
-                        let afterSource = before;
-                        await commitCaptionStyleBatch(styles, before, async () => before, async captionsSource => {
-                            await writeCaptionSnapshot(this.annotationsService, {
-                                editUri: location.editUri!.toString(), captionsUri, projectRootUri, captionsSource,
-                                expectedHashes: { captions: projectFileContentHash(before) }
-                            });
-                            afterSource = captionsSource;
+                    if (!location.editUri) throw new Error(t('annotations.annotationsWidget.ui.missingEditJsonError'));
+                    const destination = { editUri: location.editUri.toString(), captionsUri, projectRootUri };
+                    let appliedSource = captionsSource;
+                    await commitCaptionStyleBatch(nextStyles, captionsSource, async () => captionsSource, async nextSource => {
+                        await writeCaptionSnapshot(this.annotationsService, {
+                            ...destination, captionsSource: nextSource,
+                            expectedHashes: { captions: projectFileContentHash(captionsSource) }
                         });
-                        return afterSource;
+                        appliedSource = nextSource;
+                    });
+                    const restore = async (captionsSource: string, captionsBaseSource: string): Promise<void> => {
+                        await writeCaptionSnapshot(this.annotationsService, { ...destination, captionsSource, captionsBaseSource });
+                        await this.reloadCaptionsIfChanged();
                     };
-                    const appliedSource = await applyStyles(nextStyles, captionsSource);
                     const feedback = request.kind === 'caption-style-font-family'
                         ? captionLibraryApplyFeedback(request.libraryApplyKind) : undefined;
                     this.pushHistory({
                         label: feedback?.history ?? t('annotations.timeline.text.changeSubtitleStyle'),
-                        undo: async () => {
-                            await this.reloadCaptionsIfChanged(await applyStyles(originalStyles));
-                        },
-                        redo: async () => {
-                            await this.reloadCaptionsIfChanged(await applyStyles(nextStyles));
-                        }
+                        undo: () => restore(captionsSource, appliedSource),
+                        redo: () => restore(appliedSource, captionsSource)
                     });
                     await this.reloadCaptionsIfChanged(appliedSource);
                     this.hideNotice();
@@ -20212,9 +20188,10 @@ export class AkariAnnotationsWidget extends BaseWidget {
         if ('error' in execution) {
             // 失敗理由を添える（「対象が変更されています」だけでは原因が追えなかった。2026-09-02）。
             const reason = this.errorMessage(execution.error);
-            const message = execution.kind === 'undo'
-                ? t('annotations.timeline.text.couldNotUndo', { action: execution.entry.label, reason: reason })
-                : t('annotations.timeline.text.couldNotRedo', { action: execution.entry.label, reason: reason });
+            const failureKey = execution.kind === 'undo'
+                ? 'annotations.timeline.text.couldNotUndo' : 'annotations.timeline.text.couldNotRedo';
+            const message = t(execution.skipped ? 'annotations.timeline.history.skippedEntry' : failureKey,
+                { action: execution.entry.label, reason });
             this.footer.textContent = message;
             this.showNotice(message);
             return;

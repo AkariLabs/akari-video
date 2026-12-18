@@ -7961,16 +7961,15 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             respond(false, t('preview.outputPreview.window.captionFileCaptionsJsonMissing'));
             return;
         }
+        const key = `${widget.akariPreviewEditUri?.toString()}\0${captionsUri.toString()}\0${request.captionId}`;
+        const session = request.phase || 'run' in request.patch ? this.captionTextSessions.get(key) : undefined;
         if ('text' in request.patch && request.phase) {
-            const key = `${widget.akariPreviewEditUri?.toString()}\0${captionsUri.toString()}\0${request.captionId}`;
             try {
-                const session = this.captionTextSessions.get(key);
                 if (request.phase === 'cancel') {
                     if (session && session.before !== session.after) {
                         await this.persistPreviewCaptionSnapshot(widget, captionsUri, session.after, session.before, { draft: true });
                         this.refreshCaptionsAfterHistoryWrite(captionsUri.toString(), false);
                     }
-                    this.captionTextSessions.delete(key);
                 } else if (request.phase === 'draft') {
                     if (request.patch.text.trim()) {
                         const source = await this.readText(captionsUri);
@@ -7985,12 +7984,15 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                     const lintResult = await this.previewService.lintEditCandidate({ editUri: captionsUri.toString(), candidateText: candidate });
                     if (!lintResult.pass) throw new Error(lintResult.errors[0] ?? renderT('preview.openHandler.ui.lintRejectedMessage'));
                     const saved = await this.persistPreviewCaptionSnapshot(widget, captionsUri, source, candidate, { session });
-                    this.captionTextSessions.delete(key);
                     this.refreshCaptionsAfterHistoryWrite(captionsUri.toString(), false);
                     this.notifyCaptionWrite(widget, captionsUri, saved.before, saved.after, renderT('preview.openHandler.ui.captionTextChangedLabel'));
                 }
                 respond(true);
-            } catch (error) { respond(false, error instanceof Error ? error.message : String(error)); }
+            } catch (error) {
+                respond(false, error instanceof Error ? error.message : String(error));
+            } finally {
+                if (request.phase !== 'draft') this.captionTextSessions.delete(key);
+            }
             return;
         }
         if ('duplicate' in request.patch) {
@@ -8084,7 +8086,8 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                 }
             };
             const toolStyle = 'toolStyle' in request.patch ? request.patch.toolStyle : undefined;
-            const runEdit = 'run' in request.patch ? request.patch.run : undefined;
+            const runPatch = 'run' in request.patch ? request.patch : undefined;
+            const sessionRun = runPatch !== undefined && (request.phase === 'draft' || session !== undefined);
             const geometryReset = 'cueGeometryReset' in request.patch ? request.patch.cueGeometryReset : undefined;
             const cuePositions = 'cuePositions' in request.patch ? request.patch.cuePositions : undefined;
             const lintResult = geometryReset
@@ -8103,11 +8106,23 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                     if (result.pass) await persistOptions.write(candidate);
                     return result;
                 })()
-                : runEdit
+                : runPatch
                 ? await (async () => {
-                    const candidate = updateCaptionRunsInSource(originalText, request.captionId, runEdit);
+                    const draftText = runPatch.draftText;
+                    const textSource = draftText?.current.trim()
+                        ? updateCaptionTextSource(originalText, request.captionId, draftText.current,
+                            session ? undefined : draftText.before)
+                        : originalText;
+                    const candidate = updateCaptionRunsInSource(textSource, request.captionId, runPatch.run);
                     const result = await persistOptions.lint(candidate);
-                    if (result.pass) await persistOptions.write(candidate);
+                    if (result.pass) {
+                        if (sessionRun) {
+                            const updated = await this.persistPreviewCaptionSnapshot(widget, captionsUri, originalText, candidate, { session });
+                            this.captionTextSessions.set(key, updated);
+                        } else {
+                            await persistOptions.write(candidate);
+                        }
+                    }
                     return result;
                 })()
                 : 'text' in request.patch
@@ -8672,6 +8687,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             'preview.previewWindow.status.computerAudioMutedLabel',
             'preview.previewWindow.status.couldNotSaveError',
             'preview.previewWindow.status.couldNotWriteEditJsonError',
+            'preview.webUi.write.conflict',
             'preview.previewWindow.canvas.brushEditPressEscFinish',
             'preview.previewWindow.canvas.cropLabel',
             'preview.previewWindow.canvas.straightenedHorizonLabel',

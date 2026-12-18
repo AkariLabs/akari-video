@@ -479,16 +479,19 @@ export function updateCaptionZoneSource(source: string, captionId: string, zone:
 }
 
 /** Update one cue's text. Blank text removes that cue because captions.schema forbids blank text. */
-export function updateCaptionTextSource(source: string, captionId: string, text: string): string {
+export function updateCaptionTextSource(source: string, captionId: string, text: string, expectedText?: string): string {
     const root: unknown = JSON.parse(source);
     const list = captionList(root);
     const index = captionIndex(list, captionId);
+    const caption = list[index] as CaptionTextEditRecord;
+    if (expectedText !== undefined && caption.text !== expectedText) {
+        throw new Error(t('preview.webUi.write.conflict'));
+    }
     const normalizedText = text.normalize('NFC').trim();
     if (normalizedText.length === 0) {
         list.splice(index, 1);
     } else {
-        const caption = list[index] as Record<string, unknown>;
-        list[index] = applyCaptionTextEdit(caption as CaptionTextEditRecord, normalizedText).record;
+        list[index] = applyCaptionTextEdit(caption, normalizedText).record;
     }
     return `${JSON.stringify(root, undefined, 2)}\n`;
 }

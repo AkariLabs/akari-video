@@ -641,7 +641,7 @@ export interface CaptionWriteRequest {
     patch: { zone: CaptionZoneValue }
         | { text: string }
         | { duplicate: CaptionCuePosition }
-        | { run: CaptionRunEdit }
+        | { run: CaptionRunEdit; draftText?: { before: string; current: string } }
         | { groupZone: CaptionZoneValue }
         | { groupPosition: CaptionCuePosition }
         | { cuePosition: CaptionCuePosition }

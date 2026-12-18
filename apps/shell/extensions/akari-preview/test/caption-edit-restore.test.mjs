@@ -133,6 +133,30 @@ test('編集の取消・確定で文字範囲ツールの状態を同期する',
     assert.ok(synced > beforeCommit);
 });
 
+for (const saved of [true, false]) {
+    test(`unchanged text: a range write is finalized only if it saved (saved=${saved})`, async () => {
+        const h = editingHarness(spoken());
+        const writes = [];
+        const runWrite = Promise.withResolvers();
+        h.context.window.akari.engine.captionWrite = (id, patch, phase) => {
+            writes.push({ id, patch, phase });
+            return patch.run ? runWrite.promise : Promise.resolve();
+        };
+        const start = source.indexOf('const writeCaptionRun =');
+        const end = source.indexOf('const selectedRunStyle =', start);
+        h.run('const currentRunSelection = () => ({ from: 0, to: 3 });' + source.slice(start, end));
+        h.run('beginCaptionEdit(captions[0]); writeCaptionRun({ kind: "style", style: { font_weight: 900 } })');
+        const finished = h.run('commitCaptionEdit()');
+        assert.deepEqual(writes.map(write => write.phase), ['draft']);
+        if (saved) runWrite.resolve();
+        else runWrite.reject(new Error('conflict'));
+        await finished;
+        assert.deepEqual(writes.map(write => write.phase), ['draft', saved ? 'commit' : 'cancel']);
+        assert.equal(writes[0].patch.draftText.before, 'one two');
+        assert.equal(writes[0].patch.draftText.current, 'one two');
+    });
+}
+
 test('soft wrapping never becomes a saved newline after typing', async () => {
     const writes = [];
     const h = editingHarness({ id: 'lines', start: 0, end: 4, text: '一行目二行目' },

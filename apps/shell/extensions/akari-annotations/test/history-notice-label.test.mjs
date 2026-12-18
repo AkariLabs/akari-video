@@ -49,3 +49,16 @@ test('English history labels are quoted once', () => {
   widget.applyHistoryExecution({ kind: 'redo', entry: { label: '“Move captions”' } });
   assert.equal(widget.footer.textContent, 'Redid “Move captions”.');
 });
+
+test('a skipped history entry is reported with its action and failure reason', () => {
+  const widget = new HistoryHarness();
+  const notices = [];
+  widget.footer = { textContent: '' };
+  widget.errorMessage = error => error.message;
+  widget.showNotice = message => notices.push(message);
+  widget.applyHistoryExecution({ kind: 'undo', entry: { label: '字幕を移動' },
+    error: new Error('字幕ファイルが後から変更されています'), skipped: true });
+  const expected = '再試行しても失敗したため、「字幕を移動」を履歴から外しました。字幕ファイルが後から変更されています';
+  assert.equal(widget.footer.textContent, expected);
+  assert.deepEqual(notices, [expected]);
+});
