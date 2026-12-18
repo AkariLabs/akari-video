@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import test, { after } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
@@ -125,40 +125,105 @@ test('B1: Linux diagnoses the managed render-cut runners even when the npm CLI h
 });
 
 for (const onPath of [true, false]) {
-  test(`Linux doctor --json reports the installed CLI bin (on PATH: ${onPath})`, async (t) => {
-    const { options, installRefPath } = await fixture(t, { managed: true });
-    await writeFile(installRefPath, 'v1.2.3\n');
+  test(`Linux doctor through the install.sh layout (on PATH: ${onPath})`, { skip: process.platform === 'win32' }, async (t) => {
+    const { options, installRefPath, packages } = await fixture(t, { managed: true });
+    const launcher = join(packages, 'akari-launcher');
+    const entry = join(launcher, 'bin', 'akari.mjs');
+    await cp(new URL('../src/', import.meta.url), join(launcher, 'src'), { recursive: true });
+    await cp(new URL('../../i18n/', import.meta.url), join(packages, 'i18n'), { recursive: true });
+    await put(entry, `import { fileURLToPath } from 'node:url';
+import { runDoctorCommand } from '../src/doctor-command.mjs';
+const { exitCode } = await runDoctorCommand(process.argv.slice(3), {
+  platform: 'linux', cliVersion: '1.2.3',
+  launcherDirectory: fileURLToPath(new URL('../src', import.meta.url)),
+  linuxProbes: { findExecutable: () => null },
+});
+process.exitCode = exitCode;
+`);
     const bin = join(options.env.AKARI_HOME, 'bin');
-    await put(join(bin, 'akari'), '#!/bin/sh\n', 0o755);
-    if (onPath) options.env.PATH = `${options.env.PATH}:${bin}`;
-    delete options.env.FAL_KEY;
-    const output = [];
-    await runDoctorCommand(['--json'], { ...options, log: (line) => output.push(line) });
-    const report = JSON.parse(output[0]);
+    const shim = join(bin, 'akari');
+    await put(shim, '#!/bin/bash\nexec "$TEST_NODE" "$AKARI_HOME/app/packages/akari-launcher/bin/akari.mjs" "$@"\n', 0o755);
+    const env = { ...options.env, TEST_NODE: process.execPath, AKARI_LANG: 'en' };
+    if (onPath) env.PATH = `${env.PATH}:${bin}`;
+    delete env.FAL_KEY;
+    const doctor = () => {
+      const { status, stdout, stderr } = spawnSync(shim, ['doctor', '--json'], { env, encoding: 'utf8' });
+      assert.equal(status, 0, stdout + stderr);
+      return JSON.parse(stdout);
+    };
 
-    assert.equal(report.path.on_path, onPath);
-    assert.equal(report.path.cli_shim_dir, bin);
-    const pathSteps = report.next_steps.filter((step) => step.includes('PATH'));
-    assert.deepEqual(pathSteps, onPath ? [] : [`Add \`${bin}\` to PATH.`]);
-    assert.equal(report.fal_key.source, 'missing');
-    assert.equal(report.export.available, true);
-    assert.equal(report.verdict, 'ok');
+    const withoutRef = doctor();
+    assert.equal(withoutRef.cli.entry_path, entry);
+    assert.equal(withoutRef.app_managed.status, 'missing');
+    assert.equal(withoutRef.render_cut.origin, 'managed-app');
+    assert.equal(withoutRef.edit_lint.origin, 'managed-app');
+    assert.equal(withoutRef.export.available, true);
+    assert.equal(withoutRef.verdict, onPath ? 'ok' : 'degraded');
+
+    await writeFile(installRefPath, 'v1.2.3\n');
+    const withRelease = doctor();
+    assert.equal(withRelease.app_managed.status, 'valid');
+    assert.equal(withRelease.verdict, 'ok');
+    for (const report of [withoutRef, withRelease]) {
+      assert.equal(report.path.on_path, onPath);
+      assert.equal(report.path.cli_shim_dir, bin);
+      assert.equal(report.path.entry_exists, true);
+      assert.equal(report.fal_key.source, 'missing');
+      assert.equal(report.export.available, true);
+      const pathSteps = report.next_steps.filter((step) => step.includes('PATH'));
+      assert.deepEqual(pathSteps, onPath ? [] : [`Add \`${bin}\` to PATH.`]);
+    }
   });
 }
 
-test('Linux doctor accepts the desktop shim on PATH when both entry points exist', async (t) => {
+for (const [label, pathOrder, selected, onPath] of [
+  ['only desktop on PATH', ['desktop'], 'desktop', true],
+  ['desktop first on PATH', ['desktop', 'installer'], 'desktop', true],
+  ['installer first on PATH', ['installer', 'desktop'], 'installer', true],
+  ['neither on PATH', [], 'installer', false],
+]) {
+  test(`Linux doctor with both entry points and ${label}`, { skip: process.platform === 'win32' }, async (t) => {
+    const { options } = await fixture(t, { managed: true });
+    const home = options.env.AKARI_HOME;
+    const bins = { installer: join(home, 'bin'), desktop: join(home, 'cli', 'bin') };
+    for (const bin of Object.values(bins)) await put(join(bin, 'akari'), '#!/bin/sh\n', 0o755);
+    options.env.PATH = [options.env.PATH, ...pathOrder.map((name) => bins[name])].join(':');
+    const report = await resolveDoctorReport(options);
+    assert.equal(report.path.cli_shim_dir, bins[selected]);
+    assert.equal(report.path.on_path, onPath);
+    assert.deepEqual(report.next_steps.filter((step) => step.includes('PATH')),
+      onPath ? [] : [`Add \`${bins[selected]}\` to PATH.`]);
+  });
+}
+
+test('Linux doctor rejects a PATH entry with a missing directory before ..', { skip: process.platform === 'win32' }, async (t) => {
+  const { options } = await fixture(t, { managed: true });
+  const desktopBin = join(options.env.AKARI_HOME, 'cli', 'bin');
+  await put(join(desktopBin, 'akari'), '#!/bin/sh\n', 0o755);
+  options.env.PATH += `:${dirname(desktopBin)}${sep}missing${sep}..${sep}bin`;
+  const report = await resolveDoctorReport(options);
+  assert.equal(report.path.on_path, false);
+  assert.equal(report.path.cli_shim_dir, desktopBin);
+  assert.ok(report.next_steps.includes(`Add \`${desktopBin}\` to PATH.`));
+});
+
+test('Linux doctor follows a reachable PATH symlink before walking to its parent', { skip: process.platform === 'win32' }, async (t) => {
   const { options } = await fixture(t, { managed: true });
   const home = options.env.AKARI_HOME;
   const desktopBin = join(home, 'cli', 'bin');
-  await put(join(home, 'bin', 'akari'), '#!/bin/sh\n', 0o755);
+  const installerBin = join(home, 'bin');
+  const nested = join(home, 'cli', 'nested');
+  const link = join(home, 'link');
   await put(join(desktopBin, 'akari'), '#!/bin/sh\n', 0o755);
-  options.env.PATH = `${options.env.PATH}:${desktopBin}`;
+  await put(join(installerBin, 'akari'), '#!/bin/sh\n', 0o755);
+  await mkdir(nested);
+  await symlink(nested, link);
+  options.env.PATH += `:${link}${sep}..${sep}bin`;
   const report = await resolveDoctorReport(options);
-  assert.deepEqual(report.path, { cli_shim_dir: desktopBin, on_path: true });
-  assert.doesNotMatch(report.next_steps.join('\n'), /PATH/u);
+  assert.deepEqual(report.path, { cli_shim_dir: desktopBin, on_path: true, entry_exists: true });
 });
 
-test('Linux doctor omits PATH advice when neither directory has a usable CLI entry point', async (t) => {
+test('Linux doctor advises reinstalling when neither directory has a usable CLI entry point', { skip: process.platform === 'win32' }, async (t) => {
   const { options } = await fixture(t, { managed: true });
   const home = options.env.AKARI_HOME;
   const desktopBin = join(home, 'cli', 'bin');
@@ -166,9 +231,28 @@ test('Linux doctor omits PATH advice when neither directory has a usable CLI ent
   await mkdir(desktopBin, { recursive: true });
   options.env.PATH = `${options.env.PATH}:${desktopBin}`;
   const report = await resolveDoctorReport(options);
-  assert.deepEqual(report.path, { cli_shim_dir: null, on_path: false });
+  assert.deepEqual(report.path, { cli_shim_dir: desktopBin, on_path: false, entry_exists: false });
   assert.doesNotMatch(report.next_steps.join('\n'), /PATH/u);
+  assert.match(report.next_steps.join('\n'), /Reinstall AKARI Video/u);
 });
+
+for (const hasDesktopShim of [false, true]) {
+  test(`Windows doctor ignores POSIX installer shims (desktop shim: ${hasDesktopShim})`, async (t) => {
+    const { options } = await fixture(t);
+    options.platform = 'win32';
+    options.gpuLauncher = { tier: 3, reason: 'Electron unavailable' };
+    const home = options.env.AKARI_HOME;
+    const installerBin = join(home, 'bin');
+    const desktopBin = join(home, 'cli', 'bin');
+    await put(join(installerBin, 'akari'), '#!/bin/sh\n', 0o755);
+    if (hasDesktopShim) await put(join(desktopBin, 'akari.cmd'), '@echo off\n', 0o755);
+    options.env.PATH = `${installerBin};${desktopBin}`;
+    const report = await resolveDoctorReport(options);
+    assert.equal(report.path.cli_shim_dir, desktopBin);
+    assert.equal(report.path.on_path, hasDesktopShim);
+    assert.equal(report.path.entry_exists, hasDesktopShim);
+  });
+}
 
 test('B1: Linux distinguishes unloadable render-cut runners from missing Electron', async (t) => {
   const { options, packages } = await fixture(t);
@@ -636,8 +720,8 @@ test('B4: Linux diagnoses a stored non-release install ref without the installat
 
 // Byte-for-byte snapshots for non-Linux reports with no installed shim, using POSIX fixture paths.
 for (const [platform, jsonHash] of [
-  ['darwin', '4ee9bc183ab151d9f55c5e49009f110518bfeaa8b1aa54c076c08099b3ac3178'],
-  ['win32', 'cb26cf660a749c4e1237b41fc1edc7c50aad1e1771a3ae82dddd0ab3412b9306'],
+  ['darwin', '083f6e758e46ee837941372a84dfae779d22167fbeeec686124ae111775649e7'],
+  ['win32', '3fee4f8066b185ee41a3111afe8414b6bca16301f70305efee1d1efcba64520a'],
 ]) {
   test(`${platform} doctor JSON and text match the snapshots without a CLI shim`, { skip: process.platform === 'win32' }, async () => {
     const options = {
@@ -655,7 +739,7 @@ for (const [platform, jsonHash] of [
     };
     for (const [args, hash] of [
       [['--json'], jsonHash],
-      [[], 'ea83ca1646bd64d8530d6dc333f0ef14e92f6757585d55565279271c5109b4af'],
+      [[], '6622cd8619b116c7096c5419bfda81b9d768956afb50667621d0e0e91c0d78c0'],
     ]) {
       const result = await runDoctorCommand(args, {
         ...options, log: (output) => assert.equal(createHash('sha256').update(output).digest('hex'), hash),

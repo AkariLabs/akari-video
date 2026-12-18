@@ -545,26 +545,32 @@ function describeMediaExecutable(executable) {
 }
 
 function describeCliPath(akariHome, pathEnv, platform) {
-  const candidates = [
-    join(akariHome, 'bin', 'akari'), // install.sh
-    join(akariHome, 'cli', 'bin', platform === 'win32' ? 'akari.cmd' : 'akari'), // Desktop
-  ];
-  const installed = candidates.filter((entry) => isExecutableFile(entry)).map((entry) => dirname(entry));
-  const onPath = installed.find((directory) => pathContains(pathEnv, directory, platform));
-  return {
-    cli_shim_dir: onPath ?? installed[0] ?? null,
-    on_path: Boolean(onPath),
-  };
-}
+  const windows = platform === 'win32';
+  const desktopBin = join(akariHome, 'cli', 'bin');
+  const entryName = windows ? 'akari.cmd' : 'akari';
+  const candidates = windows ? [desktopBin] : [join(akariHome, 'bin'), desktopBin];
+  const installed = candidates.filter((directory) => isExecutableFile(join(directory, entryName)));
+  if (installed.length === 0) return { cli_shim_dir: desktopBin, on_path: false, entry_exists: false };
 
-function pathContains(pathEnv, directory, platform) {
-  const delimiter = platform === 'win32' ? ';' : path.delimiter;
-  const normalize = (value) => {
-    const normalized = realPathOrNull(value) ?? resolve(value);
-    return platform === 'win32' ? normalized.toLowerCase() : normalized;
+  const canonicalDirectory = (directory) => {
+    try {
+      const physical = realpathSync.native(directory);
+      return windows ? physical.toLowerCase() : physical;
+    } catch {
+      return null;
+    }
   };
-  const expected = normalize(directory);
-  return pathEnv.split(delimiter).filter(Boolean).some((entry) => normalize(entry) === expected);
+  const installedPaths = installed.map(canonicalDirectory);
+  for (const entry of pathEnv.split(windows ? ';' : ':')) {
+    if (windows && !entry) continue;
+    const directory = entry || '.';
+    // Check the literal PATH entry before resolving any '..' segments.
+    if (!isExecutableFile(`${directory}${path.sep}${entryName}`)) continue;
+    const physical = canonicalDirectory(directory);
+    const match = physical && installed[installedPaths.indexOf(physical)];
+    if (match) return { cli_shim_dir: match, on_path: true, entry_exists: true };
+  }
+  return { cli_shim_dir: installed[0], on_path: false, entry_exists: true };
 }
 
 export function determineDoctorVerdict(report) {
@@ -603,8 +609,10 @@ function doctorNextSteps(report, exportLauncher) {
   if (missingLibraries?.length) {
     steps.push(cliText('cli.doctor.steps.electronMissingLibs', { names: missingLibraries.join(', ') }));
   }
-  if (!report.path.on_path && report.path.cli_shim_dir) {
-    steps.push(cliText('cli.doctor.steps.pathMissing', { directory: report.path.cli_shim_dir }));
+  if (!report.path.on_path) {
+    steps.push(report.path.entry_exists
+      ? cliText('cli.doctor.steps.pathMissing', { directory: report.path.cli_shim_dir })
+      : cliText('cli.doctor.steps.cliEntryMissing'));
   }
   if (report.fal_key?.source === 'missing') {
     steps.push(cliText('cli.doctor.steps.falMissing'));

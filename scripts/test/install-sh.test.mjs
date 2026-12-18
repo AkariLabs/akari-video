@@ -42,7 +42,7 @@ const fakeTools = {
       https://api.github.com/*/tags*) [[ "$TEST_FEED" != unavailable ]] || exit 22
         printf '%s\n' '[{"name":"v1.7.9"},{"name":"v1.8.0-beta.5"}]' ;;
       https://nodejs.org/*) cp "$TEST_ROOT/portable.tgz" "$output" ;;
-      https://codeload.github.com/*)
+      https://codeload.github.com/*|https://fixture-user:fixture-password@codeload.github.com/*)
         if [[ -n "$TEST_ARCHIVE_CURL_EXIT" ]]; then
           printf 'curl: (%s) Could not reach codeload.github.com\n' "$TEST_ARCHIVE_CURL_EXIT" >&2
           printf 'AKARI_CURL_HTTP_STATUS=000\n' >&2
@@ -294,8 +294,8 @@ async function fixture(t, { missing = '', oldLauncher = false, archiveLink = '',
   };
   return {
     root, bin, home, tmp, akariHome, env,
-    run(extra = {}, args = ['--no-agent']) {
-      return spawnSync('/bin/bash', [installer, ...args], {
+    run(extra = {}, args = ['--no-agent'], script = installer) {
+      return spawnSync('/bin/bash', [script, ...args], {
         env: { ...env, ...extra }, cwd: root, encoding: 'utf8', detached: true, timeout: 20_000,
       });
     },
@@ -653,13 +653,18 @@ test('reports the failed archive URL and HTTP status before falling back to git'
   const f = await fixture(t);
   const ref = 'v1.7.9';
   const url = `${archiveBase}/refs/tags/${ref}`;
+  const privateUrl = url.replace('https://', 'https://fixture-user:fixture-password@') + '?token=fixture-token#fixture-fragment';
+  const script = join(f.root, 'install-with-archive-credentials.sh');
+  const source = await readFile(installer, 'utf8');
+  await writeFile(script, source.replace('url="$base/$path"', () => `url="${privateUrl}"`));
   const result = f.run({
     ...gitFallback, AKARI_REF: ref, TEST_CURL_TRAILING_DIAGNOSTIC: '1',
-    TEST_CURL_URL_DIAGNOSTIC: 'https://fixture-user:fixture-password@example.invalid/archive?token=fixture-token',
-  });
+    TEST_CURL_URL_DIAGNOSTIC: 'https://example.invalid/archive?token=fixture-curl-token',
+  }, undefined, script);
   resultLine(result);
+  assert.ok((await requestedUrls(f)).includes(privateUrl));
   assert.equal(result.stderr.split('\n').filter((line) => line.includes(url) && line.includes('HTTP 403')).length, 1);
-  assert.doesNotMatch(result.stderr, /fixture-user|fixture-password|fixture-token/);
+  assert.doesNotMatch(result.stderr, /fixture-user|fixture-password|fixture-token|fixture-fragment|fixture-curl-token/);
 });
 
 for (const ref of ['feature/x', commitSha]) {
