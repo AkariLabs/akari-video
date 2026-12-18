@@ -466,6 +466,8 @@ export async function renderProject(input, options = {}, io = console) {
     ? { edit: normalizedEdit, results: [], warnings: [] }
     : await applyColorIntakeToEdit(normalizedEdit, {
       projectRoot,
+      editPath,
+      env,
       // 書き出しは非可逆の proxy に `sources[].path` を差し替えない。許すのはタグなし H.264 に
       // VUI だけを書いたサイドカー（再圧縮なし）だけ。HEVC / ProRes / 10bit H.264 などは
       // 分岐点と同じく元素材から書き出す（復号の可否は OSR / GPU の codec プローブが決める）。

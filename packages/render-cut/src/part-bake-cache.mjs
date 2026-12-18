@@ -36,9 +36,10 @@ export const BAKE_CACHE_MAX_ENV = "AKARI_BAKE_CACHE_MAX_BYTES";
 const SCHEME = /^[a-z][a-z\d+.-]*:/iu;
 const SKIPPED_REFERENCE = /^(?:data:|blob:|https?:|\/\/|#)/iu;
 
-// キャッシュ 1 キーが持つファイル（同じ key の mov と alpha 取り込みの color / mask は
-// 一緒に消す）。長い接尾辞から順に見る。
-const CACHE_FILE_SUFFIXES = Object.freeze([".color.mp4", ".mask.mp4", ".mov", ".json"]);
+// 同じ key の mov、アルファ派生物と各 JSON をまとめて集計・削除する。
+const CACHE_FILE_SUFFIXES = Object.freeze([
+  ".color.mp4.json", ".mask.mp4.json", ".color.mp4", ".mask.mp4", ".mov", ".json",
+]);
 const SIZE_MULTIPLIERS = Object.freeze({
   "": 1,
   b: 1,
@@ -235,7 +236,7 @@ async function readCacheTimestamp(directory, key) {
 /**
  * キャッシュを容量上限まで LRU で間引く（純関数。I/O は fs だけ）。
  * `lastUsedAt ?? createdAt` の古い順に、合計が `maxBytes` 以下になるまで `<key>.mov` /
- * `<key>.json` / `<key>.color.mp4` / `<key>.mask.mp4` を消す。`keep` の key は消さない。
+ * `<key>.json`、色・マスクの MP4 と付随 JSON を消す。`keep` の key は消さない。
  * sidecar の無い孤児 mov・壊れた json は最古として先に消す。`maxBytes: 0` は無制限。
  * 削除の失敗（EACCES 等）は `onWarning` に渡して続行する。
  * @returns {Promise<{ before: number, after: number, removed: Array<{ key: string, bytes: number, lastUsedAt: string | null }> }>}

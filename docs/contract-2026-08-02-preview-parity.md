@@ -272,13 +272,20 @@ BT.709 と解釈し、`direct` でも 6.0 ずれる。ProRes 422 は WebCodecs �
   入力と同じ resolver を通し、拒否された入力は probe も変換もせず warning にする。許可された
   読み取り専用ライブラリの派生物はプロジェクト内の `.akari/cache/media/` に置き、ライブラリ root は
   読むだけにする。書き出し（`render-cut` と子の page-builder）も同じ経路を使う。
-- **アルファ派生先を宣言済み入力と衝突させない（2026-12-18 追加）**: アルファ取り込みのカラー・マスクの
-  派生先が、宣言済み入力（edit が参照する素材・マスクの実体。宣言済み入力の列挙規則と同じ）と同じ実体なら
-  書き込まず、プロジェクトの `.akari/cache/media/` 配下の別名へ作る。明示マスク（`layer.mask`）がある層では
-  自動マスクを生成しない。既存のファイルが自分の派生物だと `.mp4.json` メタデータ（`cache_version`・
-  `kind`・入力・出力）で確認できないときは置き換えず、専用キャッシュの別名へ作る。旧版が書いたメタデータ
-  なしの派生物は、新しさ・形式が入力と合い派生物と確認できるときだけそのまま使い、作り直しやマスクの
-  未使用を起こさない。
+- **取り込みの派生先と付随 JSON の所有確認（2026-12-18 追加）**: 色・アルファ取り込みは MP4 と
+  `.mp4.json` を一組で検査する。どちらかが宣言済み入力（素材・マスク・キーフレームなど）に当たるか、
+  所有を確認できない通常ファイルが既にある場合は、その組を避けて専用キャッシュに作る。親のディレクトリ
+  リンクを解決した保存先も宣言パスと照合する。所有の判定にはメタデータの版、派生物の種類、入力と出力の
+  実体を使う。色取り込みは `.akari/cache/media/<name>.<hash>.tagged.mp4` または
+  `<name>.<hash>.color-proxy.mp4` を使う。アルファは入力の隣の `<name>.color.mp4` と
+  `<name>.mask.mp4` を先に検査し、衝突時とライブラリ入力では専用キャッシュの
+  `<name>.<hash>.{color,mask}.mp4` を使う。代替先で衝突した場合は `.v2.mp4` 以降を順に検査する。
+- **アルファの組と旧版互換**: 色とマスクは同じ入力に対応する組を使う。別の入力の目印がある派生物は
+  再利用しない。共有の `prepareAlphaLayers` は明示マスク（`layer.mask`）を使い、自動マスクを作らない。
+  目印のない旧版のアルファ派生物は、入力が一意で、新しさと映像規格・時間軸が入力に合う場合に読み取り
+  専用で再利用する。宣言パスがリンクの場合、旧版がリンクの隣に置いた派生物も読み取り専用で検査する。
+  確認記録は専用キャッシュに置き、入力と派生物のファイル情報が一致する間は全フレームを
+  数え直さない。アプリ RPC は素材パス単位で取り込むため、明示マスクの選択は共有経路と異なる。
 - **派生物とメタデータの末端検査（2026-12-18 追加）**: 色・アルファ取り込みが既存の派生物や `.mp4.json`
   メタデータを読む前に末端も `lstat` し、通常ファイル以外（FIFO・ディレクトリ等）とシンボリックリンクは
   開かない。安全に読めないときは取り込みを見送り、警告して元の素材で続ける（アルファで取り込めない層は
@@ -301,7 +308,7 @@ BT.709 と解釈し、`direct` でも 6.0 ずれる。ProRes 422 は WebCodecs �
 | cuts の perspective | 🟡 未適用・warning のみ（issue #39） | 🟡 同左 | ✅ DOM 層 | 🟡 warning を run.json へ（seek の warning を回収） | 🟡 warning を run.json へ |
 | 5 transitions | ✅ 評価 | ✅ 完成 frame を提示 | ✅ 完成 frame を提示 | ✅ 完成 frame を捕捉 | ✅ canvas を直結 |
 | matte / chroma key | ✅ 評価 | ✅ stamp 同期 | ✅ stamp 同期 | ✅ stamp 同期・捕捉 | ✅ 同一 frame 評価 |
-| アルファ層の取り込み（`.webm` / `.mov` → color + mask mp4） | — 入力境界の外（media-bin `alpha-intake` が正本） | ✅ サーバ側 `prepareAlphaLayers`（`frameEngine.intake`） | ✅ node RPC `prepareAlphaIntake`（同一 media-bin・同一派生物、2026-09-02） | ✅ page-builder | ✅ page-builder |
+| アルファ層の取り込み（`.webm` / `.mov` → color + mask mp4） | — 入力境界の外（media-bin `alpha-intake` が正本） | ✅ サーバ側 `prepareAlphaLayers`（`frameEngine.intake`） | 🟡 node RPC `prepareAlphaIntake`（素材パス単位。明示マスクを持つ層で共有経路と異なる） | ✅ page-builder | ✅ page-builder |
 | LUT / `bt709-limited` | ✅ 評価 | ✅ 提示 | ✅ 提示 | ✅ 捕捉・encode | ✅ LUT 後 canvas を直結 |
 | 字幕 | — DOM 規約へ active state を供給 | ✅ DOM 層 | ✅ DOM 層 | ✅ 同規約の overlay sheet | 🟡 適格 cue を sprite 化 |
 | overlays / 3D | — DOM 規約へ時刻を供給 | ✅ DOM 層 | ✅ DOM 層 | ✅ 同規約の overlay sheet | 🟡 static / 宣言型 3D のみ |

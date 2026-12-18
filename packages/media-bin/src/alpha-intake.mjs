@@ -4,18 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { extractFragmentAssetReferences } from "../../render-cut/src/fragment-assets.mjs";
-import {
-  createDeclaredMediaResolver,
-  enumerateDeclaredRenderInputs,
-  extractRuntimeAssetReferences,
-  resolveDeclaredMediaEntity,
-} from "../../render-cut/src/render-inputs.mjs";
+import { createDeclaredMediaResolver } from "../../render-cut/src/render-inputs.mjs";
 
 import { ensureMask, probeAlphaSource } from "../../../skills/analyze-footage/bin/person-matte/mask-from-alpha.mjs";
 import { MASK_CRF, MASK_FORMAT } from "../../../skills/analyze-footage/bin/person-matte/mask-format.mjs";
 import { hasProjectAkariDirectory } from "../../asset-resolver/src/project-root.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "./index.mjs";
+import { addIntakeProtectedPath, normalizeIntakeProtectedPaths, resolveIntakeProtectedPaths, canonicalIntakePath, inspectIntakeTarget, inspectTerminalFile, intakeMetaPath, isProtectedIntakeTarget, versionedIntakePath } from "./intake-target.mjs";
 import { inspectColorIntakeCacheDirectory } from "./color-intake.mjs";
 
 // ベイク部品（telop.baked など、ベイク由来のレイヤー）のアルファ取り込み失敗の理由コード。
@@ -84,13 +79,14 @@ function inputDecoderArguments(source) {
   return [];
 }
 
-function probeVideo(filePath, ffprobe) {
+function probeVideo(filePath, ffprobe, { countFrames = true } = {}) {
   const status = inspectTerminalFile(filePath);
   if (status.state !== "file") {
     throw new Error(`映像ファイルが通常ファイルではありません: ${filePath}${status.reason ? ` (${status.reason})` : ""}`);
   }
   const result = run(ffprobe, [
-    "-v", "error", "-select_streams", "v:0", "-count_frames",
+    "-v", "error", "-select_streams", "v:0",
+    ...(countFrames ? ["-count_frames"] : []),
     "-show_entries", "stream=codec_name,profile,pix_fmt,color_range,width,height,r_frame_rate,nb_frames,nb_read_frames,start_pts,duration",
     "-of", "json", filePath,
   ]);
@@ -113,7 +109,8 @@ function probeVideo(filePath, ffprobe) {
   };
 }
 
-function verifyPair(source, colorPath, maskPath, ffprobe) {
+function verifyPair(source, colorPath, maskPath, ffprobe, verifyOrigins) {
+  verifyOrigins();
   const color = probeVideo(colorPath, ffprobe);
   const mask = maskPath === null ? null : probeVideo(maskPath, ffprobe);
   const failures = [];
@@ -141,58 +138,19 @@ function verifyPair(source, colorPath, maskPath, ffprobe) {
   return { color, mask };
 }
 
-// 派生物・メタデータの末端を lstat で見る。シンボリックリンクや通常ファイル以外
-// （FIFO・ディレクトリ・デバイス等）は開かず、待たずに拒否する。
-function inspectTerminalFile(filePath) {
-  try {
-    const info = fs.lstatSync(filePath);
-    if (info.isSymbolicLink()) {
-      return { state: "unsafe", info, reason: `シンボリックリンクです: ${filePath}` };
-    }
-    if (!info.isFile()) {
-      return { state: "unsafe", info, reason: `通常ファイルではありません: ${filePath}` };
-    }
-    return { state: "file", info, reason: null };
-  } catch (error) {
-    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
-      return { state: "missing", info: null, reason: null };
-    }
-    return { state: "unsafe", info: null, reason: `末端を確認できません: ${filePath}: ${error?.message ?? error}` };
-  }
-}
-
-function alphaMetaPathFor(output) {
-  return `${output}.json`;
-}
-
-function readAlphaMeta(output) {
-  const metaPath = alphaMetaPathFor(output);
-  const status = inspectTerminalFile(metaPath);
-  if (status.state === "missing") return { status: "missing", meta: null, metaPath };
-  if (status.state === "unsafe") return { status: "unsafe", meta: null, metaPath, reason: status.reason };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { status: "invalid", meta: null, metaPath };
-    }
-    return { status: "ok", meta: parsed, metaPath };
-  } catch {
-    return { status: "invalid", meta: null, metaPath };
-  }
-}
-
 function alphaMetaMatches({ meta, kind, input, output }) {
   return meta?.cache_version === ALPHA_CACHE_VERSION
     && meta?.kind === kind
-    && typeof meta?.input === "string" && path.resolve(meta.input) === path.resolve(input)
-    && typeof meta?.output === "string" && path.resolve(meta.output) === path.resolve(output);
+    && Number.isFinite(meta.input_size) && Number.isFinite(meta.input_mtime_ms)
+    && typeof meta.input === "string" && canonicalIntakePath(meta.input) === canonicalIntakePath(input)
+    && typeof meta.output === "string" && canonicalIntakePath(meta.output) === canonicalIntakePath(output);
 }
 
-function writeAlphaMeta(output, { kind, input, inputStat, extra = {} }) {
-  const metaPath = alphaMetaPathFor(output);
-  const metaTerminal = inspectTerminalFile(metaPath);
-  if (metaTerminal.state === "unsafe") {
-    throw new Error(`alpha 取り込みのメタデータの末端が安全ではありません: ${metaTerminal.reason}`);
+function writeAlphaMeta(output, { kind, input, inputStat, protectedPaths, extra = {} }) {
+  const metaPath = intakeMetaPath(output);
+  const existing = inspectAlphaCandidate(output, kind, input, protectedPaths);
+  if (existing.state !== "missing" && existing.state !== "owned") {
+    throw new Error(`alpha 取り込みのメタデータを置き換えられません: ${metaPath}`);
   }
   const temporary = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -390,228 +348,60 @@ function resolveAlphaProjectRoot(options, input, outputs) {
   }
 }
 
-function addAlphaProtectedPath(set, value, projectRoot, env = process.env) {
-  if (typeof value !== "string" || value === "") return;
-  const resolved = projectRoot !== null && !path.isAbsolute(value)
-    ? path.resolve(projectRoot, value)
-    : path.resolve(value);
-  set.add(resolved);
-  try {
-    const real = fs.realpathSync(resolved);
-    if (real !== resolved) set.add(real);
-    return;
-  } catch {
-    // 実体がまだ無い / 解決できない宣言パスはライブラリ fallback も確認する。
+function inspectAlphaCandidate(output, kind, input, protectedPaths) {
+  const candidate = inspectIntakeTarget(output, {
+    protectedPaths,
+    ownsMeta: (meta) => alphaMetaMatches({ meta, kind, input, output }),
+  });
+  if (candidate.state === "unsafe") {
+    throw new Error(`alpha 取り込みの末端が安全ではありません: ${candidate.reason}`);
   }
-  if (projectRoot !== null && !path.isAbsolute(value)) {
-    try {
-      const entity = resolveDeclaredMediaEntity(projectRoot, value, { env });
-      if (entity && !entity.rejected && typeof entity.absolute === "string" && entity.absolute !== "") {
-        set.add(path.resolve(entity.absolute));
-      }
-    } catch {
-      // 解決できない宣言パスは字句パスだけを守る。
-    }
-  }
+  return candidate;
 }
 
-function collectDeclaredEditPaths(edit, projectRoot = null) {
-  const values = [];
-  const add = (value) => { if (typeof value === "string" && value !== "") values.push(value); };
-  if (!edit || typeof edit !== "object") return values;
-  add(edit?.source?.path);
-  const sourcePathById = new Map();
-  for (const source of Array.isArray(edit?.sources) ? edit.sources : []) {
-    add(source?.path);
-    add(source?.proxy);
-    if (typeof source?.id === "string" && typeof source?.path === "string") {
-      sourcePathById.set(source.id, source.path);
-    }
-    if (typeof source?.chroma_key?.background === "string" && source.chroma_key.background !== "") {
-      add(source.chroma_key.background);
-    }
-  }
-  for (const layer of Array.isArray(edit?.layers) ? edit.layers : []) {
-    add(layer?.src);
-    add(layer?.mask);
-    for (const region of Array.isArray(layer?.regions) ? layer.regions : []) {
-      add(region?.maskRef);
-    }
-  }
-  const visitItems = (items) => {
-    if (!Array.isArray(items)) return;
-    for (const item of items) {
-      if (!item || typeof item !== "object") continue;
-      if (typeof item.source?.path === "string") add(item.source.path);
-      if (typeof item.source?.baked === "string") add(item.source.baked);
-      if (typeof item.source?.html === "string" && !item.source.html.trimStart().startsWith("<")) {
-        add(item.source.html);
-      }
-      if (typeof item.source?.src === "string" && sourcePathById.has(item.source.src)) {
-        add(sourcePathById.get(item.source.src));
-      }
-      if (typeof item.mask === "string") {
-        add(sourcePathById.get(item.mask) ?? item.mask);
-      }
-      for (const region of Array.isArray(item.regions) ? item.regions : []) {
-        if (typeof region?.maskRef === "string") {
-          add(sourcePathById.get(region.maskRef) ?? region.maskRef);
-        }
-      }
-      if (item.keyframes && !Array.isArray(item.keyframes) && typeof item.keyframes.path === "string") {
-        add(item.keyframes.path);
-      }
-      if (Array.isArray(item.items)) visitItems(item.items);
-    }
+function hasAmbiguousLegacySource(input) {
+  const { dir, name } = path.parse(input);
+  const actualInput = canonicalIntakePath(input);
+  return fs.readdirSync(dir).some((entry) =>
+    ALPHA_CONTAINER_PATTERN.test(entry) && path.parse(entry).name === name
+      && canonicalIntakePath(path.join(dir, entry)) !== actualInput);
+}
+
+// Successful legacy checks are immutable and tied to both file identities.
+function legacyConfirmation(input, output, kind, projectRoot, protectedPaths) {
+  const cacheDir = path.join(projectRoot, ".akari", "cache", "media");
+  if (!inspectColorIntakeCacheDirectory(projectRoot, cacheDir).safe) return null;
+  const stamp = (file) => {
+    const stat = fs.statSync(file, { bigint: true });
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String);
   };
-  for (const track of Array.isArray(edit?.tracks) ? edit.tracks : []) {
-    visitItems(track?.items);
-  }
-  for (const [index, overlay] of (Array.isArray(edit?.overlays) ? edit.overlays : []).entries()) {
-    const html = overlay?.html;
-    const inline = typeof html === "string" && html.trimStart().startsWith("<");
-    const htmlPath = inline
-      ? (typeof overlay?.htmlPath === "string" && overlay.htmlPath !== "" ? overlay.htmlPath : null)
-      : (typeof html === "string" && html !== "" ? html : null);
-    if (htmlPath !== null) add(htmlPath);
-    let htmlText = inline ? html : null;
-    if (htmlText === null && htmlPath !== null && projectRoot !== null) {
-      const candidate = path.isAbsolute(htmlPath) ? path.resolve(htmlPath) : path.resolve(projectRoot, htmlPath);
-      if (inspectTerminalFile(candidate).state === "file") {
-        try { htmlText = fs.readFileSync(candidate, "utf8"); } catch { htmlText = null; }
-      }
-    }
-    if (htmlText !== null && htmlPath !== null) {
-      const role = `overlay:${overlay?.id ?? index}`;
-      try {
-        for (const ref of extractRuntimeAssetReferences(htmlText, htmlPath, role)) {
-          add(ref?.path);
-          add(ref?.fallbackPath);
-        }
-      } catch {
-        // 個別の断片エラーで他の宣言済み入力の保護を止めない。
-      }
-      try {
-        for (const ref of extractFragmentAssetReferences(htmlText, htmlPath, role)) {
-          add(ref?.path);
-        }
-      } catch {
-        // 同上。
-      }
-    }
-  }
-  const audioItemPath = (item) => (typeof item === "string" ? item : item?.path);
-  add(audioItemPath(edit?.audio?.bgm));
-  for (const role of ["sfx", "narration", "speech"]) {
-    for (const item of Array.isArray(edit?.audio?.[role]) ? edit.audio[role] : []) {
-      add(audioItemPath(item));
-    }
-  }
-  if (edit?.thumbnail?.path) add(edit.thumbnail.path);
-  return values;
+  const content = JSON.stringify({
+    version: 1,
+    kind,
+    input: canonicalIntakePath(input),
+    output: canonicalIntakePath(output),
+    inputStat: stamp(input),
+    outputStat: stamp(output),
+  });
+  const key = createHash("sha256").update(content).digest("hex");
+  const record = path.join(cacheDir, `alpha-legacy-${key}.json`);
+  if (isProtectedIntakeTarget(record, protectedPaths)) return null;
+  const state = inspectTerminalFile(record).state;
+  return { cacheDir, record, content, state };
 }
 
-function addAlphaDeclaredEntry(set, entry, projectRoot, env = process.env) {
-  if (typeof entry === "string") {
-    addAlphaProtectedPath(set, entry, projectRoot, env);
-    return;
-  }
-  if (!entry || typeof entry !== "object") return;
-  if (typeof entry.absolute_path === "string") addAlphaProtectedPath(set, entry.absolute_path, projectRoot, env);
-  if (typeof entry.lexical_path === "string") addAlphaProtectedPath(set, entry.lexical_path, projectRoot, env);
-  if (typeof entry.path === "string") addAlphaProtectedPath(set, entry.path, projectRoot, env);
-}
-
-async function resolveAlphaProtectedPaths({ projectRoot, edit, declaredInputs, env }) {
-  const resolvedRoot = typeof projectRoot === "string" && projectRoot !== ""
-    ? path.resolve(projectRoot)
-    : null;
-  const set = new Set();
-  if (Array.isArray(declaredInputs)) {
-    for (const entry of declaredInputs) addAlphaDeclaredEntry(set, entry, resolvedRoot, env);
-  } else if (edit && typeof edit === "object" && resolvedRoot !== null) {
-    let enumerated = null;
-    try {
-      enumerated = await enumerateDeclaredRenderInputs({ projectRoot: resolvedRoot, edit, env });
-    } catch {
-      enumerated = null;
-    }
-    if (Array.isArray(enumerated)) {
-      for (const entry of enumerated) addAlphaDeclaredEntry(set, entry, resolvedRoot, env);
-    }
-  }
-  for (const value of collectDeclaredEditPaths(edit, resolvedRoot)) {
-    addAlphaProtectedPath(set, value, resolvedRoot, env);
-  }
-  if (resolvedRoot !== null) {
-    const editJsonPath = path.join(resolvedRoot, "edit.json");
-    if (inspectTerminalFile(editJsonPath).state === "file") {
-      set.add(editJsonPath);
-      try {
-        const rawEdit = JSON.parse(fs.readFileSync(editJsonPath, "utf8"));
-        for (const value of collectDeclaredEditPaths(rawEdit, resolvedRoot)) {
-          addAlphaProtectedPath(set, value, resolvedRoot, env);
-        }
-      } catch {
-        // 読み取り途中の不正 JSON 等では渡された edit の宣言集合を使う。
-      }
-    }
-  }
-  return set;
-}
-
-function normalizeAlphaProtectedPaths(options, projectRoot) {
-  const set = new Set();
-  const source = options.protectedPaths;
-  if (source instanceof Set) {
-    for (const value of source) addAlphaProtectedPath(set, value, projectRoot);
-  } else if (Array.isArray(source)) {
-    for (const entry of source) addAlphaDeclaredEntry(set, entry, projectRoot);
-  }
-  if (Array.isArray(options.declaredInputs)) {
-    for (const entry of options.declaredInputs) addAlphaDeclaredEntry(set, entry, projectRoot);
-  }
-  return set;
-}
-
-function isProtectedAlphaTarget(target, protectedPaths) {
-  if (protectedPaths.size === 0) return false;
-  const resolved = path.resolve(target);
-  if (protectedPaths.has(resolved)) return true;
+function rememberLegacyConfirmation(confirmation) {
+  if (confirmation?.state !== "missing") return;
   try {
-    const real = fs.realpathSync(resolved);
-    if (real !== resolved && protectedPaths.has(real)) return true;
+    fs.mkdirSync(confirmation.cacheDir, { recursive: true });
+    // An interrupted or concurrent write cannot replace another file.
+    fs.writeFileSync(confirmation.record, confirmation.content, { encoding: "utf8", flag: "wx" });
   } catch {
-    // 存在しない派生物は字句パスだけで判定する。
+    // Compatibility checks still work when the optional cache is read-only.
   }
-  return false;
 }
 
-function alphaCachePathVariant(input, cacheDir, name, attempt) {
-  const paths = alphaCacheOutputPaths(input, cacheDir);
-  const base = name === "mask" ? paths.maskOut : paths.colorOut;
-  if (attempt <= 1) return base;
-  const parsed = path.parse(base);
-  return path.join(parsed.dir, `${parsed.name}.v${attempt}${parsed.ext}`);
-}
-
-function inspectAlphaCandidate(filePath, kind, input) {
-  const terminal = inspectTerminalFile(filePath);
-  if (terminal.state === "unsafe") {
-    throw new Error(`alpha 取り込みの派生物の末端が安全ではありません: ${terminal.reason}`);
-  }
-  const metaRead = readAlphaMeta(filePath);
-  if (metaRead.status === "unsafe") {
-    throw new Error(`alpha 取り込みのメタデータの末端が安全ではありません: ${metaRead.reason}`);
-  }
-  if (terminal.state === "missing") return { state: "missing", info: null };
-  if (metaRead.status === "ok" && alphaMetaMatches({ meta: metaRead.meta, kind, input, output: filePath })) {
-    return { state: "owned", info: terminal.info };
-  }
-  return { state: "unconfirmed", info: terminal.info };
-}
-
-function ensureAlphaIntakeSync(inputPath, options) {
+function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
   const startedAt = performance.now();
   const input = path.resolve(inputPath);
   const defaultColorPath = path.resolve(options.colorOut ?? colorPathFor(input));
@@ -644,7 +434,8 @@ function ensureAlphaIntakeSync(inputPath, options) {
     input,
     skipMask ? [defaultColorPath] : [defaultColorPath, defaultMaskPath],
   );
-  const protectedPaths = normalizeAlphaProtectedPaths(options, projectRoot);
+  const protectedPaths = normalizeIntakeProtectedPaths(options, projectRoot);
+  addIntakeProtectedPath(protectedPaths, input, projectRoot);
   const forceRequested = options.force === true;
   try {
     const inputStat = fs.statSync(input);
@@ -664,6 +455,14 @@ function ensureAlphaIntakeSync(inputPath, options) {
     const legacyUsable = (name, outputPath, info) => {
       if (!info || !info.isFile() || info.isSymbolicLink()) return false;
       if (info.mtimeMs < inputStat.mtimeMs) return false;
+      let confirmation;
+      try {
+        confirmation = legacyConfirmation(input, outputPath, name, projectRoot, protectedPaths);
+        if (confirmation?.state === "file"
+          && fs.readFileSync(confirmation.record, "utf8") === confirmation.content) return true;
+      } catch {
+        // A cache miss or a changed file still has to pass the original probe.
+      }
       let source;
       try { source = getSourceFresh(); } catch { return false; }
       if (!source?.has_alpha) return false;
@@ -683,92 +482,130 @@ function ensureAlphaIntakeSync(inputPath, options) {
         && Math.abs(probe.duration - source.duration) > 1 / source.fps + 1e-9) {
         return false;
       }
+      rememberLegacyConfirmation(confirmation);
       return true;
     };
-    const chooseCacheTarget = (name) => {
-      if (projectRoot === null) {
-        throw new Error("alpha 取り込みの代替キャッシュ先を決められません（projectRoot がありません）");
+    const alias = typeof options.legacyAlias === "string" ? path.resolve(options.legacyAlias) : null;
+    const legacyAlias = alias && alias !== input && canonicalIntakePath(alias) === canonicalIntakePath(input)
+      && inspectColorIntakeCacheDirectory(projectRoot, path.dirname(alias)).safe ? alias : null;
+    const ambiguityByInput = new Map();
+    const legacyHasConflict = (name, output, aliasInput = null) => {
+      const legacyInput = aliasInput ?? input;
+      if (!ambiguityByInput.has(legacyInput)) {
+        ambiguityByInput.set(legacyInput, hasAmbiguousLegacySource(legacyInput));
       }
+      if (ambiguityByInput.get(legacyInput)) return true;
+      if (skipMask) return false;
+      const match = name === "color" ? "mask" : "color";
+      const adjacent = output === (name === "color" ? defaultColorPath : defaultMaskPath);
+      const companion = aliasInput ? outputPathFor(aliasInput, match)
+        : adjacent ? (name === "color" ? defaultMaskPath : defaultColorPath)
+          : output.replace(new RegExp(`\\.${name}(\\.v[0-9]+)?\\.mp4$`, "u"), `.${match}$1.mp4`);
+      if (companion === output) return false;
+      const { meta } = inspectIntakeTarget(companion, { protectedPaths, ownsMeta: () => false });
+      return meta?.cache_version === ALPHA_CACHE_VERSION && typeof meta.input === "string"
+        && canonicalIntakePath(meta.input) !== canonicalIntakePath(input);
+    };
+    const chooseTarget = (name, defaultPath) => {
+      const kind = ALPHA_DERIVATIVE_KINDS[name];
+      const inspect = (output) => inspectAlphaCandidate(output, kind, input, protectedPaths);
+      const select = (output, candidate, aliasInput = null) => {
+        if (!aliasInput && (candidate.state === "missing" || candidate.state === "owned")) {
+          return { path: output, kind, writable: true };
+        }
+        if (candidate.state === "legacy" && !forceRequested
+          && !legacyHasConflict(name, output, aliasInput) && legacyUsable(name, output, candidate.info)) {
+          return { path: output, kind, writable: false };
+        }
+        return null;
+      };
+      const defaultCandidate = inspect(defaultPath);
+      if (legacyAlias && defaultCandidate.state !== "owned") {
+        // Older projects may have picked the sidecar name from the declared alias.
+        const aliasOutput = outputPathFor(legacyAlias, name);
+        const aliasCandidate = inspectIntakeTarget(aliasOutput, { protectedPaths, ownsMeta: () => false });
+        const selected = select(aliasOutput, aliasCandidate, legacyAlias);
+        if (selected) return selected;
+      }
+      const adjacent = select(defaultPath, defaultCandidate);
+      if (adjacent) return adjacent;
       const cacheDir = path.join(projectRoot, ".akari", "cache", "media");
       const inspection = inspectColorIntakeCacheDirectory(projectRoot, cacheDir);
       if (!inspection.safe) {
         throw new Error(`alpha 取り込みのキャッシュ保存先が安全ではありません: ${inspection.reason ?? "unsafe-cache-directory"}`);
       }
+      const outputs = alphaCacheOutputPaths(input, cacheDir);
+      const base = name === "mask" ? outputs.maskOut : outputs.colorOut;
       for (let attempt = 1; attempt <= 16; attempt += 1) {
-        const candidatePath = alphaCachePathVariant(input, cacheDir, name, attempt);
-        if (isProtectedAlphaTarget(candidatePath, protectedPaths)) continue;
-        const candidate = inspectAlphaCandidate(candidatePath, ALPHA_DERIVATIVE_KINDS[name], input);
-        if (candidate.state === "missing") {
-          return { path: candidatePath, writable: true, owned: false, legacy: false, exists: false };
-        }
-        if (candidate.state === "owned") {
-          return { path: candidatePath, writable: true, owned: true, legacy: false, exists: true };
-        }
-        if (!forceRequested && legacyUsable(name, candidatePath, candidate.info)) {
-          return { path: candidatePath, writable: false, owned: false, legacy: true, exists: true };
-        }
+        const output = versionedIntakePath(base, attempt);
+        const candidate = select(output, inspect(output));
+        if (candidate) return candidate;
       }
       throw new Error("alpha 取り込みの代替キャッシュ先を確保できません");
     };
-    const chooseTarget = (name, defaultPath) => {
-      if (isProtectedAlphaTarget(defaultPath, protectedPaths)) return chooseCacheTarget(name);
-      const candidate = inspectAlphaCandidate(defaultPath, ALPHA_DERIVATIVE_KINDS[name], input);
-      if (candidate.state === "missing") {
-        return { path: defaultPath, writable: true, owned: false, legacy: false, exists: false };
-      }
-      if (candidate.state === "owned") {
-        return { path: defaultPath, writable: true, owned: true, legacy: false, exists: true };
-      }
-      if (!forceRequested && legacyUsable(name, defaultPath, candidate.info)) {
-        return { path: defaultPath, writable: false, owned: false, legacy: true, exists: true };
-      }
-      return chooseCacheTarget(name);
-    };
     const colorTarget = chooseTarget("color", defaultColorPath);
     colorPath = colorTarget.path;
-    let maskTarget = null;
-    if (!skipMask) {
-      maskTarget = chooseTarget("mask", defaultMaskPath);
-      maskPath = maskTarget.path;
+    const maskTarget = skipMask ? null : chooseTarget("mask", defaultMaskPath);
+    maskPath = maskTarget?.path ?? null;
+    const colorFiles = [colorPath, intakeMetaPath(colorPath)].map(canonicalIntakePath);
+    if (maskPath && [maskPath, intakeMetaPath(maskPath)].some(file => colorFiles.includes(canonicalIntakePath(file)))) {
+      throw new Error("alpha 取り込みの色とマスクの出力先が重複しています");
     }
-    if (!forceRequested && !colorTarget.writable && (skipMask || !maskTarget?.writable)) {
-      return {
-        ok: true, alpha: true, skipped: true, input, colorPath, maskPath,
-        maskFormat: MASK_FORMAT, reason: null, elapsedMs: performance.now() - startedAt,
-      };
-    }
-    if (colorTarget.writable) fs.mkdirSync(path.dirname(colorPath), { recursive: true });
-    if (maskTarget && maskTarget.writable) fs.mkdirSync(path.dirname(maskTarget.path), { recursive: true });
-    const lockBase = colorTarget.writable ? colorPath : (maskTarget?.writable ? maskTarget.path : colorPath);
-    const lockPath = `${lockBase}.intake.lock`;
-    const joinedAnotherProcess = acquireFileLock(lockPath);
+    const targets = maskTarget ? [colorTarget, maskTarget] : [colorTarget];
+    const locks = targets.filter((target) => target.writable)
+      .map((target) => `${canonicalIntakePath(target.path)}.intake.lock`).sort();
+    const acquired = [];
+    let joinedAnotherProcess = false;
     try {
-      const readTargetInfo = (target) => {
-        if (!target) return null;
-        const status = inspectTerminalFile(target.path);
-        if (status.state === "unsafe") {
-          throw new Error(`alpha 取り込みの派生物の末端が安全ではありません: ${status.reason}`);
-        }
-        const metaStatus = inspectTerminalFile(alphaMetaPathFor(target.path));
-        if (metaStatus.state === "unsafe") {
-          throw new Error(`alpha 取り込みのメタデータの末端が安全ではありません: ${metaStatus.reason}`);
-        }
-        return status.state === "file" ? status.info : null;
+      for (const lock of locks) {
+        fs.mkdirSync(path.dirname(lock), { recursive: true });
+        joinedAnotherProcess = acquireFileLock(lock) || joinedAnotherProcess;
+        acquired.push(lock);
+      }
+      const states = new Map(targets.map((target) => [
+        target, inspectAlphaCandidate(target.path, target.kind, input, protectedPaths),
+      ]));
+      const compatible = (target) => {
+        const state = states.get(target).state;
+        return target.writable ? (state === "missing" || state === "owned") : state === "legacy";
+      };
+      if (!targets.every(compatible)) {
+        if (retry >= 15) throw new Error("alpha 取り込みの出力先が変更されました");
+        for (const lock of acquired.splice(0).reverse()) releaseFileLock(lock);
+        return ensureAlphaIntakeSync(inputPath, options, retry + 1);
+      }
+      const readTargetInfo = (target) => states.get(target)?.info;
+      const stillOwned = (target) => {
+        const current = inspectAlphaCandidate(target.path, target.kind, input, protectedPaths);
+        return target.writable ? current.state === "owned" : current.state === "legacy";
+      };
+      const verifyOrigins = () => {
+        if (!targets.every(stillOwned)) throw new Error("alpha 取り込みの色とマスクの入力を確認できません");
+      };
+      const needsRefresh = (target) => {
+        const { meta } = states.get(target);
+        return Boolean(meta && (meta.pending === true
+          || meta.input_size !== inputStat.size || meta.input_mtime_ms !== inputStat.mtimeMs));
       };
       const maskFresh = () => {
         if (skipMask) return true;
         const info = readTargetInfo(maskTarget);
-        return Boolean(info && info.mtimeMs >= inputStat.mtimeMs);
+        return Boolean(info && info.mtimeMs >= inputStat.mtimeMs && !needsRefresh(maskTarget));
       };
       const colorFresh = () => {
         const info = readTargetInfo(colorTarget);
-        if (!info || info.mtimeMs < inputStat.mtimeMs) return false;
-        if (!/\.mov$/iu.test(input)) return true;
-        const source = getSourceFresh();
+        if (!info || info.mtimeMs < inputStat.mtimeMs || needsRefresh(colorTarget)) return false;
+        if (!colorTarget.writable || !/\.mov$/iu.test(input)) return true;
+        const source = probedSource ?? (options.probe ?? probeAlphaSource)(input, { ffprobe: getFfprobe(), countFrames: false });
         if (colorPixelFormatFor(source) !== "yuv444p") return true;
-        try { return probeVideo(colorTarget.path, getFfprobe()).pix_fmt === "yuv444p"; } catch { return false; }
+        try {
+          return probeVideo(colorTarget.path, getFfprobe(), { countFrames: false }).pix_fmt === "yuv444p";
+        } catch {
+          return false;
+        }
       };
       if (!forceRequested && maskFresh() && colorFresh()) {
+        verifyOrigins();
         return {
           ok: true, alpha: true, skipped: true, input, colorPath, maskPath,
           maskFormat: MASK_FORMAT, reason: null, elapsedMs: performance.now() - startedAt,
@@ -781,29 +618,35 @@ function ensureAlphaIntakeSync(inputPath, options) {
       const force = forceRequested && !joinedAnotherProcess;
       const ffmpeg = options.ffmpeg ?? resolveFfmpeg();
       const ffprobe = getFfprobe();
+      const mark = (target, pending = false) => writeAlphaMeta(target.path, {
+        kind: target.kind,
+        input,
+        inputStat,
+        protectedPaths,
+        extra: {
+          ...(target === maskTarget ? { mask_format: MASK_FORMAT } : {}),
+          ...(pending ? { pending: true } : {}),
+        },
+      });
+      // Reserve ownership before publishing a new MP4 so another intake cannot
+      // mistake a partially published pair for unmarked legacy media.
+      for (const target of targets) {
+        const state = states.get(target);
+        if (state.state === "missing" && !state.meta) mark(target, true);
+      }
       let maskResult = { ok: true, skipped: true, path: skipMask ? null : maskPath };
       if (!skipMask && maskTarget.writable) {
         maskResult = (options.ensureMask ?? ensureMask)(input, {
-          out: maskPath, force, ffmpeg, ffprobe,
+          out: maskPath, force: force || needsRefresh(maskTarget), ffmpeg, ffprobe,
         });
         if (!maskResult.ok) throw new Error(maskResult.reason);
       }
       const colorResult = colorTarget.writable
-        ? ensureColor(input, source, { output: colorPath, ffmpeg, ffprobe, force })
+        ? ensureColor(input, source, { output: colorPath, ffmpeg, ffprobe, force: force || needsRefresh(colorTarget) })
         : { skipped: true };
-      const probe = verifyPair(source, colorPath, skipMask ? null : maskPath, ffprobe);
-      const maybeWriteMeta = (name, target, result) => {
-        if (!target || !target.writable) return;
-        if (target.owned && result.skipped) return;
-        writeAlphaMeta(target.path, {
-          kind: ALPHA_DERIVATIVE_KINDS[name],
-          input,
-          inputStat,
-          extra: name === "mask" ? { mask_format: MASK_FORMAT } : {},
-        });
-      };
-      maybeWriteMeta("mask", maskTarget, maskResult);
-      maybeWriteMeta("color", colorTarget, colorResult);
+      const probe = verifyPair(source, colorPath, skipMask ? null : maskPath, ffprobe, verifyOrigins);
+      if (!maskResult.skipped) mark(maskTarget);
+      if (!colorResult.skipped) mark(colorTarget);
       return {
         ok: true,
         alpha: true,
@@ -817,7 +660,7 @@ function ensureAlphaIntakeSync(inputPath, options) {
         probe,
       };
     } finally {
-      releaseFileLock(lockPath);
+      for (const lock of acquired.reverse()) releaseFileLock(lock);
     }
   } catch (error) {
     return failure(summarize(error?.message, "alpha 素材の取り込みに失敗しました"));
@@ -830,7 +673,7 @@ function alphaInFlightKey(inputPath, options) {
   const colorOut = typeof options.colorOut === "string" && options.colorOut !== "" ? path.resolve(options.colorOut) : "";
   const maskOut = !skipMask && typeof options.maskOut === "string" && options.maskOut !== "" ? path.resolve(options.maskOut) : "";
   const projectRoot = typeof options.projectRoot === "string" && options.projectRoot !== "" ? path.resolve(options.projectRoot) : "";
-  const protectedKey = [...normalizeAlphaProtectedPaths(options, projectRoot || null)].sort().join("\0");
+  const protectedKey = [...normalizeIntakeProtectedPaths(options, projectRoot || null)].sort().join("\0");
   return [
     input,
     `force=${options.force === true}`,
@@ -838,6 +681,7 @@ function alphaInFlightKey(inputPath, options) {
     `colorOut=${colorOut}`,
     `maskOut=${maskOut}`,
     `root=${projectRoot}`,
+    `legacyAlias=${options.legacyAlias ?? ""}`,
     `protected=${createHash("sha256").update(protectedKey).digest("hex").slice(0, 16)}`,
   ].join("\0");
 }
@@ -879,7 +723,7 @@ function projectPath(projectRoot, value) {
 
 function alphaCacheOutputPaths(input, cacheDir) {
   const base = path.basename(input, path.extname(input));
-  const hash = createHash("sha256").update(path.resolve(input)).digest("hex").slice(0, 12);
+  const hash = createHash("sha256").update(canonicalIntakePath(input)).digest("hex").slice(0, 12);
   return {
     colorOut: path.join(cacheDir, `${base}.${hash}.color.mp4`),
     maskOut: path.join(cacheDir, `${base}.${hash}.mask.mp4`),
@@ -901,7 +745,7 @@ export async function prepareAlphaLayers(edit, {
     ? resolveInput
     : createDeclaredMediaResolver(projectRoot, { env });
   const protectedPaths = hasCandidate
-    ? await resolveAlphaProtectedPaths({ projectRoot, edit, declaredInputs, env })
+    ? await resolveIntakeProtectedPaths({ projectRoot, edit, declaredInputs, env })
     : new Set();
   const layerResults = await Promise.all(layers.map(async (layer, index) => {
     if (!layer || typeof layer.src !== "string" || !ALPHA_CONTAINER_PATTERN.test(layer.src)) {
@@ -944,6 +788,7 @@ export async function prepareAlphaLayers(edit, {
       }
       Object.assign(ensureOptions, alphaCacheOutputPaths(resolvedAbsolute, cacheDir));
     }
+    if (resolved?.scope !== "library" && sourcePath !== input) ensureOptions.legacyAlias = sourcePath;
     const intake = await ensure(input, ensureOptions);
     if (!intake.ok) {
       const warning = `layer ${layer.id ?? index}: alpha 取り込みに失敗したためスキップしました: ${intake.reason}`;

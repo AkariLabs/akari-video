@@ -63,11 +63,11 @@ export function maskPathFor(webmPath) {
   return path.join(parsed.dir, `${parsed.name}.mask.mp4`);
 }
 
-export function probeAlphaSource(webmPath, { ffprobe = resolveFfprobe() } = {}) {
+export function probeAlphaSource(webmPath, { ffprobe = resolveFfprobe(), countFrames = true } = {}) {
   const result = run(ffprobe, [
     "-v", "error",
     "-select_streams", "v:0",
-    "-count_frames",
+    ...(countFrames ? ["-count_frames"] : []),
     "-show_entries",
     "stream=codec_name,pix_fmt,width,height,r_frame_rate,nb_frames,nb_read_frames,start_pts,duration:stream_tags=alpha_mode",
     "-of", "json",

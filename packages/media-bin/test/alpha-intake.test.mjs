@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -783,4 +783,165 @@ test("alpha intake: ロック解放時も中身のあるロックディレクト
   assert.equal(result.ok, false);
   assert.equal((await lstat(lockPath)).isDirectory(), true);
   assert.equal(await readFile(inside, "utf8"), "keep-me");
+});
+
+for (const declaration of ["keyframes", "undeclared", "missing-keyframes"]) {
+  test(`alpha intake preserves a ${declaration} JSON at the color sidecar path`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "akari-alpha-sidecar-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, "motion"));
+    generateAlphaMov(join(root, "motion/person.mov"));
+    const sidecar = "motion/person.color.mp4.json";
+    const original = '{"keyframes":[]}\n';
+    if (declaration !== "missing-keyframes") await writeFile(join(root, sidecar), original);
+    const result = await prepareAlphaLayers({
+      layers: [{ id: "person", src: "motion/person.mov" }],
+      tracks: declaration === "undeclared" ? [] : [{ items: [{ keyframes: { path: sidecar } }] }],
+    }, { projectRoot: root });
+    assert.deepEqual(result.warnings, []);
+    if (declaration === "missing-keyframes") {
+      await assert.rejects(stat(join(root, sidecar)), { code: "ENOENT" });
+    } else {
+      assert.equal(await readFile(join(root, sidecar), "utf8"), original);
+    }
+    assert.match(result.edit.layers[0].src, /^\.akari\/cache\/media\/person\.[^.]+\.color\.mp4$/u);
+    await assert.rejects(stat(join(root, "motion/person.color.mp4")), { code: "ENOENT" });
+  });
+}
+
+test("alpha intake never pairs a linked WebM with another input's mask", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akari-alpha-pair-origin-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const mov = join(root, "person.mov");
+  const webm = join(root, "person.webm");
+  generateAlphaMov(mov);
+  generateAlphaWebm(webm);
+  await symlink("person.webm", join(root, "alias.webm"));
+  // Produce a reference from WebM alone and leave the default slots to MOV.
+  const reference = await ensureAlphaIntake(webm, {
+    ffmpeg, ffprobe, colorOut: join(root, "reference.color.mp4"), maskOut: join(root, "reference.mask.mp4"),
+  });
+  const first = await ensureAlphaIntake(mov, { ffmpeg, ffprobe });
+  assert.equal(reference.ok, true, reference.reason);
+  assert.equal(first.ok, true, first.reason);
+  const movMask = await readFile(first.maskPath);
+  const webmMask = await readFile(reference.maskPath);
+  assert.notDeepEqual(movMask, webmMask);
+
+  const edit = { layers: [{ id: "person", src: "alias.webm" }] };
+  const prepared = await prepareAlphaLayers(edit, { projectRoot: root });
+  assert.deepEqual(prepared.warnings, []);
+  const actual = prepared.layerResults[0].intake;
+  assert.notEqual(actual.maskPath, first.maskPath);
+  assert.deepEqual(await readFile(actual.maskPath), webmMask);
+  assert.deepEqual(await readFile(first.maskPath), movMask);
+  for (const output of [actual.colorPath, actual.maskPath]) {
+    assert.equal(JSON.parse(await readFile(`${output}.json`, "utf8")).input, await realpath(webm));
+  }
+  const again = await prepareAlphaLayers(edit, { projectRoot: root });
+  assert.deepEqual(again.edit, prepared.edit);
+  assert.equal(again.layerResults[0].intake.skipped, true);
+});
+
+test("alpha intake reuses a legacy verification across processes until a file changes", {
+  skip: process.platform === "win32" && "the test wraps ffprobe with an executable script",
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akari-alpha-legacy-verification-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, "person.webm");
+  generateAlphaWebm(input);
+  const first = await ensureAlphaIntake(input, { ffmpeg, ffprobe });
+  assert.equal(first.ok, true, first.reason);
+  const original = await Promise.all([first.colorPath, first.maskPath].map(file => readFile(file)));
+  for (const output of [first.colorPath, first.maskPath]) await rm(`${output}.json`);
+
+  const probeLog = join(root, "frame-count.log");
+  const wrapper = join(root, "ffprobe.mjs");
+  await writeFile(wrapper, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const args = process.argv.slice(2);
+if (args.includes("-count_frames")) appendFileSync(${JSON.stringify(probeLog)}, args.at(-1) + "\\n");
+const result = spawnSync(${JSON.stringify(ffprobe)}, args, { stdio: "inherit" });
+process.exitCode = result.status ?? 1;
+`, { mode: 0o700 });
+
+  const moduleUrl = new URL("../src/alpha-intake.mjs", import.meta.url).href;
+  const reload = () => {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { ensureAlphaIntake } from ${JSON.stringify(moduleUrl)};
+      const result = await ensureAlphaIntake(${JSON.stringify(input)}, ${JSON.stringify({ ffmpeg, ffprobe: wrapper })});
+      console.log(JSON.stringify(result));
+    `], { encoding: "utf8", timeout: 30_000 });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    return JSON.parse(result.stdout);
+  };
+  const firstReuse = reload();
+  assert.equal(firstReuse.ok, true, firstReuse.reason);
+  assert.equal(firstReuse.skipped, true);
+  assert.ok((await readFile(probeLog, "utf8")).includes(first.maskPath));
+  await writeFile(probeLog, "");
+  const secondReuse = reload();
+  assert.equal(secondReuse.ok, true, secondReuse.reason);
+  assert.equal(secondReuse.skipped, true);
+  assert.equal(await readFile(probeLog, "utf8"), "", "repeat intake must avoid frame counting");
+  for (const [index, output] of [first.colorPath, first.maskPath].entries()) {
+    assert.deepEqual(await readFile(output), original[index]);
+    await assert.rejects(stat(`${output}.json`), { code: "ENOENT" });
+  }
+
+  await writeFile(first.maskPath, "no longer a valid mask");
+  const changed = reload();
+  assert.equal(changed.ok, true, changed.reason);
+  assert.notEqual(changed.maskPath, first.maskPath);
+  assert.equal(changed.colorPath, first.colorPath);
+  assert.equal(await readFile(first.maskPath, "utf8"), "no longer a valid mask");
+  assert.ok((await readFile(probeLog, "utf8")).includes(first.maskPath));
+});
+
+test("a foreign alpha marker leaves its unmarked companion in place", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "akari-alpha-legacy-origin-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const mov = join(root, "person.mov");
+  const webm = join(root, "person.webm");
+  generateAlphaMov(mov);
+  generateAlphaWebm(webm);
+  const previous = await ensureAlphaIntake(mov, { ffmpeg, ffprobe });
+  assert.equal(previous.ok, true, previous.reason);
+  const foreignMask = await readFile(previous.maskPath);
+  await rm(mov);
+  await rm(`${previous.maskPath}.json`);
+
+  const next = await ensureAlphaIntake(webm, { ffmpeg, ffprobe });
+  assert.equal(next.ok, true, next.reason);
+  assert.notEqual(next.maskPath, previous.maskPath);
+  assert.deepEqual(await readFile(previous.maskPath), foreignMask);
+  assert.equal(JSON.parse(await readFile(`${next.maskPath}.json`, "utf8")).input, webm);
+});
+
+test("alpha intake retains unmarked derivatives next to a declared legacy alias", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "akari-alpha-legacy-alias-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, "person.webm");
+  const alias = join(root, "alias.webm");
+  generateAlphaWebm(input);
+  await symlink(input, alias);
+  const old = await ensureAlphaIntake(input, {
+    ffmpeg, ffprobe, colorOut: colorPathFor(alias), maskOut: alphaMaskPathFor(alias),
+  });
+  assert.equal(old.ok, true, old.reason);
+  for (const file of [old.colorPath, old.maskPath]) await rm(`${file}.json`);
+  const before = await Promise.all([old.colorPath, old.maskPath].map(file => readFile(file)));
+
+  const edit = { layers: [{ id: "person", src: "alias.webm" }] };
+  const result = await prepareAlphaLayers(edit, { projectRoot: root });
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.edit.layers, [{ id: "person", src: "alias.color.mp4", mask: "alias.mask.mp4" }]);
+  assert.equal(result.layerResults[0].intake.skipped, true);
+  for (const [index, file] of [old.colorPath, old.maskPath].entries()) {
+    assert.deepEqual(await readFile(file), before[index]);
+    await assert.rejects(stat(`${file}.json`), { code: "ENOENT" });
+  }
+  await assert.rejects(stat(colorPathFor(input)), { code: "ENOENT" });
+  await assert.rejects(stat(alphaMaskPathFor(input)), { code: "ENOENT" });
 });
