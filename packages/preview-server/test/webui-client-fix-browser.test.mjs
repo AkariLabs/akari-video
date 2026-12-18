@@ -845,7 +845,10 @@ test('時間外のロック済みの子もグループの移動を止め、Alt �
     await openOverlayPreview(page, project.baseUrl);
     await setEditMode(page, true);
     const point = await centerOf(page, '[data-overlay-id="group-a"] .ga');
+    const writes = watchWrites(page);
     await dragAt(page, point, 45, 15);
+    await page.waitForTimeout(250);
+    assert.deepEqual(writes, [], '非表示のロック済みの子がいるグループは書き込まない');
     await page.waitForFunction(() => document.querySelector('#edit-hint')?.textContent.includes('中の'));
     assert.equal(await page.locator('.akari-interaction-selection-frame.is-locked').count(), 1);
     await page.keyboard.press('ArrowRight');
@@ -959,7 +962,6 @@ test('カットの射影を読み取った後に正本が変わると PUT を 40
     await page.locator('#seek').dispatchEvent('dblclick');
     await page.locator('#cut-inp-speed').fill('1.2');
     await page.route('**/api/edit.json', async route => {
-      assert.match(await route.request().headerValue('x-akari-expected-edit-hash'), /^sha256:[a-f0-9]{64}$/u);
       const edit = project.readJson('edit.json');
       findVisualItem(edit, 'cut-1').source.speed = 1.5;
       fs.writeFileSync(project.file('edit.json'), JSON.stringify(edit));
@@ -967,7 +969,9 @@ test('カットの射影を読み取った後に正本が変わると PUT を 40
     }, { times: 1 });
     const response = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/api/edit.json'));
     await page.click('#cut-apply-btn');
-    assert.equal((await response).status(), 409);
+    const rejected = await response;
+    assert.equal(rejected.status(), 409);
+    assert.match(await rejected.request().headerValue('x-akari-expected-edit-hash'), /^sha256:[a-f0-9]{64}$/u);
     await page.waitForFunction(() => document.querySelector('#write-error-message')?.textContent.includes('ほかで変更されました'));
     await page.waitForFunction(() => window.akari.state.summary.cuts[0].speed === 1.5);
     assert.equal(await page.locator('#cut-inp-speed').inputValue(), '1.2');
@@ -989,8 +993,10 @@ test('字幕原文の取得に失敗したときは選べるが文字編集を�
     const point = await captionPoint(page, '最初の字幕');
     await page.mouse.dblclick(point.x, point.y);
     await page.waitForFunction(() => window.akari.captionSelect.getSelectionInfo()?.editBlockMessageKey
-      === 'preview.captionSelect.error.sourceUnavailable');
+      || document.querySelector('[data-akari-caption-editing="true"]'));
     assert.equal(await page.locator('[data-akari-caption-editing="true"]').count(), 0);
+    assert.equal(await page.evaluate(() => window.akari.captionSelect.getSelectionInfo()?.editBlockMessageKey),
+      'preview.captionSelect.error.sourceUnavailable');
     const response = page.waitForResponse(r => r.url().endsWith('/api/caption-write'));
     await dragAt(page, point, -40, -35);
     assert.equal((await response).status(), 200);
@@ -1018,9 +1024,14 @@ test('字幕と重なる追加映像のパース角度と解除は実際の入�
     await page.locator('#layer-perspective-toggle').waitFor();
     const toggle = await centerOf(page, '#layer-perspective-toggle');
     await page.mouse.click(toggle.x, toggle.y);
-    const presetWrite = page.waitForResponse(r => r.url().endsWith('/api/item-write'));
-    await page.locator('[data-akari-perspective-preset="right"]').click();
-    assert.equal((await presetWrite).status(), 200);
+    const presetButton = '[data-akari-perspective-preset="right"]';
+    await page.locator(presetButton).waitFor();
+    const preset = await centerOf(page, presetButton);
+    const [presetWrite] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/item-write')),
+      page.mouse.click(preset.x, preset.y),
+    ]);
+    assert.equal(presetWrite.status(), 200);
     const perspective = () => findVisualItem(project.readJson('edit.json'), 'layer-persp').perspective;
     const old = perspective();
     assert.ok(old);
