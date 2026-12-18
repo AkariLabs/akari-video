@@ -26,7 +26,106 @@ const Host = vm.runInNewContext('(class {' + compiled.slice(start, end) + '})', 
   preview_text_1: require('../lib/common/preview-text.js'),
   caption_plate_handles_1: { persistCaptionPlateTransform },
   preview_duplicate_fallback_1: { duplicatePreviewCaptionSource },
+  preview_host_values_1: require('../lib/browser/preview-host-values.js'),
+  edit_store_1: require('@akari-video/edit-store'),
   caption_zone_write_1: captions
+});
+
+async function captionTextSession(t) {
+  const directory = await fs.mkdtemp(join(tmpdir(), 'preview-caption-text-session-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'captions.json');
+  const before = JSON.stringify({ captions: [
+    { id: 'c-0001', start: 0, end: 1, text: '東京', edited: false }
+  ] }, null, 2) + '\n';
+  await fs.writeFile(path, before);
+  const read = () => fs.readFile(path, 'utf8');
+  const service = new AkariAnnotationsServiceImpl();
+  const host = new Host();
+  const history = [];
+  host.readText = read;
+  host.commandRegistry = { executeCommand: async (id, editUri, request) => {
+    assert.equal(id, 'akari.annotations.writePreviewCaptionSnapshot');
+    return service.writeEditSnapshot({ ...request, editUri, projectRootUri: pathToFileURL(directory).toString() });
+  } };
+  host.captionTextSessions = new Map();
+  host.markRecentWrite = () => {};
+  host.refreshCaptionsAfterHistoryWrite = () => {};
+  host.queueCaptionsUpdate = () => {};
+  host.notifyCaptionWrite = (_widget, _uri, before, after) => history.push({ before, after });
+  host.previewService = { lintEditCandidate: async () => ({ pass: true }) };
+  let response;
+  const widget = { akariPreviewEditUri: pathToFileURL(join(directory, 'edit.json')),
+    akariPreviewCaptionsUri: pathToFileURL(path), sendMessage: value => { response = value; } };
+  const write = async (patch, phase) => {
+    await host.handleCaptionWrite(widget, { requestId: 'write', captionId: 'c-0001', patch, phase });
+    return response;
+  };
+  const save = async (patch, phase) => {
+    const result = await write(patch, phase);
+    assert.equal(result.ok, true, result.error);
+  };
+  const bold = { kind: 'style', from: 2, to: 3, style: { font_weight: 900 } };
+  const draftText = { before: '東京', current: '東京駅' };
+  const cue = async () => JSON.parse(await read()).captions[0];
+  return { directory, before, read, history, cue, write, save, bold, draftText };
+}
+
+test('preview text draft, run formatting and more typing commit as one history entry', async t => {
+  const f = await captionTextSession(t);
+  await f.save({ text: '東京駅' }, 'draft');
+  await f.save({ run: f.bold, draftText: f.draftText }, 'draft');
+  await f.save({ run: { ...f.bold, style: { color: '#ff0000', scale: 1.2 } }, draftText: f.draftText }, 'draft');
+  await f.save({ text: '東京駅です' }, 'draft');
+  await f.save({ text: '東京駅です' }, 'commit');
+
+  assert.equal((await f.cue()).text, '東京駅です');
+  assert.deepEqual((await f.cue()).runs, [{ from: 2, to: 3,
+    style: { font_weight: 900, color: '#ff0000', scale: 1.2 } }]);
+  assert.deepEqual(f.history, [{ before: f.before, after: await f.read() }]);
+});
+
+test('preview Esc restores the bytes before typing and formatting, including before the draft timer fires', async t => {
+  const f = await captionTextSession(t);
+  await f.save({ run: f.bold, draftText: f.draftText }, 'draft');
+  assert.equal((await f.cue()).text, '東京駅');
+  assert.deepEqual((await f.cue()).runs, [{ from: 2, to: 3, style: { font_weight: 900 } }]);
+  await f.save({ text: '東京' }, 'cancel');
+  assert.equal(await f.read(), f.before);
+  assert.deepEqual(f.history, []);
+});
+
+test('the first range style write rejects text changed since the preview editor opened', async t => {
+  const f = await captionTextSession(t);
+  const externalSource = f.before.replace('東京', '大阪');
+  await writeProjectFilesGuarded(f.directory, { 'captions.json': externalSource },
+    { expectedHashes: { 'captions.json': projectFileHash(f.before) } });
+  const bold = { ...f.bold, from: 0, to: 2 };
+  const rejected = await f.write({ run: bold, draftText: { before: '東京', current: '東京' } }, 'draft');
+  assert.equal(rejected.ok, false);
+  assert.equal(await f.read(), externalSource);
+  assert.deepEqual(f.history, []);
+});
+
+test('preview commit detects another writer’s runs and a reopened edit starts from the saved file', async t => {
+  const f = await captionTextSession(t);
+  await f.save({ text: '東京駅' }, 'draft');
+  const current = await f.read();
+  const external = { from: 0, to: 2, style: { color: '#00ff00' } };
+  const next = JSON.parse(current);
+  next.captions[0].runs = [external];
+  const externalSource = JSON.stringify(next, null, 2) + '\n';
+  await writeProjectFilesGuarded(f.directory, { 'captions.json': externalSource },
+    { expectedHashes: { 'captions.json': projectFileHash(current) } });
+
+  const rejected = await f.write({ text: '東京駅前' }, 'commit');
+  assert.equal(rejected.ok, false);
+  assert.equal(await f.read(), externalSource);
+  assert.deepEqual(f.history, []);
+
+  await f.save({ text: '東京駅です' }, 'commit');
+  assert.deepEqual((await f.cue()).runs, [external]);
+  assert.deepEqual(f.history, [{ before: externalSource, after: await f.read() }]);
 });
 
 test('caption edge width reaches the undo command and refreshes preview after success', async () => {
