@@ -342,12 +342,26 @@ test('Web UI で字幕行を選び、文字・位置・大きさ・折り返し�
     await page.keyboard.press(commitKey);
     assert.equal((await textResponse).status(), 200);
     await waitForCheck(() => findCaption('c-0001')?.text === '直した字幕', 5000, 'caption text saved');
-    await openPreview(page);
-    await seekCaption(page, 1, '直した字幕');
-    assert.ok((await page.textContent('#caption-plate')).includes('直した字幕'));
+    const readback = await context.newPage();
+    try {
+      await openPreview(readback);
+      await seekCaption(readback, 1, '直した字幕');
+      assert.ok((await readback.textContent('#caption-plate')).includes('直した字幕'));
+      await readback.click('#edit-toggle');
+      const foreignRestores = [];
+      readback.on('request', request => {
+        if (request.url().endsWith('/api/edit-history/restore')) foreignRestores.push(request.url());
+      });
+      await readback.keyboard.press(undoKey);
+      await readback.waitForTimeout(300);
+      assert.deepEqual(foreignRestores, [], '新しく開いたタブは共有の履歴を自分の Undo に入れない');
+      assert.equal(findCaption('c-0001')?.text, '直した字幕');
+    } finally {
+      await readback.close();
+    }
 
-    // Undo で文字の変更を 1 手戻せる（元に戻すは編集 ON のときだけ。再読み込み直後は編集 OFF）
-    await page.click('#edit-toggle');
+    // 編集を保存したタブでは自分の文字変更を 1 手戻せる。
+    await page.bringToFront();
     const undoResponse = page.waitForResponse(response => response.url().endsWith('/api/edit-history/restore'));
     await page.keyboard.press(undoKey);
     assert.equal((await undoResponse).status(), 200);

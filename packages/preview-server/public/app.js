@@ -575,6 +575,7 @@ window.akari.showMovementBlocker = blocker => showHint(movementBlockerMessage(bl
       showHint,
       showWriteError,
       clearWriteError,
+      isForeignControlAt: (x, y) => Boolean(layerControlAt(x, y)),
       fetch: (url, init) => (url === '/api/caption-write' ? historyTrackedFetch(url, init) : fetch(url, init)),
       refreshCaptions: refreshCaptionsFromServer,
       pauseForEdit: () => { if (isPlaying) pause(); },
@@ -1572,7 +1573,7 @@ layerCropToggle.addEventListener('pointerup', (e) => {
 // クロップのハンドルや切り替え・パースのボタンへ押下が届かず、字幕が選ばれて動いていた。
 // 操作 UI の上の押下は、字幕の選択より先（モジュールの読み込み時に登録する window の capture）に
 // 座標で拾って操作 UI へ渡す（操作 UI の上では字幕の当たり判定をしない）。
-const LAYER_CONTROL_SELECTOR = '[data-akari-crop-handle], #layer-crop-toggle, #layer-perspective-toggle, [data-akari-perspective-preset]';
+const LAYER_CONTROL_SELECTOR = '[data-akari-crop-handle], #layer-crop-toggle, #layer-perspective-toggle, [data-akari-perspective-preset], #layer-perspective-angle, #layer-perspective-clear';
 function layerControlAt(x, y) {
   for (const el of document.elementsFromPoint(x, y)) {
     const control = el.closest?.(LAYER_CONTROL_SELECTOR);
@@ -1584,7 +1585,7 @@ window.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || penActive || !canModifyPreviewItems()) return;
   if (e.target?.closest?.(LAYER_CONTROL_SELECTOR)) return; // 操作 UI へ直接届いている
   const control = layerControlAt(e.clientX, e.clientY);
-  if (!control) return;
+  if (!control || control.id === 'layer-perspective-angle') return;
   e.preventDefault();
   e.stopImmediatePropagation();
   control.dispatchEvent(new PointerEvent('pointerdown', {
@@ -1720,7 +1721,7 @@ layerPerspectiveToggle.style.cssText = 'position:absolute;display:none;width:22p
 const layerPerspectivePanel = document.createElement('div');
 layerPerspectivePanel.id = 'layer-perspective-panel';
 layerPerspectivePanel.setAttribute('data-akari-interaction', '1');
-layerPerspectivePanel.style.cssText = 'position:absolute;display:none;flex-direction:column;gap:6px;padding:8px;width:168px;box-sizing:border-box;border-radius:6px;border:1px solid #4da3ff;background:rgba(20,20,20,0.92);color:#cfe6ff;font-size:11px;pointer-events:auto;user-select:none;z-index:1003;';
+layerPerspectivePanel.style.cssText = 'position:absolute;display:none;flex-direction:column;gap:6px;padding:8px;width:168px;max-width:calc(100% - 8px);box-sizing:border-box;border-radius:6px;border:1px solid #4da3ff;background:rgba(20,20,20,0.92);color:#cfe6ff;font-size:11px;pointer-events:auto;user-select:none;z-index:1003;';
 const perspectivePresetsRow = document.createElement('div');
 perspectivePresetsRow.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:4px;';
 const PERSPECTIVE_PRESETS = [['right', '右奥'], ['left', '左奥'], ['top', '上奥'], ['bottom', '下奥']];
@@ -1739,23 +1740,26 @@ const perspectiveAngleLabel = document.createElement('span');
 perspectiveAngleLabel.textContent = '角度';
 const layerPerspectiveAngleInput = document.createElement('input');
 layerPerspectiveAngleInput.type = 'range';
+layerPerspectiveAngleInput.id = 'layer-perspective-angle';
 layerPerspectiveAngleInput.min = '0';
 layerPerspectiveAngleInput.max = '75';
 layerPerspectiveAngleInput.step = '1';
 layerPerspectiveAngleInput.value = '30';
 layerPerspectiveAngleInput.style.flex = '1';
+layerPerspectiveAngleInput.style.minWidth = '0';
 const layerPerspectiveAngleValueEl = document.createElement('span');
 layerPerspectiveAngleValueEl.textContent = '30°';
 perspectiveAngleRow.append(perspectiveAngleLabel, layerPerspectiveAngleInput, layerPerspectiveAngleValueEl);
 const layerPerspectiveClearButton = document.createElement('button');
 layerPerspectiveClearButton.type = 'button';
+layerPerspectiveClearButton.id = 'layer-perspective-clear';
 layerPerspectiveClearButton.textContent = 'パースを解除';
 layerPerspectiveClearButton.style.cssText = 'align-self:flex-end;border:none;background:none;color:#ff8a8a;font-size:11px;cursor:pointer;padding:2px 4px;';
 layerPerspectivePanel.append(perspectivePresetsRow, perspectiveAngleRow, layerPerspectiveClearButton);
 
 function positionLayerPerspectiveToggle(el) {
   if (!layerPerspectiveToggle.parentElement) layerContainer.appendChild(layerPerspectiveToggle);
-  if (!layerPerspectivePanel.parentElement) layerContainer.appendChild(layerPerspectivePanel);
+  if (!layerPerspectivePanel.parentElement) previewStage.appendChild(layerPerspectivePanel);
   if (!el) {
     layerPerspectiveToggle.style.display = 'none';
     if (perspectivePanelOpen) setPerspectivePanelOpen(false);
@@ -1768,8 +1772,12 @@ function positionLayerPerspectiveToggle(el) {
   layerPerspectiveToggle.style.left = `${box.offsetLeft + box.offsetWidth + 4}px`;
   layerPerspectiveToggle.style.top = `${Math.max(4, box.offsetTop - 26) + 26 + 4}px`;
   if (perspectivePanelOpen) {
-    layerPerspectivePanel.style.left = layerPerspectiveToggle.style.left;
-    layerPerspectivePanel.style.top = `${parseFloat(layerPerspectiveToggle.style.top) + 26 + 4}px`;
+    const left = Math.min(parseFloat(layerPerspectiveToggle.style.left),
+      previewStage.clientWidth - layerPerspectivePanel.offsetWidth - 4);
+    const top = Math.min(parseFloat(layerPerspectiveToggle.style.top) + 30,
+      previewStage.clientHeight - layerPerspectivePanel.offsetHeight - 4);
+    layerPerspectivePanel.style.left = `${Math.max(0, left)}px`;
+    layerPerspectivePanel.style.top = `${Math.max(0, top)}px`;
   }
 }
 

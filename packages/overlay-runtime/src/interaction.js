@@ -5725,6 +5725,8 @@ function elementBoxCompanions(style, parentStyle, width, height) {
 
   function beginEdit(container, element, point) {
     if (interactionReadOnly) return false;
+    const slot = element.closest('[data-akari-slot]');
+    if (container.contains(slot) && slotNameForElement(slot)) element = slot;
     const slotName = slotNameForElement(element);
     const part = window.akari.state?.summary?.overlays?.find(
       overlay => String(overlay.id) === container.dataset.overlayId

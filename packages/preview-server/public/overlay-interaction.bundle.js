@@ -5745,6 +5745,8 @@
     }
     function beginEdit(container, element, point) {
       if (interactionReadOnly) return false;
+      const slot = element.closest("[data-akari-slot]");
+      if (container.contains(slot) && slotNameForElement(slot)) element = slot;
       const slotName = slotNameForElement(element);
       const part = window.akari.state?.summary?.overlays?.find(
         (overlay) => String(overlay.id) === container.dataset.overlayId
@@ -5775,7 +5777,7 @@
         element,
         ...splitHost ? [splitHost] : [],
         ...mirrorSyncScope(container, element)?.querySelectorAll('[data-mirror="text"]') ?? [],
-        ...[...container.querySelectorAll("[data-akari-slot]")].filter((slot) => slotName && slot.getAttribute("data-akari-slot") === slotName)
+        ...[...container.querySelectorAll("[data-akari-slot]")].filter((slot2) => slotName && slot2.getAttribute("data-akari-slot") === slotName)
       ]);
       const originalContents = [...affected].filter((candidate) => ![...affected].some((parent) => parent !== candidate && parent.contains(candidate))).map((candidate) => {
         const clone = candidate.cloneNode(true);

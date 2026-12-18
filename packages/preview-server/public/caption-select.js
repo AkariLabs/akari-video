@@ -314,6 +314,7 @@ export function createCaptionSelectController(options = {}) {
   const onSelect = options.onSelect ?? (() => {});
   const onDeselect = options.onDeselect ?? (() => {});
   const onSelectionChange = options.onSelectionChange ?? (() => {});
+  const isForeignControlAt = options.isForeignControlAt ?? (() => false);
   const showHint = options.showHint ?? (() => {});
   const showWriteError = options.showWriteError ?? (() => {});
   const clearWriteError = options.clearWriteError ?? (() => {});
@@ -504,7 +505,7 @@ export function createCaptionSelectController(options = {}) {
   }
 
   function checkEditable(root, entry) {
-    if (!root) return { editable: true };
+    if (!root) return { editable: false, messageKey: 'preview.captionSelect.error.sourceUnavailable' };
     const source = findSourceCaption(root, entry.sourceId);
     if (!source) return { editable: false, messageKey: 'preview.captionSelect.error.notFound' };
     const runs = Array.isArray(source.runs) && source.runs.length > 0;
@@ -537,7 +538,7 @@ export function createCaptionSelectController(options = {}) {
   async function loadSourceRoot() {
     if (sourceRootLoaded) return sourceRoot;
     if (!sourceRootPromise) {
-      sourceRootPromise = (async () => {
+      const request = (async () => {
         try {
           if (typeof fetchImpl !== 'function') return null;
           const response = await fetchImpl('/captions.json', { cache: 'no-store' });
@@ -547,11 +548,13 @@ export function createCaptionSelectController(options = {}) {
           return null;
         }
       })().then(root => {
+        if (sourceRootPromise !== request) return loadSourceRoot();
         sourceRoot = root;
-        sourceRootLoaded = true;
+        sourceRootLoaded = root !== null;
         sourceRootPromise = null;
         return root;
       });
+      sourceRootPromise = request;
     }
     return sourceRootPromise;
   }
@@ -1117,8 +1120,9 @@ export function createCaptionSelectController(options = {}) {
     refreshSelectionBox();
   }
 
-  function isForeignControl(target) {
-    const control = target?.closest?.('[data-akari-interaction], button, input, select, textarea, [contenteditable="true"]');
+  function isForeignControl(event) {
+    if (isForeignControlAt(event.clientX, event.clientY)) return true;
+    const control = event.target?.closest?.('[data-akari-interaction], button, input, select, textarea, [contenteditable="true"]');
     if (!control) return false;
     return !(box && (control === box || box.contains?.(control)));
   }
@@ -1145,7 +1149,7 @@ export function createCaptionSelectController(options = {}) {
     // ほかの操作 UI（追加映像のクロップのハンドル・パースのボタン、部品の選択枠のハンドル、
     // ボタンや入力欄）の上では字幕の当たり判定をしない。字幕は座標だけで判定するので、
     // 重なっていると対象のハンドラへ届く前に字幕が横取りしていた。
-    if (isForeignControl(event.target)) return;
+    if (isForeignControl(event)) return;
     const entry = hitCaptionAt(event.clientX, event.clientY);
     if (!entry) {
       if (activeEdit) {
@@ -1181,6 +1185,7 @@ export function createCaptionSelectController(options = {}) {
       event.stopPropagation?.();
       return;
     }
+    if (isForeignControl(event)) return;
     const entry = hitCaptionAt(event.clientX, event.clientY);
     if (!entry) return;
     event.preventDefault?.();
@@ -1211,6 +1216,7 @@ export function createCaptionSelectController(options = {}) {
       event.stopPropagation?.();
       return;
     }
+    if (isForeignControl(event)) return;
     const entry = hitCaptionAt(event.clientX, event.clientY);
     if (entry) {
       event.preventDefault?.();

@@ -209,7 +209,25 @@ test('字幕 A→B → 元に戻す → C → やり直し で C のまま（新
     await waitForCheck(() => captionText(project, 'c-0001') === '最初の字幕', 5000, 'undo to A');
     await seekTo(page, 1, '最初の字幕');
 
-    assert.equal((await editCaptionText(page, '最初の字幕', '三度目の字幕')).status(), 200);
+    const saveReached = Promise.withResolvers();
+    const releaseSave = Promise.withResolvers();
+    await page.route('**/api/caption-write', async route => {
+      const response = await route.fetch();
+      saveReached.resolve();
+      await releaseSave.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const saving = editCaptionText(page, '最初の字幕', '三度目の字幕');
+    const earlyRestores = watchWrites(page);
+    try {
+      await saveReached.promise;
+      await page.keyboard.press(redoKey);
+      await page.waitForTimeout(300);
+      assert.ok(!earlyRestores.includes('/api/edit-history/restore'), '保存の応答を待つ間は復元しない');
+    } finally {
+      releaseSave.resolve();
+    }
+    assert.equal((await saving).status(), 200);
     await waitForCheck(() => captionText(project, 'c-0001') === '三度目の字幕', 5000, 'C saved');
     await seekTo(page, 1, '三度目の字幕');
 
@@ -439,6 +457,8 @@ test('ロック: 1 つのロックしたグループとその中の部品は選�
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => window.akari.interaction?.selectedId === 'group-a');
     await dragAt(page, groupPoint, 40, 25);
+    await page.waitForFunction(() => document.querySelector('#edit-hint')?.textContent.includes('親「ロックしたグループ」'));
+    assert.match(await page.textContent('#edit-hint'), /ロック中/u);
     await page.waitForTimeout(700);
     assert.deepEqual(writes, [], 'ロックしたグループの中の部品も書き込まない');
   });
@@ -609,6 +629,12 @@ test('未展開の部品袋は Web UI では 1 つの部品として選べて枠
     await page.waitForFunction(() => Boolean(window.akari?.interaction && window.akari?.state?.summary?.tree?.length > 0
       && document.querySelector('[data-overlay-id="bag"] [data-akari-part="A"]')));
     await setEditMode(page, true);
+    await page.waitForFunction(() => {
+      const part = document.querySelector('[data-overlay-id="bag"] [data-akari-part="A"]');
+      if (!part) return false;
+      const box = part.getBoundingClientRect();
+      return document.elementsFromPoint(box.x + box.width / 2, box.y + box.height / 2).includes(part);
+    });
     const partPoint = await centerOf(page, '[data-overlay-id="bag"] [data-akari-part="A"]');
     await page.mouse.click(partPoint.x, partPoint.y);
     await page.waitForFunction(() => Boolean(window.akari.interaction?.selectedId));
@@ -749,6 +775,325 @@ test('字幕と重なる追加映像のクロップのハンドルは、字幕�
       const item = project.readJson('edit.json').tracks.find(track => track.id === 'v3').items[0];
       return Boolean(item.crop) || Boolean(item.source?.crop);
     }, 5000, 'crop saved');
+  } finally {
+    await context.close();
+  }
+});
+
+function findVisualItem(edit, id) {
+  const visit = items => {
+    for (const item of items) {
+      if (item.id === id) return item;
+      const found = visit(item.items ?? []);
+      if (found) return found;
+    }
+  };
+  return visit(edit.tracks.flatMap(track => track.items ?? []));
+}
+
+async function saveOverlayText(page, text) {
+  const editor = page.locator('[data-akari-interaction-editing="true"]');
+  await editor.fill(text);
+  const response = page.waitForResponse(r => r.url().endsWith('/api/item-write'));
+  await editor.press('Enter');
+  return response;
+}
+
+test('ロック中の文字枠はダブルクリックと Enter で保存でき、HTML 経路はどちらでも開かない', { timeout: 60000 }, async () => {
+  const files = { ...LOCK_FILES, 'overlays/locked.html': LOCK_FILES['overlays/locked.html']
+    .replace('class="locked"', 'class="locked" data-akari-slot="label"')
+    .replace('>ロック中の文字</div>', '><strong>ロック中の文字</strong></div>') };
+  const project = await startProject({ edit: lockEdit(), files });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const page = await context.newPage();
+    await openOverlayPreview(page, project.baseUrl);
+    await setEditMode(page, true);
+    const point = await centerOf(page, '[data-overlay-id="overlay-locked"] .locked strong');
+    const before = findVisualItem(project.readJson('edit.json'), 'overlay-locked');
+    await page.mouse.dblclick(point.x, point.y);
+    assert.equal((await saveOverlayText(page, 'ダブルクリック')).status(), 200);
+    await page.waitForFunction(() => document.querySelector('[data-akari-slot="label"]')?.textContent === 'ダブルクリック');
+    await page.mouse.click(point.x, point.y);
+    await page.keyboard.press('Enter');
+    assert.equal((await saveOverlayText(page, 'Enter')).status(), 200);
+    const after = findVisualItem(project.readJson('edit.json'), 'overlay-locked');
+    assert.deepEqual(after, { ...before, source: { ...before.source, params: { label: 'Enter' } } });
+    assert.equal(fs.readFileSync(project.file('overlays/locked.html'), 'utf8'), files['overlays/locked.html']);
+
+    const plain = await centerOf(page, '[data-overlay-id="overlay-locked"] .locked-2');
+    await page.mouse.dblclick(plain.x, plain.y);
+    assert.equal(await page.locator('[data-akari-interaction-editing="true"]').count(), 0);
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('[data-akari-interaction-editing="true"]').count(), 0);
+  } finally {
+    await context.close();
+  }
+});
+
+test('時間外のロック済みの子もグループの移動を止め、Alt ドラッグは部品とグループを複製する', { timeout: 60000 }, async () => {
+  const edit = lockEdit();
+  const group = findVisualItem(edit, 'group-locked');
+  delete group.locked;
+  Object.assign(group.items[1], { at: 150, duration: 100, locked: true, hidden: true, opacity: 0 });
+  const project = await startProject({ edit, files: LOCK_FILES });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const page = await context.newPage();
+    await openOverlayPreview(page, project.baseUrl);
+    await setEditMode(page, true);
+    const point = await centerOf(page, '[data-overlay-id="group-a"] .ga');
+    await dragAt(page, point, 45, 15);
+    await page.waitForFunction(() => document.querySelector('#edit-hint')?.textContent.includes('中の'));
+    assert.equal(await page.locator('.akari-interaction-selection-frame.is-locked').count(), 1);
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(450);
+    assert.deepEqual(findVisualItem(project.readJson('edit.json'), 'group-locked'), group);
+    for (const [id, hit] of [
+      ['group-locked', point],
+      ['overlay-locked', await centerOf(page, '[data-overlay-id="overlay-locked"] .locked')],
+    ]) {
+      const response = page.waitForResponse(r => r.url().endsWith('/api/item-write'));
+      await page.keyboard.down('Alt');
+      try { await dragAt(page, hit, 55, 25); } finally { await page.keyboard.up('Alt'); }
+      const saved = await response;
+      assert.equal(saved.status(), 200, await saved.text());
+      const doc = project.readJson('edit.json');
+      assert.deepEqual(findVisualItem(doc, id), findVisualItem(edit, id));
+      assert.equal(findVisualItem(doc, `${id}-copy-1`)?.locked, false);
+      assert.notEqual(findVisualItem(doc, `${id}-copy-1`)?.transform?.x, 0);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test('同じ断片の別の文字を二つのタブで編集すると後の保存は 409 になり、先の変更を読み直す', { timeout: 60000 }, async () => {
+  const edit = lockEdit();
+  delete findVisualItem(edit, 'overlay-locked').locked;
+  const project = await startProject({ edit, files: LOCK_FILES });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const first = await context.newPage();
+    const second = await context.newPage();
+    for (const [page, selector] of [[first, '.locked'], [second, '.locked-2']]) {
+      await openOverlayPreview(page, project.baseUrl);
+      await setEditMode(page, true);
+      const point = await centerOf(page, `[data-overlay-id="overlay-locked"] ${selector}`);
+      await page.mouse.dblclick(point.x, point.y);
+      await page.waitForSelector('[data-akari-interaction-editing="true"]');
+    }
+    const writes = watchWrites(second);
+    const saved = await saveOverlayText(first, 'First');
+    assert.equal(saved.status(), 200, await saved.text());
+    const rejected = await saveOverlayText(second, 'Second');
+    assert.equal(rejected.status(), 409);
+    assert.match(await saved.request().headerValue('x-akari-expected-fragment-hash'), /^sha256:[a-f0-9]{64}$/u);
+    await second.waitForFunction(() => document.querySelector('#write-error-message')?.textContent.includes('ほかで変更されました'));
+    await second.waitForFunction(() => document.querySelector('[data-overlay-id="overlay-locked"] .locked')?.textContent === 'First');
+    assert.deepEqual(writes, ['/api/item-write']);
+    const html = fs.readFileSync(project.file('overlays/locked.html'), 'utf8');
+    assert.match(html, /First/u);
+    assert.match(html, /二つ目/u);
+    assert.doesNotMatch(html, /Second/u);
+  } finally {
+    await context.close();
+  }
+});
+
+test('他タブの変更は履歴の境界になり、通知が届かなくても期待ハッシュで復元を止める', { timeout: 60000 }, async () => {
+  const project = await startProject();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const first = await context.newPage();
+    const second = await context.newPage();
+    for (const page of [first, second]) {
+      await openPreview(page, project.baseUrl);
+      await seekTo(page, 1, '最初の字幕');
+      await setEditMode(page, true);
+    }
+    await second.bringToFront();
+    assert.equal((await editCaptionText(second, '最初の字幕', '他タブ')).status(), 200);
+    await seekTo(first, 1, '他タブ');
+    const writes = watchWrites(first);
+    await first.bringToFront();
+    await first.keyboard.press(undoKey);
+    await first.waitForTimeout(400);
+    assert.deepEqual(writes, []);
+    assert.equal(captionText(project, 'c-0001'), '他タブ');
+
+    // Simulate a suppressed watch notification deterministically, independent of file watcher timing.
+    await first.routeWebSocket(/.*/, () => {});
+    await first.reload();
+    await openPreview(first, project.baseUrl);
+    await seekTo(first, 1, '他タブ');
+    await setEditMode(first, true);
+    assert.equal((await editCaptionText(first, '他タブ', '自分の変更')).status(), 200);
+    const captions = project.readJson('captions.json');
+    captions.captions[1].text = '通知のない変更';
+    fs.writeFileSync(project.file('captions.json'), JSON.stringify(captions));
+    const undo = first.waitForResponse(r => r.url().endsWith('/api/edit-history/restore'));
+    await first.keyboard.press(undoKey);
+    const rejected = await undo;
+    assert.equal(rejected.status(), 409);
+    const expected = rejected.request().postDataJSON().expectedHashes;
+    for (const name of ['edit.json', 'captions.json']) assert.match(expected[name], /^sha256:[a-f0-9]{64}$/u);
+    assert.equal(captionText(project, 'c-0001'), '自分の変更');
+    assert.equal(captionText(project, 'c-0002'), '通知のない変更');
+  } finally {
+    await context.close();
+  }
+});
+
+test('カットの射影を読み取った後に正本が変わると PUT を 409 で止める', { timeout: 60000 }, async () => {
+  const project = await startProject({ edit: twoCutEdit() });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const page = await context.newPage();
+    await page.routeWebSocket(/.*/, () => {});
+    await openPreview(page, project.baseUrl);
+    await setEditMode(page, true);
+    await seekTo(page, 1);
+    await page.locator('#seek').dispatchEvent('dblclick');
+    await page.locator('#cut-inp-speed').fill('1.2');
+    await page.route('**/api/edit.json', async route => {
+      assert.match(await route.request().headerValue('x-akari-expected-edit-hash'), /^sha256:[a-f0-9]{64}$/u);
+      const edit = project.readJson('edit.json');
+      findVisualItem(edit, 'cut-1').source.speed = 1.5;
+      fs.writeFileSync(project.file('edit.json'), JSON.stringify(edit));
+      await route.continue();
+    }, { times: 1 });
+    const response = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/api/edit.json'));
+    await page.click('#cut-apply-btn');
+    assert.equal((await response).status(), 409);
+    await page.waitForFunction(() => document.querySelector('#write-error-message')?.textContent.includes('ほかで変更されました'));
+    await page.waitForFunction(() => window.akari.state.summary.cuts[0].speed === 1.5);
+    assert.equal(await page.locator('#cut-inp-speed').inputValue(), '1.2');
+    assert.equal(findVisualItem(project.readJson('edit.json'), 'cut-1').source.speed, 1.5);
+  } finally {
+    await context.close();
+  }
+});
+
+test('字幕原文の取得に失敗したときは選べるが文字編集を開かない', { timeout: 60000 }, async () => {
+  const project = await startProject();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const page = await context.newPage();
+    await page.route(url => url.pathname === '/captions.json', route => route.fulfill({ status: 503 }));
+    await openPreview(page, project.baseUrl);
+    await seekTo(page, 1, '最初の字幕');
+    await setEditMode(page, true);
+    const point = await captionPoint(page, '最初の字幕');
+    await page.mouse.dblclick(point.x, point.y);
+    await page.waitForFunction(() => window.akari.captionSelect.getSelectionInfo()?.editBlockMessageKey
+      === 'preview.captionSelect.error.sourceUnavailable');
+    assert.equal(await page.locator('[data-akari-caption-editing="true"]').count(), 0);
+    const response = page.waitForResponse(r => r.url().endsWith('/api/caption-write'));
+    await dragAt(page, point, -40, -35);
+    assert.equal((await response).status(), 200);
+  } finally {
+    await context.close();
+  }
+});
+
+test('字幕と重なる追加映像のパース角度と解除は実際の入力を受け取る', { timeout: 60000 }, async () => {
+  const edit = baseEdit();
+  edit.tracks.push({ id: 'v3', lane: 'visual', items: [
+    { id: 'layer-persp', at: 0, duration: 300, transform: { x: -125, y: 0, scale: 0.4 },
+      source: { kind: 'media', src: 'main', in: 0, out: 10 } },
+  ] });
+  const project = await startProject({ edit });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const page = await context.newPage();
+    await page.routeWebSocket(/.*/, () => {});
+    await openPreview(page, project.baseUrl);
+    await seekTo(page, 1, '最初の字幕');
+    await setEditMode(page, true);
+    const point = await centerOf(page, '[data-layer-id="layer-persp"]');
+    await page.mouse.click(point.x, point.y);
+    await page.locator('#layer-perspective-toggle').waitFor();
+    const toggle = await centerOf(page, '#layer-perspective-toggle');
+    await page.mouse.click(toggle.x, toggle.y);
+    const presetWrite = page.waitForResponse(r => r.url().endsWith('/api/item-write'));
+    await page.locator('[data-akari-perspective-preset="right"]').click();
+    assert.equal((await presetWrite).status(), 200);
+    const perspective = () => findVisualItem(project.readJson('edit.json'), 'layer-persp').perspective;
+    const old = perspective();
+    assert.ok(old);
+    // Place the caption ink under the actual control so the coordinate-based caption hit test competes for the event.
+    async function overlapCaption(selector) {
+      return page.evaluate(selector => {
+        const element = document.querySelector(selector);
+        const ink = document.querySelector('.caption-row-plate .akari-caption__line, .caption-row-plate .akari-caption__block');
+        const stage = document.getElementById('preview-stage');
+        ink.style.translate = 'none';
+        const from = ink.getBoundingClientRect();
+        const to = element.getBoundingClientRect();
+        const scale = stage.getBoundingClientRect().width / stage.offsetWidth;
+        const x = to.left + to.width * 0.8;
+        const y = to.top + to.height / 2;
+        ink.style.translate = `${(x - from.left - from.width / 2) / scale}px ${(y - from.top - from.height / 2) / scale}px`;
+        const moved = ink.getBoundingClientRect();
+        return { x, y, overlap: x >= moved.left && x <= moved.right && y >= moved.top && y <= moved.bottom,
+          reachesControl: document.elementFromPoint(x, y) === element };
+      }, selector);
+    }
+    const angle = '#layer-perspective-panel input[type="range"]';
+    const clear = '#layer-perspective-panel > button';
+    for (const control of [angle, clear]) {
+      await page.locator(control).waitFor();
+      const hit = await overlapCaption(control);
+      assert.equal(hit.overlap, true);
+      assert.equal(hit.reachesControl, true);
+      const response = page.waitForResponse(r => r.url().endsWith('/api/item-write'), { timeout: 5000 });
+      if (control === angle) await page.mouse.dblclick(hit.x, hit.y);
+      else await page.mouse.click(hit.x, hit.y);
+      assert.equal((await response).status(), 200);
+      assert.equal(await page.evaluate(() => window.akari.captionSelect.getSelectionInfo()), null);
+      if (control === angle) assert.notDeepEqual(perspective(), old);
+      else assert.equal(perspective(), undefined);
+    }
+    assert.equal(await page.locator('[data-akari-caption-editing="true"]').count(), 0);
+  } finally {
+    await context.close();
+  }
+});
+
+test('FX の射影保存も読み取った正本のハッシュを送り、競合は再送しない', { timeout: 60000 }, async () => {
+  const project = await startProject();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const page = await context.newPage();
+    await page.routeWebSocket(/.*/, () => {});
+    // Production currently registers no FX. Add one fixture entry so the browser runs the FX save path.
+    await page.route('**/api/summary', async route => {
+      const response = await route.fetch();
+      const summary = await response.json();
+      summary.cuts[0].fx = [{ id: 'fixture-fx', intensity: 0.4 }];
+      await route.fulfill({ response, json: summary });
+    });
+    await openPreview(page, project.baseUrl);
+    await page.evaluate(async () => (await import('/cut-fx.js')).FX_IDS.push('fixture-fx'));
+    await setEditMode(page, true);
+    await seekTo(page, 1);
+    const writes = watchWrites(page);
+    await page.route('**/api/edit.json', async route => {
+      const edit = project.readJson('edit.json');
+      findVisualItem(edit, 'cut-1').source.speed = 1.5;
+      fs.writeFileSync(project.file('edit.json'), JSON.stringify(edit));
+      await route.continue();
+    }, { times: 1 });
+    const response = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/api/edit.json'));
+    await page.locator('#cut-fx-controls input').fill('0.7');
+    const rejected = await response;
+    assert.equal(rejected.status(), 409);
+    assert.match(await rejected.request().headerValue('x-akari-expected-edit-hash'), /^sha256:[a-f0-9]{64}$/u);
+    await page.waitForFunction(() => document.querySelector('#write-error-message')?.textContent.includes('ほかで変更されました'));
+    await page.waitForFunction(() => window.akari.state.summary.cuts[0].speed === 1.5);
+    assert.deepEqual(writes, ['/api/edit.json']);
+    assert.equal(findVisualItem(project.readJson('edit.json'), 'cut-1').source.speed, 1.5);
   } finally {
     await context.close();
   }
