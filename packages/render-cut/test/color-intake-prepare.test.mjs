@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,6 +9,8 @@ import { applyColorIntakeToEdit } from "../../media-bin/src/color-intake.mjs";
 import {
   applyColorIntakeDeclaredInputs,
   ensureOutputDoesNotReplaceInput,
+  prepareRenderColorIntake,
+  renderProject,
   writeColorIntakeRuntimeEdit,
 } from "../src/render-cut.mjs";
 import { enumerateDeclaredRenderInputs } from "../src/render-inputs.mjs";
@@ -246,4 +248,127 @@ test("render-cut の色の取り込みは proxy を作らない（proxyPolicy=ne
   const source = await readFile(new URL("../src/render-cut.mjs", import.meta.url), "utf8");
   const call = source.slice(source.indexOf("applyColorIntakeToEdit(normalizedEdit"));
   assert.match(call.slice(0, 600), /proxyPolicy: "never"/u);
+});
+
+test("Linux export fails with an actionable ffmpeg error before launching Electron", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+}, async t => {
+  const { root, edit } = await makeProject({ tagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  runFfmpeg([
+    "-i", join(root, "assets", "tagged.mp4"), "-c:v", "prores_ks", "-pix_fmt", "yuv422p10le",
+    join(root, "assets", "prores.mov"),
+  ]);
+  edit.sources[0] = { id: "t", path: "assets/prores.mov", proxy: "assets/tagged.mp4" };
+  await writeFile(join(root, "edit.json"), JSON.stringify(edit));
+  await assert.rejects(renderProject(root, {
+    engine: "osr", force: true, platform: "linux",
+    env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "auto", FFMPEG: join(root, "missing-ffmpeg") },
+  }, { log() {}, error() {} }), /prores\.mov.*prores.*libx264/iu);
+});
+
+test("Linux prepares single-cut ProRes 4444 and records alpha loss", { skip: !hasFfmpeg }, async t => {
+  const { root, edit } = await makeProject({ tagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  edit.sources[0].path = "assets/alpha.mov";
+  runFfmpeg([
+    "-f", "lavfi", "-i", "color=c=red@0.5:s=160x90:r=10:d=1,format=yuva444p10le",
+    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
+    join(root, edit.sources[0].path),
+  ]);
+  const { readRenderEdit } = await import("../src/internal-render.mjs");
+  assert.equal(readRenderEdit(edit, join(root, ".akari", "render-tmp")).edit.cuts.length, 1);
+  const intake = await prepareRenderColorIntake(edit, {
+    projectRoot: root, platform: "linux", env: {},
+  });
+  const result = intake.results[0];
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.action, "intermediate", result.reason);
+  assert.ok(result.conversion.pixelFormatChanges.includes("alpha"));
+  const output = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries",
+    "stream=codec_name,pix_fmt,width,height", "-of", "json", result.outputPath], { encoding: "utf8" });
+  assert.equal(output.status, 0, output.stderr);
+  assert.deepEqual(JSON.parse(output.stdout).streams[0], {
+    codec_name: "h264", width: 160, height: 90, pix_fmt: "yuv420p",
+  });
+  assert.ok(intake.warnings.some(warning => /alpha|アルファ/iu.test(warning)));
+});
+
+test("Linux always keeps overlapping transparent WebM in the alpha layer path", { skip: !hasFfmpeg }, async t => {
+  const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
+  if (!/\blibvpx-vp9\b/u.test(encoders.stdout ?? "")) return t.skip("ffmpeg has no libvpx-vp9 encoder");
+  const { root, edit } = await makeProject({ tagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = "assets/top.webm";
+  runFfmpeg([
+    "-f", "lavfi", "-i", "color=c=red@0.5:s=160x90:r=10:d=1,format=yuva420p",
+    "-c:v", "libvpx-vp9", "-threads", "1", "-pix_fmt", "yuva420p", join(root, path),
+  ]);
+  const probe = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries",
+    "stream=pix_fmt:stream_tags=alpha_mode", "-of", "json", join(root, path)], { encoding: "utf8" });
+  assert.equal(probe.status, 0, probe.stderr);
+  const video = JSON.parse(probe.stdout).streams[0];
+  assert.equal(video.pix_fmt, "yuv420p");
+  assert.equal(Object.entries(video.tags).find(([name]) => name.toLowerCase() === "alpha_mode")?.[1], "1");
+
+  edit.sources.push({ id: "top", path });
+  edit.tracks.push({ id: "v2", lane: "visual", items: [{
+    id: "top-layer", at: 0, duration: 30, source: { kind: "media", src: "top", in: 0, out: 1 },
+  }] });
+  const { readRenderEdit } = await import("../src/internal-render.mjs");
+  const tmp = join(root, ".akari", "render-tmp");
+  assert.ok(readRenderEdit(edit, tmp).edit.layers.some(layer => layer.src === path));
+  const options = {
+    projectRoot: root, platform: "linux", env: { AKARI_EXPORT_INTERMEDIATE: "always" },
+  };
+  const intake = await prepareRenderColorIntake(edit, options);
+  const result = intake.results.find(entry => entry.id === "top");
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.action, "none");
+  assert.equal(intake.edit.sources[1].path, path);
+  const projected = readRenderEdit(intake.edit, tmp).edit;
+  assert.ok(projected.layers.some(layer => layer.src === path));
+  const { prepareAlphaLayers } = await import("../../media-bin/src/alpha-intake.mjs");
+  const alpha = await prepareAlphaLayers(projected, { projectRoot: root });
+  const mask = alpha.layerResults.find(entry => entry.layer.id === "top-layer");
+  assert.equal(mask?.intake?.ok, true, mask?.intake?.reason);
+  assert.equal(mask.intake.alpha, true);
+  assert.match(mask.layer.mask, /\.mask\.mp4$/u);
+
+  edit.tracks[1].items.push({
+    id: "top-cut", at: 30, duration: 30, source: { kind: "media", src: "top", in: 0, out: 1 },
+  });
+  assert.ok(readRenderEdit(edit, tmp).edit.cuts.some(cut => cut.src === "top"));
+  await assert.rejects(prepareRenderColorIntake(edit, options), /top\.webm.*(?:alpha|アルファ)/iu);
+});
+
+test("Linux export identifies storage, permission, codec, color and dimension failures", { skip: !hasFfmpeg }, async t => {
+  const { root, edit } = await makeProject({ tagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const fakeFfmpeg = join(root, "ffmpeg");
+  for (const [detail, hint] of [
+    ["No space left on device", /disk space|空き容量/iu],
+    ["Permission denied", /write access|書き込み権限/iu],
+    ["Unknown encoder 'libx264'", /libx264.*required|required.*libx264|libx264.*必要/iu],
+    ['Unable to parse "colorspace" option value', /input color tags|色のタグ/iu],
+    ["Invalid dimensions", /input dimensions|素材の寸法/iu],
+  ]) {
+    await t.test(detail, async () => {
+      await writeFile(fakeFfmpeg, `#!/bin/sh
+cat >&2 <<'DETAIL'
+${detail}
+DETAIL
+exit 1
+`);
+      await chmod(fakeFfmpeg, 0o755);
+      await assert.rejects(prepareRenderColorIntake(edit, {
+        projectRoot: root, platform: "linux",
+        env: { AKARI_EXPORT_INTERMEDIATE: "always", FFMPEG: fakeFfmpeg },
+      }), error => {
+        assert.match(error.message, /tagged\.mp4/u);
+        assert.match(error.message, hint);
+        return true;
+      });
+    });
+  }
 });
