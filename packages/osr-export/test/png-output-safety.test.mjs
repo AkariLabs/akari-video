@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import test from "node:test";
 
 import { exportWithOsr } from "../src/index.mjs";
@@ -77,7 +77,7 @@ test("OSR PNG 出力は印の無い既存の非空ディレクトリを拒否し
 
 test("OSR PNG 出力は前回の印がある連番ディレクトリを置き換え、新しい印を付ける", async (t) => {
   const root = await makeProject({
-    "edit.json": `${JSON.stringify({ version: 1, cuts: [], sources: [], overlays: [], audio: {} })}\n`,
+    "edit.json": `${JSON.stringify({ version: 2, output: { width: 64, height: 36, fps: 30 }, sources: [], tracks: [] })}\n`,
   });
   t.after(() => rm(root, { recursive: true, force: true }));
   const { ffprobe, ffmpeg } = await writeFixtures(root);
@@ -156,4 +156,79 @@ test("OSR PNG 出力は元からある固定名の一時ディレクトリを削
     launcherRunner: async () => { throw new Error("stop after launch"); },
   })), /stop after launch/u);
   assert.equal(await readFile(join(preexisting, "keep.txt"), "utf8"), "precious");
+});
+
+const EMPTY_EDIT = { version: 2, output: { width: 64, height: 36, fps: 30 }, sources: [], tracks: [] };
+const pngReceipt = JSON.stringify({ schema: "akari-render-cut-png-output/v1", format: "png-sequence" });
+
+test("OSR PNG は v2 の HTML 断片から読む画像を含む連番を起動前に拒否する", async (t) => {
+  const root = await makeProject({
+    "edit.json": JSON.stringify({
+      version: 2, output: { width: 64, height: 36, fps: 30 }, sources: [],
+      tracks: [{ id: "visual", lane: "visual", items: [
+        { id: "logo", at: 0, duration: 30, source: { kind: "html", path: "overlays/logo.html" } },
+      ] }],
+    }),
+    "overlays/logo.html": '<img src="../exports/frames/frame-00001.png">',
+    "exports/frames/frame-00001.png": "image",
+    "exports/frames/.akari-render-receipt.json": pngReceipt,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const out = join(root, "exports/frames");
+
+  await assert.rejects(exportWithOsr(pngExportOptions(root, out, {
+    launcherRunner: async () => { throw new Error("launcher must not run"); },
+  })), /directory containing one/u);
+  assert.equal(await readFile(join(out, "frame-00001.png"), "utf8"), "image");
+});
+
+for (const [name, files] of [
+  ["読めない edit", {}],
+  ["読めない HTML 断片", { "edit.json": JSON.stringify({
+    ...EMPTY_EDIT,
+    tracks: [{ id: "visual", lane: "visual", items: [
+      { id: "logo", at: 0, duration: 30, source: { kind: "html", path: "missing.html" } },
+    ] }],
+  }) }],
+]) {
+  test(`OSR PNG は ${name} がある場合に既存の連番の置換を拒否し、新規出力は起動する`, async (t) => {
+    const root = await makeProject({ ...files, "frames/.akari-render-receipt.json": pngReceipt });
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const overrides = { launcherRunner: async () => { throw new Error("reached renderer"); } };
+    await assert.rejects(exportWithOsr(pngExportOptions(root, join(root, "frames"), overrides)), /could not enumerate/u);
+    await assert.rejects(exportWithOsr(pngExportOptions(root, join(root, "new-frames"), overrides)), /reached renderer/u);
+  });
+}
+
+test("OSR PNG の相対 --edit は起動元からの絶対パスを子に渡す", async (t) => {
+  const root = await makeProject({
+    "edit.json": JSON.stringify(EMPTY_EDIT),
+    "other.json": JSON.stringify(EMPTY_EDIT),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const editPath = join(root, "other.json");
+  await assert.rejects(exportWithOsr(pngExportOptions(root, join(root, "frames"), {
+    editPath: relative(process.cwd(), editPath),
+    launcherRunner: async (_launcher, { extraArgs }) => {
+      assert.equal(extraArgs[extraArgs.indexOf("--edit") + 1], editPath);
+      throw new Error("reached renderer");
+    },
+  })), /reached renderer/u);
+});
+
+test("OSR PNG の相対 --out はリンクをたどった実体側で衝突を検査する", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const root = await makeProject({
+    "edit.json": JSON.stringify(EMPTY_EDIT),
+    "actual/subdir/keep": "subdirectory",
+    "actual/frames/keep": "existing file",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(join(root, "actual/subdir"), join(root, "linked"));
+  const out = relative(process.cwd(), root) + "/linked/../frames";
+  await assert.rejects(exportWithOsr(pngExportOptions(root, out, {
+    launcherRunner: async () => { throw new Error("launcher must not run"); },
+  })), /non-empty directory/u);
+  assert.equal(await readFile(join(root, "actual/frames/keep"), "utf8"), "existing file");
 });

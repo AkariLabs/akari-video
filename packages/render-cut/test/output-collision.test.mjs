@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { legacyRenderArgs } from "./helpers/render-engine.mjs";
-import { ensureOutputDoesNotReplaceInput } from "../src/render-cut.mjs";
+import { ensureOutputDoesNotReplaceInput, renderProject } from "../src/render-cut.mjs";
 import { enumerateDeclaredRenderInputs } from "../src/render-inputs.mjs";
 import { resolveOsrLauncher } from "../../osr-export/src/index.mjs";
 
@@ -293,4 +293,33 @@ test("B17: 実書き出しは新しい PNG 連番ディレクトリを出し、�
   const after = (await readdir(join(root, "exports", "frames"))).sort();
   assert.equal(after.filter((name) => /^frame-\d{5}\.png$/u.test(name)).length, 10);
   assert.ok(after.includes("audio.wav"));
+});
+
+test("render-cut はリンクを含む絶対・相対 --out の実体側を検査する", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const root = await makeProject({
+    "overlay.html": "<div>overlay</div>",
+    "edit.json": JSON.stringify({
+      version: 2, output: { width: 160, height: 90, fps: 10 }, sources: [],
+      tracks: [{ id: "visual", lane: "visual", items: [
+        { id: "title", at: 0, duration: 10, source: { kind: "html", path: "overlay.html" } },
+      ] }],
+    }),
+    "actual/subdir/keep": "subdirectory",
+    "actual/frames/keep": "existing file",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(join(root, "actual/subdir"), join(root, "linked"));
+  const render = (projectRoot, out) => renderProject(projectRoot, {
+    engine: "osr", codec: "png", planOnly: true, writeState: false, force: true, out,
+  }, { log() {}, error() {} });
+
+  for (const out of ["linked/../frames", root + "/linked/../frames"]) {
+    await assert.rejects(render(root, out), /non-empty directory/u);
+  }
+  assert.equal(await readFile(join(root, "actual/frames/keep"), "utf8"), "existing file");
+  await symlink(root, join(root, "root-alias"));
+  const state = await render(join(root, "root-alias"), "linked/../new-frames");
+  assert.equal(state.plan.output, "actual/new-frames");
 });

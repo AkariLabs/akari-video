@@ -8,7 +8,7 @@ import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
 import { summarizeGpuAdapters } from "../../osr-export/src/gpu-adapters.mjs";
 import { normalizeGpuPreferenceRecord } from "../../osr-export/src/gpu-preference.mjs";
 import { MEMORY_HARD_STOP_REASON } from "../../osr-export/src/memory.mjs";
-import { exportPcmAudio, muxSourceAudio, publishRunArtifacts } from "../../osr-export/src/index.mjs";
+import { exportPcmAudio, muxSourceAudio, publishRunArtifacts, removeExportWorkDirectory, warnExport } from "../../osr-export/src/index.mjs";
 import { verifyPngSequence } from "../../osr-export/src/ffprobe.mjs";
 import { COLOR_ARGS, H264_COLOR_TAG_BSF, HEVC_COLOR_TAG_BSF } from "../../render-cut/src/encode-preset.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
@@ -20,8 +20,8 @@ import { buildGpuElectronArguments, buildGpuOutputArguments, launchGpuExport, re
 import { writeCapabilityCache } from "./capability-cache.mjs";
 import { DOM_LAYER_UNAVAILABLE_REASON } from "./dom-capability-probe.js";
 import {
-  ensureOutputDoesNotReplaceInput,
-  loadProjectEditForOutputSafety,
+  prepareOutputSafety,
+  resolveOutputDestination,
   writePngOutputReceipt,
 } from "../../osr-export/src/output-safety.mjs";
 
@@ -62,7 +62,7 @@ export function assertNoSkippedLayers(run) {
 
 export async function exportWithGpu({
   projectRoot,
-  out,
+  out: requestedOutput,
   audioSourcePath = null,
   fps,
   width,
@@ -105,7 +105,7 @@ export async function exportWithGpu({
   audioMuxer = muxSourceAudio,
   videoTagger = tagVideoOnly,
   finalVerifier = verifyFinalVideoWithDecode,
-  declaredInputs = [],
+  declaredInputs,
 } = {}) {
   if (eligibility?.eligible !== true && !(force && eligibility?.summary?.unsupported === 0)) {
     throw new Error(`GPU eligibility failed: ${formatEligibilityFailures(eligibility)}`);
@@ -122,10 +122,6 @@ export async function exportWithGpu({
     throw new Error(`GPU codec must be h264|hevc for the webcodecs sink, got: ${codec}`);
   }
   if (sinkMode && trapReadback) throw new Error("--trap-readback cannot be combined with the readback sink");
-  const outputEdit = codec === "png" ? await loadProjectEditForOutputSafety(projectRoot) : null;
-  if (codec === "png") {
-    ensureOutputDoesNotReplaceInput(projectRoot, outputEdit, out, declaredInputs, { directory: true });
-  }
   const encoding = sinkMode
     ? { quality, bitrate: null, quantizer: null }
     : resolveGpuEncoding({
@@ -138,6 +134,12 @@ export async function exportWithGpu({
       });
   const launcher = suppliedLauncher ?? await launcherResolver({ env });
   if (launcher?.tier === 3) throw new Error(`GPU export unavailable: ${launcher.reason ?? "Electron unavailable"}`);
+  const out = resolveOutputDestination(requestedOutput);
+  const { checkOutput, checkRunArtifacts } = await prepareOutputSafety({
+    projectRoot, declaredInputs, env, out, pngOutput: codec === "png", audioSourcePath,
+    rawNames: (dumpFrames ?? []).filter((frame) => Number.isInteger(frame) && frame >= 0 && frame < frames)
+      .map((frame) => `frame-${frame}.rgba`),
+  });
   await mkdir(dirname(out), { recursive: true });
   const workDirectory = await mkdtemp(join(dirname(out), ".akari-gpu-export-"));
   const videoOnlyPath = sinkMode
@@ -186,7 +188,7 @@ export async function exportWithGpu({
       run.persistentPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
       const receipt = buildGpuReceipt({ tier: launcher.tier, launcher, run, eligibility, forced: force ? eligibility : null, finalVerify: null, profile: soft ? "soft" : "gpu", gpuPreference: gpuPreferenceRecord, codec, inlinedScripts });
       await persistCapabilities({ projectRoot, launcher, receipt, io }).catch(() => {});
-      await publishRunArtifacts(workDirectory, dirname(out));
+      await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts);
       return { launcher, run, receipt };
     }
     if (run.status !== "completed") throw new Error(`GPU encoder unavailable: ${run.status}`);
@@ -209,9 +211,7 @@ export async function exportWithGpu({
         codec,
         out,
         videoOnlyPath,
-        projectRoot,
-        edit: outputEdit,
-        declaredInputs,
+        checkOutput,
         audioSourcePath,
         ffmpegCommand: ffmpegCommand ?? resolveFfmpeg({ env }),
         ffprobeCommand: resolvedFfprobe,
@@ -311,19 +311,21 @@ export async function exportWithGpu({
     recordTiming("parent_receipt", receiptStarted);
     // 1 回目の書き出しで測った能力を版ごとに保存し、2 回目以降の eligibility が読む。
     await persistCapabilities({ projectRoot, launcher, receipt, io });
-    await publishRunArtifacts(workDirectory, dirname(out));
+    await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts);
     return {
       launcher,
       run: persistentRun,
       receipt,
     };
   } catch (error) {
-    await attachGpuFailureContext(error, runPath, projectRoot);
+    await attachGpuFailureContext(error, runPath, projectRoot, io);
     // 失敗の記録も出力先の隣に残す。移せなくても元の失敗を隠さない。
-    await publishRunArtifacts(workDirectory, dirname(out)).catch(() => {});
+    await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts).catch((publishError) => {
+      warnExport(io, `Could not publish GPU run artifacts: ${publishError.message}`);
+    });
     throw error;
   } finally {
-    await rm(workDirectory, { recursive: true, force: true }).catch(() => {});
+    await removeExportWorkDirectory(workDirectory, io);
   }
 }
 
@@ -347,9 +349,7 @@ async function finalizeReadbackSink({
   codec,
   out,
   videoOnlyPath,
-  projectRoot,
-  edit,
-  declaredInputs,
+  checkOutput,
   audioSourcePath,
   ffmpegCommand,
   ffprobeCommand,
@@ -362,7 +362,7 @@ async function finalizeReadbackSink({
   io,
 }) {
   if (codec === "png") {
-    ensureOutputDoesNotReplaceInput(projectRoot, edit, out, declaredInputs, { directory: true });
+    checkOutput();
     await writePngOutputReceipt(videoOnlyPath);
     await rm(out, { recursive: true, force: true });
     await rename(videoOnlyPath, out);
@@ -504,7 +504,7 @@ export async function captureFramesWithGpu({
       onStderr: (text) => io.error?.(text.trimEnd()),
     });
   } catch (error) {
-    await attachGpuFailureContext(error, runPath, projectRoot);
+    await attachGpuFailureContext(error, runPath, projectRoot, io);
     throw error;
   }
   const run = JSON.parse(await readFile(runPath, "utf8"));
@@ -687,17 +687,24 @@ function runFfprobeWithStderr(command, args, timeoutMs, spawnImpl) {
   });
 }
 
-export async function attachGpuFailureContext(error, runPath, projectRoot) {
+export async function attachGpuFailureContext(error, runPath, projectRoot, io = console) {
   const run = await readFile(runPath, "utf8").then(JSON.parse).catch(() => null);
   if (run?.status !== "failed") return;
   const persistentRunPath = join(projectRoot, ".akari", "gpu-run-failed.json");
-  await mkdir(dirname(persistentRunPath), { recursive: true });
-  await copyFile(runPath, persistentRunPath);
+  let persisted = false;
+  try {
+    await mkdir(dirname(persistentRunPath), { recursive: true });
+    await copyFile(runPath, persistentRunPath);
+    persisted = true;
+  } catch (persistError) {
+    warnExport(io, `Could not save GPU failure record ${persistentRunPath}: ${persistError.message}`);
+  }
+  if (!(error instanceof Error)) return;
   const runFallback = typeof run.error === "string"
     ? gpuRuntimeFallbackReason({ message: run.error }, FALLBACK_REASONS)
     : null;
   error.reasonCode = run.reasonCode ?? runFallback ?? gpuRuntimeFallbackReason(error);
-  error.gpuFailureRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
+  if (persisted) error.gpuFailureRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
   error.gpuFailureRun = run;
   // 3D 初期化エラーの本文は run.json の追加フィールド threeError に残る。CLI の最終エラーにも
   // 同じ本文を出し、run.json を開かなくても原因が読めるようにする。

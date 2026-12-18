@@ -1,14 +1,14 @@
 import { spawn } from "node:child_process";
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
 import { verifyBakedAlphaVideo, verifyFinalVideo, verifyPngSequence } from "./ffprobe.mjs";
 import { buildOsrReceipt, normalizeOsrWarmUp } from "./receipt.mjs";
 import { launchElectronExport, resolveElectronLauncher } from "./runner.mjs";
 import {
-  ensureOutputDoesNotReplaceInput,
-  loadProjectEditForOutputSafety,
+  prepareOutputSafety,
+  resolveOutputDestination,
   writePngOutputReceipt,
 } from "./output-safety.mjs";
 
@@ -16,7 +16,7 @@ export async function exportWithOsr({
   projectRoot,
   // 焼き器の派生 edit（契約 §14）を子プロセスへ渡す。null は projectRoot/edit.json。
   editPath = null,
-  out,
+  out: requestedOutput,
   audioSourcePath = null,
   fps,
   width,
@@ -42,36 +42,35 @@ export async function exportWithOsr({
   launcherResolver = resolveElectronLauncher,
   launcherRunner = launchElectronExport,
   launcher: suppliedLauncher = null,
-  declaredInputs = [],
+  declaredInputs,
 } = {}) {
   const baked = bake !== null && bake !== undefined;
+  if (codec === "prores4444" && !baked) {
+    throw new Error("OSR --codec prores4444 requires --bake-overlay");
+  }
   if (baked && (!bake.overlayId || String(bake.overlayId) === "")) {
     throw new Error("OSR bake requires bake.overlayId");
   }
+  const out = resolveOutputDestination(requestedOutput);
   const effectiveCodec = baked ? "prores4444" : codec;
   // ベイクも stamp 検証を使う（透明ページでも stamp 行は出力前に落とす）。
   const runtime = resolveOsrRuntimeOptions({ env, soft, verify });
   const effectiveVerify = runtime.verify;
   const pngOutput = effectiveCodec === "png";
-  let outputEdit = null;
-  if (pngOutput) {
-    // 単体 CLI も render-cut と同じ規則で出力先を確かめてから書く。
-    outputEdit = await loadProjectEditForOutputSafety(projectRoot, editPath);
-    ensureOutputDoesNotReplaceInput(projectRoot, outputEdit, out, declaredInputs, { directory: true });
-  }
+  const resolvedEditPath = editPath === null ? resolve(projectRoot, "edit.json") : resolve(editPath);
+  const { checkOutput, checkRunArtifacts } = await prepareOutputSafety({
+    projectRoot, editPath: resolvedEditPath, declaredInputs, env, out, pngOutput, audioSourcePath,
+    rawNames: runtime.dumpFrames.map((frame) => `frame-${frame}.bgra`),
+  });
   const launcher = suppliedLauncher ?? await launcherResolver({ env });
   if (launcher.tier === 3) {
     throw new Error(`OSR export unavailable: ${launcher.reason ?? "Electron unavailable"}`);
   }
-  let workDirectory = null;
-  let videoOnlyPath;
-  if (pngOutput) {
-    await mkdir(dirname(out), { recursive: true });
-    workDirectory = await mkdtemp(join(dirname(out), ".akari-osr-png-"));
-    videoOnlyPath = join(workDirectory, "frames");
-  } else {
-    videoOnlyPath = `${out}.osr-video.${effectiveCodec === "prores422" || effectiveCodec === "prores4444" ? "mov" : "mp4"}`;
-  }
+  const destinationDirectory = dirname(out);
+  await mkdir(destinationDirectory, { recursive: true });
+  const workDirectory = await mkdtemp(join(destinationDirectory, pngOutput ? ".akari-osr-png-" : ".akari-osr-export-"));
+  const videoExtension = effectiveCodec === "prores422" || effectiveCodec === "prores4444" ? "mov" : "mp4";
+  const videoOnlyPath = join(workDirectory, pngOutput ? "frames" : `video.${videoExtension}`);
   try {
     const launched = await launcherRunner(launcher, {
       projectRoot, out: videoOnlyPath, fps, width, height, outputWidth, outputHeight, duration, frames, quality, encoder, codec: effectiveCodec,
@@ -83,7 +82,7 @@ export async function exportWithOsr({
       // OSR 出口: auto では Windows の GPU 設定を書かない（force のときだけ・契約 §11.7 裁定 1 改訂）
       exit: "osr",
       extraArgs: [
-        ...(editPath ? ["--edit", editPath] : []),
+        "--edit", resolvedEditPath,
         "--output-width", String(outputWidth), "--output-height", String(outputHeight),
         ...(effectiveCodec === "h264" ? [] : ["--codec", effectiveCodec]),
         ...(baked ? ["--bake-overlay", String(bake.overlayId)] : []),
@@ -93,11 +92,11 @@ export async function exportWithOsr({
     });
     const ffprobeCommandResolved = ffprobeCommand ?? resolveFfprobe({ env });
     let sourceHasAudio = false;
+    checkOutput();
     if (baked) {
       // ベイク mov は音声を持たない（断片内の音声は捨てる・契約 §14）。
       await copyFile(videoOnlyPath, out);
     } else if (pngOutput) {
-      ensureOutputDoesNotReplaceInput(projectRoot, outputEdit, out, declaredInputs, { directory: true });
       await writePngOutputReceipt(videoOnlyPath);
       await rm(out, { recursive: true, force: true });
       await rename(videoOnlyPath, out);
@@ -144,7 +143,7 @@ export async function exportWithOsr({
             codec: codec === "prores422" ? "prores" : codec,
             requireAudio: sourceHasAudio,
           }), codec);
-    const runPath = join(dirname(videoOnlyPath), "run.json");
+    const runPath = join(workDirectory, "run.json");
     const run = { ...JSON.parse(await readFile(runPath, "utf8")), codec: effectiveCodec, finalVerify };
     await writeFile(runPath, `${JSON.stringify(run, null, 2)}\n`);
     const persistentRunPath = join(projectRoot, ".akari", "osr-run.json");
@@ -154,7 +153,7 @@ export async function exportWithOsr({
       throw new Error(`final ffprobe verification failed: ${JSON.stringify(finalVerify.checks)}`);
     }
     const receiptRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
-    if (workDirectory !== null) await publishRunArtifacts(workDirectory, dirname(out));
+    await publishRunArtifacts(workDirectory, destinationDirectory, checkRunArtifacts);
     return {
       launcher,
       run,
@@ -170,15 +169,26 @@ export async function exportWithOsr({
     };
   } catch (error) {
     // 失敗の記録（子の run.json）も以前と同じ出力先の隣に残す。元の失敗を隠さない。
-    if (workDirectory !== null) await publishRunArtifacts(workDirectory, dirname(out)).catch(() => {});
+    await publishRunArtifacts(workDirectory, destinationDirectory, checkRunArtifacts).catch((publishError) => {
+      warnExport(io, `Could not publish OSR run artifacts: ${publishError.message}`);
+    });
     throw error;
   } finally {
-    if (workDirectory !== null) {
-      await rm(workDirectory, { recursive: true, force: true }).catch(() => {});
-    } else {
-      await rm(videoOnlyPath, { force: true }).catch(() => {});
-    }
+    await removeExportWorkDirectory(workDirectory, io);
   }
+}
+
+export function warnExport(io, message) {
+  try {
+    if (io.warn) io.warn(message);
+    else io.error?.(message);
+  } catch { /* Diagnostics must not replace the export result. */ }
+}
+
+export async function removeExportWorkDirectory(directory, io) {
+  await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch((error) => {
+    warnExport(io, `Could not remove export temporary directory ${directory}: ${error.message}`);
+  });
 }
 
 // 子（electron-main）は実行の記録 run.json と --dump-frames の生フレーム（raw/）を
@@ -186,26 +196,21 @@ export async function exportWithOsr({
 // 以前と同じ出力先の隣（`<dir>/run.json`・`<dir>/raw/`）に残す成果物なので、置き場を片付ける前に移す。
 // rename は宛先のシンボリックリンクを辿らずその名前だけを置き換えるため、リンク先は書き換えない。
 // 子が書かなかったものは移さない（出力先の隣にある既存のファイルには触れない）。
-export async function publishRunArtifacts(workDirectory, destinationDirectory) {
+export async function publishRunArtifacts(workDirectory, destinationDirectory, checkRunArtifacts) {
   const runSource = join(workDirectory, "run.json");
-  if (await lstat(runSource).then((stats) => stats.isFile(), () => false)) {
-    await rename(runSource, join(destinationDirectory, "run.json"));
-  }
+  const hasRun = await lstat(runSource).then((stats) => stats.isFile(), () => false);
   const rawSource = join(workDirectory, "raw");
   const rawEntries = await readdir(rawSource, { withFileTypes: true }).catch(() => null);
-  const rawFiles = (rawEntries ?? []).filter((entry) => entry.isFile());
-  if (rawFiles.length === 0) return;
-  const rawDestination = join(destinationDirectory, "raw");
-  const existing = await lstat(rawDestination).catch((error) => {
-    if (error?.code === "ENOENT") return null;
-    throw error;
-  });
-  if (existing === null) await mkdir(rawDestination);
-  else if (!existing.isDirectory()) {
-    throw new Error(`dumped frames destination must be a real directory: ${rawDestination}`);
+  const rawNames = (rawEntries ?? []).filter((entry) => entry.isFile()).map((entry) => entry.name);
+  checkRunArtifacts(rawNames, hasRun);
+  if (hasRun) {
+    await rename(runSource, join(destinationDirectory, "run.json"));
   }
-  for (const entry of rawFiles) {
-    await rename(join(rawSource, entry.name), join(rawDestination, entry.name));
+  if (rawNames.length === 0) return;
+  const rawDestination = join(destinationDirectory, "raw");
+  await mkdir(rawDestination, { recursive: true });
+  for (const name of rawNames) {
+    await rename(join(rawSource, name), join(rawDestination, name));
   }
 }
 

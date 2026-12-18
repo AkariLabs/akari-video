@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { EventEmitter } from "node:events";
@@ -191,7 +191,7 @@ test("GPU export refuses master without bitrate before resolving a launcher", as
 });
 
 test("GPU export muxes audio by stream copy contract and removes the video-only intermediate", async () => {
-  const projectRoot = await mkdtemp(join(tmpdir(), "gpu-index-"));
+  const projectRoot = await mkdtemp(join(await realpath(tmpdir()), "gpu-index-"));
   const renderDirectory = join(projectRoot, "render");
   const out = join(renderDirectory, "composite.mp4");
   await mkdir(renderDirectory, { recursive: true });
@@ -260,7 +260,7 @@ test("GPU export muxes audio by stream copy contract and removes the video-only 
 });
 
 test("GPU export without an audio source tags the video-only result and records audio mode none", async () => {
-  const projectRoot = await mkdtemp(join(tmpdir(), "gpu-index-video-only-"));
+  const projectRoot = await mkdtemp(join(await realpath(tmpdir()), "gpu-index-video-only-"));
   const renderDirectory = join(projectRoot, "render");
   const out = join(renderDirectory, "composite.mp4");
   await mkdir(renderDirectory, { recursive: true });

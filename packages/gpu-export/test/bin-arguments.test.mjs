@@ -173,6 +173,7 @@ test("GPU CLI runs the exporter inside the render-cut media reference table with
   const projectRoot = resolve("project");
   assert.equal(exitCode, 0);
   assert.equal(exported.projectRoot, projectRoot);
+  assert.equal(exported.declaredInputs, declared);
   assert.deepEqual(order, [
     ["build", projectRoot],
     ["enumerate", projectRoot, "/library"],

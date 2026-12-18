@@ -912,6 +912,7 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
     同じ `encodeRgbaPng` で書く。
   - webcodecs 経路を含め、中間の video-only ファイル（と連番）は実行ごとに排他作成した一時ディレクトリ
     （出力先の親配下）へ置き、`finally` ではその実行が作った一時ディレクトリだけを削除する。
+    一時置き場の削除は再試行し、失敗が続けばパスと原因を警告する。
     出力先の隣の固定名（`${out}.gpu-video.mp4` 等）には書かず、既存の同名ディレクトリやファイルを削除しない。
   - **実行の記録 `run.json` と `--dump-frames` の生フレームは中間物ではなく残る成果物**（2026-12-18 追記）。
     子は一時ディレクトリに書くが、親は成功・失敗・encoder 非対応（`unsupported`）のいずれでも、片付けの前に
@@ -919,7 +920,13 @@ prores422（`.mov`）と png（連番ディレクトリ）を GPU 経路でも�
     （宛先のシンボリックリンクは辿らず名前だけを置き換える。子が書かなかったものは移さず、既存のファイルにも触れない）。
     中身は従来どおり（成功時は子の記録に親の `audio` / `finalVerify` / `timing` を足した最終形 = `.akari/gpu-run.json` と同一）。
     CI（`--out <dir>/composite.mp4` のあと `<dir>/run.json` を読む）と利用者はこの置き場に依存する。
-    osr-export の PNG 出力（一時ディレクトリで連番を作る経路）も同じ規則で `run.json` と `raw/` を出力先の隣に残す。
+    起動前に `run.json` と指定された生フレームを出力として検査し、編集ファイルや宣言済み素材と
+    重なるときは中止する。既存の通常ファイルの `run.json` を更新できるのは、書き込み可能で過去の
+    GPU / OSR 実行記録の形式に合うときに限る。シンボリックリンクの `run.json` はリンク先に書かず、
+    入力と重ならない場合にリンク自体を置き換える。生フレームは実ディレクトリ内の書き込み可能な
+    通常ファイルだけを更新できる。実際に生成された記録と生フレームは移動前にも検査する。
+    osr-export の PNG・MP4・MOV 出力も同じ規則で `run.json` と `raw/` を出力先の隣に残す。
+    `.akari/gpu-run-failed.json` の保存に失敗しても、元の書き出しエラーを返し、出力先の隣への記録の移動を試みる。
 - **後処理**（`osr-export` と同じ作法）: prores422 は `muxSourceAudio(..., "prores422")` で
   `pcm_s16le` 48 kHz を mux し、`verifyFinalVideoWithDecode`（`normalizeCodecVerification` が
   `prores` を照合）。png は出力先の検査（`render-cut` と同じ規則。宣言済み入力・プロジェクト root・

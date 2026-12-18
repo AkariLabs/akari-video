@@ -71,6 +71,7 @@ import {
 import { ExecutionError, RefusalError, messageOf, parseJson } from "./errors.mjs";
 import {
   ensureOutputDoesNotReplaceInput,
+  resolveOutputDestination,
   writePngOutputReceipt,
 } from "../../osr-export/src/output-safety.mjs";
 import { RETIRED_ENGINE, applyOutputScaleToPlan, assertCodecEngine, assertGpuEligibility, assertHevcPresetSupported, assertOsrLauncherAvailable, formatGpuEligibilityFailures, parseArguments, readForceGpu, resolveEngineChoice, sinkForCodec } from "./cli-arguments.mjs";
@@ -447,9 +448,11 @@ export async function renderProject(input, options = {}, io = console) {
   let resolvedEngine = engineRequested === RETIRED_ENGINE
     ? RETIRED_ENGINE
     : resolveEngineChoice(engineRequested, process.platform);
-  const projectRoot = resolve(input);
-  const editPath = options.editPath ? resolve(projectRoot, options.editPath) : join(projectRoot, "edit.json");
+  const requestedProjectRoot = resolve(input);
+  const editPath = options.editPath ? resolve(requestedProjectRoot, options.editPath) : join(requestedProjectRoot, "edit.json");
   const editText = await readRequired(editPath, options.editPath ?? "edit.json");
+  // Keep paths reported inside the project relative even when its root is an alias.
+  const projectRoot = await realpath(requestedProjectRoot);
   const parsedEdit = parseJson(editText, options.editPath ?? "edit.json");
   const renderTmpRoot = join(projectRoot, ".akari", "render-tmp");
   const captionsRoot = await readJsonIfPresent(join(projectRoot, "captions.json"));
@@ -603,8 +606,8 @@ export async function renderProject(input, options = {}, io = console) {
     io.error(renderText('render.gpu.warning.forced', { failures: formatGpuEligibilityFailures(effectiveGpuEligibility) }));
   }
   resolvedEngine = resolveEngineChoice(engineRequested, process.platform, effectiveGpuEligibility);
-  const explicitOutput = options.out ? resolveOutput(projectRoot, options.out) : null;
-  const outputPath = explicitOutput ?? selectDefaultOutput(projectRoot, edit, existsSync, codec);
+  const explicitOutput = options.out ? resolveOutputDestination(options.out, projectRoot) : null;
+  const outputPath = explicitOutput ?? resolveOutputDestination(selectDefaultOutput(requestedProjectRoot, edit, existsSync, codec));
   // 原本（宣言済み入力）と派生物の両方を、出力の削除より前に衝突検査へ入れる（E4）。
   ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, declaredInputs, { directory: codec === "png" });
 
@@ -1480,10 +1483,6 @@ function addReference(map, root, label, path) {
 
 function audioPath(value) {
   return typeof value === "string" ? value : value?.path;
-}
-
-function resolveOutput(projectRoot, value) {
-  return isAbsolute(value) ? value : resolve(projectRoot, value);
 }
 
 function usedSources(edit) {

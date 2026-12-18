@@ -73,6 +73,7 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
       projectRoot,
       ...runtimeOptionsResolver(options),
       eligibility: built.eligibility,
+      declaredInputs,
     }));
     return 0;
   } catch (error) {
