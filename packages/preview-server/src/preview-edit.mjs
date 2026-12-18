@@ -294,6 +294,8 @@ export function migratePreviewCompatibility(source) {
         part: _previewPart,
         parentId: _previewParentId,
         htmlPath: _previewHtmlPath,
+        elementSelection: _previewElementSelection,
+        elements: _previewElements,
         ...rest
       } = overlay ?? {};
       if (typeof _previewHtmlPath === 'string' && !_previewHtmlPath.trimStart().startsWith('<')) {

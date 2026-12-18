@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
-import { basename, join } from 'path';
+import { basename, isAbsolute, join, relative, sep } from 'path';
 
 export const DEFAULT_HISTORY_FILES = ['edit.json', 'captions.json'] as const;
 export const DEFAULT_HISTORY_KEEP = 100;
@@ -34,6 +34,41 @@ export interface RestoreResult {
 }
 
 const historyDir = (projectDir: string): string => join(projectDir, '.akari', 'history');
+
+function isInsideOrSame(root: string, target: string): boolean {
+    const rel = relative(root, target);
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+/**
+ * 履歴の置き場（.akari / .akari/history）の実体がプロジェクト内にあることを確かめる。
+ * どちらかがプロジェクト外を指すリンクなら、退避・一覧の整理（古い世代の削除）・復元を外で行わない。
+ * プロジェクト自体がリンク配下にある場合は実体どうしで比べるので拒否しない。
+ */
+async function assertHistoryDirectoryInsideProject(projectDir: string): Promise<void> {
+    let realRoot: string;
+    try { realRoot = await fs.realpath(projectDir); }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
+    }
+    let current = projectDir;
+    for (const segment of ['.akari', 'history']) {
+        current = join(current, segment);
+        let stat;
+        try { stat = await fs.lstat(current); }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+            throw error;
+        }
+        if (stat.isSymbolicLink()) {
+            const real = await fs.realpath(current);
+            if (!isInsideOrSame(realRoot, real)) {
+                throw new Error(`History directory resolves outside the project: ${relative(projectDir, current)}`);
+            }
+        }
+    }
+}
 const hash = (content: Buffer | string): string => createHash('sha256').update(content).digest('hex');
 
 function safeFiles(files: readonly string[]): string[] {
@@ -81,6 +116,7 @@ export async function snapshot(options: SnapshotOptions): Promise<HistoryMeta | 
     }
     if (contents.size === 0) return null;
 
+    await assertHistoryDirectoryInsideProject(options.projectDir);
     const at = (options.now ?? new Date()).toISOString();
     const directory = historyDir(options.projectDir);
     await fs.mkdir(directory, { recursive: true });
@@ -140,6 +176,7 @@ export async function list(projectDir: string): Promise<HistoryMeta[]> {
     const directory = historyDir(projectDir);
     let entries: import('fs').Dirent[];
     try {
+        await assertHistoryDirectoryInsideProject(projectDir);
         await prune(directory, DEFAULT_HISTORY_KEEP);
         entries = await fs.readdir(directory, { withFileTypes: true });
     } catch { return []; }
@@ -206,7 +243,10 @@ export async function restore(projectDir: string, id: string, options: RestoreOp
     if (typeof id !== 'string' || basename(id) !== id || id === '.' || id === '..') {
         throw new Error('Invalid history id');
     }
+    await assertHistoryDirectoryInsideProject(projectDir);
     const directory = historyDir(projectDir);
+    const entryStat = await fs.lstat(join(directory, id)).catch(() => null);
+    if (entryStat?.isSymbolicLink()) throw new Error('History entry not found');
     const legacy = /^edit-[\w.-]+\.json$/.test(id) && await exists(join(directory, id));
     const entry = legacy ? await readLegacyEntry(directory, id) : await readDirectoryEntry(directory, id);
     if (!entry) throw new Error('History entry not found');

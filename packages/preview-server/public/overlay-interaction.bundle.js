@@ -696,9 +696,27 @@
         engine: window.akari.engine ?? null
       };
     }
+    function isLockedId(id) {
+      const locked = window.akari.lockedIds;
+      if (id === void 0 || id === null || !locked?.has) return false;
+      const tree = Array.isArray(window.akari.state?.summary?.tree) ? window.akari.state.summary.tree : [];
+      const seen = /* @__PURE__ */ new Set();
+      for (let current = String(id); current && !seen.has(current); ) {
+        if (locked.has(current)) return true;
+        seen.add(current);
+        current = tree.find((node) => node?.id === current)?.parentId ?? null;
+      }
+      return false;
+    }
     function enqueueWrite(context, overlayId, patch, kind) {
       const generation = ++writeGeneration;
       const promise = writeTail.then(() => {
+        if (interactionReadOnly) {
+          throw new Error("\u95B2\u89A7\u5C02\u7528\u72B6\u614B\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093");
+        }
+        if (isLockedId(overlayId) && patch?.duplicate !== true) {
+          throw new Error("\u30ED\u30C3\u30AF\u4E2D\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093");
+        }
         if (!context.editPath) {
           throw new Error("\u7DE8\u96C6\u4E2D\u306E edit.json \u304C\u3042\u308A\u307E\u305B\u3093");
         }
@@ -714,6 +732,8 @@
     function enqueueWriteBatch(context, writes) {
       const generation = ++writeGeneration;
       const promise = writeTail.then(() => {
+        if (interactionReadOnly) throw new Error("\u95B2\u89A7\u5C02\u7528\u72B6\u614B\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093");
+        if (writes.some((write) => isLockedId(write?.overlayId ?? write?.itemId))) throw new Error("\u30ED\u30C3\u30AF\u4E2D\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093");
         if (!context.editPath) throw new Error("\u7DE8\u96C6\u4E2D\u306E edit.json \u304C\u3042\u308A\u307E\u305B\u3093");
         if (typeof context.engine?.overlayWriteBatch !== "function") throw new Error("overlayWriteBatch \u3092\u5229\u7528\u3067\u304D\u307E\u305B\u3093");
         return context.engine.overlayWriteBatch(writes);
@@ -1374,12 +1394,32 @@
       ) ?? null;
     }
     let interactionEnabled = true;
-    function setEnabled(next) {
+    let interactionReadOnly = false;
+    function setEnabled(next, options) {
       interactionEnabled = next !== false;
+      const nextReadOnly = interactionEnabled && options?.readOnly === true;
+      const becameReadOnly = nextReadOnly && !interactionReadOnly;
+      interactionReadOnly = nextReadOnly;
       if (!interactionEnabled) {
         clearMarquee();
         clearSelection();
+        return;
       }
+      if (becameReadOnly) {
+        if (activeDrag) cancelDrag();
+        if (activeResize) cancelResize();
+        if (activeRotate) cancelRotate();
+        if (activeRotation3d) cancelRotation3d();
+        if (activeLine) finishLineEndpoint(true);
+        if (activeEdit) cancelEdit();
+        clearTimeout(nudgeTimer);
+        nudgeTimer = null;
+        nudge = null;
+        clearTimeout(elementNudgeTimer);
+        elementNudgeTimer = null;
+        elementNudge = null;
+      }
+      if (selectedOverlay || collectiveSelection()) refreshSelectionFrame();
     }
     function isSelectable(container) {
       if (!stage || !container || !container.isConnected || container.parentElement !== stage || !container.hasAttribute("data-overlay-id")) {
@@ -1391,10 +1431,10 @@
       return Boolean(container?.dataset?.role === "background");
     }
     function isLockedItem(container) {
-      return isBackgroundRole(container) || Boolean(window.akari.lockedIds?.has?.(container?.dataset?.overlayId));
+      return isBackgroundRole(container) || isLockedId(container?.dataset?.overlayId);
     }
     function isMovable(container) {
-      return isSelectable(container) && !isLockedItem(container);
+      return !interactionReadOnly && isSelectable(container) && !isLockedItem(container);
     }
     function cssVariableText(container, name) {
       const inlineValue = container.style.getPropertyValue(name).trim();
@@ -1792,7 +1832,7 @@
         selectionFrame = replacement;
         elementHandlePlacementFrame = null;
       }
-      selectionFrame.classList.toggle("is-locked", isLockedItem(selectedOverlay));
+      selectionFrame.classList.toggle("is-locked", interactionReadOnly || isLockedItem(selectedOverlay));
       selectionFrame.classList.toggle("is-busy", Boolean(activeDrag || activeResize || activeRotate || activeRotation3d || activeLine));
       selectionFrame.classList.toggle("is-moving", Boolean(activeDrag || activeRotate));
       selectionFrame.classList.toggle("is-text", selectedOverlay.dataset.role === "text");
@@ -2478,8 +2518,10 @@
       publishScopedSelection(false);
     }
     function beginGroupDrag(event, container) {
+      if (interactionReadOnly) return;
       const members = selectionMembers().map((element) => ({ element, transform: readTransform(element) }));
       if (!members.length || selectedIds.length > 1 && members.some((member) => !isMovable(member.element))) return;
+      if (selectedIds.some(isLockedId) || members.some((member) => isLockedId(member.element?.dataset?.overlayId))) return;
       const world = treeNode(selectedId)?.transform ?? {};
       activeDrag = {
         group: true,
@@ -3150,9 +3192,10 @@
     }
     function handleNudge(event) {
       const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
-      if (!delta || !interactionEnabled || !selectedId || activeEdit || activeDrag || activeResize || event.metaKey || event.ctrlKey || event.altKey || !document.hasFocus()) return false;
+      if (!delta || !interactionEnabled || interactionReadOnly || !selectedId || activeEdit || activeDrag || activeResize || event.metaKey || event.ctrlKey || event.altKey || !document.hasFocus()) return false;
       if (isControl(event.target) || isControl(document.activeElement)) return false;
       if (elementFocus && focusedElement()) {
+        if (!isMovable(selectedOverlay)) return false;
         if (!elementNudge) {
           const element = focusedElement();
           const source = window.akari.state?.summary?.overlays?.find((overlay) => overlay.id === selectedId);
@@ -3300,6 +3343,7 @@
           hideHover();
           return;
         }
+        if (interactionReadOnly) return;
         const container = overlayForEvent(event2);
         const elementHit = window.akari.capabilities?.elementSelection === true && canFocusElement(container);
         const scoped = elementHit && selectionTree().length ? resolveScopedSelection(
@@ -3313,7 +3357,7 @@
           const hit = event2.target instanceof Element && root?.contains(event2.target) ? event2.target : null;
           const element = nearestSelectableElement(root, hit, stage?.getBoundingClientRect(), selectionOptions(root));
           const rect2 = element ? focusedSelectionRect(element) : fragmentBounds(container);
-          if (!rect2 || selectedOverlay === container && selectedElementFocus()?.ref === elementAddress(root, element)) {
+          if (!rect2 || selectedOverlay === container && (!element || selectedElementFocus()?.ref === elementAddress(root, element))) {
             hideHover();
             return;
           }
@@ -3926,7 +3970,7 @@
       }
     }
     function beginLineEndpoint(event, handleEl) {
-      if (!selectedOverlay || !globalThis.akariHandleGeometry) return;
+      if (interactionReadOnly || !selectedOverlay || !globalThis.akariHandleGeometry) return;
       const pose = readTransform(selectedOverlay);
       const geometry = lineFrameGeometry(selectedOverlay);
       const start = rotatedLeafCorners(selectedOverlay, null, pose, "w");
@@ -4036,6 +4080,7 @@
       return record;
     }
     function beginResize(event, container, handleEl) {
+      if (interactionReadOnly) return;
       if (selectedElementFocus() && focusedElement()) {
         beginElementResize(event, handleEl);
         return;
@@ -4107,6 +4152,7 @@
       if (event.cancelable) event.preventDefault();
     }
     function beginGroupResize(event, handleEl) {
+      if (interactionReadOnly) return;
       if (activeEdit) void commitEdit();
       const members = selectionMembers().map((element) => ({ element, transform: readTransform(element) }));
       if (!members.length || members.some((member) => !isMovable(member.element))) return;
@@ -4165,6 +4211,7 @@
       if (event.cancelable) event.preventDefault();
     }
     function beginRotate(event, handleEl) {
+      if (interactionReadOnly) return;
       if (selectedElementFocus() && focusedElement()) {
         beginElementRotate(event, handleEl);
         return;
@@ -4954,6 +5001,7 @@
         else beginResize(event, selectedOverlay, handleEl);
         return;
       }
+      if (interactionReadOnly) return;
       const container = overlayForEvent(event);
       if (!isSelectable(container)) {
         if (selectedOverlay && stage && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
@@ -4984,7 +5032,7 @@
       beginLeafDrag(event, container);
     }
     function beginLeafDrag(event, container) {
-      if (!container || !isMovable(container)) return;
+      if (interactionReadOnly || !container || !isMovable(container)) return;
       if (elementFocus && selectedOverlay === container && focusedElement()) {
         const element = focusedElement();
         const rect = element.getBoundingClientRect();
@@ -5580,6 +5628,7 @@
       return true;
     }
     function beginEdit(container, element, point) {
+      if (interactionReadOnly) return;
       flushNudge();
       hideHover();
       if (activeEdit?.element === element) {
@@ -5698,8 +5747,10 @@
         event.stopPropagation();
         return;
       }
+      if (interactionReadOnly) return;
       const container = overlayForEvent(event);
       if (!isSelectable(container)) return;
+      if (isLockedId(container.dataset?.overlayId)) return;
       const element = textElementAt(container, event);
       if (!element) return;
       selectOverlay(container);
@@ -5855,7 +5906,7 @@
             handled();
             return;
           }
-          if (selectedOverlay && (!isTelopOverlay(selectedOverlay) || telopInnerId === selectedId && Boolean(selectedElementFocus()))) {
+          if (!interactionReadOnly && selectedOverlay && (!isTelopOverlay(selectedOverlay) || telopInnerId === selectedId && Boolean(selectedElementFocus()))) {
             const root = fragmentRoot(selectedOverlay);
             const text = root && [root, ...root.querySelectorAll("*")].find(canEditText);
             if (text) {

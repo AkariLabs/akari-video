@@ -80,6 +80,12 @@ function pollutedFixture() {
 }
 
 async function openFirstCutEditor(page) {
+  // カットの変更は編集 ON のときだけできる（編集 OFF は選べるだけ）
+  await page.waitForFunction(() => window.akari?.editMode !== undefined);
+  if (!(await page.evaluate(() => window.akari.editMode))) {
+    await page.evaluate(() => document.getElementById('edit-toggle').click());
+    await page.waitForFunction(() => window.akari.editMode === true);
+  }
   await page.evaluate(() => {
     const seek = document.getElementById('seek');
     seek.value = '0.25';

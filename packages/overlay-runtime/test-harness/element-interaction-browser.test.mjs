@@ -144,6 +144,30 @@ test('hover frame follows the eligible text and plate rectangles', async t => {
   assert.ok(plateHover && Math.abs(plateHover.left - plate.left) < 1
     && Math.abs(plateHover.width - plate.width) < 1, JSON.stringify(plateHover));
 });
+test('selected overlay with no selectable descendant does not leave a hover frame behind', async t => {
+  const browser = await launchBrowser(); t.after(() => browser.close());
+  const page = await fixture(browser, true, {
+    id: 'plain-root',
+    fragment: '<div class="root" style="position:absolute;left:60px;top:60px;width:160px;height:80px;background:#345">root</div>',
+  });
+  const p = await page.evaluate(() => {
+    const rect = document.querySelector('.root').getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.click(p.x, p.y);
+  assert.equal(await page.evaluate(() => window.akari.interaction.selectedId), 'plain-root');
+  await page.mouse.move(p.x + 4, p.y + 4);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const observed = await page.evaluate(() => {
+    const frame = document.querySelector('[data-akari-ui="preview-hover-frame"]');
+    return {
+      visible: Boolean(frame && !frame.hidden),
+      marked: [...document.querySelectorAll('[data-overlay-id="plain-root"]')].map(element => element.parentElement?.id),
+    };
+  });
+  assert.equal(observed.visible, false, JSON.stringify(observed));
+  assert.deepEqual(observed.marked, ['overlay-stage']);
+});
 test('blank stage click clears element focus, frame and breadcrumb together', async t => {
   const browser = await launchBrowser(); t.after(() => browser.close());
   const page = await fixture(browser, true, { id: 'card', fragment: evidenceFragment('card') });

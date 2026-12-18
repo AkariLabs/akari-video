@@ -124,6 +124,10 @@ test('クリップ系の書き戻しは送信前に状態を取り直し、別�
     );
 
     // 1 本目のクリップを UI から編集する（送信前の取り直しが無いと 3 本目が消える）。
+    // カットの変更は編集 ON のときだけできる（編集 OFF は選べるだけ）。
+    await page.waitForFunction(() => window.akari?.editMode !== undefined);
+    await page.click('#edit-toggle');
+    await page.waitForFunction(() => window.akari.editMode === true);
     await page.evaluate(() => {
       const seek = document.getElementById('seek');
       seek.value = '0.25';

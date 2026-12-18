@@ -940,15 +940,17 @@ async function writeProjectFilesTransactional(projectRoot, input, options = {}) 
 }
 class SimulatedCrash extends Error {
 }
-/** atomic 保存を即時完了し、lint は末尾 debounce で非同期に実行する。 */
 async function writeProjectFilesGuarded(projectRoot, candidates, options = {}) {
     const editCandidate = candidates['edit.json'];
     if (typeof editCandidate === 'string') {
         assertNoCamelCaseTransitionOut(editCandidate);
     }
     await captureProjectLintBaseline(projectRoot);
+    const expected = options.expectedHashes ?? {};
     const files = Object.fromEntries(Object.entries(candidates)
-        .map(([name, next]) => [name, { next }]));
+        .map(([name, next]) => [name, Object.prototype.hasOwnProperty.call(expected, name)
+            ? { next, expectedHash: expected[name] }
+            : { next }]));
     await writeProjectFilesTransactional(projectRoot, { files, label: 'guarded' }, {
         writeUnchanged: true,
         onRecovered: options.onRecovered ?? (notice => console.warn(notice)),
