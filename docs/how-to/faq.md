@@ -106,11 +106,12 @@ the project does not qualify, and `--engine osr` always works.
 ### Linux CLI transcription
 
 These steps are for Linux x64 or arm64 with the CLI installed via `install.sh` or run from a repository checkout.
-Make sure CMake, make and a C/C++ compiler are available
-(the Debian and Ubuntu packages are `cmake` and `build-essential`).
-Run `akari tools install whisper` once to build whisper-cli if needed and download the model.
+Run `akari tools install whisper` to download the model and fetch a prebuilt whisper-cli if needed.
+If the prebuilt binary cannot be downloaded or run, the CLI tries a source build using CMake, make and a C/C++ compiler (`cmake` and `build-essential` on Debian and Ubuntu).
+If Hugging Face is unreachable, the CLI tries the model mirror on [AKARI Video GitHub Releases](https://github.com/AkariLabs/akari-video/releases/tag/tools-whisper-linux-1.9.2).
+Both the prebuilt whisper-cli and the recognition model are MIT-licensed.
 The command works in headless containers and uses `~/.akari/tools/{bin,models}` by default.
-Model downloads honor `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, including their lowercase forms.
+Both downloads honor `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, including their lowercase forms.
 If access is denied, copy `ggml-large-v3-turbo-q5_0.bin` to `~/.akari/tools/models/` (or `$AKARI_HOME/tools/models/`).
 You can also set `WHISPER_CPP_MODEL` to the absolute path of a local ggml model before running transcription.
 If your home is read-only, export `AKARI_HOME` pointing to a writable directory before setup and transcription.

@@ -24,6 +24,7 @@ export { whisperModelsDir };
 export const WHISPER_MODEL = {
   file: "ggml-large-v3-turbo-q5_0.bin",
   url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+  mirrorUrl: "https://github.com/AkariLabs/akari-video/releases/download/tools-whisper-linux-1.9.2/ggml-large-v3-turbo-q5_0.bin",
   sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
 };
 
@@ -31,6 +32,24 @@ async function sha256OfFile(file) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest("hex");
+}
+
+async function downloadVerifiedModel(url, temporary, { env, fetchImpl, model, onProgress }) {
+  const hash = createHash("sha256");
+  await downloadModel(url, { env, fetchImpl }, async (response) => {
+    const total = Number(response.headers?.get?.("content-length")) || undefined;
+    const source = response.body?.getReader ? response.body : [Buffer.from(await response.arrayBuffer())];
+    let downloaded = 0;
+    await pipeline(source, async function* (chunks) {
+      for await (const chunk of chunks) {
+        hash.update(chunk);
+        downloaded += chunk.length;
+        onProgress?.({ downloadedBytes: downloaded, totalBytes: total });
+        yield chunk;
+      }
+    }, createWriteStream(temporary));
+  });
+  if (hash.digest("hex") !== model.sha256) throw new Error(toolsText("tools.whisper.cli.verifyFailed"));
 }
 
 /**
@@ -51,24 +70,19 @@ export async function installWhisperModel({ homeDir = os.homedir(), env = proces
     const message = toolsText("tools.whisper.cli.modelDirectoryFailed", { directory, error: error.message });
     return { outcome: "failed", message, path: destination };
   }
+  let source = model.url;
+  let primaryFailure;
   try {
     const temporary = path.join(stage, "model");
-    const hash = createHash("sha256");
-    await downloadModel(model.url, { env, fetchImpl }, async (response) => {
-      const total = Number(response.headers?.get?.("content-length")) || undefined;
-      const source = response.body?.getReader ? response.body : [Buffer.from(await response.arrayBuffer())];
-      let downloaded = 0;
-      await pipeline(source, async function* (chunks) {
-        for await (const chunk of chunks) {
-          hash.update(chunk);
-          downloaded += chunk.length;
-          onProgress?.({ downloadedBytes: downloaded, totalBytes: total });
-          yield chunk;
-        }
-      }, createWriteStream(temporary));
-    });
-    if (hash.digest("hex") !== model.sha256) {
-      return { outcome: "failed", message: toolsText("tools.whisper.cli.verifyFailed"), path: destination };
+    const options = { env, fetchImpl, model, onProgress };
+    try {
+      await downloadVerifiedModel(source, temporary, options);
+    } catch (error) {
+      const failure = modelDownloadFailure(error, { sourceUrl: source });
+      if (!model.mirrorUrl || !failure?.mirrorEligible) throw error;
+      primaryFailure = failure;
+      source = model.mirrorUrl;
+      await downloadVerifiedModel(source, temporary, options);
     }
     try {
       await rename(temporary, destination);
@@ -77,14 +91,24 @@ export async function installWhisperModel({ homeDir = os.homedir(), env = proces
       const message = toolsText("tools.whisper.cli.modelSaveFailed", { path: destination, code });
       return { outcome: "failed", message, path: destination };
     }
-    return { outcome: "installed", message: toolsText("tools.whisper.cli.installed", { path: destination }), path: destination };
+    return { outcome: "installed", message: toolsText("tools.whisper.cli.installed", { path: destination, host: sourceHost(source) }), path: destination };
   } catch (error) {
-    const failure = modelDownloadFailure(error);
+    const failure = modelDownloadFailure(error, { sourceUrl: primaryFailure ? source : undefined });
+    const verifyFailed = toolsText("tools.whisper.cli.verifyFailed");
     let message = failure
       ? toolsText("tools.whisper.cli.downloadFailed", { error: failure.detail })
-      : toolsText("tools.whisper.cli.verifyFailed");
-    if (failure?.rejected) {
-      message += ` ${toolsText("tools.models.download.rejected")} ${toolsText("tools.whisper.cli.placeModel", { path: destination })}`;
+      : verifyFailed;
+    if (primaryFailure) {
+      message = toolsText("tools.whisper.cli.downloadSourcesFailed", {
+        primary: primaryFailure.detail,
+        mirror: failure?.detail ?? `${sourceHost(source)} (${verifyFailed})`,
+      });
+    }
+    if (failure?.rejected || primaryFailure?.rejected) {
+      message += ` ${toolsText("tools.models.download.rejected")}`;
+    }
+    if (primaryFailure || failure?.rejected) {
+      message += ` ${toolsText("tools.whisper.cli.placeModel", { path: destination })}`;
     }
     return { outcome: "failed", message, path: destination };
   } finally {
@@ -102,8 +126,10 @@ const errorCodes = new Set([
   "EBUSY", "EEXIST", "ENOENT", "ENOTEMPTY", "EPERM", "EROFS", "EXDEV",
 ]);
 const timeoutCodes = new Set(["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+const mirrorNetworkCodes = new Set(["EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED"]);
 
 const hostname = (url) => url.hostname.replace(/^\[|\]$/g, "");
+const sourceHost = url => URL.canParse(url) ? new URL(url).host : "";
 const httpError = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
 
 function bypassProxy(url, noProxy) {
@@ -248,9 +274,10 @@ export async function downloadModel(url, { env = process.env, fetchImpl = fetch 
   }
 }
 
-export function modelDownloadFailure(error) {
+export function modelDownloadFailure(error, { sourceUrl } = {}) {
   if (!(error instanceof ModelDownloadError)) return null;
   let reason = toolsText("tools.models.download.unknown");
+  let mirrorEligible = false;
   const visited = new Set();
   const pending = [error.cause];
   while (pending.length) {
@@ -260,18 +287,26 @@ export function modelDownloadFailure(error) {
     if (cause.cause) pending.push(cause.cause);
     if (cause instanceof AggregateError) pending.push(...cause.errors);
     if (Number.isInteger(cause.status) && cause.status >= 100 && cause.status <= 599) {
+      const rejected = [401, 403, 407, 451].includes(cause.status);
       return {
-        detail: describeRoute(error, `HTTP ${cause.status}`),
-        rejected: [401, 403, 407, 451].includes(cause.status),
+        detail: describeRoute(error, `HTTP ${cause.status}`, sourceUrl),
+        rejected,
+        mirrorEligible: rejected,
       };
     }
-    if (timeoutCodes.has(cause.code) || cause.name === "TimeoutError") reason = toolsText("tools.models.download.timeout");
-    else if (errorCodes.has(cause.code)) reason = cause.code;
+    if (timeoutCodes.has(cause.code) || cause.name === "TimeoutError") {
+      reason = toolsText("tools.models.download.timeout");
+      mirrorEligible = true;
+    } else if (errorCodes.has(cause.code)) {
+      reason = cause.code;
+      mirrorEligible ||= mirrorNetworkCodes.has(cause.code);
+    }
   }
-  return { detail: describeRoute(error, reason), rejected: false };
+  return { detail: describeRoute(error, reason, sourceUrl), rejected: false, mirrorEligible };
 }
 
-function describeRoute(error, reason) {
+function describeRoute(error, reason, sourceUrl) {
   const route = error.proxied ? toolsText("tools.models.download.viaProxy") : toolsText("tools.models.download.direct");
-  return toolsText("tools.models.download.detail", { host: error.host, reason, route });
+  const host = [...new Set([sourceHost(sourceUrl), error.host].filter(Boolean))].join(" → ");
+  return toolsText("tools.models.download.detail", { host, reason, route });
 }

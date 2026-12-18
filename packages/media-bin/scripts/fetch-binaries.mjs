@@ -246,13 +246,14 @@ function isRelativeMember(member) {
     member.split("/").every((part) => part && !/[. ]$/u.test(part));
 }
 
-function groupManifestEntries(target, entries) {
+function groupManifestEntries(target, entries, names) {
   if (!entries || !Object.hasOwn(entries, "ffmpeg") || !Object.hasOwn(entries, "ffprobe")) {
     throw manifestError(target, "entries に ffmpeg / ffprobe が必要です");
   }
 
   const byUrl = new Map();
-  for (const [name, entry] of Object.entries(entries)) {
+  for (const name of names) {
+    const entry = entries[name];
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name) || name === "supported") {
       throw manifestError(target, `バイナリ名が不正です: ${name}`);
     }
@@ -304,14 +305,23 @@ export async function fetchVendorBinaries({
   platform = process.platform,
   downloadFile = download,
   spawn = spawnSync,
+  linuxWhisperOnly = false,
 } = {}) {
+  const linux = target.startsWith("linux-");
+  if (linuxWhisperOnly && (!linux || !manifest[target]?.entries?.["whisper-cli"])) {
+    return { supported: false };
+  }
   if (!Object.hasOwn(manifest, target)) {
     log(`media-bin: ${target} 向けの取得先ピン留めが manifest にありません。PATH の ffmpeg/ffprobe に委ねます。`);
     return { ffmpeg: null, ffprobe: null, supported: false };
   }
 
   const targetEntries = manifest[target]?.entries;
-  const byUrl = groupManifestEntries(target, targetEntries);
+  // On Linux the CLI requests Whisper explicitly, with a proxy-aware downloader.
+  // The regular vendor setup still gets ffmpeg/ffprobe independently of Whisper.
+  const names = linuxWhisperOnly ? ["whisper-cli"]
+    : Object.keys(targetEntries ?? {}).filter(name => !linux || name !== "whisper-cli");
+  const byUrl = groupManifestEntries(target, targetEntries, names);
   if ((target === "linux-x64" || target === "linux-arm64") && !targetEntries["whisper-cli"]) {
     log("media-bin: No pinned Linux whisper-cli archive. To build it locally, run akari tools install whisper.");
   }
@@ -408,7 +418,7 @@ export async function fetchVendorBinaries({
   }
 
   const result = { supported: true };
-  for (const name of Object.keys(targetEntries)) {
+  for (const name of names) {
     result[name] = resolveVendorBinaryPath(name, target, vendorRoot);
   }
   return result;
