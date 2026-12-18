@@ -13,7 +13,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { projectFileHash } from '../../edit-store/lib/write-gate.js';
+import { ConflictError, projectFileHash } from '../../edit-store/lib/write-gate.js';
+import { openProject } from '../../edit-store/lib/project.js';
 
 const packageRoot = path.resolve(import.meta.dirname, '..');
 const fixtureRoot = path.join(packageRoot, 'fixtures', 'v2-object-tree-put');
@@ -256,5 +257,143 @@ test('既定では外部の origin を通さず、環境変数でも許可する
     const code = await new Promise(resolve => child.once('exit', resolve));
     assert.equal(code, 2, `${bad}: ${stderr}`);
     assert.match(stderr, /origin/u, bad);
+  }
+});
+
+// --- 2. 射影の PUT・全体の PUT は、画面が読んだ時点の正本ハッシュを照合する ---
+
+test('summary・raw-edit.json・captions.json は読んだ時点の正本のハッシュを見出しで返す', async (t) => {
+  const env = await makeServer(t, { lint: false });
+  if (!env) return;
+  const editHash = await fileHash(path.join(env.project, 'edit.json'));
+  const captionsHash = await fileHash(path.join(env.project, 'captions.json'));
+  for (const route of ['/api/summary', '/api/raw-edit.json']) {
+    const response = await fetch(`${env.base}${route}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-akari-edit-hash'), editHash, route);
+    await response.arrayBuffer();
+  }
+  const summary = await fetch(`${env.base}/api/summary`);
+  assert.equal(summary.headers.get('x-akari-captions-hash'), captionsHash ?? 'none');
+  assert.ok(Array.isArray((await summary.json()).cuts), '本文の形は従来どおり');
+  const captions = await fetch(`${env.base}/api/captions.json`);
+  assert.equal(captions.headers.get('x-akari-captions-hash'), captionsHash ?? 'none');
+  await captions.arrayBuffer();
+});
+
+test('射影の PUT は summary を取った後に別の保存が入っていたら 409 で何も書かず、他の変更を戻さない', async (t) => {
+  const env = await makeServer(t, { lint: false });
+  if (!env) return;
+  const editPath = path.join(env.project, 'edit.json');
+  const first = await fetch(`${env.base}/api/summary`);
+  const staleHash = first.headers.get('x-akari-edit-hash');
+  const staleSummary = await first.json();
+  assert.match(staleHash ?? '', /^sha256:[0-9a-f]{64}$/u);
+
+  // 画面 A が summary を取ってから PUT するまでの間に、画面 B が別の部品を動かして保存する。
+  const moved = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 55, y: 5 } },
+  });
+  assert.equal(moved.status, 200, await moved.text());
+  const afterMove = await readFile(editPath, 'utf8');
+
+  staleSummary.cuts.find(item => item.id === 'cut-edit').out = 2.5;
+  const historyBefore = dirCount(path.join(env.project, '.akari', 'history'));
+  const conflict = await post(env.base, '/api/edit.json', staleSummary, {
+    method: 'PUT', headers: { 'x-akari-preview-projection': '1', 'x-akari-expected-edit-hash': staleHash },
+  });
+  const conflictText = await conflict.text();
+  assert.equal(conflict.status, 409, conflictText);
+  assert.equal(JSON.parse(conflictText).conflict, true);
+  assert.deepEqual(JSON.parse(conflictText).files, ['edit.json']);
+  assert.equal(await readFile(editPath, 'utf8'), afterMove, '何も書かない');
+  assert.equal(findItem(await readEdit(env.project), 'overlay-edit').transform.x, 55, 'B の移動を戻さない');
+  assert.equal(dirCount(path.join(env.project, '.akari', 'history')), historyBefore, '失敗した保存は履歴の世代を使わない');
+
+  // 最新の summary とそのハッシュなら通る。
+  const fresh = await fetch(`${env.base}/api/summary`);
+  const freshHash = fresh.headers.get('x-akari-edit-hash');
+  const freshSummary = await fresh.json();
+  freshSummary.cuts.find(item => item.id === 'cut-edit').out = 2.5;
+  const ok = await post(env.base, '/api/edit.json', freshSummary, {
+    method: 'PUT', headers: { 'x-akari-preview-projection': '1', 'x-akari-expected-edit-hash': freshHash },
+  });
+  assert.equal(ok.status, 200, await ok.text());
+  const saved = await readEdit(env.project);
+  assert.equal(findItem(saved, 'cut-edit').source.out, 2.5);
+  assert.equal(findItem(saved, 'overlay-edit').transform.x, 55);
+
+  // ハッシュを送ってこない古いクライアントは従来どおり通る。
+  const legacy = await fetch(`${env.base}/api/summary`).then(response => response.json());
+  const legacyPut = await post(env.base, '/api/edit.json', legacy, {
+    method: 'PUT', headers: { 'x-akari-preview-projection': '1' },
+  });
+  assert.equal(legacyPut.status, 200, await legacyPut.text());
+
+  const malformed = await post(env.base, '/api/edit.json', legacy, {
+    method: 'PUT', headers: { 'x-akari-preview-projection': '1', 'x-akari-expected-edit-hash': 'abc' },
+  });
+  assert.equal(malformed.status, 400, await malformed.text());
+});
+
+test('edit.json・captions.json の全体 PUT も期待ハッシュが違えば 409、合えば通る', async (t) => {
+  const env = await makeServer(t, { lint: false });
+  if (!env) return;
+  const editPath = path.join(env.project, 'edit.json');
+  const captionsPath = path.join(env.project, 'captions.json');
+  const raw = await fetch(`${env.base}/api/raw-edit.json`);
+  const rawHash = raw.headers.get('x-akari-edit-hash');
+  const doc = await raw.json();
+  const captionsResponse = await fetch(`${env.base}/api/captions.json`);
+  const captionsHash = captionsResponse.headers.get('x-akari-captions-hash');
+  await captionsResponse.arrayBuffer();
+  const captionsDoc = JSON.parse(await readFile(captionsPath, 'utf8'));
+
+  // ほかのプロセス（エージェント）が両方を書き換える。
+  const external = JSON.parse(await readFile(editPath, 'utf8'));
+  findItem(external, 'overlay-edit').transform = { x: 66, y: 6 };
+  await writeFile(editPath, `${JSON.stringify(external, null, 2)}\n`);
+  const externalCaptions = structuredClone(captionsDoc);
+  externalCaptions.external = true;
+  await writeFile(captionsPath, `${JSON.stringify(externalCaptions, null, 2)}\n`);
+  const editAfterExternal = await readFile(editPath, 'utf8');
+  const captionsAfterExternal = await readFile(captionsPath, 'utf8');
+
+  const editConflict = await post(env.base, '/api/edit.json', doc, {
+    method: 'PUT', headers: { 'x-akari-expected-edit-hash': rawHash },
+  });
+  assert.equal(editConflict.status, 409, await editConflict.text());
+  assert.equal(await readFile(editPath, 'utf8'), editAfterExternal);
+  const captionsConflict = await post(env.base, '/api/captions.json', captionsDoc, {
+    method: 'PUT', headers: { 'x-akari-expected-captions-hash': captionsHash },
+  });
+  assert.equal(captionsConflict.status, 409, await captionsConflict.text());
+  assert.equal(await readFile(captionsPath, 'utf8'), captionsAfterExternal);
+
+  const editOk = await post(env.base, '/api/edit.json', doc, {
+    method: 'PUT', headers: { 'x-akari-expected-edit-hash': await fileHash(editPath) },
+  });
+  assert.equal(editOk.status, 200, await editOk.text());
+  const captionsOk = await post(env.base, '/api/captions.json', captionsDoc, {
+    method: 'PUT', headers: { 'x-akari-expected-captions-hash': await fileHash(captionsPath) },
+  });
+  assert.equal(captionsOk.status, 200, await captionsOk.text());
+});
+
+test('openProject の保存も expectedHashes が今のファイルと違えば何も書かない', async () => {
+  const { cleanupRoot, project } = await makeProject();
+  try {
+    const editPath = path.join(project, 'edit.json');
+    const original = await readFile(editPath);
+    const opened = await openProject(project);
+    opened.edit.update('overlay-edit', { transform: { x: 1, y: 1 } });
+    const external = JSON.parse(original.toString('utf8'));
+    findItem(external, 'overlay-edit').transform = { x: 77, y: 7 };
+    await writeFile(editPath, `${JSON.stringify(external, null, 2)}\n`);
+    await assert.rejects(() => opened.save({ lint: false, expectedHashes: { 'edit.json': projectFileHash(original) } }),
+      error => error instanceof ConflictError);
+    assert.equal(findItem(await readEdit(project), 'overlay-edit').transform.x, 77);
+  } finally {
+    await rm(cleanupRoot, { recursive: true, force: true });
   }
 });

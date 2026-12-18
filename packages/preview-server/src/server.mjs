@@ -372,10 +372,103 @@ function resolveSafe(base, userPath) {
 // 固定ルート（字幕フォント・3D ランタイムなど、プロジェクトに依存しない配布物）だけ。
 const REPO_ASSET_CORS = { 'access-control-allow-origin': '*' };
 
-function respond(res, status, data, contentType = 'application/json; charset=utf-8') {
+function respond(res, status, data, contentType = 'application/json; charset=utf-8', extraHeaders = {}) {
   const body = typeof data === 'string' ? data : JSON.stringify(data);
-  res.writeHead(status, { 'content-type': contentType, 'cache-control': 'no-cache' });
+  res.writeHead(status, { 'content-type': contentType, 'cache-control': 'no-cache', ...extraHeaders });
   res.end(body);
+}
+
+// --- 正本のハッシュ（読んだ時点の edit.json / captions.json）と、書き込み時の期待ハッシュ ---
+// 読み取りの応答（summary・raw-edit.json・captions.json）は、応答を組み立てるのに使ったバイト列の
+// ハッシュを x-akari-edit-hash / x-akari-captions-hash で返す（無いファイルは none）。
+// 全体の PUT と履歴の復元は、その値を期待ハッシュ（x-akari-expected-edit-hash /
+// x-akari-expected-captions-hash。復元は本文の expectedHashes でも可）として受け取り、
+// 確定時に照合して違えば 409 で何も書かない。送ってこないクライアントは従来どおり照合しない。
+const HASH_HEADER = { 'edit.json': 'x-akari-edit-hash', 'captions.json': 'x-akari-captions-hash' };
+const EXPECTED_HASH_HEADER = {
+  'edit.json': 'x-akari-expected-edit-hash', 'captions.json': 'x-akari-expected-captions-hash',
+};
+const HASH_VALUE_PATTERN = /^sha256:[0-9a-f]{64}$/u;
+
+function readBytesOrNull(filePath) {
+  try {
+    return fs.readFileSync(filePath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function hashOrNull(bytes) {
+  return bytes ? projectFileHash(bytes) : null;
+}
+
+function sourceHashHeaders(hashes) {
+  const headers = {};
+  for (const [name, header] of Object.entries(HASH_HEADER)) {
+    if (hashes && Object.prototype.hasOwnProperty.call(hashes, name)) headers[header] = hashes[name] ?? 'none';
+  }
+  return headers;
+}
+
+function badRequest(message) {
+  const error = new Error(message);
+  error.status = 400;
+  return error;
+}
+
+function parseExpectedHashValue(value, name) {
+  if (value === null || value === 'none') return null;
+  if (typeof value === 'string' && HASH_VALUE_PATTERN.test(value.trim().toLowerCase())) return value.trim().toLowerCase();
+  throw badRequest(`${name} の期待ハッシュの形式が違います（sha256:<64 桁の16進> か none）`);
+}
+
+/** 要求の見出し（と復元の本文）から期待ハッシュを取り出す。無ければ {}（従来どおり照合しない）。 */
+function expectedHashesFromRequest(req, body = undefined) {
+  const expected = {};
+  for (const [name, header] of Object.entries(EXPECTED_HASH_HEADER)) {
+    const value = req.headers[header];
+    if (value !== undefined) expected[name] = parseExpectedHashValue(String(value), name);
+  }
+  const fromBody = body?.expectedHashes;
+  if (fromBody !== undefined) {
+    if (!fromBody || typeof fromBody !== 'object' || Array.isArray(fromBody)) {
+      throw badRequest('expectedHashes は { "edit.json": …, "captions.json": … } で送ってください');
+    }
+    for (const [name, value] of Object.entries(fromBody)) {
+      if (!Object.prototype.hasOwnProperty.call(EXPECTED_HASH_HEADER, name)) {
+        throw badRequest(`expectedHashes で照合できるのは edit.json と captions.json だけです: ${name}`);
+      }
+      const parsed = parseExpectedHashValue(value, name);
+      if (Object.prototype.hasOwnProperty.call(expected, name) && expected[name] !== parsed) {
+        throw badRequest(`${name} の期待ハッシュが見出しと本文で食い違っています`);
+      }
+      expected[name] = parsed;
+    }
+  }
+  return expected;
+}
+
+/** 期待ハッシュを今のファイルと照合する（排他の中で呼ぶ）。違えば ConflictError。 */
+function assertExpectedHashes(expected) {
+  const conflicts = Object.entries(expected)
+    .filter(([name, hash]) => hashOrNull(readBytesOrNull(path.join(projectRoot, name))) !== hash)
+    .map(([name]) => name);
+  if (conflicts.length) throw new ConflictError(conflicts);
+}
+
+/** 書き込むファイルの分だけ、確定時の照合（writeProjectFilesGuarded の expectedHashes）に渡す。 */
+function guardedExpectation(expected, names) {
+  const expectedHashes = Object.fromEntries(Object.entries(expected).filter(([name]) => names.includes(name)));
+  return Object.keys(expectedHashes).length ? { expectedHashes } : {};
+}
+
+function respondConflict(res, error) {
+  return respond(res, 409, {
+    error: error instanceof Error ? error.message : String(error),
+    conflict: true,
+    files: Array.isArray(error?.files) ? error.files : [],
+  });
 }
 
 // --- 別サイトからの書き込みと DNS rebinding への備え ---
@@ -606,17 +699,21 @@ function readJson(filePath) {
 // raw JSON が必要な編集 UI には /api/raw-edit.json があるため、この入口では返さない。
 function readPreviewEdit(filePath) {
   try {
-    const text = fs.readFileSync(filePath, 'utf-8');
+    const editBytes = fs.readFileSync(filePath);
+    const text = editBytes.toString('utf-8');
     const captionsPath = path.join(projectRoot, 'captions.json');
     let captions;
+    let captionsBytes = null;
     try {
-      captions = fs.existsSync(captionsPath)
-        ? toAnchorCaptions(JSON.parse(fs.readFileSync(captionsPath, 'utf-8'))) : undefined;
+      captionsBytes = readBytesOrNull(captionsPath);
+      captions = captionsBytes ? toAnchorCaptions(JSON.parse(captionsBytes.toString('utf-8'))) : undefined;
     } catch {
       captions = undefined;
     }
     return {
       data: projectPreviewEdit(text, path.join(projectRoot, '.akari', 'preview-projection'), projectRoot, captions),
+      // 射影を組み立てたバイト列のハッシュ。全体の PUT の期待ハッシュとして画面へ返す。
+      hashes: { 'edit.json': projectFileHash(editBytes), 'captions.json': hashOrNull(captionsBytes) },
     };
   } catch (error) {
     return { error };
@@ -681,6 +778,7 @@ async function readFrameEnginePreviewEdit(filePath) {
   });
   const hasFrameEngineIntake = prepared.layerResults.some(result => result?.candidate);
   return {
+    hashes: read.hashes,
     data: {
       ...colorEdit,
       audio: audioSummary.audio,
@@ -1275,9 +1373,15 @@ function respondEditWriteFailure(res, error) {
 
 const router = {
   'GET /api/raw-edit.json': (req, res) => {
-    const r = readJson(path.join(projectRoot, 'edit.json'));
-    if (r.error) return respond(res, 404, { error: r.error });
-    respond(res, 200, r.data);
+    let bytes;
+    let data;
+    try {
+      bytes = fs.readFileSync(path.join(projectRoot, 'edit.json'));
+      data = JSON.parse(bytes.toString('utf-8'));
+    } catch (e) {
+      return respond(res, 404, { error: e.message });
+    }
+    respond(res, 200, data, undefined, sourceHashHeaders({ 'edit.json': projectFileHash(bytes) }));
   },
   'GET /api/timeline': (req, res) => {
     const r = readPreviewEdit(path.join(projectRoot, 'edit.json'));
@@ -1317,7 +1421,7 @@ const router = {
       return respond(res, 500, { error: e instanceof Error ? e.message : String(e) });
     }
     if (r.error) return respondPreviewReadError(res, r.error);
-    respond(res, 200, r.data);
+    respond(res, 200, r.data, undefined, sourceHashHeaders(r.hashes));
   },
   'GET /api/selection': (req, res) => {
     try {
@@ -1334,12 +1438,20 @@ const router = {
     } catch (e) {
       return respond(res, 400, { error: 'Invalid JSON: ' + e.message });
     }
+    let expected;
+    try {
+      expected = expectedHashesFromRequest(req);
+    } catch (e) {
+      return respond(res, 400, { error: e.message });
+    }
     try {
       // 上書きする前の状態を必ず 1 世代残す。ドラッグ 1 回で書き換わる編集面なので、
       // 「気づかないうちにずれていて、数日後に発見する」が現実に起きる（実機 2026-08-07:
       // 誤ドラッグ 4 件が edit.json に混入、うち 1 件は移動量 0.00004px）。
       // クライアント側の undo はリロードで消えるため、保証はここに置く。
       const snapshot = await withProjectWriteLock(async () => {
+        // 画面が summary を取った時点の正本と違えば、古い射影との差分で他の変更を戻さないよう何もしない。
+        assertExpectedHashes(expected);
         const taken = await snapshotEditBeforeWrite('Web プレビューで編集');
         markSelfWrite();
         if (req.headers['x-akari-preview-projection'] === '1') {
@@ -1350,7 +1462,8 @@ const router = {
             projectRoot,
           );
           applyPreviewProjection(project, parsed, baseline);
-          await project.save({ lint: !noLint });
+          // 確定時（edit-store のロックの中）にも照合する。ほかのプロセスが間に書いていれば 409。
+          await project.save({ lint: !noLint, expectedHashes: expected });
         } else {
           const text = serializeEdit(parsed);
           if (!noLint) {
@@ -1358,13 +1471,14 @@ const router = {
             if (!lintResult.pass) makeLintWriteError(lintResult.findings);
           }
           markSelfWrite();
-          await writeProjectFilesGuarded(projectRoot, { 'edit.json': text });
+          await writeProjectFilesGuarded(projectRoot, { 'edit.json': text }, guardedExpectation(expected, ['edit.json']));
         }
         return taken;
       });
       wss.broadcast(withOpId({ type: 'reload', ts: Date.now() }, req));
       respond(res, 200, { ok: true, snapshot, history: historyStatus({ jsonChanged: true, snapshot }) });
     } catch (e) {
+      if (isWriteConflict(e)) return respondConflict(res, e);
       if (Array.isArray(e?.findings)) {
         respond(res, 422, { error: 'Lint failed', findings: e.findings });
       } else {
@@ -1400,11 +1514,19 @@ const router = {
     }
   },
   'GET /api/captions.json': (req, res) => {
-    const r = readJson(path.join(projectRoot, 'captions.json'));
-    if (r.error) return respond(res, 200, []);
+    let captionsBytes = null;
+    let r;
+    try {
+      captionsBytes = readBytesOrNull(path.join(projectRoot, 'captions.json'));
+      r = captionsBytes ? { data: JSON.parse(captionsBytes.toString('utf-8')) } : { error: 'captions.json not found' };
+    } catch (e) {
+      r = { error: e.message };
+    }
+    const captionsHashHeaders = sourceHashHeaders({ 'captions.json': hashOrNull(captionsBytes) });
+    if (r.error) return respond(res, 200, [], undefined, captionsHashHeaders);
     const captionsRoot = applyCaptionStylePresets(r.data, loadTextstyleCatalogSync({ env: process.env }).catalog).root;
     if (Array.isArray(captionsRoot) || !captionsRoot || typeof captionsRoot !== 'object' || captionsRoot.display_policy === undefined) {
-      return respond(res, 200, captionsRoot);
+      return respond(res, 200, captionsRoot, undefined, captionsHashHeaders);
     }
     // display_policy の射影は cuts（= 素材時間で連続するカット列）を入力に取る。v2 の
     // edit.json に cuts は無く tracks[].items[] から導出するので、生の JSON を渡すと
@@ -1417,7 +1539,7 @@ const router = {
       const wordBook = resolveWordBookSync({ projectRoot });
       respond(res, 200, resolveCaptionApiPayload(captionsRoot, edit.data, {
         extra_protected_terms: protectedTermsFrom(wordBook.entries),
-      }));
+      }), undefined, { ...sourceHashHeaders({ 'edit.json': edit.hashes['edit.json'] }), ...captionsHashHeaders });
     } catch (error) {
       respond(res, 422, { error: error instanceof Error ? error.message : String(error) });
     }
@@ -1430,10 +1552,17 @@ const router = {
     } catch (e) {
       return respond(res, 400, { error: 'Invalid JSON: ' + e.message });
     }
+    let expected;
+    try {
+      expected = expectedHashesFromRequest(req);
+    } catch (e) {
+      return respond(res, 400, { error: e.message });
+    }
     try {
       // shell の caption 系 RPC と同じく captions.json 候補も書き込み前に lint し、
       // edit.json の保存と同じく履歴へ 1 世代残す（契約 §2.7）。
       const snapshot = await withProjectWriteLock(async () => {
+        assertExpectedHashes(expected);
         const taken = await snapshotEditBeforeWrite(i18nT('preview.outputPreview.window.changeCaptionPlacementAction'));
         if (!noLint) {
           const lintResult = await lintProjectCandidates(projectRoot, { 'captions.json': text });
@@ -1442,12 +1571,13 @@ const router = {
           }
         }
         markSelfWrite('captions.json');
-        await writeProjectFilesGuarded(projectRoot, { 'captions.json': text });
+        await writeProjectFilesGuarded(projectRoot, { 'captions.json': text }, guardedExpectation(expected, ['captions.json']));
         return taken;
       });
       wss.broadcast(withOpId({ type: 'captions-reload', ts: Date.now() }, req));
       respond(res, 200, { ok: true, snapshot, history: historyStatus({ jsonChanged: true, snapshot }) });
     } catch (e) {
+      if (isWriteConflict(e)) return respondConflict(res, e);
       respondEditWriteFailure(res, e);
     }
   },

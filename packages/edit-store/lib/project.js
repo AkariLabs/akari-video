@@ -102,7 +102,9 @@ async function openProject(dir, opts = {}) {
                 }
                 findings = lint.findings;
             }
-            await (0, write_gate_1.writeProjectFilesGuarded)(dir, candidates);
+            const expectedHashes = Object.fromEntries(Object.entries(options.expectedHashes ?? {})
+                .filter(([name]) => Object.prototype.hasOwnProperty.call(candidates, name)));
+            await (0, write_gate_1.writeProjectFilesGuarded)(dir, candidates, Object.keys(expectedHashes).length > 0 ? { expectedHashes } : {});
             for (const key of written) {
                 if (key === editName)
                     editText = candidates[key];
