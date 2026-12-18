@@ -76,7 +76,7 @@ test('akari --help lists project and playbook commands in Japanese and English',
   try {
     for (const lang of ['ja', 'en']) {
       const result = spawnSync(process.execPath, [bin, '--help'], {
-        encoding: 'utf8', env: { ...process.env, HOME: home, AKARI_HOME: join(home, '.akari'), AKARI_LANG: lang }
+        encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home, AKARI_HOME: join(home, '.akari'), AKARI_LANG: lang }
       });
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, /^  project sync\|check\|scene add  /m);
@@ -88,6 +88,7 @@ test('akari --help lists project and playbook commands in Japanese and English',
         assert.match(result.stdout, new RegExp(`^  ${command}\\s`, 'm'), `${lang}: ${command}`);
       }
       assert.match(result.stdout, /^  lint .*--write/mu);
+      assert.match(result.stdout, /^  tools status voice\|whisper\s/mu);
       assert.match(result.stdout, /\brender-cut\b/u);
       assert.match(result.stdout, /\bedit-lint\b/u);
       assert.match(result.stdout, /^  -- <args/mu);

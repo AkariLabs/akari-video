@@ -47,7 +47,7 @@ for (const [input, suggestion] of [
   ['--help;', '--help'], ['--helpx', '--help'], ['--hepl', '--help'],
   ['-help', '--help'], ['--verison', '--version'], ['--version=1', '--version'],
   ['capure', 'capture'], ['doctr', 'doctor'], ['storybord', 'storyboard'],
-  ['doctor;', 'doctor'], ['doctor ', 'doctor'], ['doctor\r', 'doctor'], ['clen', 'clean'],
+  ['doctor;', 'doctor'], ['clen', 'clean'],
 ]) {
   test(`入口: ${input} は ${suggestion} を案内して何も作らない`, async () => {
     await inScratch(async (scratch) => {
@@ -68,6 +68,7 @@ for (const [input, suggestion] of [
 
 for (const args of [
   ['-p', 'hello'], ['--', 'hello'], ['--resume'], ['--model', 'sonnet'], ['この動画を編集して'],
+  ['doctor '], ['doctor\r'],
   ...['help', 'mcp', 'config', 'install', 'plugin', 'edit', 'exit', 'quit', 'info', 'git', 'in', 'it', 'plan', 'work', 'start']
     .map(word => ['--', word]),
   ['--opencode'],
@@ -140,6 +141,8 @@ test('the entry point rejects unknown commands and forwards agent arguments', as
       [['--', 'frobnicate'], ['frobnicate']],
       [['--', 'media', '--help', '--yes', '--'], ['media', '--help', '--yes', '--']],
       [['動画を作って'], ['動画を作って']],
+      ...['renderして', 'render-cutして', 'edit-lintして', 'chromeで', 'render ', 'render\t', ' --help']
+        .map(prompt => [[prompt], [prompt]]),
       [['make a video'], ['make a video']],
       [['--resume'], ['--resume']],
       [['footage'], ['footage']],

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { run } from '../src/cli.mjs';
+import { resolveRuntimePaths } from '../src/runtime-diagnostics.mjs';
 
 const AKARI = fileURLToPath(new URL('../bin/akari.mjs', import.meta.url));
 const RENDER_CUT = fileURLToPath(new URL('../../render-cut/bin/render-cut.mjs', import.meta.url));
@@ -38,6 +39,58 @@ test('render and render-cut forward arguments, Electron settings, and exit codes
   }
 });
 
+test('render and lint only launch canonical entries from trusted distributions', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'akari-cli-distributions-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const managed = join(home, 'app');
+  const resources = join(root, 'Resources');
+  const launcherDirectory = join(managed, 'packages', 'akari-launcher', 'src');
+  const env = { HOME: home, USERPROFILE: home, AKARI_HOME: home, AKARI_APP_RESOURCES: resources };
+  await mkdir(launcherDirectory, { recursive: true });
+
+  for (const [command, pkg, key] of [['render', 'render-cut', 'render_cut'], ['lint', 'edit-lint', 'edit_lint']]) {
+    const entry = (distribution) => join(distribution, 'packages', pkg, 'bin', `${pkg}.mjs`);
+    const managedEntry = entry(managed);
+    const bundledEntry = entry(resources);
+    const ancestorEntry = entry(root);
+    for (const location of [managedEntry, bundledEntry]) {
+      await mkdir(dirname(location), { recursive: true });
+      await writeFile(location, '');
+    }
+
+    const check = async (resolvedPath, origin, launch) => {
+      const runtime = resolveRuntimePaths({ env, launcherDirectory });
+      assert.deepEqual(runtime[key], { path: resolvedPath, origin });
+      const calls = [];
+      const result = await run([command, '.'], {
+        env, runtime, error: () => {}, spawn: (_, args) => { calls.push(args[0]); return { status: 19 }; },
+      });
+      assert.deepEqual(calls, launch ? [await realpath(resolvedPath)] : [], `${command}: ${origin}`);
+      assert.equal(result.exitCode, launch ? 19 : 2, `${command}: ${origin}`);
+    };
+
+    await mkdir(dirname(ancestorEntry), { recursive: true });
+    await writeFile(ancestorEntry, '');
+    await check(ancestorEntry, 'monorepo', false);
+    await rm(ancestorEntry);
+    await check(managedEntry, 'managed-app', true);
+    await rm(managedEntry);
+    await check(bundledEntry, 'app-bundle', true);
+
+    if (process.platform !== 'win32') {
+      const outside = join(root, `${pkg}-outside.mjs`);
+      await writeFile(outside, '');
+      await symlink(outside, managedEntry);
+      await check(managedEntry, 'managed-app', false);
+      await rm(managedEntry);
+      await rm(bundledEntry);
+      await symlink(outside, bundledEntry);
+      await check(bundledEntry, 'app-bundle', false);
+    }
+  }
+});
+
 test('akari render adds a lint command to refusal guidance and preserves the progress code', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'akari-render-refusal-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -51,7 +104,8 @@ test('akari render adds a lint command to refusal guidance and preserves the pro
     ] }],
   }));
   const opts = { cwd: root, encoding: 'utf8', timeout: 15_000 };
-  const env = { ...process.env, AKARI_HOME: join(root, 'home'), AKARI_NO_AUTO_UPDATE: '1', AKARI_RENDER_VIA_LAUNCHER: '' };
+  const home = join(root, 'home');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, AKARI_HOME: home, AKARI_NO_AUTO_UPDATE: '1', AKARI_RENDER_VIA_LAUNCHER: '' };
   const args = [projectName, '--engine', 'osr', '--plan-only', '--progress'];
   const direct = spawnSync(process.execPath, [RENDER_CUT, ...args], { ...opts, env: { ...env, AKARI_LANG: 'en' } });
   assert.equal(direct.status, 1, direct.stderr);

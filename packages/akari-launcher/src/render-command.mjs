@@ -1,6 +1,3 @@
-import { existsSync } from 'node:fs';
-
-import { cliText } from './i18n.mjs';
 import { hasProjectArgument, runNodeCli } from './node-cli.mjs';
 import { resolveRuntimePaths } from './runtime-diagnostics.mjs';
 
@@ -12,13 +9,11 @@ const VALUE_FLAGS = new Set([
 
 export function runRenderCommand(argv, options = {}) {
   const runtime = options.runtime ?? resolveRuntimePaths({ env: options.env ?? process.env });
-  const renderCutPath = runtime.render_cut?.path;
-  if (!renderCutPath || !existsSync(renderCutPath)) {
-    const error = options.error ?? ((line) => console.error(line));
-    error(cliText('cli.render.error.scriptMissing'));
-    return { exitCode: 2 };
-  }
-
   const forwarded = hasProjectArgument(argv, VALUE_FLAGS) ? argv : ['.', ...argv];
-  return runNodeCli(renderCutPath, forwarded, options, { AKARI_RENDER_VIA_LAUNCHER: '1' });
+  return runNodeCli({
+    script: runtime.render_cut?.path,
+    packageName: 'render-cut',
+    appBundlePath: runtime.app_bundle?.path,
+    missingKey: 'cli.render.error.scriptMissing',
+  }, forwarded, options, { AKARI_RENDER_VIA_LAUNCHER: '1' });
 }

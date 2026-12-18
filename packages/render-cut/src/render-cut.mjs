@@ -202,9 +202,11 @@ export async function runCli(argv, io = console, deps = {}) {
       if (options.progress) io.log(formatRefusedLine(error));
       io.error(`render-cut refused: ${error.message}`);
       if (process.env.AKARI_RENDER_VIA_LAUNCHER === "1" && error.message.includes(LINT_REFUSAL)) {
-        const project = process.platform === "win32"
-          ? `"${options.projectRoot}"`
-          : `'${options.projectRoot.replace(/'/gu, "'\\''")}'`;
+        const path = options.projectRoot;
+        const windows = process.platform === "win32";
+        const safe = /^[A-Za-z0-9 ._:/\\-]+$/u.test(path) && !(windows && path.endsWith("\\"));
+        const quote = windows ? '"' : "'";
+        const project = safe ? `${quote}${path}${quote}` : "<project>";
         io.error(renderText('render.cli.refusal.lintRequired', { project }));
       }
       return error.exitCode;

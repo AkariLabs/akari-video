@@ -14,7 +14,7 @@ const EDIT_LINT = fileURLToPath(new URL('../../edit-lint/bin/edit-lint.mjs', imp
 const AKARI = fileURLToPath(new URL('../bin/akari.mjs', import.meta.url));
 const HOME = await mkdtemp(join(tmpdir(), 'akari-lint-home-'));
 after(() => rm(HOME, { recursive: true, force: true }));
-const CHILD_ENV = { ...process.env, AKARI_HOME: HOME, AKARI_LANG: 'ja', AKARI_NO_AUTO_UPDATE: '1' };
+const CHILD_ENV = { ...process.env, HOME, USERPROFILE: HOME, AKARI_HOME: HOME, AKARI_LANG: 'ja', AKARI_NO_AUTO_UPDATE: '1' };
 
 const EDIT = {
   version: 2,
@@ -118,6 +118,11 @@ test('forwards the project, flags and --no-reports to edit-lint', async () => {
     { argv: ['--engine', 'gpu'], expected: [EDIT_LINT, '--engine', 'gpu', '.', '--no-reports'] },
     { argv: ['--engine=osr', '/tmp/p', '--media'], expected: [EDIT_LINT, '--engine=osr', '/tmp/p', '--media', '--no-reports'] },
     { argv: ['--ffprobe', '--write'], expected: [EDIT_LINT, '--ffprobe', '--write', '.', '--no-reports'] },
+    { argv: ['--ffprobe', '--fix'], expected: [EDIT_LINT, '--ffprobe', '--fix', '.', '--no-reports'] },
+    { argv: ['--ffprobe', '--no-reports'], expected: [EDIT_LINT, '--ffprobe', '--no-reports', '.', '--no-reports'] },
+    { argv: ['--ffprobe', '--help'], expected: [EDIT_LINT, '--ffprobe', '--help', '.', '--no-reports'] },
+    { argv: ['/tmp/p', '--ffprobe'], expected: [EDIT_LINT, '/tmp/p', '--no-reports', '--ffprobe'] },
+    { argv: ['--ffprobe'], expected: [EDIT_LINT, '.', '--no-reports', '--ffprobe'] },
   ];
   for (const entry of cases) {
     const { calls, spawn } = fakeSpawn(0);
@@ -126,6 +131,16 @@ test('forwards the project, flags and --no-reports to edit-lint', async () => {
     assert.deepEqual(calls[0].args, entry.expected);
     assert.equal(calls[0].execPath, process.execPath);
   }
+});
+
+test('a missing --ffprobe value remains a child parse error with no reports', async (t) => {
+  const root = await makeProject(t);
+  const result = await runLintCommand([root, '--ffprobe'], {
+    editLintPath: EDIT_LINT, stdio: 'pipe', env: CHILD_ENV,
+  });
+  assert.equal(result.exitCode, 2);
+  assert.match(result.stderr.toString('utf8'), /--ffprobe requires a path/u);
+  assert.equal(existsSync(join(root, '.akari', 'lint.json')), false);
 });
 
 test('--write enables edit-lint reports without forwarding the launcher flag', async () => {

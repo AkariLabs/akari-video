@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs';
-
 import { cliText } from './i18n.mjs';
 import { hasProjectArgument, runNodeCli } from './node-cli.mjs';
 import { resolveRuntimePaths } from './runtime-diagnostics.mjs';
@@ -33,35 +31,43 @@ export function lintHelp() {
  * `akari lint` は既定で読み取り専用。`--write` と `--fix` は検査レポートを作る。
  */
 export async function runLintCommand(argv, options = {}) {
-  const log = options.log ?? ((line) => console.log(line));
-  const error = options.error ?? ((line) => console.error(line));
-
-  if (argv.includes('--help') || argv.includes('-h')) {
-    for (const line of lintHelp()) log(line);
-    return { exitCode: 0 };
-  }
-
-  const runtime = options.runtime ?? resolveRuntimePaths({ env: options.env ?? process.env });
-  const editLintPath = options.editLintPath ?? runtime.edit_lint?.path ?? null;
-  if (!editLintPath || !existsSync(editLintPath)) {
-    error(cliText('cli.lint.error.scriptMissing'));
-    return { exitCode: 2 };
-  }
-
   const forwarded = [];
   let writeReports = false;
+  let missingValueFlag;
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
+    if (argument === '--help' || argument === '-h') {
+      const log = options.log ?? ((line) => console.log(line));
+      for (const line of lintHelp()) log(line);
+      return { exitCode: 0 };
+    }
     if (argument === '--write') {
       writeReports = true;
       continue;
     }
+    if (argument === '--fix') writeReports = true;
+    if (VALUE_FLAGS.has(argument)) {
+      if (index === argv.length - 1) {
+        missingValueFlag = argument;
+        break;
+      }
+      forwarded.push(argument, argv[++index]);
+      continue;
+    }
     forwarded.push(argument);
-    if (VALUE_FLAGS.has(argument) && index + 1 < argv.length) forwarded.push(argv[++index]);
   }
   if (!hasProjectArgument(forwarded, VALUE_FLAGS)) forwarded.push('.');
-  if (!writeReports && !forwarded.includes('--fix')) forwarded.push('--no-reports');
-  return runNodeCli(editLintPath, forwarded, options);
+  if (!writeReports) forwarded.push('--no-reports');
+  // Preserve the child's missing-value error without consuming a launcher default.
+  if (missingValueFlag) forwarded.push(missingValueFlag);
+
+  const runtime = options.runtime ?? resolveRuntimePaths({ env: options.env ?? process.env });
+  return runNodeCli({
+    script: options.editLintPath ?? runtime.edit_lint?.path,
+    packageName: 'edit-lint',
+    appBundlePath: runtime.app_bundle?.path,
+    missingKey: 'cli.lint.error.scriptMissing',
+  }, forwarded, options);
 }
 
 export function runEditLintCommand(argv, options) {

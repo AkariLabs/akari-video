@@ -94,7 +94,8 @@ const flags = {
 
 async function main(argv) {
   const first = argv[0];
-  if (first && first !== '--' && !existsSync(first)) {
+  // Quoted prompts can contain spaces or non-ASCII text next to a command name.
+  if (first && first !== '--' && !/[\P{ASCII}\s]/u.test(first) && !existsSync(first)) {
     const commandNames = [...Object.keys(commands), ...Object.keys(runSubcommands)];
     const suggestion = suggestFirstArgument(first, { flags: Object.keys(flags), commands: commandNames });
     if (suggestion) {
