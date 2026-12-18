@@ -23,7 +23,8 @@ test('both host caption persistence paths notify after successful writes', () =>
     const captionWrite = sliceBetween('protected async handleCaptionWrite', 'protected async persistCaptionGroupZoneForWidget', { source: host });
     const zonePreset = sliceBetween('protected async persistCaptionGroupZoneForWidget', 'protected async handleHevcFallbackRequest', { source: host });
     for (const path of [captionWrite, zonePreset]) {
-        assert.match(path, /await this\.fileService\.writeFile\(captionsUri, BinaryBuffer\.fromString\(candidateText\)\);\s*writtenText = candidateText/);
-        assert.match(path, /this\.queueCaptionsUpdate\(widget\);\s*if \(writtenText !== undefined\) \{\s*this\.notifyCaptionWrite\(/);
+        assert.match(path, /saved = await this\.persistPreviewCaptionSnapshot\(widget, captionsUri, (?:originalText|source), candidateText\)/);
+        assert.doesNotMatch(path, /this\.fileService\.writeFile\(captionsUri/);
+        assert.match(path, /this\.queueCaptionsUpdate\(widget\);\s*if \(saved\) \{\s*this\.notifyCaptionWrite\(widget, captionsUri, saved\.before, saved\.after/);
     }
 });

@@ -26,7 +26,7 @@ import { FrontendApplicationStateService } from '@theia/core/lib/browser/fronten
 import { AkariEditHistoryService } from './akari-edit-history-service';
 import { AkariPreviewOpenHandler } from 'akari-preview/lib/browser/akari-preview-open-handler';
 import { sameProjectFile } from 'akari-preview/lib/common/preview-drop-geometry';
-import { AkariAnnotationsService } from '../common/akari-annotations-protocol';
+import { AkariAnnotationsService, type WriteEditSnapshotRequest } from '../common/akari-annotations-protocol';
 import { AkariShortcutKeybindings } from './akari-shortcut-keybindings';
 import {
     ApplicationShell,
@@ -457,6 +457,13 @@ export class AkariAnnotationsContribution implements CommandContribution, Fronte
     }
 
     registerCommands(commands: CommandRegistry): void {
+        commands.registerCommand({ id: 'akari.annotations.writePreviewCaptionSnapshot' }, {
+            execute: (editUri: string, request: Pick<WriteEditSnapshotRequest, 'captionsUri' | 'captionsSource'
+                | 'captionsBaseSource' | 'captionSnapshot' | 'captionDraft' | 'lintRebasedCaptions'>) =>
+                this.annotationsService.writeEditSnapshot({
+                    ...request, editUri, projectRootUri: new URI(editUri).parent.toString()
+                })
+        });
         this.getShortcutKeybindings().registerCommands(commands);
         const activeTransition = (): AkariAnnotationsWidget | undefined => {
             const widget = this.timelineWidget;

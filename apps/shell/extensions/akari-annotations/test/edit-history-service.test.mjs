@@ -188,7 +188,7 @@ test('entry.undo が reject すると undo も reject し future へ積まない
 
     await assert.rejects(service.undo(), error);
 
-    assert.equal(service.canUndo, false);
+    assert.equal(service.canUndo, true);
     assert.equal(service.canRedo, false);
     assert.equal(changes, 1);
 });
@@ -206,7 +206,53 @@ test('entry.redo が reject すると redo も reject し past へ積まない',
     await assert.rejects(service.redo(), error);
 
     assert.equal(service.canUndo, false);
-    assert.equal(service.canRedo, false);
+    assert.equal(service.canRedo, true);
+});
+
+test('保存の競合が解消したら同じ Undo と Redo を再試行できる', async () => {
+    const service = new AkariEditHistoryService();
+    const error = new Error('conflict');
+    let blocked = true;
+    let applied = true;
+    const entry = service.push({
+        label: '編集',
+        undo: async () => { if (blocked) throw error; applied = false; },
+        redo: async () => { if (blocked) throw error; applied = true; }
+    });
+    await assert.rejects(service.undo(), error);
+    assert.equal(service.isTop(entry), true);
+    blocked = false;
+    await service.undo();
+    assert.equal(applied, false);
+    blocked = true;
+    await assert.rejects(service.redo(), error);
+    assert.equal(service.canRedo, true);
+    blocked = false;
+    await service.redo();
+    assert.equal(applied, true);
+});
+
+test('前の Undo の保存中に押した Undo も順番に実行する', async () => {
+    const service = new AkariEditHistoryService();
+    const first = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const calls = [];
+    service.push(historyEntry('分割', calls));
+    service.push({
+        label: '文字',
+        undo: async () => {
+            first.resolve();
+            await release.promise;
+            calls.push('undo:文字');
+        },
+        redo: async () => undefined
+    });
+    const undoText = service.undo();
+    await first.promise;
+    const undoSplit = service.undo();
+    release.resolve();
+    await Promise.all([undoText, undoSplit]);
+    assert.deepEqual(calls, ['undo:文字', 'undo:分割']);
 });
 
 test('onDidExecute は成功時に kind と entry を通知する', async () => {

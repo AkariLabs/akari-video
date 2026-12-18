@@ -3,6 +3,7 @@ import * as annotationI18n from '@akari-video/i18n';
 import { setLanguage } from '@akari-video/i18n';
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readCompiledSource } from './helpers/widget-source.mjs';
 import test from 'node:test';
 import * as captionStyleEffects from '../lib/browser/inspector/caption-style-effects.js';
@@ -11,6 +12,7 @@ import * as libraryApplyPlan from '../lib/browser/library-apply-plan.js';
 import { commitCaptionStyleBatch } from '../lib/browser/inspector/caption-style-batch.js';
 import { captionPaintOnlyChange } from '../lib/common/caption-paint-only-change.js';
 import * as editStore from '../../../../../packages/edit-store/lib/index.js';
+import * as captionSnapshotWrite from '../lib/browser/caption-snapshot-write.js';
 import { captionCommandHistory } from '../lib/browser/caption-command-history.js';
 import { parseCaptions, updateCaptionTextStyleInSource } from '../../../../../packages/edit-store/lib/caption-store.js';
 
@@ -31,6 +33,7 @@ const block = source.slice(start, end);
 const storeAliases = [...new Set([...block.matchAll(/\b(edit_store(?:_\d+)?)\./g)].map(match => match[1]))];
 const run = new Function('request', 'location', 'caption_style_effects_1', 'my_style_look_1',
   'caption_command_history_1', 'buffer_1', 'library_apply_plan_1', 'caption_style_batch_1', 'caption_paint_only_change_1',
+  'caption_snapshot_write_1',
   ...storeAliases, `return (async function () {
   switch (request.kind) { ${block} }
 }).call(this);`);
@@ -73,7 +76,7 @@ const sourceFor = captions => JSON.stringify(captions.map(item => ({
 })));
 
 async function invoke(kind, value, captions, targets, source = sourceFor(captions),
-  staleSource = source, expectOk = true, editSource, libraryApplyKind) {
+  staleSource = source, expectOk = true, editSource, libraryApplyKind, respondToWrite) {
   const calls = [];
   const history = [];
   const writes = [];
@@ -84,7 +87,7 @@ async function invoke(kind, value, captions, targets, source = sourceFor(caption
     fileService: { readFile: async uri => { reads++; return { value: uri === location.editUri ? editSource : source }; },
       writeFile: async () => { throw new Error('direct FileService write is forbidden'); } },
     annotationsService: { setCaptionTextStyle: async entry => { calls.push(entry); },
-      writeEditSnapshot: async entry => { writes.push(entry); } },
+      writeEditSnapshot: async entry => { writes.push(entry); return respondToWrite?.(entry); } },
     pushHistory: entry => { history.push(entry); },
     reloadCaptions: async () => {}, reloadCaptionStyles: async () => {},
     reloadCaptionsIfChanged: async () => {},
@@ -98,9 +101,9 @@ async function invoke(kind, value, captions, targets, source = sourceFor(caption
         calls.push(...styles.map(entry => ({ captionId: entry.id, textStyle: entry.style })));
         return commitCaptionStyleBatch(styles, input, read, write);
       }
-    }, { captionPaintOnlyChange }, ...storeAliases.map(() => editStore)); }
+    }, { captionPaintOnlyChange }, captionSnapshotWrite, ...storeAliases.map(() => editStore)); }
   catch (error) { result = { ok: false, message: error.message }; }
-  assert.equal(result.ok, expectOk, result.message);
+  assert.equal(result.ok, expectOk, result.message ?? "expected a failed save");
   assert.equal(history.length, expectOk ? 1 : 0);
   return { calls, history, reads, writes, result, footer: context.footer.textContent };
 }
@@ -405,4 +408,16 @@ test('書き込み直前の字幕ファイルを一度読み、古いタイム�
   assert.deepEqual(calls.slice(2).map(call => call.textStyle.shadow), [
     { color: '#222222', opacity: 0.5 }, { color: '#333333' }
   ]);
+});
+
+test('字幕色は候補を作った原文のハッシュを渡し、競合を表示する', async () => {
+  const captions = [caption('one')];
+  const original = sourceFor(captions);
+  const conflict = 'captions.json was changed';
+  const { result, writes } = await invoke('caption-style-color', '#FFFFFF', captions, undefined,
+    original, original, false, undefined, undefined,
+    () => ({ committed: false, conflict: true, message: conflict }));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].expectedHashes.captions, `sha256:${createHash('sha256').update(original).digest('hex')}`);
+  assert.equal(result.message, conflict);
 });

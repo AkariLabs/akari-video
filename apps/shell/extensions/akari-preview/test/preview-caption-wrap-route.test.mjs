@@ -3,23 +3,30 @@ import { after } from 'node:test';
 setLanguage('ja');
 after(() => setLanguage(undefined));
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { projectFileHash, writeProjectFilesGuarded } from '@akari-video/edit-store/lib/write-gate';
+import { AkariAnnotationsServiceImpl } from '../../akari-annotations/lib/node/akari-annotations-service.js';
 import test from 'node:test';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { persistCaptionPlateTransform } from '../lib/common/caption-plate-handles.js';
+import * as captions from '../lib/common/caption-zone-write.js';
 import { duplicatePreviewCaptionSource } from '../lib/common/preview-duplicate-fallback.js';
 
 const compiled = readFileSync(new URL('../lib/browser/akari-preview-open-handler.js', import.meta.url), 'utf8');
 const require = createRequire(import.meta.url);
-const start = compiled.indexOf('    async handleCaptionWrite(');
+const start = compiled.indexOf('    async persistPreviewCaptionSnapshot(');
 const end = compiled.indexOf('    async persistCaptionGroupZoneForWidget(', start);
 assert.ok(start >= 0 && end > start);
 const Host = vm.runInNewContext('(class {' + compiled.slice(start, end) + '})', {
+  i18n_1: require('@akari-video/i18n'),
   preview_text_1: require('../lib/common/preview-text.js'),
   caption_plate_handles_1: { persistCaptionPlateTransform },
   preview_duplicate_fallback_1: { duplicatePreviewCaptionSource },
-  buffer_1: { BinaryBuffer: { fromString: text => text } }
+  caption_zone_write_1: captions
 });
 
 test('caption edge width reaches the undo command and refreshes preview after success', async () => {
@@ -46,12 +53,14 @@ test('caption edge writes linted width and placement with the timeline closed', 
   const host = new Host();
   const writes = [], linted = [], refreshed = [], responses = [], history = [];
   host.readText = async () => source;
-  host.commandRegistry = { getCommand: () => ({}), executeCommand: async () => false };
-  host.previewService = { lintEditCandidate: async request => { linted.push(request); return { pass: true }; } };
-  host.fileService = { writeFile: async (_uri, text) => {
-    assert.equal(linted.length, 1, 'edit-lint must finish before the direct write');
-    writes.push(text);
+  host.commandRegistry = { getCommand: () => ({}), executeCommand: async (id, _editUri, request) => {
+    if (id !== 'akari.annotations.writePreviewCaptionSnapshot') return false;
+    assert.equal(linted.length, 1, 'edit-lint must finish before the shared write');
+    writes.push(request.captionsSource);
+    assert.equal(request.captionsBaseSource, source);
+    return { captionSnapshot: { before: request.captionsBaseSource, after: request.captionsSource } };
   } };
+  host.previewService = { lintEditCandidate: async request => { linted.push(request); return { pass: true }; } };
   host.markRecentWrite = () => {};
   host.notifyCaptionWrite = (...args) => history.push(args);
   host.refreshCaptionsAfterHistoryWrite = uri => refreshed.push(uri);
@@ -77,9 +86,8 @@ test('caption width does not write a candidate rejected by edit-lint', async () 
   const host = new Host();
   const writes = [], responses = [];
   host.readText = async () => JSON.stringify({ captions: [{ id: 'c-0001', text: '文字' }] });
-  host.commandRegistry = { getCommand: () => undefined };
+  host.commandRegistry = { getCommand: () => undefined, executeCommand: async (...args) => { writes.push(args); } };
   host.previewService = { lintEditCandidate: async () => ({ pass: false, errors: ['invalid caption'] }) };
-  host.fileService = { writeFile: async (...args) => writes.push(args) };
   await host.handleCaptionWrite({ akariPreviewCaptionsUri: { toString: () => 'file:///project/captions.json' },
     akariPreviewEditUri: { toString: () => 'file:///project/edit.json' },
     sendMessage: response => responses.push(response) },
@@ -97,12 +105,13 @@ test('Alt drag of placed text duplicates one cue through lint when the timeline 
   const host = new Host();
   const writes = [], linted = [], responses = [], refreshed = [];
   host.readText = async () => source;
-  host.commandRegistry = { getCommand: () => ({}), executeCommand: async () => false };
-  host.previewService = { lintEditCandidate: async candidate => { linted.push(candidate); return { pass: true }; } };
-  host.fileService = { writeFile: async (_uri, text) => {
+  host.commandRegistry = { getCommand: () => ({}), executeCommand: async (id, _editUri, request) => {
+    if (id !== 'akari.annotations.writePreviewCaptionSnapshot') return false;
     assert.equal(linted.length, 1);
-    writes.push(text);
+    writes.push(request.captionsSource);
+    return { captionSnapshot: { before: request.captionsBaseSource, after: request.captionsSource } };
   } };
+  host.previewService = { lintEditCandidate: async candidate => { linted.push(candidate); return { pass: true }; } };
   host.markRecentWrite = () => {};
   host.notifyCaptionWrite = () => {};
   host.refreshCaptionsAfterHistoryWrite = uri => refreshed.push(uri);
@@ -123,3 +132,59 @@ test('Alt drag of placed text duplicates one cue through lint when the timeline 
   assert.deepEqual(refreshed, ['file:///project/captions.json']);
   assert.equal(responses[0].ok, true);
 });
+
+for (const phase of ['cancel', 'commit']) {
+  test(`preview ${phase} keeps another writer's caption B`, async t => {
+    const directory = await fs.mkdtemp(join(tmpdir(), 'preview-caption-save-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const path = join(directory, 'captions.json');
+    const original = JSON.stringify({ captions: [
+      { id: 'c-0001', start: 0, end: 1, text: 'A', edited: false },
+      { id: 'c-0002', start: 1, end: 2, text: 'B', edited: false }
+    ] });
+    await fs.writeFile(path, original);
+    const read = () => fs.readFile(path, 'utf8');
+    const editUri = pathToFileURL(join(directory, 'edit.json'));
+    const rootUri = pathToFileURL(directory);
+    const captionsUri = pathToFileURL(path);
+    const service = new AkariAnnotationsServiceImpl();
+    const responses = [], history = [];
+    const host = new Host();
+    const saveOther = async () => {
+      const current = await read();
+      const next = current.replace('"B"', '"web"');
+      await writeProjectFilesGuarded(directory, { 'captions.json': next },
+        { expectedHashes: { 'captions.json': projectFileHash(current) } });
+    };
+    host.readText = read;
+    host.commandRegistry = { getCommand: () => ({}), executeCommand: async (id, uri, request) => {
+      assert.equal(id, 'akari.annotations.writePreviewCaptionSnapshot');
+      return service.writeEditSnapshot({ ...request, editUri: uri, projectRootUri: rootUri.toString() });
+    } };
+    host.captionTextSessions = new Map();
+    host.markRecentWrite = () => {};
+    host.refreshCaptionsAfterHistoryWrite = () => {};
+    host.notifyCaptionWrite = (_widget, _uri, before, after) => history.push({ before, after });
+    host.previewService = { lintEditCandidate: async () => {
+      if (phase === 'commit') await saveOther();
+      return { pass: true };
+    } };
+    const widget = { akariPreviewEditUri: editUri, akariPreviewCaptionsUri: captionsUri,
+      sendMessage: response => responses.push(response) };
+    const write = (phase, text) => host.handleCaptionWrite(widget, {
+      phase, requestId: phase, captionId: 'c-0001', patch: { text }
+    });
+    await write('draft', 'draft');
+    assert.equal(responses[0].ok, true, responses[0].error);
+    assert.equal(JSON.parse(await read()).captions[0].text, 'draft');
+    if (phase === 'cancel') await saveOther();
+    await write(phase, 'final');
+    assert.equal(responses[1].ok, true, responses[1].error);
+    assert.deepEqual(JSON.parse(await read()).captions.map(cue => cue.text), [phase === 'cancel' ? 'A' : 'final', 'web']);
+    if (phase === 'commit') {
+      assert.equal(history.length, 1);
+      assert.deepEqual(JSON.parse(history[0].before).captions.map(cue => cue.text), ['A', 'web']);
+      assert.equal(history[0].after, await read());
+    } else assert.equal(history.length, 0);
+  });
+}

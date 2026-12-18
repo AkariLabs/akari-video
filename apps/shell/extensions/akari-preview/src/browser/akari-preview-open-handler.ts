@@ -488,7 +488,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
     protected lastCaptionRunNotice: string | undefined;
     readonly id = 'akari-preview-open-handler';
     protected readonly onDidWriteCaptionEmitter = new Emitter<PreviewCaptionWrite>();
-    protected readonly captionTextSessions = new Map<string, string>();
+    protected readonly captionTextSessions = new Map<string, Pick<PreviewCaptionWrite, 'before' | 'after'>>();
     readonly onDidWriteCaption: TheiaEvent<PreviewCaptionWrite> = this.onDidWriteCaptionEmitter.event;
     // 「最近この URI へ書いた」台帳。URI 文字列キーと resourceSuffix キーの両方を入れる
     // （ワークスペース watcher は realpath 済みの URI で通知してくるため、シンボリックリンクを
@@ -7928,6 +7928,25 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
         }
     }
 
+    protected async persistPreviewCaptionSnapshot(widget: PreviewWidgetMarker, captionsUri: URI,
+        before: string, after: string, options: { draft?: boolean;
+            session?: Pick<PreviewCaptionWrite, 'before' | 'after'> } = {}): Promise<Pick<PreviewCaptionWrite, 'before' | 'after'>> {
+        const editUri = widget.akariPreviewEditUri;
+        if (!editUri) throw new Error(t('preview.outputPreview.window.noEditJsonOpenEditingEmptyState'));
+        const result = await this.commandRegistry.executeCommand<{
+            captionSnapshot?: Pick<PreviewCaptionWrite, 'before' | 'after'>; conflict?: true; message?: string;
+        }>('akari.annotations.writePreviewCaptionSnapshot', editUri.toString(), {
+            captionsUri: captionsUri.toString(), captionsBaseSource: before, captionsSource: after,
+            captionSnapshot: options.session ?? true, captionDraft: options.draft,
+            lintRebasedCaptions: !options.draft
+        });
+        if (!result?.captionSnapshot || result.conflict) {
+            throw new Error(result?.message ?? t('preview.previewWindow.status.couldNotSaveError'));
+        }
+        if (result.captionSnapshot.before !== result.captionSnapshot.after) this.markRecentWrite(captionsUri);
+        return result.captionSnapshot;
+    }
+
     protected async handleCaptionWrite(widget: PreviewWidgetMarker, request: CaptionWriteRequest): Promise<void> {
         const respond = (ok: boolean, error?: string): void => {
             widget.sendMessage({
@@ -7943,37 +7962,32 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             return;
         }
         if ('text' in request.patch && request.phase) {
-            const key = `${captionsUri.toString()}\0${request.captionId}`;
+            const key = `${widget.akariPreviewEditUri?.toString()}\0${captionsUri.toString()}\0${request.captionId}`;
             try {
-                const source = await this.readText(captionsUri);
-                if (request.phase === 'draft') {
-                    if (request.patch.text.trim()) {
-                        if (!this.captionTextSessions.has(key)) this.captionTextSessions.set(key, source);
-                        const candidate = updateCaptionTextSource(source, request.captionId, request.patch.text);
-                        this.markRecentWrite(captionsUri);
-                        await this.fileService.writeFile(captionsUri, BinaryBuffer.fromString(candidate));
+                const session = this.captionTextSessions.get(key);
+                if (request.phase === 'cancel') {
+                    if (session && session.before !== session.after) {
+                        await this.persistPreviewCaptionSnapshot(widget, captionsUri, session.after, session.before, { draft: true });
                         this.refreshCaptionsAfterHistoryWrite(captionsUri.toString(), false);
                     }
-                } else if (request.phase === 'cancel') {
-                    const before = this.captionTextSessions.get(key);
                     this.captionTextSessions.delete(key);
-                    if (before && before !== source) {
-                        this.markRecentWrite(captionsUri);
-                        await this.fileService.writeFile(captionsUri, BinaryBuffer.fromString(before));
+                } else if (request.phase === 'draft') {
+                    if (request.patch.text.trim()) {
+                        const source = await this.readText(captionsUri);
+                        const candidate = updateCaptionTextSource(source, request.captionId, request.patch.text);
+                        const saved = await this.persistPreviewCaptionSnapshot(widget, captionsUri, source, candidate, { draft: true, session });
+                        this.captionTextSessions.set(key, saved);
                         this.refreshCaptionsAfterHistoryWrite(captionsUri.toString(), false);
                     }
                 } else {
-                    const before = this.captionTextSessions.get(key) ?? source;
-                    this.captionTextSessions.delete(key);
+                    const source = await this.readText(captionsUri);
                     const candidate = updateCaptionTextSource(source, request.captionId, request.patch.text);
                     const lintResult = await this.previewService.lintEditCandidate({ editUri: captionsUri.toString(), candidateText: candidate });
                     if (!lintResult.pass) throw new Error(lintResult.errors[0] ?? renderT('preview.openHandler.ui.lintRejectedMessage'));
-                    if (candidate !== source) {
-                        this.markRecentWrite(captionsUri);
-                        await this.fileService.writeFile(captionsUri, BinaryBuffer.fromString(candidate));
-                    }
+                    const saved = await this.persistPreviewCaptionSnapshot(widget, captionsUri, source, candidate, { session });
+                    this.captionTextSessions.delete(key);
                     this.refreshCaptionsAfterHistoryWrite(captionsUri.toString(), false);
-                    if (before !== candidate) this.notifyCaptionWrite(widget, captionsUri, before, candidate, renderT('preview.openHandler.ui.captionTextChangedLabel'));
+                    this.notifyCaptionWrite(widget, captionsUri, saved.before, saved.after, renderT('preview.openHandler.ui.captionTextChangedLabel'));
                 }
                 respond(true);
             } catch (error) { respond(false, error instanceof Error ? error.message : String(error)); }
@@ -7994,9 +8008,8 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                         editUri: captionsUri.toString(), candidateText
                     });
                     if (!lintResult.pass) throw new Error(lintResult.errors[0] ?? t('preview.outputPreview.window.editLintRejectedChange'));
-                    this.markRecentWrite(captionsUri);
-                    await this.fileService.writeFile(captionsUri, BinaryBuffer.fromString(candidateText));
-                    this.notifyCaptionWrite(widget, captionsUri, source, candidateText, t('preview.outputPreview.window.duplicateTextAction'));
+                    const saved = await this.persistPreviewCaptionSnapshot(widget, captionsUri, source, candidateText);
+                    this.notifyCaptionWrite(widget, captionsUri, saved.before, saved.after, t('preview.outputPreview.window.duplicateTextAction'));
                 }
                 this.refreshCaptionsAfterHistoryWrite(captionsUri.toString(), false);
                 respond(true);
@@ -8024,7 +8037,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                             position: position.position }) : false;
                 if (committed !== true) {
                     const originalText = await this.readText(captionsUri);
-                    let writtenText: string | undefined;
+                    let saved: Pick<PreviewCaptionWrite, 'before' | 'after'> | undefined;
                     const lintResult = await persistCaptionPlateTransform({
                         source: originalText, captionIds: [request.captionId],
                         patch: { wrapWidthPct: patch.wrapWidthPct,
@@ -8034,14 +8047,12 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                             editUri: captionsUri.toString(), candidateText
                         }),
                         write: async candidateText => {
-                            this.markRecentWrite(captionsUri);
-                            await this.fileService.writeFile(captionsUri, BinaryBuffer.fromString(candidateText));
-                            writtenText = candidateText;
+                            saved = await this.persistPreviewCaptionSnapshot(widget, captionsUri, originalText, candidateText);
                         }
                     });
                     if (!lintResult.pass) throw new Error(lintResult.errors[0] ?? t('preview.outputPreview.window.editLintRejectedChange'));
-                    if (writtenText !== undefined) {
-                        this.notifyCaptionWrite(widget, captionsUri, originalText, writtenText, t('preview.outputPreview.window.changeTextWrapWidthAction'));
+                    if (saved) {
+                        this.notifyCaptionWrite(widget, captionsUri, saved.before, saved.after, t('preview.outputPreview.window.changeTextWrapWidthAction'));
                     }
                 }
                 this.refreshCaptionsAfterHistoryWrite(captionsUri.toString(), false);
@@ -8060,7 +8071,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
         }
         try {
             const originalText = await this.readText(captionsUri);
-            let writtenText: string | undefined;
+            let saved: Pick<PreviewCaptionWrite, 'before' | 'after'> | undefined;
             const persistOptions = {
                 source: originalText,
                 captionId: request.captionId,
@@ -8069,9 +8080,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                     candidateText
                 }),
                 write: async (candidateText: string) => {
-                    this.markRecentWrite(captionsUri);
-                    await this.fileService.writeFile(captionsUri, BinaryBuffer.fromString(candidateText));
-                    writtenText = candidateText;
+                    saved = await this.persistPreviewCaptionSnapshot(widget, captionsUri, originalText, candidateText);
                 }
             };
             const toolStyle = 'toolStyle' in request.patch ? request.patch.toolStyle : undefined;
@@ -8154,8 +8163,8 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                 return;
             }
             this.queueCaptionsUpdate(widget);
-            if (writtenText !== undefined) {
-                this.notifyCaptionWrite(widget, captionsUri, originalText, writtenText, captionWriteLabel(request));
+            if (saved) {
+                this.notifyCaptionWrite(widget, captionsUri, saved.before, saved.after, captionWriteLabel(request));
                 if ('text' in request.patch && request.patch.text.trim()) {
                     const report = updateCaptionFieldsInSourceWithReport(originalText, request.captionId,
                         { text: request.patch.text });
@@ -8238,7 +8247,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
         if (!captionsUri) return;
         try {
             const source = await this.readText(captionsUri);
-            let writtenText: string | undefined;
+            let saved: Pick<PreviewCaptionWrite, 'before' | 'after'> | undefined;
             const lintResult = await persistCaptionGroupZone({
                 source,
                 zone,
@@ -8247,15 +8256,13 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                     candidateText
                 }),
                 write: async candidateText => {
-                    this.markRecentWrite(captionsUri);
-                    await this.fileService.writeFile(captionsUri, BinaryBuffer.fromString(candidateText));
-                    writtenText = candidateText;
+                    saved = await this.persistPreviewCaptionSnapshot(widget, captionsUri, source, candidateText);
                 }
             });
             if (!lintResult.pass) throw new Error(lintResult.errors[0] ?? t('preview.outputPreview.window.editLintRejectedChange'));
             this.queueCaptionsUpdate(widget);
-            if (writtenText !== undefined) {
-                this.notifyCaptionWrite(widget, captionsUri, source, writtenText, t('preview.outputPreview.window.changeCaptionPlacementAction'));
+            if (saved) {
+                this.notifyCaptionWrite(widget, captionsUri, saved.before, saved.after, t('preview.outputPreview.window.changeCaptionPlacementAction'));
             }
         } catch (error) {
             this.messages.error(error instanceof Error ? error.message : String(error));

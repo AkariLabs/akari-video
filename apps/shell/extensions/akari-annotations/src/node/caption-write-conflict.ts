@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'util';
+import { splitTopLevelElements } from '@akari-video/edit-store';
 import { ConflictError } from '@akari-video/edit-store/lib/write-gate';
 
 type RecordValue = Record<string, unknown>;
@@ -53,6 +54,89 @@ function assertCueDependencies(base: RecordValue, wanted: RecordValue, latest: R
     }
 }
 
+// Keep the latest source's layout and untouched values, including legacy array
+// roots and compact one-line cues. Only rebuild the collections that changed.
+function renderValue(source: string, current: unknown, next: unknown, key?: string): string {
+    if (isDeepStrictEqual(current, next)) return source;
+    const object = isRecord(current) && isRecord(next);
+    if (!object && !(Array.isArray(current) && Array.isArray(next))) return JSON.stringify(next);
+
+    const start = source.search(/\S/u);
+    const end = source.trimEnd().length - 1;
+    const inner = source.slice(start + 1, end);
+    const elements = splitTopLevelElements(inner);
+    const property = /^("(?:[^"\\]|\\.)*")\s*:\s*/u;
+    const useIds = (key === 'captions' || key === 'emphasis_words')
+        && [current, next].every(values => Array.isArray(values)
+            && new Set(values.map(value => isRecord(value) && typeof value.id === 'string' ? value.id : undefined)).size
+                === values.length && values.every(value => isRecord(value) && typeof value.id === 'string'));
+    const entryKey = (value: unknown, index: number): string =>
+        useIds ? (value as { id: string }).id : String(index);
+    const existing = new Map(elements.map((element, index) => {
+        const match = object ? property.exec(element.text)! : undefined;
+        const prefix = match?.[0] ?? '';
+        const name = match ? JSON.parse(match[1]) as string : entryKey((current as unknown[])[index], index);
+        return [name, { element, index, prefix }] as const;
+    }));
+    const entries: Array<[string, unknown]> = object
+        ? [...new Set([...existing.keys(), ...Object.keys(next as RecordValue)])]
+            .filter(name => Object.prototype.hasOwnProperty.call(next, name))
+            .map(name => [name, (next as RecordValue)[name]])
+        : (next as unknown[]).map((value, index) => [entryKey(value, index), value]);
+    const currentValues = object ? current as RecordValue
+        : Object.fromEntries((current as unknown[]).map((value, index) => [entryKey(value, index), value]));
+
+    const trailing = elements.length ? inner.slice(elements[elements.length - 1].end) : inner;
+    const leading = elements.length ? inner.slice(0, elements[0].start) : trailing.includes('\n') ? `${trailing}  ` : trailing;
+    const separator = elements.length > 1 ? inner.slice(elements[0].end, elements[1].start) : `,${leading}`;
+    const colon = object && elements.length ? property.exec(elements[0].text)![0].replace(/^"(?:[^"\\]|\\.)*"/u, '') : ': ';
+    let result = '';
+    for (const [index, [name, value]] of entries.entries()) {
+        const previous = existing.get(name);
+        result += index === 0 ? leading : previous && previous.index > 0
+            ? inner.slice(elements[previous.index - 1].end, previous.element.start) : separator;
+        if (previous) {
+            result += previous.prefix + renderValue(previous.element.text.slice(previous.prefix.length), currentValues[name], value,
+                object ? name : undefined);
+        } else {
+            result += (object ? JSON.stringify(name) + colon : '') + JSON.stringify(value);
+        }
+    }
+    return source.slice(0, start + 1) + result + trailing + source.slice(end);
+}
+
+/** Merge only the emphasis entries changed by this write, using their stable IDs. */
+function mergeEmphasis(base: unknown, wanted: unknown, latest: unknown, conflict: ConflictError): unknown {
+    if (isDeepStrictEqual(base, wanted)) return latest;
+    // Validate the shape only when we need to merge two competing changes.
+    if (isDeepStrictEqual(base, latest) || isDeepStrictEqual(wanted, latest)) return wanted;
+    const before = rowsById(base ?? [], conflict);
+    const next = rowsById(wanted ?? [], conflict);
+    const current = rowsById(latest ?? [], conflict);
+    const order = [...current.keys()];
+    let previous: string | undefined;
+    for (const [id, entry] of next) {
+        const original = before.get(id);
+        const existing = current.get(id);
+        if (!isDeepStrictEqual(original, entry)) {
+            // Word and timing describe the same range. Merging individual
+            // fields from two versions could create an invalid interval.
+            if (!isDeepStrictEqual(original, existing) && !isDeepStrictEqual(entry, existing)) throw conflict;
+            current.set(id, entry);
+            if (!existing) order.splice(previous === undefined ? 0 : order.indexOf(previous) + 1, 0, id);
+        }
+        if (current.has(id)) previous = id;
+    }
+    for (const [id, entry] of before) {
+        if (next.has(id)) continue;
+        const existing = current.get(id);
+        if (existing && !isDeepStrictEqual(entry, existing)) throw conflict;
+        current.delete(id);
+    }
+    const merged = order.filter(id => current.has(id)).map(id => current.get(id));
+    return merged.length || wanted !== undefined ? merged : undefined;
+}
+
 /** Compare changes by cue ID. The caller can rerun an operation or use the merged snapshot. */
 export function rebaseCaptionSource(base: string, wanted: string, latest: string, name: string,
     replayOperation = false): string {
@@ -83,8 +167,21 @@ export function rebaseCaptionSource(base: string, wanted: string, latest: string
             && !isDeepStrictEqual(nextIds, currentIds)) throw conflict;
         order = [...nextIds, ...currentIds.filter(id => !next.has(id))];
     }
-    const root = mergeRecord(baseRoot, wantedRoot, latestRoot, conflict);
+    const { emphasis_words: baseEmphasis, ...baseProperties } = baseRoot;
+    const { emphasis_words: wantedEmphasis, ...wantedProperties } = wantedRoot;
+    const { emphasis_words: latestEmphasis, ...latestProperties } = latestRoot;
+    const root = mergeRecord(baseProperties, wantedProperties, latestProperties, conflict);
+    const emphasis = mergeEmphasis(baseEmphasis, wantedEmphasis, latestEmphasis, conflict);
+    if (emphasis !== undefined) root.emphasis_words = emphasis;
     const captions = order.filter(id => merged.has(id)).map(id => merged.get(id));
-    return `${JSON.stringify(latest.trimStart().startsWith('[') && Object.keys(root).length === 0
-        ? captions : { ...root, captions }, null, 2)}\n`;
+    if (replayOperation) return latest;
+    if (latest.trimStart().startsWith('[')) {
+        const array = renderValue(latest, latestCues, captions, 'captions');
+        if (Object.keys(root).length === 0) return array;
+        const start = array.search(/\S/u);
+        const end = array.trimEnd().length;
+        return array.slice(0, start) + JSON.stringify(root).slice(0, -1) + ',"captions":'
+            + array.slice(start, end) + '}' + array.slice(end);
+    }
+    return renderValue(latest, { ...latestRoot, captions: latestCues }, { ...root, captions });
 }

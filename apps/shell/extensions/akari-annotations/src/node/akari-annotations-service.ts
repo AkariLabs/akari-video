@@ -4,7 +4,7 @@ import { ApplicationServer } from '@theia/core/lib/common/application-protocol';
 import URI from '@theia/core/lib/common/uri';
 import { writeAtomic, writeProjectFilesGuarded, writeProjectFilesTransactional, captureProjectLintBaseline,
     scheduleProjectLint, writeSavedByStamp, recoverInterruptedProjectWriteDetailed, assertNoCamelCaseTransitionOut,
-    ConflictError, projectFileHash, type EditLintGateResult } from '@akari-video/edit-store/lib/write-gate';
+    ConflictError, lintProjectCandidates, projectFileHash, type EditLintGateResult } from '@akari-video/edit-store/lib/write-gate';
 import { applyCaptionStyle as applyCaptionStyleWrite, clearCaptionStyle as clearCaptionStyleWrite,
     reapplyCaptionStyle as reapplyCaptionStyleWrite, setCaptionSize as setCaptionSizeWrite,
     applyCaptionLookMigration, type CaptionWriteOptions } from '@akari-video/edit-store/lib/caption-style-write';
@@ -46,7 +46,7 @@ const CAPTION_WRITE_ATTEMPTS = 3;
 const CAPTION_LOCK_WAIT_MS = 1500;
 const EMPTY_CAPTIONS = '{"captions": []}\n';
 type CaptionFileWrite = { expectedHash: string | null; next: string | null };
-type CaptionSnapshotRequest = WriteEditSnapshotRequest & { captionsBaseSource?: string; editBaseSource?: string };
+
 
 async function readWriteSource(path: string): Promise<string | null> {
     try { return await fs.readFile(path, 'utf8'); }
@@ -147,6 +147,7 @@ import {
     ShiftCaptionRequest,
     SlipCutRequest,
     SetBgmFieldsRequest,
+    CaptionWriteSnapshot,
     SetCaptionFieldsRequest,
     SetCaptionRunRequest,
     SetCaptionDisplayPolicyRequest,
@@ -2342,7 +2343,7 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         this.requireWriteRequest(request?.captionsUri, request?.projectRootUri);
         const captionsPath = this.fsPath(request.captionsUri);
         return this.captionWrites.run(captionsPath, async () => {
-            const { value: notices } = await this.updateCaptionFile(captionsPath, source => {
+            const { value: notices, captionSnapshot } = await this.updateCaptionFile(captionsPath, source => {
                 const result = updateCaptionFieldsInSourceWithReport(source, request.captionId, {
                     text: request.text, speaker: request.speaker, unrecognized: request.unrecognized,
                     style: request.style, displayTiming: request.displayTiming
@@ -2355,10 +2356,10 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
                 const caption = (Array.isArray(root) ? root : root.captions)?.find(item => item.id === request.captionId);
                 return { next: runs.source, value: captionEditNotices({ ...result, removedRuns: runs.removedRuns },
                     caption?.display_text ?? caption?.text ?? '') };
-            }, { draft: request.draft });
+            }, { draft: request.draft, captionSnapshot: request.captionSnapshot });
             return { committed: request.draft ? false : await this.commitWrite(this.fsPath(request.projectRootUri), '字幕の内容を変更'),
-                notices };
-        }, request.draft ? request.captionId : undefined);
+                notices, ...(captionSnapshot ? { captionSnapshot } : {}) };
+        }, request.draft && !request.captionSnapshot ? request.captionId : undefined);
     }
 
     async setCaptionRun(request: SetCaptionRunRequest): Promise<WriteBackResult> {
@@ -2971,14 +2972,14 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
     }
 
     /** Caption snapshots commit with both expected hashes when the edit file changes with them. */
-    async writeEditSnapshot(request: CaptionSnapshotRequest): Promise<WriteBackResult> {
+    async writeEditSnapshot(request: WriteEditSnapshotRequest): Promise<WriteBackResult> {
         if (typeof request.captionsSource !== 'string') return this.writeEditSnapshotUnlocked(request);
         const captionsPath = this.fsPath(request.captionsUri ?? URI.fromFilePath(
             timelineCaptionsPath(this.fsPath(request.editUri))).toString());
         return this.captionWrites.run(captionsPath, () => this.writeEditSnapshotUnlocked(request));
     }
 
-    private async writeEditSnapshotUnlocked(request: CaptionSnapshotRequest): Promise<WriteBackResult> {
+    private async writeEditSnapshotUnlocked(request: WriteEditSnapshotRequest): Promise<WriteBackResult> {
         this.requireWriteRequest(request?.editUri, request?.projectRootUri);
         if (typeof request.editSource !== 'string' && typeof request.captionsSource !== 'string') {
             throw new Error(t('annotationscommon.akariAnnotationsService.error.thereNothingWriteBack'));
@@ -3071,7 +3072,7 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
     }
 
     private async writeCaptionSnapshot(projectDir: string, editName: string, captionsName: string,
-        candidates: Record<string, string>, request: CaptionSnapshotRequest): Promise<WriteBackResult> {
+        candidates: Record<string, string>, request: WriteEditSnapshotRequest): Promise<WriteBackResult> {
         const editHash = request.expectedHashes?.edit !== undefined
             ? request.expectedHashes.edit
             : editName in candidates ? writeHash(request.editBaseSource ?? await readWriteSource(join(projectDir, editName))) : undefined;
@@ -3080,13 +3081,19 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         let hash = request.expectedHashes?.captions !== undefined ? request.expectedHashes.captions
             : snapshot === undefined ? writeHash(await readWriteSource(path)) : projectFileHash(snapshot);
         let next = candidates[captionsName];
+        let before = snapshot;
         for (let attempt = 1; ; attempt++) {
             const files: Record<string, CaptionFileWrite> = { [captionsName]: { expectedHash: hash, next } };
             if (editHash !== undefined) files[editName] = { expectedHash: editHash, next: candidates[editName] ?? null };
+            const captionSnapshot = request.captionSnapshot && before !== undefined
+                ? this.extendCaptionSnapshot(request.captionSnapshot, before, next, captionsName)
+                : undefined;
             try {
-                await this.writeCaptionTransaction(projectDir, 'caption-snapshot', files,
-                    { writeUnchanged: request.expectedHashes === undefined && snapshot === undefined });
-                return { committed: false };
+                await this.writeCaptionTransaction(projectDir, 'caption-snapshot', files, {
+                    draft: request.captionDraft && !(editName in candidates),
+                    writeUnchanged: request.expectedHashes === undefined && snapshot === undefined
+                });
+                return { committed: false, ...(captionSnapshot ? { captionSnapshot } : {}) };
             } catch (error) {
                 if (!(error instanceof ConflictError)) throw error;
                 if (attempt < CAPTION_WRITE_ATTEMPTS && snapshot !== undefined && !(editName in candidates)
@@ -3095,7 +3102,23 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
                     if (latest !== null) {
                         try {
                             next = rebaseCaptionSource(snapshot, candidates[captionsName], latest, captionsName);
+                            if (request.lintRebasedCaptions && next !== candidates[captionsName]) {
+                                // The preview already linted its candidate. Compare new errors only
+                                // when the merge produced different bytes.
+                                const lint = await lintProjectCandidates(projectDir, { [captionsName]: next });
+                                if (lint.errors.length) {
+                                    const { errors } = await lintProjectCandidates(projectDir, { [captionsName]: latest });
+                                    const remaining = new Map<string, number>();
+                                    for (const issue of errors) remaining.set(issue, (remaining.get(issue) ?? 0) + 1);
+                                    for (const issue of lint.errors) {
+                                        const count = remaining.get(issue) ?? 0;
+                                        if (!count) throw new Error(issue);
+                                        remaining.set(issue, count - 1);
+                                    }
+                                }
+                            }
                             hash = projectFileHash(latest);
+                            before = latest;
                             continue;
                         } catch (rebaseError) {
                             if (!(rebaseError instanceof ConflictError || rebaseError instanceof SyntaxError)) throw rebaseError;
@@ -3107,9 +3130,19 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         }
     }
 
+    private extendCaptionSnapshot(previous: true | CaptionWriteSnapshot, before: string,
+        after: string, name: string): CaptionWriteSnapshot {
+        const original = previous === true ? before : previous.after === before ? previous.before
+            : rebaseCaptionSource(previous.after, previous.before, before, name);
+        return { before: original, after };
+    }
+
     private async updateCaptionFile<T>(path: string, plan: (source: string) => { next: string | null; value?: T },
         options: { draft?: boolean; create?: boolean; refreshAnchors?: boolean; removedId?: string;
-            readDependency?: { name: string; source: string | null } } = {}): Promise<{ beforeSource: string; value?: T }> {
+            readDependency?: { name: string; source: string | null };
+            captionSnapshot?: true | CaptionWriteSnapshot } = {}): Promise<{
+                beforeSource: string; value?: T; captionSnapshot?: CaptionWriteSnapshot
+            }> {
         const name = basename(path);
         const projectDir = dirname(path);
         const before = options.create ? await readWriteSource(path) : await fs.readFile(path, 'utf8');
@@ -3125,6 +3158,10 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
                 expectedHash: writeHash(options.readDependency.source), next: null
             };
             const hash = writeHash(current);
+            const beforeSource = current ?? EMPTY_CAPTIONS;
+            const captionSnapshot = options.captionSnapshot
+                ? this.extendCaptionSnapshot(options.captionSnapshot, beforeSource, result.next ?? beforeSource, name)
+                : undefined;
             try {
                 if (result.next === null) {
                     await this.writeCaptionTransaction(projectDir, 'caption-edit', {
@@ -3134,7 +3171,7 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
                     await this.writeProjectFileGuarded(path, result.next,
                         { expectedHash: hash, draft: options.draft, dependencies });
                 }
-                return { beforeSource: current ?? EMPTY_CAPTIONS, value: result.value };
+                return { beforeSource, value: result.value, captionSnapshot };
             } catch (error) {
                 if (!(error instanceof ConflictError) || attempt >= CAPTION_WRITE_ATTEMPTS
                     || options.readDependency && error.files.includes(options.readDependency.name)) throw error;

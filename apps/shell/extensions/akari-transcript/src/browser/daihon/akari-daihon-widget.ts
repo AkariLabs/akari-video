@@ -1,4 +1,5 @@
-import { captionTextSnapshot, writeCaptionSnapshot } from 'akari-annotations/lib/browser/caption-snapshot-write';
+import type { CaptionWriteSnapshot } from 'akari-annotations/lib/common/akari-annotations-protocol';
+import { writeCaptionSnapshot } from 'akari-annotations/lib/browser/caption-snapshot-write';
 import { t } from '../transcript-text';
 import { formatDate, getLanguage, localizedPresetText, t as catalogText } from '@akari-video/i18n';
 import { PLACE_TEXT_COMMAND_ID } from 'akari-annotations/lib/common/place-text';
@@ -229,7 +230,7 @@ interface EditingState {
     cancelled: boolean;
     committing: boolean;
     session?: DaihonCaptionInput;
-    before?: Promise<string>;
+    captionSnapshot?: CaptionWriteSnapshot;
     lifecycle?: DaihonCaptionEditSession;
 }
 
@@ -6735,19 +6736,17 @@ export class AkariDaihonWidget extends BaseWidget {
         input.setAttribute('aria-label', t('transcript.daihon.editor.captionTextWithValueAriaLabel', { value1: row.id }));
         editor.appendChild(input);
         text.replaceWith(editor);
-        const captionsFile = this.captionsUri;
         const captionsUri = this.captionsUri.toString();
         const projectRootUri = this.rootUri.toString();
-        const before = this.captionEditQueue.readUntimed(() => this.readText(captionsFile));
-        void before.catch(error => console.warn(t('transcript.akariDaihonWidget.ui.couldNotReadCaptionsError'), error));
         const session = new DaihonCaptionInput(row.text, value => {
             void this.captionEditQueue.write(row.id, value, async () => {
-                await this.annotationsService.setCaptionFields({ captionsUri, projectRootUri,
-                    captionId: row.id, text: value, draft: true });
+                const result = await this.annotationsService.setCaptionFields({ captionsUri, projectRootUri,
+                    captionId: row.id, text: value, draft: true, captionSnapshot: state.captionSnapshot ?? true });
+                state.captionSnapshot = result.captionSnapshot;
             }).catch(() => undefined);
         });
         const state: EditingState = { id: row.id, input, original: row.text, cancelled: false, committing: false,
-            session, before, lifecycle: new DaihonCaptionEditSession() };
+            session, lifecycle: new DaihonCaptionEditSession() };
         this.editing = state;
         input.addEventListener('compositionstart', () => { if (state.lifecycle!.isEditing) session.compositionStart(); });
         input.addEventListener('compositionend', () => { if (state.lifecycle!.isEditing) session.compositionEnd(input.value); });
@@ -6796,7 +6795,6 @@ export class AkariDaihonWidget extends BaseWidget {
             this.restoreRowsFocusAfterEdit();
             return;
         }
-        const captionsFile = this.captionsUri;
         const captionsUri = this.captionsUri.toString();
         const projectRootUri = this.rootUri.toString();
         const editUri = this.editUri.toString();
@@ -6807,7 +6805,7 @@ export class AkariDaihonWidget extends BaseWidget {
         if (decision.emptyRejected) this.notifyError(t('transcript.akariDaihonWidget.ui.captionTextCannotEmptyError'));
         const restoreText = (source: string, expected: string): Promise<void> =>
             writeCaptionSnapshot(this.annotationsService, { editUri, projectRootUri, captionsUri,
-                captionsSource: captionTextSnapshot(source, row.id), captionsBaseSource: captionTextSnapshot(expected, row.id) });
+                captionsSource: source, captionsBaseSource: expected });
         const restore = async (source: string, expected: string): Promise<void> => {
             await this.captionEditQueue.read(() => restoreText(source, expected));
             await this.requestReload();
@@ -6815,17 +6813,15 @@ export class AkariDaihonWidget extends BaseWidget {
         if (decision.committed) {
             const saving = this.captionEditQueue.write(row.id, value, async attempt => {
                 if (attempt.abandoned) return;
-                await this.setCaptionFieldsWithNotice({ captionsUri, projectRootUri, captionId: row.id, text: value },
-                    () => !attempt.abandoned);
+                const result = await this.setCaptionFieldsWithNotice({ captionsUri, projectRootUri, captionId: row.id,
+                    text: value, captionSnapshot: state.captionSnapshot ?? true }, () => !attempt.abandoned);
+                state.captionSnapshot = result.captionSnapshot;
             }, true, async () => {
-                try {
-                    const before = await state.before!.catch(() => undefined);
-                    if (before === undefined) return;
-                    const after = await this.readText(captionsFile);
-                    if (before !== after) this.historyService.push({ label: t('transcript.akariDaihonWidget.ui.changeCaptionText'),
+                const snapshot = state.captionSnapshot;
+                if (snapshot && snapshot.before !== snapshot.after) {
+                    const { before, after } = snapshot;
+                    this.historyService.push({ label: t('transcript.akariDaihonWidget.ui.changeCaptionText'),
                         undo: () => restore(before, after), redo: () => restore(after, before) });
-                } catch (error) {
-                    console.warn(t('transcript.akariDaihonWidget.ui.couldNotRecordEditHistoryAfterSavingError'), error);
                 }
             });
             const revision = this.captionEditQueue.revisionFor(row.id);
@@ -6837,26 +6833,13 @@ export class AkariDaihonWidget extends BaseWidget {
                 }
             }, () => { this.reloadQueue.resume(); });
         } else {
-            let restoreSources: { before: string; after: string } | undefined;
-            let needsDraftRestore = false;
             const saving = this.captionEditQueue.write(row.id, state.original, async attempt => {
                 if (attempt.abandoned) return;
-                if (restoreSources) {
-                    await restoreText(restoreSources.before, restoreSources.after);
-                } else if (needsDraftRestore) {
-                    await this.annotationsService.setCaptionFields({ captionsUri, projectRootUri,
-                        captionId: row.id, text: state.original, draft: true });
+                const snapshot = state.captionSnapshot;
+                if (snapshot && snapshot.before !== snapshot.after) {
+                    await restoreText(snapshot.before, snapshot.after);
                 }
-            }, true, undefined, async () => {
-                restoreSources = undefined;
-                needsDraftRestore = false;
-                const before = await state.before!.catch(() => undefined);
-                if (before === undefined) needsDraftRestore = true;
-                else {
-                    const after = await this.readText(captionsFile);
-                    if (before !== after) restoreSources = { before, after };
-                }
-            });
+            }, true);
             const revision = this.captionEditQueue.revisionFor(row.id);
             void saving.catch(() => undefined);
             void saving.then(async () => {
