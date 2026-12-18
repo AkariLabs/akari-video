@@ -337,6 +337,7 @@ type TransactionHooks = {
 export type TransactionOptions = {
     waitTimeoutMs?: number;
     writeUnchanged?: boolean;
+    requireRecovery?: boolean;
     onRecovered?: (notice: string) => void;
     onWillWrite?: (destination: string, name: string) => void;
     onDidWrite?: (path: string, content: string, name: string) => void | Promise<void>;
@@ -714,6 +715,7 @@ async function recoverJournalUnderLock(projectRoot: string, options: Transaction
             if (file.backup && !file.backup.startsWith(`.akari/work/journal/${journal.id}/`)) throw new Error();
         }
     } catch {
+        if (options.requireRecovery) return { restored: [], preserved: [], missing: [], broken: true };
         await retryFs(() => fileOps(options).mkdir(journalRoot, { recursive: true })).catch(() => undefined);
         await renameWithRetry(journalPath, join(journalRoot, `broken-${randomUUID()}.json`)).catch(() => undefined);
         return { restored: [], preserved: [], missing: [], broken: true };
@@ -743,7 +745,7 @@ async function recoverJournalUnderLock(projectRoot: string, options: Transaction
         } else await retryFs(() => fileOps(options).rm(destination, { force: true }));
         restored.push(file.path);
     }
-    await cleanupJournal(projectRoot, journal.id, options);
+    if (!options.requireRecovery || missing.length === 0) await cleanupJournal(projectRoot, journal.id, options);
     return { restored, preserved, missing };
 }
 
@@ -772,7 +774,7 @@ export async function recoverInterruptedProjectWrite(projectRoot: string): Promi
     return detail && recoveryNotice(detail);
 }
 
-export async function recoverInterruptedProjectWriteDetailed(projectRoot: string): Promise<RecoveryDetail | undefined> {
+export async function recoverInterruptedProjectWriteDetailed(projectRoot: string, options: TransactionOptions = {}): Promise<RecoveryDetail | undefined> {
     // journal が無ければ lock も .akari も作らず、開く処理を待たせない。
     try { await retryFs(() => fs.stat(join(projectRoot, '.akari', 'write-journal.json'))); }
     catch (error) { if (absent(error)) return undefined; throw error; }
@@ -784,8 +786,8 @@ export async function recoverInterruptedProjectWriteDetailed(projectRoot: string
     await previous.catch(() => undefined);
     let release: (() => Promise<void>) | undefined;
     try {
-        release = await acquireProjectLock(projectRoot, {});
-        return await recoverJournalUnderLock(projectRoot);
+        release = await acquireProjectLock(projectRoot, options);
+        return await recoverJournalUnderLock(projectRoot, options);
     } finally {
         try { if (release) await release(); }
         finally { finish(); if (projectWriteChains.get(key) === completion) projectWriteChains.delete(key); }
@@ -806,6 +808,9 @@ export async function writeProjectFilesTransactional(projectRoot: string,
         release = await acquireProjectLock(projectRoot, options);
         const recoveredDetail = await recoverJournalUnderLock(projectRoot, options);
         const recovered = recoveredDetail && recoveryNotice(recoveredDetail);
+        if (options.requireRecovery && (recoveredDetail?.broken || recoveredDetail?.missing.length)) {
+            throw Object.assign(new Error(recovered), { status: 409, recoveryFailed: true });
+        }
         if (recovered) options.onRecovered?.(recovered);
         const entries = normalizedWriteNames(input.files);
         const compared = entries.some(([, candidate]) => candidate.expectedHash !== undefined);
@@ -924,6 +929,7 @@ export interface GuardedWriteOptions extends DeferredLintOptions {
      * 未指定なら従来どおり（照合なし・順に atomic rename）。
      */
     expectedHashes?: Record<string, string | null>;
+    requireRecovery?: boolean;
 }
 
 export async function writeProjectFilesGuarded(
@@ -937,12 +943,14 @@ export async function writeProjectFilesGuarded(
     }
     await captureProjectLintBaseline(projectRoot);
     const expected = options.expectedHashes ?? {};
-    const files = Object.fromEntries(Object.entries(candidates)
-        .map(([name, next]) => [name, Object.prototype.hasOwnProperty.call(expected, name)
-            ? { next, expectedHash: expected[name] }
-            : { next }]));
+    const files: Record<string, TransactionFile> = Object.fromEntries(
+        Object.entries(expected).map(([name, expectedHash]) => [name, { next: null, expectedHash }]));
+    for (const [name, next] of Object.entries(candidates)) {
+        files[name] = { ...files[name], next };
+    }
     await writeProjectFilesTransactional(projectRoot, { files, label: 'guarded' }, {
         writeUnchanged: true,
+        requireRecovery: options.requireRecovery,
         onRecovered: options.onRecovered ?? (notice => console.warn(notice)),
         onDidWrite: async (_destination, text, name) => {
             if (name === 'edit.json') {

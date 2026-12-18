@@ -114,6 +114,7 @@ type TransactionHooks = {
 export type TransactionOptions = {
     waitTimeoutMs?: number;
     writeUnchanged?: boolean;
+    requireRecovery?: boolean;
     onRecovered?: (notice: string) => void;
     onWillWrite?: (destination: string, name: string) => void;
     onDidWrite?: (path: string, content: string, name: string) => void | Promise<void>;
@@ -127,7 +128,7 @@ export type RecoveryDetail = {
 };
 /** 保存の onDidWrite 通知の中から await しない。 */
 export declare function recoverInterruptedProjectWrite(projectRoot: string): Promise<string | undefined>;
-export declare function recoverInterruptedProjectWriteDetailed(projectRoot: string): Promise<RecoveryDetail | undefined>;
+export declare function recoverInterruptedProjectWriteDetailed(projectRoot: string, options?: TransactionOptions): Promise<RecoveryDetail | undefined>;
 export declare function writeProjectFilesTransactional(projectRoot: string, input: {
     files: Record<string, TransactionFile>;
     label: string;
@@ -144,6 +145,7 @@ export interface GuardedWriteOptions extends DeferredLintOptions {
      * 未指定なら従来どおり（照合なし・順に atomic rename）。
      */
     expectedHashes?: Record<string, string | null>;
+    requireRecovery?: boolean;
 }
 export declare function writeProjectFilesGuarded(projectRoot: string, candidates: LintCandidates, options?: GuardedWriteOptions): Promise<void>;
 export declare function captureProjectLintBaseline(projectRoot: string): Promise<void>;

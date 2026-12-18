@@ -680,6 +680,8 @@ async function recoverJournalUnderLock(projectRoot, options = {}) {
         }
     }
     catch {
+        if (options.requireRecovery)
+            return { restored: [], preserved: [], missing: [], broken: true };
         await retryFs(() => fileOps(options).mkdir(journalRoot, { recursive: true })).catch(() => undefined);
         await (0, history_store_1.renameWithRetry)(journalPath, (0, path_1.join)(journalRoot, `broken-${(0, crypto_1.randomUUID)()}.json`)).catch(() => undefined);
         return { restored: [], preserved: [], missing: [], broken: true };
@@ -721,7 +723,8 @@ async function recoverJournalUnderLock(projectRoot, options = {}) {
             await retryFs(() => fileOps(options).rm(destination, { force: true }));
         restored.push(file.path);
     }
-    await cleanupJournal(projectRoot, journal.id, options);
+    if (!options.requireRecovery || missing.length === 0)
+        await cleanupJournal(projectRoot, journal.id, options);
     return { restored, preserved, missing };
 }
 async function writeAtomicBytes(destination, content) {
@@ -753,7 +756,7 @@ async function recoverInterruptedProjectWrite(projectRoot) {
     const detail = await recoverInterruptedProjectWriteDetailed(projectRoot);
     return detail && recoveryNotice(detail);
 }
-async function recoverInterruptedProjectWriteDetailed(projectRoot) {
+async function recoverInterruptedProjectWriteDetailed(projectRoot, options = {}) {
     // journal が無ければ lock も .akari も作らず、開く処理を待たせない。
     try {
         await retryFs(() => fs_1.promises.stat((0, path_1.join)(projectRoot, '.akari', 'write-journal.json')));
@@ -771,8 +774,8 @@ async function recoverInterruptedProjectWriteDetailed(projectRoot) {
     await previous.catch(() => undefined);
     let release;
     try {
-        release = await acquireProjectLock(projectRoot, {});
-        return await recoverJournalUnderLock(projectRoot);
+        release = await acquireProjectLock(projectRoot, options);
+        return await recoverJournalUnderLock(projectRoot, options);
     }
     finally {
         try {
@@ -798,6 +801,9 @@ async function writeProjectFilesTransactional(projectRoot, input, options = {}) 
         release = await acquireProjectLock(projectRoot, options);
         const recoveredDetail = await recoverJournalUnderLock(projectRoot, options);
         const recovered = recoveredDetail && recoveryNotice(recoveredDetail);
+        if (options.requireRecovery && (recoveredDetail?.broken || recoveredDetail?.missing.length)) {
+            throw Object.assign(new Error(recovered), { status: 409, recoveryFailed: true });
+        }
         if (recovered)
             options.onRecovered?.(recovered);
         const entries = normalizedWriteNames(input.files);
@@ -947,12 +953,13 @@ async function writeProjectFilesGuarded(projectRoot, candidates, options = {}) {
     }
     await captureProjectLintBaseline(projectRoot);
     const expected = options.expectedHashes ?? {};
-    const files = Object.fromEntries(Object.entries(candidates)
-        .map(([name, next]) => [name, Object.prototype.hasOwnProperty.call(expected, name)
-            ? { next, expectedHash: expected[name] }
-            : { next }]));
+    const files = Object.fromEntries(Object.entries(expected).map(([name, expectedHash]) => [name, { next: null, expectedHash }]));
+    for (const [name, next] of Object.entries(candidates)) {
+        files[name] = { ...files[name], next };
+    }
     await writeProjectFilesTransactional(projectRoot, { files, label: 'guarded' }, {
         writeUnchanged: true,
+        requireRecovery: options.requireRecovery,
         onRecovered: options.onRecovered ?? (notice => console.warn(notice)),
         onDidWrite: async (_destination, text, name) => {
             if (name === 'edit.json') {

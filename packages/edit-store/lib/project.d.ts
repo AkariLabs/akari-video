@@ -24,10 +24,11 @@ export interface ProjectSaveOptions {
     lint?: boolean;
     /**
      * 呼び出し元が前提にした各ファイルのハッシュ（projectFileHash。無かったファイルは null）。
-     * 書き込むファイルの分だけ、確定時（ロックの中）に現在値と照合し、違えば ConflictError で何も書かない。
+     * 確定時（ロックの中）に現在値と照合し、違えば ConflictError で何も書かない。
      * 未指定なら従来どおり照合しない。
      */
     expectedHashes?: Record<string, string | null>;
+    requireRecovery?: boolean;
 }
 export interface Project {
     edit: EditableEditV2;

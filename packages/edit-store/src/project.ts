@@ -73,10 +73,11 @@ export interface ProjectSaveOptions {
     lint?: boolean;
     /**
      * 呼び出し元が前提にした各ファイルのハッシュ（projectFileHash。無かったファイルは null）。
-     * 書き込むファイルの分だけ、確定時（ロックの中）に現在値と照合し、違えば ConflictError で何も書かない。
+     * 確定時（ロックの中）に現在値と照合し、違えば ConflictError で何も書かない。
      * 未指定なら従来どおり照合しない。
      */
     expectedHashes?: Record<string, string | null>;
+    requireRecovery?: boolean;
 }
 
 export interface Project {
@@ -188,10 +189,10 @@ export async function openProject(dir: string, opts: OpenProjectOptions = {}): P
                 }
                 findings = lint.findings;
             }
-            const expectedHashes = Object.fromEntries(Object.entries(options.expectedHashes ?? {})
-                .filter(([name]) => Object.prototype.hasOwnProperty.call(candidates, name)));
-            await writeProjectFilesGuarded(dir, candidates,
-                Object.keys(expectedHashes).length > 0 ? { expectedHashes } : {});
+            await writeProjectFilesGuarded(dir, candidates, {
+                expectedHashes: options.expectedHashes,
+                requireRecovery: options.requireRecovery
+            });
             for (const key of written) {
                 if (key === editName) editText = candidates[key] as string;
                 else if (key === 'captions.json') captionsText = candidates[key] as string;

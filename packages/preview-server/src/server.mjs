@@ -18,6 +18,7 @@ import {
   ConflictError,
   lintProjectCandidates,
   projectFileHash,
+  recoverInterruptedProjectWriteDetailed,
   setDefaultSavedByAppVersion,
   writeProjectFilesGuarded,
 } from '../../edit-store/lib/write-gate.js';
@@ -455,12 +456,6 @@ function assertExpectedHashes(expected) {
     .filter(([name, hash]) => hashOrNull(readBytesOrNull(path.join(projectRoot, name))) !== hash)
     .map(([name]) => name);
   if (conflicts.length) throw new ConflictError(conflicts);
-}
-
-/** 書き込むファイルの分だけ、確定時の照合（writeProjectFilesGuarded の expectedHashes）に渡す。 */
-function guardedExpectation(expected, names) {
-  const expectedHashes = Object.fromEntries(Object.entries(expected).filter(([name]) => names.includes(name)));
-  return Object.keys(expectedHashes).length ? { expectedHashes } : {};
 }
 
 function respondConflict(res, error) {
@@ -1201,6 +1196,48 @@ function makeLintWriteError(findings) {
 // さらに確定時は読み取った時点のハッシュ（expectedHash）を渡し、ほかのプロセス（アプリ・エージェント）が
 // 間に書いていれば何も書かずに最新を読み直して、解決と lint をやり直す。
 const MAX_TARGETED_WRITE_ATTEMPTS = 3;
+
+// --- 中断した保存（edit-store のジャーナル）の回復 ---
+// 断片 HTML と edit.json を一緒に書く保存などが途中で止まると、片方だけ新しい状態が残る。
+// 起動時は listen・watch の構築・最初の読み込みより前に回復し、書き込みのたびにも読み取りの前に回復する
+// （実行中にほかのプロセスが中断を残した場合）。回復できなかったときは、その状態を基に
+// 候補を作って上書きしないよう、このサーバーの書き込みを止めて理由を返す。
+let writeBlockedReason = null;
+
+function describeRecovery(detail) {
+  const parts = [];
+  if (detail.restored.length) parts.push(`元に戻したファイル: ${detail.restored.join('、')}`);
+  if (detail.preserved.length) parts.push(`その後に変更されていたのでそのままにしたファイル: ${detail.preserved.join('、')}`);
+  if (detail.missing.length) parts.push(`退避が見つからず戻せなかったファイル: ${detail.missing.join('、')}`);
+  if (detail.broken) parts.push('書き込みの記録（.akari/write-journal.json）が壊れています');
+  return parts.join('。') || 'ファイルは元のままでした';
+}
+
+/** 回復を試み、戻せなかったときは以後の書き込みを止める。回復処理そのものの失敗は投げる。 */
+async function recoverInterruptedWrite() {
+  const detail = await recoverInterruptedProjectWriteDetailed(projectRoot, { requireRecovery: true });
+  if (!detail) return null;
+  const message = `前回の保存が途中で止まっていました。${describeRecovery(detail)}`;
+  if (detail.broken || detail.missing.length) {
+    writeBlockedReason = `${message}。途中の状態を基に上書きしないよう、このプレビューからの保存を止めています。`
+      + '書き込みの記録と退避を確かめ、復旧してから起動し直してください。';
+    console.error(`[preview] ${writeBlockedReason}`);
+  } else {
+    console.warn(`[preview] ${message}`);
+  }
+  return detail;
+}
+
+/** 書き込みの排他の中で、読み取りの前に呼ぶ。 */
+async function prepareProjectWrite() {
+  if (!writeBlockedReason) await recoverInterruptedWrite();
+  if (writeBlockedReason) {
+    const error = new Error(writeBlockedReason);
+    error.status = 409;
+    error.recoveryFailed = true;
+    throw error;
+  }
+}
 let projectWriteTail = Promise.resolve();
 function withProjectWriteLock(task) {
   const run = projectWriteTail.then(() => task());
@@ -1315,7 +1352,7 @@ async function commitPlannedWrite(plan) {
     if ('edit.json' in files) markSelfWrite();
     if ('captions.json' in files) markSelfWrite('captions.json');
     if (fragmentName) markSelfWrite(fragmentName);
-    await writeProjectFilesGuarded(projectRoot, files, { expectedHashes });
+    await writeProjectFilesGuarded(projectRoot, files, { expectedHashes, requireRecovery: true });
   } catch (error) {
     if (materializedCreated) {
       try {
@@ -1344,6 +1381,7 @@ async function commitPlannedWrite(plan) {
 function runTargetedWrite(build) {
   return withProjectWriteLock(async () => {
     for (let attempt = 1; ; attempt += 1) {
+      await prepareProjectWrite();
       const plan = await build();
       if (!plan.changed) return { plan, changed: false, snapshot: null };
       try {
@@ -1365,6 +1403,7 @@ function respondEditWriteFailure(res, error) {
   if (Array.isArray(error?.findings)) {
     return respond(res, 422, { error: 'Lint failed', findings: error.findings });
   }
+  if (error?.recoveryFailed) return respond(res, 409, { error: error.message, recoveryFailed: true });
   const message = error instanceof Error ? error.message : String(error);
   const status = Number.isInteger(error?.status) ? error.status : 500;
   return respond(res, status, { error: message });
@@ -1450,6 +1489,7 @@ const router = {
       // 誤ドラッグ 4 件が edit.json に混入、うち 1 件は移動量 0.00004px）。
       // クライアント側の undo はリロードで消えるため、保証はここに置く。
       const snapshot = await withProjectWriteLock(async () => {
+        await prepareProjectWrite();
         // 画面が summary を取った時点の正本と違えば、古い射影との差分で他の変更を戻さないよう何もしない。
         assertExpectedHashes(expected);
         const taken = await snapshotEditBeforeWrite('Web プレビューで編集');
@@ -1463,7 +1503,7 @@ const router = {
           );
           applyPreviewProjection(project, parsed, baseline);
           // 確定時（edit-store のロックの中）にも照合する。ほかのプロセスが間に書いていれば 409。
-          await project.save({ lint: !noLint, expectedHashes: expected });
+          await project.save({ lint: !noLint, expectedHashes: expected, requireRecovery: true });
         } else {
           const text = serializeEdit(parsed);
           if (!noLint) {
@@ -1471,7 +1511,7 @@ const router = {
             if (!lintResult.pass) makeLintWriteError(lintResult.findings);
           }
           markSelfWrite();
-          await writeProjectFilesGuarded(projectRoot, { 'edit.json': text }, guardedExpectation(expected, ['edit.json']));
+          await writeProjectFilesGuarded(projectRoot, { 'edit.json': text }, { expectedHashes: expected, requireRecovery: true });
         }
         return taken;
       });
@@ -1479,6 +1519,7 @@ const router = {
       respond(res, 200, { ok: true, snapshot, history: historyStatus({ jsonChanged: true, snapshot }) });
     } catch (e) {
       if (isWriteConflict(e)) return respondConflict(res, e);
+      if (e?.recoveryFailed) return respond(res, 409, { error: e.message, recoveryFailed: true });
       if (Array.isArray(e?.findings)) {
         respond(res, 422, { error: 'Lint failed', findings: e.findings });
       } else {
@@ -1490,26 +1531,42 @@ const router = {
     entries: (await listHistory(projectRoot)).map(entry => ({ ...entry, name: entry.id, savedAt: entry.at })),
   }),
   // 世代を書き戻す。書き戻し自体も 1 世代残すので、戻しすぎても前へ進み直せる。
+  // 画面は復元の前提にした両 JSON のハッシュを expectedHashes（または期待ハッシュの見出し）で送れる。
+  // 違えば 409 で何も書かない。送ってこなければ照合しない（従来どおり）。どちらの場合も書き込みは
+  // 読み取った時点のハッシュつきのジャーナル書き込みにし、2 つ目のファイルで失敗したら 1 つ目も戻す。
   'POST /api/edit-history/restore': async (req, res) => {
     let id;
+    let expected;
     try {
       const body = JSON.parse(await collectBody(req));
-      id = body.id ?? body.name;
+      id = body?.id ?? body?.name;
+      expected = expectedHashesFromRequest(req, body ?? undefined);
     }
-    catch (e) { return respond(res, 400, { error: 'Invalid JSON: ' + e.message }); }
+    catch (e) { return respond(res, 400, { error: e.status === 400 ? e.message : 'Invalid JSON: ' + e.message }); }
     if (typeof id !== 'string' || path.basename(id) !== id || id === '.' || id === '..') {
       return respond(res, 400, { error: 'Invalid history id' });
     }
     try {
-      const result = await withProjectWriteLock(() => {
+      const result = await withProjectWriteLock(async () => {
+        await prepareProjectWrite();
+        assertExpectedHashes(expected);
+        const current = {};
+        for (const name of Object.keys(HASH_HEADER)) {
+          current[name] = Object.prototype.hasOwnProperty.call(expected, name)
+            ? expected[name] : hashOrNull(readBytesOrNull(path.join(projectRoot, name)));
+        }
         markSelfWrite();
         return restoreHistory(projectRoot, id, {
-          write: candidates => writeProjectFilesGuarded(projectRoot, candidates),
+          write: candidates => writeProjectFilesGuarded(projectRoot, candidates, {
+            expectedHashes: current, requireRecovery: true,
+          }),
         });
       });
       wss.broadcast(withOpId({ type: 'reload', ts: Date.now() }, req));
       respond(res, 200, { ok: true, restored: result.restored, snapshot: result.snapshot });
     } catch (e) {
+      if (isWriteConflict(e)) return respondConflict(res, e);
+      if (e?.recoveryFailed) return respond(res, 409, { error: e.message, recoveryFailed: true });
       respond(res, /not found/i.test(e.message) ? 404 : 422, { error: e.message });
     }
   },
@@ -1562,6 +1619,7 @@ const router = {
       // shell の caption 系 RPC と同じく captions.json 候補も書き込み前に lint し、
       // edit.json の保存と同じく履歴へ 1 世代残す（契約 §2.7）。
       const snapshot = await withProjectWriteLock(async () => {
+        await prepareProjectWrite();
         assertExpectedHashes(expected);
         const taken = await snapshotEditBeforeWrite(i18nT('preview.outputPreview.window.changeCaptionPlacementAction'));
         if (!noLint) {
@@ -1571,7 +1629,7 @@ const router = {
           }
         }
         markSelfWrite('captions.json');
-        await writeProjectFilesGuarded(projectRoot, { 'captions.json': text }, guardedExpectation(expected, ['captions.json']));
+        await writeProjectFilesGuarded(projectRoot, { 'captions.json': text }, { expectedHashes: expected, requireRecovery: true });
         return taken;
       });
       wss.broadcast(withOpId({ type: 'captions-reload', ts: Date.now() }, req));
@@ -2210,6 +2268,15 @@ export const __testing = {
 };
 
 if (isEntrypoint()) {
+  // 中断した保存の回復は、watch の構築・最初の読み込み・listen より前に済ませる。
+  // 回復処理そのものが失敗したら（ロックを取れない・読めない等）、途中の状態を配らないよう起動しない。
+  try {
+    await recoverInterruptedWrite();
+  } catch (error) {
+    console.error(`[preview] 前回途中で止まった保存を回復できませんでした: ${error instanceof Error ? error.message : String(error)}`);
+    console.error('[preview] .akari/write-journal.json を確かめてから、もう一度起動してください。');
+    process.exit(1);
+  }
   audioSweepStartup = setTimeout(() => {
     sweepAudio();
     audioSweepInterval = setInterval(sweepAudio, 10 * 60 * 1000).unref();

@@ -13,7 +13,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ConflictError, projectFileHash } from '../../edit-store/lib/write-gate.js';
+import { ConflictError, projectFileHash, writeProjectFilesTransactional } from '../../edit-store/lib/write-gate.js';
 import { openProject } from '../../edit-store/lib/project.js';
 
 const packageRoot = path.resolve(import.meta.dirname, '..');
@@ -254,6 +254,7 @@ test('既定では外部の origin を通さず、環境変数でも許可する
       '--port', '0', '--allow-origin', bad], { stdio: ['ignore', 'pipe', 'pipe'] });
     let stderr = '';
     child.stderr.on('data', chunk => { stderr += chunk; });
+    child.stdout.on('data', chunk => { if (chunk.toString().includes('http://')) child.kill(); });
     const code = await new Promise(resolve => child.once('exit', resolve));
     assert.equal(code, 2, `${bad}: ${stderr}`);
     assert.match(stderr, /origin/u, bad);
@@ -396,4 +397,136 @@ test('openProject の保存も expectedHashes が今のファイルと違えば�
   } finally {
     await rm(cleanupRoot, { recursive: true, force: true });
   }
+});
+
+// --- 3. 中断した保存の回復と、履歴の復元のジャーナル・期待ハッシュ ---
+
+/** edit.json と断片を一緒に書く保存を、1 つ目の rename の直後で止めたプロジェクトを作る。 */
+async function interruptTwoFileWrite(project) {
+  const editPath = path.join(project, 'edit.json');
+  const fragmentPath = path.join(project, 'overlays', 'plain.html');
+  const editBefore = await readFile(editPath, 'utf8');
+  const fragmentBefore = await readFile(fragmentPath, 'utf8');
+  const edit = JSON.parse(editBefore);
+  findItem(edit, 'overlay-edit').transform = { x: 999, y: 9 };
+  await assert.rejects(() => writeProjectFilesTransactional(project, {
+    label: 'interrupted',
+    files: {
+      'edit.json': { next: `${JSON.stringify(edit, null, 2)}\n`, expectedHash: projectFileHash(editBefore) },
+      'overlays/plain.html': { next: '<div class="plain">途中</div>\n', expectedHash: projectFileHash(fragmentBefore) },
+    },
+  }, { hooks: { crashAfterFirstRename: true } }));
+  assert.ok(existsSync(path.join(project, '.akari', 'write-journal.json')), 'ジャーナルが残る');
+  assert.notEqual(await readFile(editPath, 'utf8'), editBefore, '1 つ目だけ新しい状態');
+  return { editBefore, fragmentBefore };
+}
+
+test('起動時に、中断した保存を最初の読み込みより前に回復する', async (t) => {
+  const { cleanupRoot, project } = await makeProject();
+  const { editBefore, fragmentBefore } = await interruptTwoFileWrite(project);
+  const env = await startServer(t, project, { cleanupRoot, lint: false });
+  if (!env) return;
+  const raw = await fetch(`${env.base}/api/raw-edit.json`);
+  assert.equal(raw.headers.get('x-akari-edit-hash'), projectFileHash(editBefore));
+  assert.equal(findItem(await raw.json(), 'overlay-edit').transform, undefined, '途中の状態を配らない');
+  assert.equal(await readFile(path.join(project, 'edit.json'), 'utf8'), editBefore);
+  assert.equal(await readFile(path.join(project, 'overlays', 'plain.html'), 'utf8'), fragmentBefore);
+  assert.equal(existsSync(path.join(project, '.akari', 'write-journal.json')), false);
+  assert.match(env.stderr(), /途中で止まって/u);
+});
+
+test('中断した保存を戻せないときは、途中の状態を基に上書きしないよう保存を止めて理由を返す', async (t) => {
+  const { cleanupRoot, project } = await makeProject();
+  await interruptTwoFileWrite(project);
+  // 退避を消して「戻せない」状態にする。
+  await rm(path.join(project, '.akari', 'work', 'journal'), { recursive: true, force: true });
+  const halfEdit = await readFile(path.join(project, 'edit.json'), 'utf8');
+  const env = await startServer(t, project, { cleanupRoot, lint: false });
+  if (!env) return;
+  assert.match(env.stderr(), /戻せなかった/u);
+  for (const [route, body, method] of [
+    ['/api/item-write', { kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 1, y: 1 } } }, 'POST'],
+    ['/api/edit.json', JSON.parse(halfEdit), 'PUT'],
+    ['/api/caption-write', { captionId: 'c-0001', patch: { text: 'x' } }, 'POST'],
+  ]) {
+    const response = await post(env.base, route, body, { method });
+    const text = await response.text();
+    assert.equal(response.status, 409, `${route}: ${text}`);
+    assert.equal(JSON.parse(text).recoveryFailed, true, route);
+    assert.match(JSON.parse(text).error, /起動し直して/u, route);
+  }
+  assert.equal(await readFile(path.join(project, 'edit.json'), 'utf8'), halfEdit);
+});
+
+test('回復処理そのものができないときは起動しない', async (t) => {
+  const { cleanupRoot, project } = await makeProject();
+  t.after(() => rm(cleanupRoot, { recursive: true, force: true }));
+  const journal = path.join(project, '.akari', 'write-journal.json');
+  await mkdir(journal, { recursive: true }); // readFile が EISDIR で失敗する。
+  const child = spawn(process.execPath, [path.join(packageRoot, 'src', 'server.mjs'), project, '--port', '0'],
+    { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  let stdout = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  child.stdout.on('data', chunk => {
+    stdout += chunk;
+    if (stdout.includes('http://')) child.kill();
+  });
+  const code = await new Promise(resolve => child.once('exit', resolve));
+  assert.equal(code, 1, stderr);
+  assert.match(stderr, /回復できませんでした/u);
+  assert.doesNotMatch(stdout, /http:\/\//u, 'listen しない');
+});
+
+test('履歴の復元は期待ハッシュを照合し、2 つ目のファイルで失敗したら 1 つ目も戻す', async (t) => {
+  const env = await makeServer(t, { lint: false });
+  if (!env) return;
+  const editPath = path.join(env.project, 'edit.json');
+  const captionsPath = path.join(env.project, 'captions.json');
+  // 字幕と部品を 1 回ずつ変えて、両 JSON を含む世代を作る。
+  const moved = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 21, y: 1 } },
+  });
+  const movedText = await moved.text();
+  assert.equal(moved.status, 200, movedText);
+  const restoreTo = JSON.parse(movedText).snapshot.id;
+  const editNow = await readFile(editPath, 'utf8');
+  const captionsNow = await readFile(captionsPath, 'utf8');
+
+  const stale = await post(env.base, '/api/edit-history/restore', {
+    id: restoreTo, expectedHashes: { 'edit.json': projectFileHash('{}'), 'captions.json': await fileHash(captionsPath) },
+  });
+  const staleText = await stale.text();
+  assert.equal(stale.status, 409, staleText);
+  assert.equal(JSON.parse(staleText).conflict, true);
+  assert.equal(await readFile(editPath, 'utf8'), editNow);
+
+  const malformed = await post(env.base, '/api/edit-history/restore', { id: restoreTo, expectedHashes: { 'review.json': null } });
+  assert.equal(malformed.status, 400, await malformed.text());
+
+  if (process.platform === 'darwin') {
+    // captions.json を変更不可にして、2 つ目（captions.json）の書き込みだけを失敗させる。
+    const captionsChanged = JSON.parse(captionsNow);
+    captionsChanged.touched = true;
+    await writeFile(captionsPath, `${JSON.stringify(captionsChanged, null, 2)}\n`);
+    const lockedCaptions = await readFile(captionsPath, 'utf8');
+    const chflags = flag => new Promise(resolve => spawn('chflags', [flag, captionsPath]).once('exit', resolve));
+    assert.equal(await chflags('uchg'), 0);
+    t.after(() => chflags('nouchg'));
+    const failed = await post(env.base, '/api/edit-history/restore', { id: restoreTo });
+    assert.notEqual(failed.status, 200, await failed.text());
+    assert.equal(await readFile(editPath, 'utf8'), editNow, '1 つ目（edit.json）も元へ戻す');
+    assert.equal(await readFile(captionsPath, 'utf8'), lockedCaptions);
+    assert.equal(await chflags('nouchg'), 0);
+    await writeFile(captionsPath, captionsNow);
+  }
+
+  const ok = await post(env.base, '/api/edit-history/restore', {
+    id: restoreTo, expectedHashes: { 'edit.json': await fileHash(editPath), 'captions.json': await fileHash(captionsPath) },
+  });
+  assert.equal(ok.status, 200, await ok.text());
+  assert.equal(findItem(await readEdit(env.project), 'overlay-edit').transform, undefined);
+  // 期待ハッシュを送ってこない復元も従来どおり通る。
+  const legacy = await post(env.base, '/api/edit-history/restore', { id: restoreTo });
+  assert.equal(legacy.status, 200, await legacy.text());
 });
