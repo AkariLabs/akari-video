@@ -484,6 +484,18 @@ export function captionTextFields(source: string, captionId: string): { text: st
     return { text: caption.text, display: caption.display_text ?? caption.text };
 }
 
+/** Inline editing works on visible text. A display override must keep its raw text. */
+export function updateCaptionEditorTextSource(source: string, captionId: string, text: string,
+    expected?: { text: string; display: string }): string {
+    const current = captionTextFields(source, captionId);
+    if (expected && (current.text !== expected.text || current.display !== expected.display)) {
+        throw new Error(t('preview.webUi.write.conflict'));
+    }
+    if (text.normalize('NFC').trim() === current.display.normalize('NFC').trim()) return source;
+    if (current.text !== current.display) throw new Error(t('preview.previewWindow.canvas.editDisplayOverrideInScript'));
+    return updateCaptionTextSource(source, captionId, text);
+}
+
 export type CaptionRangeEdit = Extract<CaptionRunEdit, { kind: 'style' | 'role' }>;
 export type CaptionRangeOperation = { edit: CaptionRangeEdit; display: string };
 

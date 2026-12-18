@@ -134,7 +134,7 @@ import {
     captionTextFields,
     replayCaptionRangeOperations,
     type CaptionRangeOperation,
-    updateCaptionTextSource,
+    updateCaptionEditorTextSource,
     persistCaptionZone,
     updateCaptionToolStyleSource,
     updateCaptionCuePositionsSource,
@@ -7446,9 +7446,9 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                 const rawRoot = JSON.parse(source);
                 const rawRows = Array.isArray(rawRoot) ? rawRoot
                     : Array.isArray(rawRoot?.captions) ? rawRoot.captions : [];
-                const rawById = new Map<string, { start?: number; end?: number; src?: string }>(rawRows
+                const rawById = new Map<string, { text?: string; start?: number; end?: number; src?: string }>(rawRows
                     .filter((row: { id?: unknown } | null) => typeof row?.id === 'string')
-                    .map((row: { id: string; start?: number; end?: number; src?: string }) => [row.id, row]));
+                    .map((row: { id: string; text?: string; start?: number; end?: number; src?: string }) => [row.id, row]));
                 const timeDomains = new Map<string, 'source' | 'output'>(rawRows
                     .filter((row: { time_domain?: string } | null) => row?.time_domain === 'source' || row?.time_domain === 'output')
                     .map((row: { id: string; time_domain: 'source' | 'output' }) => [row.id, row.time_domain]));
@@ -7465,6 +7465,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                             return {
                                 ...caption,
                                 ...(raw ? {
+                                    ...(typeof raw.text === 'string' && raw.text !== caption.text ? { rawText: raw.text } : {}),
                                     ...(typeof raw.start === 'number' ? { emphasisStart: raw.start } : {}),
                                     ...(typeof raw.end === 'number' ? { emphasisEnd: raw.end } : {}),
                                     ...(typeof raw.src === 'string' ? { src: raw.src } : {})
@@ -7977,18 +7978,18 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                 } else if (request.phase === 'draft') {
                     if (request.patch.text.trim()) {
                         const source = await this.readText(captionsUri);
-                        const candidate = updateCaptionTextSource(source, request.captionId, request.patch.text);
+                        const candidate = updateCaptionEditorTextSource(source, request.captionId, request.patch.text);
                         const saved = await this.persistPreviewCaptionSnapshot(widget, captionsUri, source, candidate, { draft: true, session });
                         this.captionTextSessions.set(key, { ...saved, rangeOperations: session?.rangeOperations ?? [] });
                         this.refreshCaptionsAfterHistoryWrite(captionsUri.toString(), false);
                     }
                 } else {
                     const replay = session?.rangeOperations.length && request.patch.text.normalize('NFC').trim()
-                        === captionTextFields(session.before, request.captionId).text;
+                        === captionTextFields(session.before, request.captionId).display.normalize('NFC').trim();
                     const source = replay ? session.after : await this.readText(captionsUri);
                     const candidate = replay
                         ? replayCaptionRangeOperations(session.before, request.captionId, session.rangeOperations)
-                        : updateCaptionTextSource(source, request.captionId, request.patch.text);
+                        : updateCaptionEditorTextSource(source, request.captionId, request.patch.text);
                     const lintResult = await this.previewService.lintEditCandidate({ editUri: captionsUri.toString(), candidateText: candidate });
                     if (!lintResult.pass) throw new Error(lintResult.errors[0] ?? renderT('preview.openHandler.ui.lintRejectedMessage'));
                     const saved = await this.persistPreviewCaptionSnapshot(widget, captionsUri, source, candidate, { session });
@@ -8118,8 +8119,9 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
                 ? await (async () => {
                     const draftText = runPatch.draftText;
                     const textSource = draftText?.current.trim()
-                        ? updateCaptionTextSource(originalText, request.captionId, draftText.current,
-                            session ? undefined : draftText.before)
+                        ? updateCaptionEditorTextSource(originalText, request.captionId, draftText.current,
+                            session ? captionTextFields(session.after, request.captionId)
+                                : { text: draftText.beforeRaw ?? draftText.before, display: draftText.before })
                         : originalText;
                     const candidate = updateCaptionRunsInSource(textSource, request.captionId, runPatch.run);
                     const result = await persistOptions.lint(candidate);
@@ -8668,6 +8670,7 @@ export class AkariPreviewOpenHandler implements OpenHandler, FrontendApplication
             'preview.previewWindow.canvas.loadingStylesLabel',
             'preview.previewWindow.canvas.partCaptionCutOffFixScript',
             'preview.previewWindow.canvas.confirmEscCancelSuffix',
+            'preview.previewWindow.canvas.editDisplayOverrideInScript',
             'preview.previewWindow.canvas.plannedVideoLabel',
             'preview.previewWindow.canvas.couldNotGetSelectedAssetPositionError',
             'preview.previewWindow.canvas.noStylesAvailableEmptyState',

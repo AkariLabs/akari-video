@@ -469,6 +469,7 @@
   "preview.previewWindow.canvas.comingSoonLabel": "Coming soon",
   "preview.previewWindow.canvas.computerVolumeZeroLabel": "Computer volume is at zero",
   "preview.previewWindow.canvas.confirmEscCancelSuffix": " to confirm · Esc to cancel",
+  "preview.previewWindow.canvas.editDisplayOverrideInScript": "This caption uses display text. Open the transcript to edit the wording.",
   "preview.previewWindow.canvas.couldNotConvertVideoCompatibilityError": "Could not convert the video for compatibility",
   "preview.previewWindow.canvas.couldNotDetectHorizonError": "Could not detect the horizon",
   "preview.previewWindow.canvas.couldNotFindItemDuplicateError": "Could not find the item to duplicate",

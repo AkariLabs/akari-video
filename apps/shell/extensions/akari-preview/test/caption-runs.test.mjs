@@ -13,6 +13,7 @@ test('legacy and resolved preview payloads retain run ranges', () => {
     speaker: null, sourceRef: null, edited: false, runs: [run] };
   const legacy = parsePreviewCaptions(JSON.stringify([caption]));
   assert.equal(legacy[0].text, '最高');
+  assert.equal(legacy[0].rawText, 'raw');
   assert.deepEqual(legacy[0].runs, [run]);
   const resolved = parseResolvedPreviewCaptions({ schema: 'caption-layout/v1', captions: [{
     id: 'c-0001', source_cue_id: 'c-0001', start: 0, end: 2, text: '最高', runs: [run]

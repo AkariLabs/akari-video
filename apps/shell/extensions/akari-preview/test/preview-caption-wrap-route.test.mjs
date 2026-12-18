@@ -110,6 +110,32 @@ test('returning to the original text restores original runs and replays explicit
   assert.deepEqual(f.history, [{ before: f.before, after: await f.read() }]);
 });
 
+test('range styling a display override keeps both the original and displayed text', async t => {
+  const f = await captionTextSession(t, { text: 'raw', display_text: '最高',
+    runs: [{ from: 1, to: 2, style: { color: '#ff0000' } }] });
+  const bold = { ...f.bold, from: 0, to: 1 };
+  const draftText = { before: '最高', beforeRaw: 'raw', current: '最高' };
+  await f.save({ run: bold, draftText }, 'draft');
+  await f.save({ text: '最高' }, 'commit');
+
+  const cue = await f.cue();
+  assert.equal(cue.text, 'raw');
+  assert.equal(cue.display_text, '最高');
+  assert.deepEqual(cue.runs.map(run => run.style), [{ color: '#ff0000' }, { font_weight: 900 }]);
+  assert.deepEqual(f.history, [{ before: f.before, after: await f.read() }]);
+  const committed = await f.read();
+  const changed = await f.write({ text: '最高です' }, 'draft');
+  assert.equal(changed.ok, false);
+  assert.equal(await f.read(), committed);
+
+  const external = committed.replace('最高', '最良');
+  await writeProjectFilesGuarded(f.directory, { 'captions.json': external },
+    { expectedHashes: { 'captions.json': projectFileHash(committed) } });
+  const stale = await f.write({ run: bold, draftText }, 'draft');
+  assert.equal(stale.ok, false);
+  assert.equal(await f.read(), external);
+});
+
 test('the first range style write rejects text changed since the preview editor opened', async t => {
   const f = await captionTextSession(t);
   const externalSource = f.before.replace('東京', '大阪');

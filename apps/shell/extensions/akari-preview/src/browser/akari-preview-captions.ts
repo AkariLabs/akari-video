@@ -51,6 +51,7 @@ export interface PreviewCaption {
     emphasisStart?: number;
     emphasisEnd?: number;
     text: string;
+    rawText?: string;
     style?: 'karaoke' | 'pop' | 'reveal' | 'reveal-word';
     words?: { start: number; end: number; text: string }[];
     textStyle?: PreviewCaptionTextStyle;
@@ -181,12 +182,14 @@ export function parsePreviewCaptions(
             );
         }
         const textStyle = mergeCaptionLineTextStyles(defaultTextStyle, captionTextStyle) ?? undefined;
+        const display = Array.isArray(candidate.runs) && typeof candidate.display_text === 'string'
+            ? candidate.display_text : text;
         captions.push({
             ...(typeof id === 'string' && id ? { id } : {}),
             start,
             end,
-            text: Array.isArray(candidate.runs) && typeof candidate.display_text === 'string'
-                ? candidate.display_text : text,
+            text: display,
+            ...(display !== text ? { rawText: text } : {}),
             ...(typeof candidate.fragmentKey === 'string' ? { fragmentKey: candidate.fragmentKey } : {}),
             ...(typeof candidate.fragmentIndex === 'number' ? { fragmentIndex: candidate.fragmentIndex } : {}),
             ...(typeof candidate.fragmentCount === 'number' ? { fragmentCount: candidate.fragmentCount } : {}),

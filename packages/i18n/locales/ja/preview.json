@@ -469,6 +469,7 @@
   "preview.previewWindow.canvas.comingSoonLabel": "近日対応",
   "preview.previewWindow.canvas.computerVolumeZeroLabel": "パソコンの音量が 0 です",
   "preview.previewWindow.canvas.confirmEscCancelSuffix": " で確定・Esc で取り消し",
+  "preview.previewWindow.canvas.editDisplayOverrideInScript": "表示用の文字が設定されている字幕です。文字を変更するには台本を開いてください。",
   "preview.previewWindow.canvas.couldNotConvertVideoCompatibilityError": "動画の互換変換に失敗しました",
   "preview.previewWindow.canvas.couldNotDetectHorizonError": "水平を見つけられませんでした",
   "preview.previewWindow.canvas.couldNotFindItemDuplicateError": "複製する要素が見つかりません",
