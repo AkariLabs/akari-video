@@ -234,24 +234,20 @@ export function updateCaptionTextSource(source, captionId, text) {
   return `${JSON.stringify(root, undefined, 2)}\n`;
 }
 
-/**
- * 文字の変更で表示用の文字（display_text）と、それに載った部分装飾（runs）が消える書き込みを拒否する。
- * 原文（text）と表示文字が違う行で、表示文字を原文として送ると、変更箇所を対応付けられず
- * 共有処理が display_text と runs を黙って削除していた。画面は原文と表示文字が違う行の直接編集を
- * 止めているが、ここでも拒否する（画面の検査だけに頼らない）。行の削除（空文字）は対象外。
- */
+/** 表示用の文字や部分装飾を失う直接編集を拒否する。空文字での行削除は許す。 */
 export function assertCaptionTextEditKeepsDisplay(source, captionId, text) {
   const normalizedText = typeof text === 'string' ? text.normalize('NFC').trim() : '';
   if (!normalizedText) return;
   const list = captionList(JSON.parse(source));
   const caption = list[captionIndex(list, captionId)];
-  if (typeof caption?.display_text !== 'string') return;
-  const next = applyCaptionTextEdit(caption, normalizedText).record;
-  if (typeof next.display_text === 'string') return;
-  const runs = Array.isArray(caption.runs) && caption.runs.length > 0;
-  const error = new Error(runs
-    ? 'この字幕は表示用の文字と部分装飾を持つため、この変更では表示用の文字と装飾が消えます。原文（台本）側で直してください'
-    : 'この字幕は表示用の文字を持つため、この変更では表示用の文字が消えます。原文（台本）側で直してください');
+  if (!caption) return;
+  const { record: next, removedRuns } = applyCaptionTextEdit(caption, normalizedText);
+  const losesDisplay = typeof caption.display_text === 'string' && typeof next.display_text !== 'string';
+  if (!losesDisplay && !removedRuns?.length) return;
+
+  const lost = losesDisplay
+    ? (removedRuns?.length ? '表示用の文字と部分装飾' : '表示用の文字') : '部分装飾';
+  const error = new Error(`この変更では字幕の${lost}が消えます。原文（台本）側で直してください`);
   error.status = 422;
   throw error;
 }

@@ -734,3 +734,20 @@ test('旧断片 API とロックした子を含むグループの変更・削除
   assert.equal(duplicate.status, 200, await duplicate.text());
   assert.ok(findItem(await readEdit(env.project), 'locked-parent-copy-1'));
 });
+
+test('表示文字が残っても部分装飾が消える字幕編集は拒否する', async (t) => {
+  const env = await makeServer(t, { lint: false });
+  if (!env) return;
+  const captionsPath = path.join(env.project, 'captions.json');
+  const captions = JSON.parse(await readFile(captionsPath, 'utf8'));
+  Object.assign(captions.captions[0], {
+    text: '前装飾後',
+    display_text: '前装飾後',
+    runs: [{ from: 1, to: 3, role: 'emphasis' }],
+  });
+  const before = JSON.stringify(captions);
+  await writeFile(captionsPath, before);
+  const res = await post(env.base, '/api/caption-write', { captionId: 'c-0001', patch: { text: '前後' } });
+  assert.equal(res.status, 422, await res.text());
+  assert.equal(await readFile(captionsPath, 'utf8'), before);
+});
