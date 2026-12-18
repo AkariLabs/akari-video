@@ -105,6 +105,7 @@ CMake、make、C/C++ コンパイラを使えるようにします
 画面のないコンテナでも実行でき、既定の置き場は `~/.akari/tools/` の `bin/` と `models/` です。
 ホームが読み取り専用の場合は、導入と文字起こしの前に書き込み可能なディレクトリを `AKARI_HOME` に設定します。
 ビルドの一時ファイルを別のファイルシステムに置くには、`AKARI_WHISPER_WORK_DIR` または `TMPDIR` を設定します。
+長時間の素材を文字起こしするときも、一時 WAV 用に十分な空き容量がある書き込み可能なディレクトリを `TMPDIR` に設定します。
 `akari media transcribe <素材のパス> --backend whisper-cpp` を実行します。
 
 ## 編集・データ

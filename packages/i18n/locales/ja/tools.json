@@ -276,6 +276,7 @@
   "tools.whisper.cli.statusReady": "ready: {path}",
   "tools.whisper.cli.statusMissing": "missing: ggml モデルが見つかりません。akari tools install whisper で取得できます",
   "tools.whisper.cli.statusBinMissing": "missing: whisper-cli が見つからないか、実行できません。akari tools install whisper を実行してください",
+  "tools.whisper.cli.invalidBinOverride": "{name} で指定した Whisper の実行ファイルを起動できません。動作する whisper-cli の絶対パスか PATH 上のコマンド名を指定するか、設定を解除して自動探索を使ってください。",
   "tools.whisper.cli.statusBinFound": "whisper-cli: {path}",
   "tools.whisper.cli.usage": "使い方: akari tools install voice|whisper [--json] / akari tools status voice|whisper [--json]",
   "tools.geo.error.allDemTilesMissing": "bbox の標高タイルがすべて 404 でした（海や範囲外の可能性があります）。陸地を含む bbox を指定してください: {bbox}",

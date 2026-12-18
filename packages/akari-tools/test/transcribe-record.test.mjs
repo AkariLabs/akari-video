@@ -137,7 +137,7 @@ test("無音・空結果も記録し、backend 失敗は sidecar を作らない
   assert.deepEqual((await json(path.join(f.directory, "transcripts/speech-analyzer.json"))).segments, []);
 });
 
-test("AKARI_WHISPER_BIN が WHISPER_CPP_BIN より優先し、不在なら次候補へ", async (t) => {
+test("macOS では AKARI_WHISPER_BIN が WHISPER_CPP_BIN より優先し、不在なら次候補へ", async (t) => {
   const f = await fixture(t, []);
   const akari = path.join(f.project, "akari-whisper");
   const cpp = path.join(f.project, "cpp-whisper");
@@ -151,7 +151,7 @@ test("AKARI_WHISPER_BIN が WHISPER_CPP_BIN より優先し、不在なら次候
   process.env.AKARI_WHISPER_BIN = akari;
   process.env.WHISPER_CPP_BIN = cpp;
   process.env.WHISPER_CPP_MODEL = model;
-  assert.deepEqual(resolveWhisper(), { bin: akari, model });
+  assert.deepEqual(resolveWhisper({ platform: "darwin" }), { bin: akari, model });
   process.env.AKARI_WHISPER_BIN = "/no/such";
-  assert.deepEqual(resolveWhisper(), { bin: cpp, model });
+  assert.deepEqual(resolveWhisper({ platform: "darwin" }), { bin: cpp, model });
 });

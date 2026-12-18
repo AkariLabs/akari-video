@@ -89,6 +89,9 @@ test("native and portable builds use the requested output directory and distinct
       assert.ok(f.log.some(line => line.endsWith(validLdd[target])));
       assert.ok(configure.includes("-DGGML_OPENMP=OFF"));
       assert.ok(configure.includes("-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc"));
+      const march = target === "linux-x64" ? "x86-64" : "armv8-a";
+      assert.ok(configure.includes(`-DCMAKE_C_FLAGS=-march=${march}`));
+      assert.ok(configure.includes(`-DCMAKE_CXX_FLAGS=-march=${march}`));
       const archFlags = target === "linux-x64"
         ? ["-DGGML_SSE42=OFF", "-DGGML_AVX=OFF", "-DGGML_AVX2=OFF", "-DGGML_FMA=OFF", "-DGGML_F16C=OFF", "-DGGML_BMI2=OFF"]
         : ["-DGGML_CPU_ARM_ARCH=armv8-a"];

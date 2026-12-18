@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { mkdtemp, readdir, readFile, unlink, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, readlink, symlink, unlink, writeFile, mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -60,6 +61,25 @@ test("install whisper rejects a checksum mismatch and leaves nothing behind", as
   const http = await installWhisperModel({ homeDir: home, env: {}, fetchImpl: async () => new Response("no", { status: 404 }), model });
   assert.equal(http.outcome, "failed");
   assert.match(http.message, /404/);
+});
+
+test("install whisper leaves a pre-existing download symlink and its target untouched", { skip: process.platform === "win32" }, async t => {
+  const homeDir = await tempHome(t);
+  const body = Buffer.from("model");
+  const model = fakeModel(body);
+  const models = path.join(homeDir, ".akari", "tools", "models");
+  const existing = path.join(homeDir, "existing");
+  const link = path.join(models, `${model.file}.tmp-${process.pid}`);
+  await mkdir(models, { recursive: true });
+  await writeFile(existing, "keep");
+  await symlink(existing, link);
+
+  const result = await installWhisperModel({ homeDir, env: {}, fetchImpl: fakeFetch(body), model });
+  assert.equal(result.outcome, "installed");
+  assert.equal(await readFile(existing, "utf8"), "keep");
+  assert.equal(await readlink(link), existing);
+  assert.deepEqual(await readFile(result.path), body);
+  assert.deepEqual((await readdir(models)).sort(), [model.file, path.basename(link)].sort());
 });
 
 test("status whisper reports a model under ~/.akari/tools/models", async (t) => {
@@ -225,6 +245,89 @@ test("Linux install whisper rebuilds an executable whose help command fails", as
   assert.equal(await readFile(bin, "utf8"), "rebuilt");
 });
 
+test("Linux status, install and transcription skip a broken automatic candidate", async t => {
+  const homeDir = await tempHome(t);
+  const body = Buffer.from("model");
+  const whisperModel = fakeModel(body);
+  const models = path.join(homeDir, ".akari", "tools", "models");
+  const model = path.join(models, whisperModel.file);
+  const vendor = path.join(homeDir, "packages", "media-bin", "vendor", "linux-x64", "whisper-cli");
+  const bin = path.join(homeDir, ".akari", "tools", "bin", "whisper-cli");
+  for (const file of [vendor, bin, model]) {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body, { mode: 0o755 });
+  }
+  const stdout = sink();
+  const checked = [];
+  const options = { platform: "linux", arch: "x64", homeDir, repoRoot: homeDir, appBin: null, env: {},
+    stdout, stderr: sink(), whisperModel, fetchImpl: () => assert.fail("model is already installed"),
+    spawn: (command, args) => {
+      assert.deepEqual(args, ["--help"]);
+      checked.push(command);
+      return { status: command === bin ? 0 : 1 };
+    } };
+  assert.equal(await runToolsCli(["status", "whisper", "--json"], options), 0);
+  assert.deepEqual(JSON.parse(stdout.chunks[0]), { state: "ready", model, bin });
+  assert.equal(await runToolsCli(["install", "whisper"], options), 0);
+  assert.deepEqual(resolveWhisper(options), { bin, model });
+  assert.deepEqual(checked, [vendor, bin, vendor, bin, vendor, bin]);
+
+  const override = { ...options, env: { WHISPER_CPP_BIN: vendor } };
+  assert.equal(await runToolsCli(["status", "whisper"], override), 1);
+  assert.match(stdout.chunks.at(-1), /WHISPER_CPP_BIN/);
+  assert.equal(await runToolsCli(["install", "whisper", "--json"], override), 1);
+  assert.match(JSON.parse(stdout.chunks.at(-1)).message, /WHISPER_CPP_BIN/);
+  assert.equal(resolveWhisper(override), null);
+  assert.deepEqual(checked.slice(6), [vendor, vendor, vendor]);
+});
+
+test("Linux Whisper discovery only resolves bare commands through nonempty PATH entries", async t => {
+  const homeDir = await tempHome(t);
+  const cwd = path.join(homeDir, "project");
+  const binDir = path.join(homeDir, "path");
+  const model = path.join(homeDir, "ggml-fixture.bin");
+  await mkdir(cwd);
+  await mkdir(binDir);
+  await writeFile(path.join(cwd, "whisper-cli"), "outside PATH", { mode: 0o755 });
+  await writeFile(path.join(binDir, "whisper-cli"), "inside PATH", { mode: 0o755 });
+  await writeFile(model, "model");
+
+  // Run with the project as the real working directory to exercise bare-name resolution.
+  const script = `
+    import { runToolsCli } from ${JSON.stringify(new URL("../bin/tools.mjs", import.meta.url).href)};
+    import { resolveWhisper } from ${JSON.stringify(new URL("../src/media/transcribe.mjs", import.meta.url).href)};
+    const [homeDir, model, binDir, delimiter] = process.argv.slice(1);
+    const results = [];
+    for (const [override, PATH] of [
+      ["AKARI_WHISPER_BIN", binDir],
+      ["WHISPER_CPP_BIN", binDir],
+      ["AKARI_WHISPER_BIN", binDir + "/empty"],
+      [null, undefined],
+      [null, delimiter + binDir + "/empty" + delimiter],
+    ]) {
+      const calls = [];
+      const env = { PATH, WHISPER_CPP_MODEL: model, ...(override && { [override]: "whisper-cli" }) };
+      const options = { homeDir, env, platform: "linux", arch: "x64", repoRoot: homeDir, appBin: null,
+        stdout: { write() {} }, stderr: { write() {} },
+        spawn(command, args) { calls.push(command); return { status: args[0] === "--help" ? 0 : 1 }; } };
+      await runToolsCli(["status", "whisper"], options);
+      if (override && PATH !== binDir) await runToolsCli(["install", "whisper"], options);
+      const bin = resolveWhisper(options)?.bin ?? null;
+      results.push({ calls, bin });
+    }
+    console.log(JSON.stringify(results));
+  `;
+  const output = execFileSync(process.execPath, ["--input-type=module", "--eval", script, homeDir, model, binDir, path.delimiter], { cwd, encoding: "utf8" });
+  const bin = path.join(binDir, "whisper-cli");
+  assert.deepEqual(JSON.parse(output), [
+    { calls: [bin, bin], bin },
+    { calls: [bin, bin], bin },
+    { calls: [], bin: null },
+    { calls: [], bin: null },
+    { calls: [], bin: null },
+  ]);
+});
+
 test("Linux install whisper skips model download when the builder leaves no executable", async (t) => {
   const homeDir = await tempHome(t);
   const stdout = sink();
@@ -260,7 +363,8 @@ test("whisper binary and model discovery preserve overrides and search order wit
   const legacyOverride = await put(root("legacy-override"), 0o755);
   const overrideModel = await put(root("ggml-override.bin"));
   const appBin = await put(root("app/whisper-cli"), 0o755);
-  const locate = (overrides = {}) => resolveWhisper({ env: { ...env, ...overrides }, homeDir, repoRoot, platform: "linux", arch: "x64", appBin });
+  const locate = (overrides = {}) => resolveWhisper({ env: { ...env, ...overrides }, homeDir, repoRoot, platform: "linux", arch: "x64",
+    appBin, spawn: () => ({ status: 0 }) });
 
   assert.deepEqual(locate({ AKARI_WHISPER_BIN: explicitBin, WHISPER_CPP_BIN: legacyOverride, WHISPER_CPP_MODEL: overrideModel }),
     { bin: explicitBin, model: overrideModel });
@@ -282,4 +386,7 @@ test("missing Linux whisper-cli reports the setup command in both languages", as
     homeDir: f.project, repoRoot: f.project, appBin: null, backend: "whisper-cpp" };
   await assert.rejects(transcribeMedia(f.target, { ...options, uiLanguage: "en" }), /not found[^\n]*akari tools install whisper/i);
   await assert.rejects(transcribeMedia(f.target, { ...options, uiLanguage: "ja" }), /見つかりません[^\n]*akari tools install whisper/);
+  const brokenOverride = { ...options, env: { ...options.env, AKARI_WHISPER_BIN: "missing-whisper" } };
+  await assert.rejects(transcribeMedia(f.target, { ...brokenOverride, uiLanguage: "en" }), /specified by AKARI_WHISPER_BIN/);
+  await assert.rejects(transcribeMedia(f.target, { ...brokenOverride, uiLanguage: "ja" }), /AKARI_WHISPER_BIN で指定した/);
 });

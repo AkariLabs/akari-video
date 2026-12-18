@@ -25,7 +25,7 @@ import {
   UNRECOGNIZED_ALGO_VERSION,
   UNRECOGNIZED_DEFAULTS,
 } from "./unrecognized-spans.mjs";
-import { findWhisperBin, whisperModelCandidates, whisperModelLocations, isWhisperModelExcluded } from "./whisper-model-candidates.mjs";
+import { findWhisperBin, whisperBinOverride, whisperModelCandidates, whisperModelLocations, isWhisperModelExcluded } from "./whisper-model-candidates.mjs";
 import { parseSilences } from "./waveform.mjs";
 import {
   detectLanguageGaps,
@@ -437,8 +437,8 @@ export function resolveWhisper(options = {}) {
 }
 
 function whisperSearchOptions({ env = process.env, homeDir = os.homedir(), repoRoot: root = repoRoot,
-  platform = process.platform, arch = process.arch, appBin }) {
-  return { env, homeDir, repoRoot: root, platform, arch, appBin };
+  platform = process.platform, arch = process.arch, appBin, cwd, spawn }) {
+  return { env, homeDir, repoRoot: root, platform, arch, appBin, cwd, spawn };
 }
 
 // SpeechAnalyzer が失敗し whisper.cpp にも逃げられないとき、元の理由を残したまま次の一手を示す。
@@ -456,6 +456,8 @@ function whisperHint(options) {
   const search = whisperSearchOptions(options);
   const binMissing = options.whisperAvailable !== false && !findWhisperBin(search);
   if (binMissing && search.platform === "linux") {
+    const override = whisperBinOverride(search.env);
+    if (override) return toolsText('tools.whisper.cli.invalidBinOverride', { name: override }, options.uiLanguage);
     return toolsText('tools.transcribe.error.whisperFallback.noBinLinux', {}, options.uiLanguage);
   }
   const locations = whisperModelLocations({ ...search, bin: "" })
