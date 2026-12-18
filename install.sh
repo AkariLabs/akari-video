@@ -440,7 +440,7 @@ valid_ref() {
 
 git_public() (
     # Ignore caller repositories, Git config and credentials for public reads.
-    unset "${!GIT_@}" NETRC
+    unset "${!GIT_@}" XDG_CONFIG_HOME NETRC
     export HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
     export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_ALLOW_PROTOCOL=https
     git -C / -c http.followRedirects=false "$@" </dev/null
@@ -544,12 +544,17 @@ fetch_release_tarball() {
     local ref="$1" dest="$2" path tar_version exclusion
     local base="https://codeload.github.com/$REPO/tar.gz"
     local curl_log="${dest%/*}/curl.log" tar_log="${dest%/*}/tar.log"
+    local curl_args=(-fsSL)
     local tar_args=(-xzf - -C "$dest" --strip-components=1 --no-same-owner)
     local pipeline_status
     case "$ref" in
         main|master) path="refs/heads/$ref" ;;
         *)           path="refs/tags/$ref" ;;
     esac
+    if [[ "$TARGET_OS" == linux ]]; then
+        # Bound connection and stalled transfer time without a total download limit.
+        curl_args+=(--connect-timeout 15 --speed-limit 1024 --speed-time 60)
+    fi
     if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
         tar_version="$(tar --version 2>/dev/null)" || return 1
         while IFS= read -r exclusion; do
@@ -559,7 +564,8 @@ fetch_release_tarball() {
     while :; do
         # Keep the HTTP status off the archive stream. Diagnostics from a tag
         # miss are discarded when we retry with the generic ref URL.
-        if curl -fsSL --write-out '%{stderr}AKARI_CURL_HTTP_STATUS=%{http_code}\n' --globoff -- "$base/$path" 2>"$curl_log" |
+        if curl "${curl_args[@]}" --write-out '%{stderr}AKARI_CURL_HTTP_STATUS=%{http_code}\n' \
+            --globoff -- "$base/$path" 2>"$curl_log" |
             tar "${tar_args[@]}" 2>"$tar_log"; then
             pipeline_status=(0 0)
         else
@@ -590,23 +596,52 @@ fetch_release_tarball() {
     done
 }
 
+git_shallow_transfer() {
+    local dest="$1" operation="$2" status log="${1%/*}/git.log"
+    shift 2
+    if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
+        # Defer blobs until checkout. Older Git may reject --filter as an unknown option.
+        if git_public -C "$dest" "$operation" --depth 1 --filter=blob:none "$@" 2>"$log"; then
+            cat "$log" >&2
+            return 0
+        else
+            status=$?
+        fi
+        if [[ "$status" != 129 ]]; then
+            cat "$log" >&2
+            return "$status"
+        fi
+    fi
+    git_public -C "$dest" "$operation" --depth 1 "$@"
+}
+
+git_tag_oid() {
+    local url="$1" ref="$2" tags
+    tags="$(git_public ls-remote --exit-code --refs --tags -- "$url" "$ref")" || return $?
+    # ls-remote patterns can also match a suffix of a nested tag name.
+    awk -v ref="$ref" '$2 == ref { print $1; found=1 } END { if (!found) exit 2 }' <<< "$tags"
+}
+
 fetch_release_git() {
-    local ref="$1" dest="$2" checkout=HEAD tag_status
+    local ref="$1" dest="$2" checkout=HEAD source="" tag_oid="" tag_status
     local url="https://github.com/$REPO.git"
-    if [[ "$ref" =~ ^[0-9a-fA-F]{40}$ || "$ref" == refs/* ]]; then
+    if [[ ! "${AKARI_REF+x}" ]]; then
+        source="refs/tags/$ref"
+        if ! tag_oid="$(git_tag_oid "$url" "$source")"; then
+            err "  git could not resolve the release tag $source." >&2
+            return 1
+        fi
+    elif [[ "$ref" =~ ^[0-9a-fA-F]{40}$ || "$ref" == refs/* ]]; then
         # Older Git cannot clone directly at an object ID or a full ref name.
-        git_public -C "$dest" init --quiet --template= || return 1
-        git_public -C "$dest" fetch --depth 1 --no-tags -- "$url" "$ref" || return 1
-        checkout=FETCH_HEAD
+        source="$ref"
     else
-        git_public clone --depth 1 --no-checkout --template= --branch "$ref" -- "$url" "$dest" || return 1
+        git_shallow_transfer "$dest" clone --no-checkout --template= --branch "$ref" -- "$url" "$dest" || return 1
         if git_public -C "$dest" symbolic-ref --quiet HEAD >/dev/null; then
             # Git clone prefers branches; the codeload tag URL takes priority
             # for refs other than main and master.
             if [[ "$ref" != main && "$ref" != master ]]; then
-                if git_public ls-remote --exit-code --refs --tags -- "$url" "refs/tags/$ref" >/dev/null; then
-                    git_public -C "$dest" fetch --depth 1 --no-tags -- "$url" "refs/tags/$ref" || return 1
-                    checkout=FETCH_HEAD
+                if tag_oid="$(git_tag_oid "$url" "refs/tags/$ref")"; then
+                    source="refs/tags/$ref"
                 else
                     tag_status=$?
                     [[ "$tag_status" == 2 ]] || return 1
@@ -617,7 +652,27 @@ fetch_release_git() {
             return 1
         fi
     fi
-    git_public -C "$dest" checkout --quiet --detach "$checkout" || return 1
+    if [[ -n "$source" ]]; then
+        if [[ ! -d "$dest/.git" ]]; then
+            git_public -C "$dest" init --quiet --template= || return 1
+            # A named remote lets partial fetches retrieve missing blobs on demand.
+            git_public -C "$dest" config remote.origin.url "$url" || return 1
+        fi
+        git_shallow_transfer "$dest" fetch --no-tags -- origin "$source" || return 1
+        checkout=FETCH_HEAD
+        # Verify the advertised tag object before checking it out. Git fetch can
+        # otherwise match a shorthand ref if a tag disappears between requests.
+        if [[ -n "$tag_oid" && "$(git_public -C "$dest" rev-parse --verify FETCH_HEAD)" != "$tag_oid" ]]; then
+            err "  git fetched a different object than the advertised release tag $source." >&2
+            return 1
+        fi
+    fi
+    local checkout_args=(checkout --quiet --detach "$checkout")
+    if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]] &&
+        ! git_public -C "$dest" sparse-checkout set --no-cone '/*' '!/apps/' '!/evidence/' >/dev/null 2>&1; then
+        checkout_args=(-c core.sparseCheckout=false "${checkout_args[@]}")
+    fi
+    git_public -C "$dest" "${checkout_args[@]}" || return 1
     if [[ "${AKARI_INSTALL_SHELL:-}" != "1" ]]; then
         rm -rf -- "$dest/apps" "$dest/evidence" || return 1
     fi
