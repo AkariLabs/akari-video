@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { LiveCaptionEdit } from '../lib/common/live-caption-edit.js';
 import vm from 'node:vm';
 import ts from 'typescript';
 
@@ -157,7 +158,7 @@ test('inline text save keeps the host rederived word timings', async () => {
         captionRows: new Map(), renderCaption() {},
         captionEditorValueFn: value => value,
         activeCaptionEdit: { element: { innerText: 'new', lastChild: null },
-            originalText: 'old', captionId: 'A', session: { finish: async () => true } },
+            originalText: 'old', captionId: 'A', session: new LiveCaptionEdit('old', async () => {}) },
         captions: [{ id: 'A', text: 'old', words: [{ text: 'old', start: 0, end: 0.4 }] }]
     });
     vm.runInContext(`${commit}\nglobalThis.commit = commitCaptionEdit;
