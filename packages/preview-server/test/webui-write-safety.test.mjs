@@ -564,7 +564,8 @@ test('断片 HTML だけの変更も lint の関門を通り、edit.json と一�
 // --- 6. 指定した種類の対象にだけ作用する ---
 
 test('削除・複製は指定した種類の対象でなければ拒否する', async (t) => {
-  const env = await makeServer(t);
+  // 固定例の layer-edit はロック中。ロック中の対象への削除は別の理由で拒否されるので、ここでは外す
+  const env = await makeServer(t, { mutateEdit: (edit) => { delete findItem(edit, 'layer-edit').locked; } });
   if (!env) return;
   const editPath = path.join(env.project, 'edit.json');
   const before = await readFile(editPath, 'utf8');

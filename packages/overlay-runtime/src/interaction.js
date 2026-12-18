@@ -749,6 +749,10 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       if (interactionReadOnly) {
         throw new Error("閲覧専用状態のため変更できません");
       }
+      // 複製（元はそのまま・新しい部品はロックなし）以外は、ロック中の部品へ書き込まない
+      if (isLockedId(overlayId) && patch?.duplicate !== true) {
+        throw new Error("ロック中のため変更できません");
+      }
       if (!context.editPath) {
         throw new Error("編集中の edit.json がありません");
       }
@@ -770,6 +774,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     const generation = ++writeGeneration;
     const promise = writeTail.then(() => {
       if (interactionReadOnly) throw new Error('閲覧専用状態のため変更できません');
+      if (writes.some(write => isLockedId(write?.overlayId ?? write?.itemId))) throw new Error('ロック中のため変更できません');
       if (!context.editPath) throw new Error("編集中の edit.json がありません");
       if (typeof context.engine?.overlayWriteBatch !== 'function') throw new Error('overlayWriteBatch を利用できません');
       return context.engine.overlayWriteBatch(writes);
@@ -1628,8 +1633,20 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   // edit.json の locked も「選べるが動かせない」（シェルは window.akari.lockedIds に id を置く）。
+  // ロックしたグループ・部品袋の中の部品も、親のロックに従って動かさない。
+  function isLockedId(id) {
+    const locked = window.akari.lockedIds;
+    if (id === undefined || id === null || !locked?.has) return false;
+    const seen = new Set();
+    for (let current = String(id); current && !seen.has(current);) {
+      if (locked.has(current)) return true;
+      seen.add(current);
+      current = treeNode(current)?.parentId ?? null;
+    }
+    return false;
+  }
   function isLockedItem(container) {
-    return isBackgroundRole(container) || Boolean(window.akari.lockedIds?.has?.(container?.dataset?.overlayId));
+    return isBackgroundRole(container) || isLockedId(container?.dataset?.overlayId);
   }
 
   function isMovable(container) {
@@ -2699,6 +2716,9 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     if (interactionReadOnly) return;
     const members = selectionMembers().map(element => ({ element, transform: readTransform(element) }));
     if (!members.length || (selectedIds.length > 1 && members.some(member => !isMovable(member.element)))) return;
+    // 1 つのグループを選んだときも、グループ自身とその中のロック（edit.json の locked）を見る
+    // （グループの移動は中身を動かす）。背景の部品を含むグループの移動は従来どおり通す。
+    if (selectedIds.some(isLockedId) || members.some(member => isLockedId(member.element?.dataset?.overlayId))) return;
     const world = treeNode(selectedId)?.transform ?? {};
     activeDrag = { group: true, targets: movementTargets(), container, members, overlayId: selectedId, pointerId: event.pointerId,
       startClientX: event.clientX, startClientY: event.clientY,
@@ -3224,6 +3244,8 @@ function elementBoxCompanions(style, parentStyle, width, height) {
       || event.metaKey || event.ctrlKey || event.altKey || !document.hasFocus()) return false;
     if (isControl(event.target) || isControl(document.activeElement)) return false;
     if (elementFocus && focusedElement()) {
+      // 内部要素の矢印移動も、部品がロック中・背景なら動かさない
+      if (!isMovable(selectedOverlay)) return false;
       if (!elementNudge) {
         const element = focusedElement();
         const source = window.akari.state?.summary?.overlays?.find(overlay => overlay.id === selectedId);
@@ -5715,6 +5737,8 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     if (interactionReadOnly) return;
     const container = overlayForEvent(event);
     if (!isSelectable(container)) return;
+    // ロック中の部品は文字も直さない（選ぶことはできる）
+    if (isLockedId(container.dataset?.overlayId)) return;
 
     const element = textElementAt(container, event);
     if (!element) return;

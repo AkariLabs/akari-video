@@ -220,3 +220,50 @@ test('字幕の文字の変更で表示用の文字と部分装飾が消える�
   const removed = await post(env.base, '/api/caption-write', { captionId: 'c-0001', patch: { text: '' } });
   assert.equal(removed.status, 200);
 });
+
+// --- ロック中の対象 ---
+
+test('ロック中の対象（とロックしたグループ・部品袋の中）への変更・削除は項目 API で拒否し、複製は通す', async (t) => {
+  const env = await makeServer(t, {
+    mutateEdit: (edit) => {
+      // 部品袋 bag をロックする（中の bag.B と未分離の bag#A も対象）。layer-edit は固定例でロック済み
+      edit.tracks.find(track => track.id === 'v3').items[0].locked = true;
+    },
+  });
+  if (!env) return;
+  const editPath = path.join(env.project, 'edit.json');
+  const before = await readFile(editPath, 'utf8');
+  for (const body of [
+    { kind: 'layer', itemId: 'layer-edit', patch: { transform: { x: 40, y: 4 } } },
+    { kind: 'layer', itemId: 'layer-edit', patch: { crop: { x: 0.1, y: 0, w: 0.8, h: 1 } } },
+    { kind: 'layer', itemId: 'layer-edit', delete: true },
+    { kind: 'overlay', itemId: 'bag', patch: { transform: { x: 5, y: 5 } } },
+    { kind: 'overlay', itemId: 'bag.B', patch: { transform: { x: 5, y: 5 } } },
+    { kind: 'overlay', itemId: 'bag#A', delete: true },
+  ]) {
+    const response = await post(env.base, '/api/item-write', body);
+    const text = await response.text();
+    assert.equal(response.status, 422, `${JSON.stringify(body)}: ${text}`);
+    assert.match(JSON.parse(text).error, /ロック中/u);
+  }
+  const batch = await post(env.base, '/api/item-write-batch', { writes: [
+    { kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 1, y: 1 } } },
+    { kind: 'overlay', itemId: 'bag.B', patch: { transform: { x: 1, y: 1 } } },
+  ] });
+  assert.equal(batch.status, 422, await batch.text());
+  assert.equal(await readFile(editPath, 'utf8'), before, 'ロック中の対象への書き込みは何も書かない');
+
+  // ロックを外す書き込み口は無い
+  const unlock = await post(env.base, '/api/item-write', { kind: 'layer', itemId: 'layer-edit', patch: { locked: false } });
+  assert.notEqual(unlock.status, 200);
+  assert.equal(await readFile(editPath, 'utf8'), before);
+
+  // 複製は元を変えない（新しい部品はロックなし）
+  const duplicate = await post(env.base, '/api/item-write', {
+    kind: 'overlay', itemId: 'bag', patch: { duplicate: true, transform: { x: 30 } },
+  });
+  assert.equal(duplicate.status, 200, await duplicate.text());
+  // ロックしていない部品は従来どおり動かせる
+  const move = await post(env.base, '/api/item-write', { kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 9, y: 9 } } });
+  assert.equal(move.status, 200, await move.text());
+});

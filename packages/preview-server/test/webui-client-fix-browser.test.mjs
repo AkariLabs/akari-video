@@ -347,3 +347,148 @@ test('原文と表示用の文字が違う字幕は選べて動かせるが文�
     await context.close();
   }
 });
+
+function lockEdit() {
+  const edit = baseEdit();
+  edit.tracks.push(
+    { id: 'v3', lane: 'visual', items: [
+      { id: 'overlay-locked', at: 0, duration: 300, locked: true,
+        source: { kind: 'html', path: 'overlays/locked.html' } },
+    ] },
+    { id: 'v4', lane: 'visual', items: [
+      { id: 'group-locked', name: 'ロックしたグループ', at: 0, duration: 300, locked: true,
+        transform: { x: 0, y: 0 }, source: { kind: 'group' },
+        items: [
+          { id: 'group-a', at: 0, duration: 300, source: { kind: 'html', path: 'overlays/group-a.html' } },
+          { id: 'group-b', at: 0, duration: 300, source: { kind: 'html', path: 'overlays/group-b.html' } },
+        ] },
+    ] },
+    { id: 'v5', lane: 'visual', items: [
+      { id: 'layer-locked', at: 0, duration: 300, locked: true, transform: { x: 0, y: 0, scale: 0.3 },
+        source: { kind: 'media', src: 'main', in: 0, out: 10 } },
+    ] },
+  );
+  return edit;
+}
+
+const LOCK_FILES = {
+  'overlays/locked.html': '<div class="locked-root" style="position:absolute;inset:0">'
+    + '<div class="locked" style="position:absolute;left:80px;top:300px;width:260px;height:70px;background:#543;color:#fff;font:24px sans-serif">ロック中の文字</div>'
+    + '<div class="locked-2" style="position:absolute;left:80px;top:420px;width:260px;height:70px;background:#654;color:#fff;font:24px sans-serif">二つ目</div>'
+    + '</div>',
+  'overlays/group-a.html': '<div class="ga" style="position:absolute;left:700px;top:60px;width:220px;height:70px;background:#345;color:#fff;font:24px sans-serif">グループA</div>',
+  'overlays/group-b.html': '<div class="gb" style="position:absolute;left:700px;top:160px;width:220px;height:70px;background:#456;color:#fff;font:24px sans-serif">グループB</div>',
+};
+
+async function centerOf(page, selector) {
+  const point = await page.evaluate(selector => {
+    const element = document.querySelector(selector);
+    if (!element) return null;
+    const rect = element.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  }, selector);
+  assert.ok(point, `missing ${selector}`);
+  return point;
+}
+
+async function dragAt(page, point, dx, dy) {
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.down();
+  await page.mouse.move(point.x + dx, point.y + dy, { steps: 6 });
+  await page.mouse.up();
+}
+
+async function openOverlayPreview(page, baseUrl) {
+  await page.goto(`${baseUrl}/?frameEngine=0`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => Boolean(window.akari?.interaction && window.akari?.editMode !== undefined
+    && window.akari?.state?.summary?.tree?.length > 0
+    && document.querySelector('[data-overlay-id="overlay-locked"] .locked')
+    && window.akari?.lockedIds?.size > 0));
+}
+
+async function withLockPage(run) {
+  const project = await startProject({ edit: lockEdit(), files: LOCK_FILES });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  const writes = [];
+  page.on('request', request => {
+    if (['POST', 'PUT'].includes(request.method()) && /\/api\/(item-write|item-write-batch|edit\.json|overlay-html)$/u.test(request.url())) {
+      writes.push(request.url());
+    }
+  });
+  try {
+    await openOverlayPreview(page, project.baseUrl);
+    await setEditMode(page, true);
+    const before = fs.readFileSync(project.file('edit.json'), 'utf8');
+    await run({ page, project, writes });
+    assert.equal(fs.readFileSync(project.file('edit.json'), 'utf8'), before, 'edit.json は変わらない');
+  } finally {
+    await context.close();
+  }
+}
+
+test('ロック: 1 つのロックしたグループとその中の部品は選べるがドラッグで動かない', { timeout: 120_000 }, async () => {
+  await withLockPage(async ({ page, writes }) => {
+    const groupPoint = await centerOf(page, '[data-overlay-id="group-a"] .ga');
+    await page.mouse.click(groupPoint.x, groupPoint.y);
+    await page.waitForFunction(() => window.akari.interaction?.selectedId === 'group-locked');
+    assert.match(await page.textContent('#edit-hint'), /ロック中/u);
+    await dragAt(page, groupPoint, 40, 25);
+    await page.waitForTimeout(700);
+    assert.deepEqual(writes, [], 'ロックしたグループのドラッグは書き込まない');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.akari.interaction?.selectedId === 'group-a');
+    await dragAt(page, groupPoint, 40, 25);
+    await page.waitForTimeout(700);
+    assert.deepEqual(writes, [], 'ロックしたグループの中の部品も書き込まない');
+  });
+});
+
+test('ロック: ロックした部品の内部要素は矢印で動かない', { timeout: 120_000 }, async () => {
+  await withLockPage(async ({ page, writes }) => {
+    const lockedPoint = await centerOf(page, '[data-overlay-id="overlay-locked"] .locked');
+    await page.mouse.click(lockedPoint.x, lockedPoint.y);
+    await page.waitForFunction(() => window.akari.interaction?.selectedId === 'overlay-locked');
+    if (!(await page.evaluate(() => window.akari.interaction?.elementFocus))) await page.keyboard.press('Enter');
+    await page.waitForFunction(() => Boolean(window.akari.interaction?.elementFocus));
+    for (let i = 0; i < 4; i += 1) await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(900);
+    assert.deepEqual(writes, [], 'ロックした部品の内部要素は矢印で書き込まない');
+  });
+});
+
+test('ロック: ロックした部品の文字はダブルクリックで編集に入らない', { timeout: 120_000 }, async () => {
+  await withLockPage(async ({ page, writes }) => {
+    const lockedPoint = await centerOf(page, '[data-overlay-id="overlay-locked"] .locked');
+    await page.mouse.click(lockedPoint.x, lockedPoint.y);
+    await page.waitForFunction(() => window.akari.interaction?.selectedId === 'overlay-locked');
+    await page.mouse.dblclick(lockedPoint.x, lockedPoint.y);
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector('[data-overlay-id="overlay-locked"] [contenteditable="true"]'))), false,
+      'ロックした部品の文字は編集に入らない');
+    assert.deepEqual(writes, []);
+  });
+});
+
+test('ロック: ロックした追加映像は選べるがドラッグで動かず、クロップ・パースのボタンも出ない', { timeout: 120_000 }, async () => {
+  await withLockPage(async ({ page, writes }) => {
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-layer-id="layer-locked"]');
+      return el && el.getBoundingClientRect().width > 10;
+    }, null, { timeout: 15000 });
+    const layerPoint = await centerOf(page, '[data-layer-id="layer-locked"]');
+    await page.mouse.click(layerPoint.x, layerPoint.y);
+    await page.waitForFunction(() => document.getElementById('layer-select-box')?.style.display === 'block'
+      || document.getElementById('layer-select-box')?.style.display === '', null, { timeout: 5000 });
+    assert.match(await page.textContent('#edit-hint'), /layer-locked/u, '選ぶことはできる');
+    await dragAt(page, layerPoint, 50, 30);
+    await page.waitForTimeout(700);
+    assert.deepEqual(writes, [], 'ロックした追加映像のドラッグは書き込まない');
+    const toggles = await page.evaluate(() => ({
+      crop: document.getElementById('layer-crop-toggle')?.style.display ?? 'none',
+      perspective: document.getElementById('layer-perspective-toggle')?.style.display ?? 'none',
+    }));
+    assert.equal(toggles.crop, 'none', 'ロックした追加映像にはクロップのボタンを出さない');
+    assert.equal(toggles.perspective, 'none', 'ロックした追加映像にはパースのボタンを出さない');
+  });
+});

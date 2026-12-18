@@ -1358,8 +1358,9 @@ function updateLayerSelectBox() {
   layerSelectRect.style.top = `${r.y}px`;
   layerSelectRect.style.width = `${r.w}px`;
   layerSelectRect.style.height = `${r.h}px`;
-  layerSelectRect.style.borderStyle = canModifyPreviewItems() ? 'solid' : 'dashed';
-  if (canModifyPreviewItems()) {
+  const layerModifiable = canModifyLayer(el.dataset.layerId);
+  layerSelectRect.style.borderStyle = layerModifiable ? 'solid' : 'dashed';
+  if (layerModifiable) {
     positionLayerCropToggle(el);
     positionLayerPerspectiveToggle(el);
     layerPerspectiveToggle.style.borderColor = layerPerspectiveNow(el) ? '#ffb84d' : '#4da3ff';
@@ -1527,7 +1528,7 @@ function applyLayerCropAndTransformDataset(el, crop, transform) {
 }
 
 function setCropMode(active) {
-  cropModeActive = !!(active && selectedLayerId !== null && canModifyPreviewItems());
+  cropModeActive = !!(active && selectedLayerId !== null && canModifyLayer(selectedLayerId));
   // ㉖ クロップモードとパースパネルは排他（ハンドル/操作の衝突を避ける — shell と同じ設計判断）。
   if (cropModeActive && perspectivePanelOpen) setPerspectivePanelOpen(false);
   layerCropToggle.classList.toggle('is-crop-mode', cropModeActive);
@@ -1751,7 +1752,7 @@ async function commitLayerPerspective(el, corners) {
 }
 
 function setPerspectivePanelOpen(open) {
-  perspectivePanelOpen = !!(open && selectedLayerId !== null && canModifyPreviewItems());
+  perspectivePanelOpen = !!(open && selectedLayerId !== null && canModifyLayer(selectedLayerId));
   layerPerspectiveToggle.style.background = perspectivePanelOpen ? '#4da3ff' : 'rgba(20,20,20,0.85)';
   layerPerspectiveToggle.style.color = perspectivePanelOpen ? '#0b1a2a' : '#cfe6ff';
   layerPerspectivePanel.style.display = perspectivePanelOpen ? 'flex' : 'none';
@@ -1859,6 +1860,7 @@ function translateItemWriteError(err, { label, id, action = '保存' }) {
 async function layerWriteViaPut(layerId, patch) {
   try {
     assertPreviewWritable();
+    if (isLockedPreviewId(layerId)) throw new Error('ロック中のため変更できません');
     const playhead = currentItemWritePlayhead();
     await postItemWrite('/api/item-write', {
       kind: 'layer',
@@ -1920,7 +1922,7 @@ wrapper.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   setLayerSelected(el.dataset.layerId);
-  if (!canModifyPreviewItems()) return;
+  if (!canModifyLayer(el.dataset.layerId)) return;
   const scale = layerEffectiveScale();
   const startX = e.clientX;
   const startY = e.clientY;
@@ -3622,6 +3624,23 @@ function computePreviewToolModeState(mode, options = {}) {
 function canModifyPreviewItems() {
   return Boolean(editMode && !isOutputMode);
 }
+// edit.json の locked（とロックしたグループの中）は「選べるが変えられない」。
+function isLockedPreviewId(id) {
+  if (id === null || id === undefined) return false;
+  const locked = window.akari?.lockedIds;
+  if (!locked?.has) return false;
+  const tree = Array.isArray(selectionData?.tree) ? selectionData.tree : [];
+  const seen = new Set();
+  for (let current = String(id); current && !seen.has(current);) {
+    if (locked.has(current)) return true;
+    seen.add(current);
+    current = tree.find(node => node?.id === current)?.parentId ?? null;
+  }
+  return false;
+}
+function canModifyLayer(id) {
+  return canModifyPreviewItems() && !isLockedPreviewId(id);
+}
 
 function applyToolMode(mode) {
   const next = computePreviewToolModeState(mode, { readOnly: isOutputMode });
@@ -4438,7 +4457,7 @@ function updateSelectionHint() {
   const node = id ? tree.find(candidate => String(candidate.id) === String(id)) ?? null : null;
   const parent = node?.parentId
     ? tree.find(candidate => String(candidate.id) === String(node.parentId)) ?? null : null;
-  const locked = id ? window.akari?.lockedIds?.has?.(String(id)) === true : false;
+  const locked = id ? isLockedPreviewId(id) : false;
   const layer = !id && selectedLayerId !== null
     ? (summary?.layers || []).find(l => String(l.id) === String(selectedLayerId)) : null;
   const captionInfo = globalThis.window?.akari?.captionSelect?.getSelectionInfo?.() ?? null;
@@ -4472,7 +4491,7 @@ async function resetSelectedOverlayTransform() {
   const el = document.querySelector('[data-akari-interaction-selected]');
   const id = window.akari?.interaction?.selectedId ?? el?.dataset?.overlayId;
   if (!id) { showHint('位置を戻す素材が選択されていません（編集モードで選んでください）'); return; }
-  if (window.akari?.lockedIds?.has?.(String(id)) === true) {
+  if (isLockedPreviewId(id)) {
     showHint(`${id} はロック中のため位置を戻せません`);
     return;
   }
@@ -4497,7 +4516,7 @@ async function deleteSelectedOverlay() {
   const el = document.querySelector('[data-akari-interaction-selected]');
   const id = window.akari?.interaction?.selectedId ?? el?.dataset?.overlayId;
   if (!id) { showHint('削除する素材が選択されていません（編集モードで選んでください）'); return; }
-  if (window.akari?.lockedIds?.has?.(String(id)) === true) {
+  if (isLockedPreviewId(id)) {
     showHint(`${id} はロック中のため削除できません`);
     return;
   }

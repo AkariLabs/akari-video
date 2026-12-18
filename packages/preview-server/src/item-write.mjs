@@ -190,6 +190,49 @@ function findItemEntry(doc, itemId) {
 
 const OVERLAY_SOURCE_KINDS = new Set(['html', 'shape', 'group']);
 
+/**
+ * 対象（またはそれを含むグループ・部品袋）が edit.json で locked なら、変更・削除を拒否する。
+ * 画面は「選べるが変えられない」を守るが、ここでも止める（画面の検査だけに頼らない）。
+ * ロックを外す書き込み口はこの API に無い（PATCH_KEYS に locked は無い）。
+ */
+function isLockedInDocument(doc, itemId) {
+  if (typeof itemId !== 'string' || !itemId) return false;
+  const visit = (items, ancestorLocked) => {
+    if (!Array.isArray(items)) return undefined;
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      const locked = ancestorLocked || item.locked === true;
+      if (item.id != null && String(item.id) === itemId) return locked;
+      const nested = visit(item.items, locked) ?? visit(item.children, locked);
+      if (nested !== undefined) return nested;
+    }
+    return undefined;
+  };
+  if (doc?.version === 2) {
+    for (const track of Array.isArray(doc.tracks) ? doc.tracks : []) {
+      if (track?.lane !== 'visual') continue;
+      const found = visit(track.items, track.locked === true);
+      if (found !== undefined) return found;
+    }
+    // 部品袋の分離前の子（"bag#part"）は袋のロックに従う
+    if (itemId.includes('#')) return isLockedInDocument(doc, itemId.slice(0, itemId.lastIndexOf('#')));
+    return false;
+  }
+  if (isRecord(doc)) {
+    for (const key of ['overlays', 'layers']) {
+      const found = visit(doc[key], false);
+      if (found !== undefined) return found;
+    }
+  }
+  return false;
+}
+
+function assertNotLocked(doc, itemId) {
+  if (isLockedInDocument(doc, itemId)) {
+    throw failure(`ロック中のため変更できません: ${itemId}`);
+  }
+}
+
 function internalCollectionOf(editText, itemId) {
   let internal;
   try {
@@ -243,6 +286,7 @@ function removeItem(doc, kind, itemId, editText) {
   const entry = findItemEntry(doc, itemId);
   if (entry) {
     assertItemKind(editText, doc, kind, itemId, entry);
+    assertNotLocked(doc, itemId);
     entry.list.splice(entry.index, 1);
     return true;
   }
@@ -252,6 +296,7 @@ function removeItem(doc, kind, itemId, editText) {
     const part = itemId.slice(separator + 1);
     const base = findItemEntry(doc, baseId)?.item;
     if (base?.source?.kind === 'html' && !base.source.part && part) {
+      assertNotLocked(doc, baseId);
       const exclude = new Set(Array.isArray(base.source.exclude) ? base.source.exclude : []);
       exclude.add(part);
       base.source.exclude = [...exclude];
@@ -380,6 +425,7 @@ export function planPreviewItemWrite({ projectRoot, editText, command }) {
     const candidateText = duplicateItemSource(editText, command.kind, command.itemId, command.patch.transform);
     return { candidateText, changed: candidateText !== editText };
   }
+  if (command.itemId !== undefined) assertNotLocked(parsed, command.itemId);
   const patch = { ...command.patch };
   delete patch.duplicate;
   const transformReset = Object.prototype.hasOwnProperty.call(patch, 'transform') && patch.transform === null;
@@ -460,7 +506,9 @@ export function planPreviewItemWrite({ projectRoot, editText, command }) {
 export function planPreviewItemWriteBatch({ editText, commands }) {
   const resolverCommands = [];
   const transformResets = [];
+  const doc = JSON.parse(editText);
   for (const command of commands) {
+    if (command.itemId !== undefined) assertNotLocked(doc, command.itemId);
     if (command.delete) throw failure('一括では削除できません');
     if (command.patch.duplicate === true) throw failure('一括では複製できません');
     const patch = { ...command.patch };

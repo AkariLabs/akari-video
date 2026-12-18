@@ -702,6 +702,9 @@
         if (interactionReadOnly) {
           throw new Error("\u95B2\u89A7\u5C02\u7528\u72B6\u614B\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093");
         }
+        if (isLockedId(overlayId) && patch?.duplicate !== true) {
+          throw new Error("\u30ED\u30C3\u30AF\u4E2D\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093");
+        }
         if (!context.editPath) {
           throw new Error("\u7DE8\u96C6\u4E2D\u306E edit.json \u304C\u3042\u308A\u307E\u305B\u3093");
         }
@@ -718,6 +721,7 @@
       const generation = ++writeGeneration;
       const promise = writeTail.then(() => {
         if (interactionReadOnly) throw new Error("\u95B2\u89A7\u5C02\u7528\u72B6\u614B\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093");
+        if (writes.some((write) => isLockedId(write?.overlayId ?? write?.itemId))) throw new Error("\u30ED\u30C3\u30AF\u4E2D\u306E\u305F\u3081\u5909\u66F4\u3067\u304D\u307E\u305B\u3093");
         if (!context.editPath) throw new Error("\u7DE8\u96C6\u4E2D\u306E edit.json \u304C\u3042\u308A\u307E\u305B\u3093");
         if (typeof context.engine?.overlayWriteBatch !== "function") throw new Error("overlayWriteBatch \u3092\u5229\u7528\u3067\u304D\u307E\u305B\u3093");
         return context.engine.overlayWriteBatch(writes);
@@ -1414,8 +1418,19 @@
     function isBackgroundRole(container) {
       return Boolean(container?.dataset?.role === "background");
     }
+    function isLockedId(id) {
+      const locked = window.akari.lockedIds;
+      if (id === void 0 || id === null || !locked?.has) return false;
+      const seen = /* @__PURE__ */ new Set();
+      for (let current = String(id); current && !seen.has(current); ) {
+        if (locked.has(current)) return true;
+        seen.add(current);
+        current = treeNode(current)?.parentId ?? null;
+      }
+      return false;
+    }
     function isLockedItem(container) {
-      return isBackgroundRole(container) || Boolean(window.akari.lockedIds?.has?.(container?.dataset?.overlayId));
+      return isBackgroundRole(container) || isLockedId(container?.dataset?.overlayId);
     }
     function isMovable(container) {
       return !interactionReadOnly && isSelectable(container) && !isLockedItem(container);
@@ -2505,6 +2520,7 @@
       if (interactionReadOnly) return;
       const members = selectionMembers().map((element) => ({ element, transform: readTransform(element) }));
       if (!members.length || selectedIds.length > 1 && members.some((member) => !isMovable(member.element))) return;
+      if (selectedIds.some(isLockedId) || members.some((member) => isLockedId(member.element?.dataset?.overlayId))) return;
       const world = treeNode(selectedId)?.transform ?? {};
       activeDrag = {
         group: true,
@@ -3178,6 +3194,7 @@
       if (!delta || !interactionEnabled || interactionReadOnly || !selectedId || activeEdit || activeDrag || activeResize || event.metaKey || event.ctrlKey || event.altKey || !document.hasFocus()) return false;
       if (isControl(event.target) || isControl(document.activeElement)) return false;
       if (elementFocus && focusedElement()) {
+        if (!isMovable(selectedOverlay)) return false;
         if (!elementNudge) {
           const element = focusedElement();
           const source = window.akari.state?.summary?.overlays?.find((overlay) => overlay.id === selectedId);
@@ -5732,6 +5749,7 @@
       if (interactionReadOnly) return;
       const container = overlayForEvent(event);
       if (!isSelectable(container)) return;
+      if (isLockedId(container.dataset?.overlayId)) return;
       const element = textElementAt(container, event);
       if (!element) return;
       selectOverlay(container);
