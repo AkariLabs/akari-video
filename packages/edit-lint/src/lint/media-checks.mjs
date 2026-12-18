@@ -672,6 +672,8 @@ export async function validateProxyGops(rawEdit, findings, paths, options) {
         return probeVideoColor(file, {
           ffprobe: options.ffprobeCommand ?? process.env.FFPROBE,
           includeAlpha: true,
+          timeout: 5_000,
+          spawnImpl: options.exportAdvisorySpawnImpl,
         });
       } catch {
         return null;

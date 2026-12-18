@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, normalize } from "node:path";
 import test from "node:test";
 
 import { applyColorIntakeToEdit } from "../../media-bin/src/color-intake.mjs";
+import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
+import { readRenderEdit } from "../src/internal-render.mjs";
 import {
   applyColorIntakeDeclaredInputs,
   ensureOutputDoesNotReplaceInput,
@@ -103,7 +106,7 @@ test("prepare: 色の取り込みは sources[].path を差し替え、receipt �
   assert.equal(derived.path, substituted);
   assert.equal(original.path, "assets/untagged.mp4");
   assert.equal(original.sha256, undefined, "snapshot 前は hash を持たない");
-  assert.equal(original.absolute_path.endsWith("assets/untagged.mp4"), true);
+  assert.equal(basename(original.absolute_path), "untagged.mp4");
 });
 
 test("prepare: 既にタグ付きの素材は宣言済み入力も receipt も変えない（byte 不変）", {
@@ -276,7 +279,6 @@ test("Linux prepares single-cut ProRes 4444 and records alpha loss", { skip: !ha
     "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
     join(root, edit.sources[0].path),
   ]);
-  const { readRenderEdit } = await import("../src/internal-render.mjs");
   assert.equal(readRenderEdit(edit, join(root, ".akari", "render-tmp")).edit.cuts.length, 1);
   const intake = await prepareRenderColorIntake(edit, {
     projectRoot: root, platform: "linux", env: {},
@@ -315,7 +317,6 @@ test("Linux always keeps overlapping transparent WebM in the alpha layer path", 
   edit.tracks.push({ id: "v2", lane: "visual", items: [{
     id: "top-layer", at: 0, duration: 30, source: { kind: "media", src: "top", in: 0, out: 1 },
   }] });
-  const { readRenderEdit } = await import("../src/internal-render.mjs");
   const tmp = join(root, ".akari", "render-tmp");
   assert.ok(readRenderEdit(edit, tmp).edit.layers.some(layer => layer.src === path));
   const options = {
@@ -328,7 +329,6 @@ test("Linux always keeps overlapping transparent WebM in the alpha layer path", 
   assert.equal(intake.edit.sources[1].path, path);
   const projected = readRenderEdit(intake.edit, tmp).edit;
   assert.ok(projected.layers.some(layer => layer.src === path));
-  const { prepareAlphaLayers } = await import("../../media-bin/src/alpha-intake.mjs");
   const alpha = await prepareAlphaLayers(projected, { projectRoot: root });
   const mask = alpha.layerResults.find(entry => entry.layer.id === "top-layer");
   assert.equal(mask?.intake?.ok, true, mask?.intake?.reason);
@@ -342,10 +342,15 @@ test("Linux always keeps overlapping transparent WebM in the alpha layer path", 
   await assert.rejects(prepareRenderColorIntake(edit, options), /top\.webm.*(?:alpha|アルファ)/iu);
 });
 
-test("Linux export identifies storage, permission, codec, color and dimension failures", { skip: !hasFfmpeg }, async t => {
-  const { root, edit } = await makeProject({ tagged: true });
+test("Linux export identifies storage, permission, codec, color and dimension failures", async t => {
+  const { root, edit } = await makeProject();
   t.after(() => rm(root, { recursive: true, force: true }));
-  const fakeFfmpeg = join(root, "ffmpeg");
+  const path = "assets/tagged.mp4";
+  edit.sources.push({ id: "t", path });
+  edit.tracks[0].items.push({
+    id: "cut", at: 0, duration: 30, source: { kind: "media", src: "t", in: 0, out: 1 },
+  });
+  await writeFile(join(root, path), "fixture");
   for (const [detail, hint] of [
     ["No space left on device", /disk space|空き容量/iu],
     ["Permission denied", /write access|書き込み権限/iu],
@@ -354,21 +359,155 @@ test("Linux export identifies storage, permission, codec, color and dimension fa
     ["Invalid dimensions", /input dimensions|素材の寸法/iu],
   ]) {
     await t.test(detail, async () => {
-      await writeFile(fakeFfmpeg, `#!/bin/sh
-cat >&2 <<'DETAIL'
-${detail}
-DETAIL
-exit 1
-`);
-      await chmod(fakeFfmpeg, 0o755);
       await assert.rejects(prepareRenderColorIntake(edit, {
         projectRoot: root, platform: "linux",
-        env: { AKARI_EXPORT_INTERMEDIATE: "always", FFMPEG: fakeFfmpeg },
+        env: { AKARI_EXPORT_INTERMEDIATE: "always", FFMPEG: "ffmpeg", FFPROBE: "ffprobe" },
+        probeVideo: () => ({ codec_name: "h264", pix_fmt: "yuv420p", width: 160, height: 90, audioStreams: 0 }),
+        runFfmpegImpl: () => { throw new Error(detail); },
       }), error => {
         assert.match(error.message, /tagged\.mp4/u);
         assert.match(error.message, hint);
         return true;
       });
     });
+  }
+});
+
+const quietIo = { log() {}, error() {} };
+
+async function makeAlphaProject(t, suffix) {
+  const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
+  if (!/\blibvpx-vp9\b/u.test(encoders.stdout ?? "")) {
+    t.skip("ffmpeg has no libvpx-vp9 encoder");
+    return null;
+  }
+  const { root, edit } = await makeProject({ tagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = `assets/${suffix ? `top.${suffix}.mp4` : "base.mp4"}`;
+  await rename(join(root, "assets", "tagged.mp4"), join(root, source));
+  await utimes(join(root, source), new Date(0), new Date(0));
+  const top = "assets/top.webm";
+  runFfmpeg([
+    "-f", "lavfi", "-i", "color=c=red@0.5:s=160x90:r=30:d=1,format=yuva420p",
+    "-c:v", "libvpx-vp9", "-threads", "1", "-pix_fmt", "yuva420p", join(root, top),
+  ]);
+  edit.sources[0].path = source;
+  edit.sources.push({ id: "top", path: top });
+  edit.tracks.push({ id: "v2", lane: "visual", items: [{
+    id: "top-layer", at: 0, duration: 30, source: { kind: "media", src: "top", in: 0, out: 1 },
+  }] });
+  await writeFile(join(root, "edit.json"), JSON.stringify(edit));
+  return { root, source };
+}
+
+const alphaRenderOptions = {
+  platform: "linux", engine: "osr", env: { AKARI_EXPORT_INTERMEDIATE: "always" },
+};
+
+test("export preparation keeps an opaque MOV layer and its declared mask on every platform", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+}, async t => {
+  const { root, edit } = await makeProject({ tagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const src = "assets/top.mov";
+  const mask = "assets/top.mask.mp4";
+  runFfmpeg(["-i", join(root, edit.sources[0].path), "-c", "copy", join(root, src)]);
+  await copyFile(join(root, edit.sources[0].path), join(root, mask));
+  edit.sources.push({ id: "top", path: src }, { id: "mask", path: mask });
+  edit.tracks.push({ id: "v2", lane: "visual", items: [{
+    id: "top-layer", at: 0, duration: 30, mask: "mask",
+    source: { kind: "media", src: "top", in: 0, out: 1 },
+  }] });
+  await writeFile(join(root, "edit.json"), JSON.stringify(edit));
+  const originalEdit = readRenderEdit(edit, join(root, ".akari", "render-tmp")).edit;
+  const declaredInputs = await enumerateDeclaredRenderInputs({ projectRoot: root, edit: originalEdit });
+  const originalMask = await readFile(join(root, mask));
+  const options = {
+    projectRoot: root, env: {}, originalEdit, declaredInputs, outputPath: join(root, "export.mp4"),
+  };
+  for (const platform of ["linux", "darwin", "win32"]) {
+    await t.test(platform, async () => {
+      const intake = await prepareRenderColorIntake(edit, { ...options, platform });
+      assert.deepEqual(intake.edit.sources, edit.sources);
+      assert.ok(intake.results.every(result => result.action === "none"), JSON.stringify(intake.results));
+      const alpha = await prepareAlphaLayers(originalEdit, { projectRoot: root });
+      assert.deepEqual(alpha.warnings, []);
+      assert.equal(alpha.layerResults.find(result => result.layer.id === "top-layer").intake.alpha, false);
+      const layer = alpha.edit.layers.find(value => value.id === "top-layer");
+      assert.deepEqual([normalize(layer.src), normalize(layer.mask)], [normalize(src), normalize(mask)]);
+      assert.deepEqual(await readFile(join(root, mask)), originalMask);
+      assert.deepEqual((await readdir(join(root, "assets"))).sort(), ["tagged.mp4", "top.mask.mp4", "top.mov"]);
+    });
+  }
+  await t.test("a failed alpha probe explains the potential mask collision", async () => {
+    await writeFile(join(root, src), "invalid MOV");
+    await assert.rejects(prepareRenderColorIntake(edit, options),
+      /alpha intake would replace a declared input: .*top\.mask\.mp4.*could not determine alpha for .*top\.mov/u);
+    assert.deepEqual(await readFile(join(root, mask)), originalMask);
+  });
+});
+
+for (const suffix of ["color", "mask"]) {
+  test(`render refuses an alpha ${suffix} output that would overwrite an original before writing`, {
+    skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+  }, async t => {
+    const project = await makeAlphaProject(t, suffix);
+    if (!project) return;
+    const { root, source } = project;
+    await mkdir(join(root, ".akari"));
+    await writeFile(join(root, ".akari", "lint.json"), '{"verdict":"pass"}');
+    const digest = async () => createHash("sha256").update(await readFile(join(root, source))).digest("hex");
+    const original = await digest();
+    await assert.rejects(renderProject(root, alphaRenderOptions, quietIo), /alpha.*top\.(?:color|mask)\.mp4/iu);
+    assert.equal(await digest(), original);
+    assert.deepEqual((await readdir(join(root, "assets"))).sort(), [basename(source), "top.webm"]);
+    assert.deepEqual(await readdir(join(root, ".akari")), ["lint.json"]);
+  });
+}
+
+test("render performs no intake writes before lint passes", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+}, async t => {
+  const project = await makeAlphaProject(t);
+  if (!project) return;
+  const { root } = project;
+  await assert.rejects(renderProject(root, alphaRenderOptions, quietIo), /lint\.json.*not PASS/u);
+  assert.deepEqual((await readdir(join(root, "assets"))).sort(), ["base.mp4", "top.webm"]);
+  assert.deepEqual((await readdir(root)).sort(), ["assets", "edit.json"]);
+});
+
+test("layer-only and mask-only intermediates have explicit input roles and provenance", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+}, async t => {
+  const { root, edit } = await makeProject({ tagged: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const id of ["layer", "mask"]) {
+    const path = `assets/${id}.mov`;
+    runFfmpeg([
+      "-f", "lavfi", "-i", `color=c=${id === "layer" ? "red" : "white"}:s=160x90:r=30:d=1`,
+      "-c:v", "prores_ks", "-pix_fmt", "yuv422p10le", join(root, path),
+    ]);
+    edit.sources.push({ id, path });
+  }
+  edit.tracks.push({ id: "v2", lane: "visual", items: [{
+    id: "top", at: 0, duration: 30, mask: "mask",
+    source: { kind: "media", src: "layer", in: 0, out: 1 },
+  }] });
+  await writeFile(join(root, "edit.json"), JSON.stringify(edit));
+  let prepared;
+  const state = await renderProject(root, {
+    ...alphaRenderOptions, env: {}, planOnly: true, force: true, writeState: false,
+    onCaptureMediaPrepared: value => { prepared = value; },
+  }, quietIo);
+  const layer = prepared.edit.layers.find(value => value.id === "top");
+  for (const [id, path] of [["layer", layer.src], ["mask", layer.mask]]) {
+    const role = `media-intermediate:${id}`;
+    const input = prepared.declaredInputs.find(value => value.role === role);
+    assert.equal(input?.path, normalize(path));
+    assert.ok(prepared.declaredInputs.some(value => value.role === `source:${id}` && value.path === join("assets", `${id}.mov`)));
+    assert.ok(state.inputs[input.path]?.sha256);
+    assert.ok(state.provenance.color_intake.some(value => value.role === role && value.path === input.path));
+    assert.throws(() => ensureOutputDoesNotReplaceInput(root, prepared.edit, input.absolute_path,
+      prepared.declaredInputs), /--out must not replace an input file/u);
   }
 });

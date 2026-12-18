@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 
 import { applyColorIntakeToEdit, ensureColorIntake } from "../src/color-intake.mjs";
 
 const hevc = {
-  codec_name: "hevc", pix_fmt: "yuv420p10le", width: 96, height: 64, duration: 1,
+  codec_name: "hevc", pix_fmt: "yuv420p10le", width: 96, height: 64, duration: 1, nb_frames: "10",
   color_space: "bt2020nc", color_primaries: "bt2020", color_transfer: "smpte2084", color_range: "pc",
 };
 const h264 = { ...hevc, codec_name: "h264", pix_fmt: "yuvj420p" };
@@ -71,7 +71,7 @@ test("export intake preserves timing, rotation and color options, and reuses byt
   const commands = [];
   const run = (source = hevc) => ensureColorIntake(input, {
     ...linux, ...options,
-    probeVideo: file => file === input ? source : h264,
+    probeVideo: file => file === input ? source : { ...h264, color_range: source.color_range },
     runFfmpegImpl: args => {
       commands.push(args);
       writeFileSync(args.at(-1), "derivative");
@@ -111,6 +111,11 @@ test("export intake preserves timing, rotation and color options, and reuses byt
   assert.equal(commands.length, 3);
 });
 
+const hasMediaTools = ["ffmpeg", "ffprobe"].every(command =>
+  spawnSync(command, ["-version"], { stdio: "ignore", timeout: 10_000 }).status === 0
+);
+const mediaOnly = { skip: !hasMediaTools && "ffmpeg/ffprobe are required" };
+
 function command(program, args) {
   const result = spawnSync(program, args, { encoding: "utf8", timeout: 30_000 });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
@@ -121,7 +126,7 @@ function inspect(file) {
   return JSON.parse(command("ffprobe", ["-v", "error", "-show_streams", "-show_packets", "-of", "json", file]));
 }
 
-test("real HEVC conversion preserves VFR PTS, rotation, HDR color tags and two AAC tracks", async t => {
+test("real HEVC conversion preserves VFR PTS, rotation, HDR color tags and two AAC tracks", mediaOnly, async t => {
   const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 10_000 });
   if (!/\blibx265\b/u.test(encoders.stdout ?? "")) return t.skip("ffmpeg has no libx265 HEVC encoder");
   const { input, ...options } = fixture(t);
@@ -132,7 +137,8 @@ test("real HEVC conversion preserves VFR PTS, rotation, HDR color tags and two A
     "-itsoffset", "0.125", "-f", "lavfi", "-i", "sine=frequency=800:duration=0.75",
     "-map", "0:v", "-map", "1:a", "-map", "2:a",
     "-vf", "select=not(eq(n\\,2)+eq(n\\,5))", "-fps_mode:v", "vfr",
-    "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:pools=1:frame-threads=1",
+    "-c:v", "libx265", "-preset", "ultrafast",
+    "-x265-params", "log-level=error:pools=1:frame-threads=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
     "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-colorspace", "bt2020nc",
     "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-color_range", "pc", "-c:a", "aac",
     base,
@@ -140,6 +146,10 @@ test("real HEVC conversion preserves VFR PTS, rotation, HDR color tags and two A
   command("ffmpeg", ["-v", "error", "-y", "-display_rotation:v:0", "90", "-i", base, "-map", "0", "-c", "copy", input]);
   const original = readFileSync(input);
   const before = inspect(input);
+  assert.equal(before.streams[0].color_space, "bt2020nc");
+  assert.equal(before.streams[0].color_primaries, "bt2020");
+  assert.equal(before.streams[0].color_transfer, "smpte2084");
+  assert.equal(before.streams[0].color_range, "pc");
   const result = await ensureColorIntake(input, { ...linux, ...options });
   assert.equal(result.ok, true, result.reason);
   assert.equal(result.action, "intermediate");
@@ -212,7 +222,7 @@ test("Linux export never transcodes a source used only in an audio lane", async 
   assert.deepEqual(result.edit, edit);
 });
 
-test("real RGB H.264 becomes full-range BT.709 matrix YUV with source primaries and transfer", async t => {
+test("real RGB H.264 becomes full-range BT.709 matrix YUV with source primaries and transfer", mediaOnly, async t => {
   const { input, ...options } = fixture(t);
   command("ffmpeg", [
     "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=96x64:r=10:d=0.4",
@@ -233,7 +243,7 @@ test("real RGB H.264 becomes full-range BT.709 matrix YUV with source primaries 
   assert.equal(video.color_transfer, source.color_transfer);
 });
 
-test("real odd-sized H.264 fails before encoding with dimensions and a remedy", async t => {
+test("real odd-sized H.264 fails before encoding with dimensions and a remedy", mediaOnly, async t => {
   const { input, ...options } = fixture(t);
   command("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=97x65:r=10:d=0.4",
     "-c:v", "libx264", "-pix_fmt", "yuv444p", input]);
@@ -245,6 +255,35 @@ test("real odd-sized H.264 fails before encoding with dimensions and a remedy", 
   assert.equal(encodes, 0);
 });
 
+test("injected odd dimensions are rejected before encoding", async t => {
+  const { input, ...options } = fixture(t);
+  const result = await ensureColorIntake(input, {
+    ...linux, ...options,
+    probeVideo: () => ({ ...hevc, width: 97, height: 65 }),
+    runFfmpegImpl: () => assert.fail("odd dimensions reached the encoder"),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.failure, "oddDimensions");
+  assert.match(result.reason, /97.*65.*even/u);
+});
+
+test("counts source frames at generation when the container has no frame count", async t => {
+  const { input, ...options } = fixture(t);
+  let counts = 0;
+  const result = await ensureColorIntake(input, {
+    ...linux, ...options,
+    probeVideo: (file, { countFrames }) => {
+      if (file !== input) return { ...h264, nb_frames: "9" };
+      if (countFrames) counts += 1;
+      return { ...hevc, nb_frames: "N/A", ...(countFrames ? { nb_read_frames: "10" } : {}) };
+    },
+    runFfmpegImpl: args => writeFileSync(args.at(-1), "derivative"),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /nb_frames.*10.*9/u);
+  assert.equal(counts, 1);
+});
+
 test("cache retains the applied ALAC fallback and rotation remux settings", async t => {
   const { input, ...options } = fixture(t);
   const source = { ...hevc, tags: { rotate: "90" }, audioStreams: 1 };
@@ -252,7 +291,7 @@ test("cache retains the applied ALAC fallback and rotation remux settings", asyn
   const rotated = { ...h264, tags: { rotate: "90" }, audioStreams: 1 };
   const run = () => ensureColorIntake(input, {
     ...linux, ...options,
-    probeVideo: file => file === input ? source : file.endsWith("/intermediate.mp4")
+    probeVideo: file => file === input ? source : basename(file) === "intermediate.mp4"
       ? { ...h264, audioStreams: 1 } : rotated,
     runFfmpegImpl: args => {
       commands.push(args);
@@ -273,3 +312,21 @@ test("cache retains the applied ALAC fallback and rotation remux settings", asyn
   assert.deepEqual(cached.conversion, converted.conversion);
   assert.equal(commands.length, 3);
 });
+
+for (const [field, invalid] of [
+  ["duration", 0.75], ["nb_frames", "9"], ["color_space", "bt709"],
+  ["color_primaries", "bt709"], ["color_transfer", "bt709"], ["color_range", "tv"],
+]) {
+  test(`rejects an export intermediate with mismatched ${field}`, async t => {
+    const { input, ...options } = fixture(t);
+    const timing = { duration: 1, nb_frames: "10", time_base: "1/1000" };
+    const result = await ensureColorIntake(input, {
+      ...linux, ...options,
+      probeVideo: file => file === input ? { ...hevc, ...timing } : { ...h264, ...timing, [field]: invalid },
+      runFfmpegImpl: args => writeFileSync(args.at(-1), "derivative"),
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.reason, new RegExp(field, "u"));
+    assert.equal(readFileSync(input, "utf8"), "original");
+  });
+}

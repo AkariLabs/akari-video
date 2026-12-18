@@ -39,10 +39,11 @@ import { renderReport } from "./report.mjs";
 import { createProgressReporter } from "./progress.mjs";
 import {
   buildRenderMediaReferences,
-  applyColorIntakeDeclaredInputs,
+  applyColorIntakeDeclaredInputs as applyLegacyColorIntakeDeclaredInputs,
   createDeclaredMediaResolver,
   enumerateBakeRenderInputs,
   enumerateDeclaredRenderInputs,
+  enumerateExplicitRenderInputs,
   hashDeclaredRenderInputs,
   projectResolvedMediaPaths,
   RenderInputError,
@@ -53,9 +54,10 @@ import { buildAudioQc, measurementErrorAudioQc, probeToolVersion } from "./audio
 import { runSyncCapturingStderrTail } from "./audio-capture.mjs";
 import { countAudioItems, prepareAudioMixExecution } from "./audio-command.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "../../media-bin/src/index.mjs";
-import { prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
+import { alphaMaskPathFor, colorPathFor, prepareAlphaLayers } from "../../media-bin/src/alpha-intake.mjs";
 import {
-  applyColorIntakeToEdit, collectUsedSourceIds, exportIntermediatePolicy, exportSourceLayerUsage,
+  applyColorIntakeToEdit, collectUsedSourceIds, ensureColorIntake, exportIntermediatePolicy, exportSourceLayerUsage,
+  hasVideoAlpha, probeVideoColor,
 } from "../../media-bin/src/color-intake.mjs";
 import { resolveCanonicalCaptionFontAsset } from "./caption-font.mjs";
 import { exportWithOsr, resolveOsrLauncher } from "../../osr-export/src/index.mjs";
@@ -84,7 +86,6 @@ export { VIDEO_STREAM_IDENTITY_FIELDS, fpsWithinOneFrameTolerance, hashVideoBits
 export { sha256PngDirectory } from "./render-support.mjs";
 // 既存の呼び出し（テスト / akari-tools の capture）との互換のため、切り出し前と同じ名前で公開する。
 export { loadCaptions, loadOverlays };
-export { applyColorIntakeDeclaredInputs } from "./render-inputs.mjs";
 export { evaluateExportGate, predictExportEngine } from "./export-gate.mjs";
 
 const packageRequire = createRequire(import.meta.url);
@@ -380,11 +381,7 @@ async function runAudioMixStage({ options, codec, container, projectRoot, edit, 
   emitTiming("audio_mix", audioMixStarted);
 }
 
-async function collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, storyboardSlots = [], colorIntake = null }) {
-  const lint = await validateLint(projectRoot, options.force === true);
-  // 空の仮枠の門は lint の直後。--plan-only は止めず、--storyboard のときだけ仮枠のまま通す。
-  const slotGate = resolveStoryboardGate(storyboardSlots, options);
-  if (slotGate.refusal !== null) throw new RefusalError(slotGate.refusal, 2);
+async function collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, colorIntake }) {
   const capabilities = await measureCapabilities(
     projectRoot,
     edit,
@@ -425,18 +422,91 @@ async function collectRenderInputs({ options, codec, env, projectRoot, editText,
   const { embeddedOverlays, inlinedScripts } = embedOverlays({
     projectRoot, edit, loadedOverlays,
   });
-  return { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts };
+  return { capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts };
+}
+
+export function applyColorIntakeDeclaredInputs(declaredInputs, colorIntake, { projectRoot, env = process.env } = {}) {
+  const results = colorIntake?.results ?? [];
+  applyLegacyColorIntakeDeclaredInputs(declaredInputs, {
+    results: results.filter(result => result?.action !== "intermediate"),
+  }, { projectRoot, env });
+  const entries = [];
+  for (const result of results) {
+    if (result?.action !== "intermediate" || !result.role) continue;
+    const sourceRole = `source:${result.id}`;
+    // A cut already has a source entry pointing at the substituted path. Layers and masks
+    // use other roles (or none), so list both the original and intermediate explicitly.
+    const index = declaredInputs.findIndex(input => input.role === sourceRole);
+    if (index !== -1) declaredInputs.splice(index, 1);
+    entries.push(
+      { role: sourceRole, path: result.originalPath },
+      { role: result.role, path: relative(projectRoot, result.outputPath) },
+    );
+  }
+  if (entries.length > 0) {
+    declaredInputs.push(...enumerateExplicitRenderInputs(projectRoot, entries, { env }));
+    declaredInputs.sort((a, b) => a.role.localeCompare(b.role, "en") || a.path.localeCompare(b.path, "en"));
+  }
+  return declaredInputs;
 }
 
 export async function prepareRenderColorIntake(normalizedEdit, {
   projectRoot, platform = process.platform, env = process.env, captions, logger,
+  originalEdit, declaredInputs = [], outputPath, editPath, runFfmpegImpl, probeVideo,
 }) {
   const exportingIntermediate = exportIntermediatePolicy({ platform, env }) !== "never";
   const resolveInput = createDeclaredMediaResolver(projectRoot, { env });
-  const original = exportingIntermediate
+  const original = originalEdit ?? (exportingIntermediate
     ? readRenderEdit(normalizedEdit, join(projectRoot, ".akari", "render-tmp"), { captions, expandParts: false }).edit
-    : null;
+    : null);
   const masks = original ? collectUsedSourceIds(normalizedEdit, { visualOnly: true, masksOnly: true }) : null;
+  const withMediaBindings = paths => paths
+    .filter(path => typeof path === "string" && path !== "")
+    .flatMap(path => [path, resolveInput("original", { path })?.absolute].filter(Boolean));
+  const outputAliases = outputPath ? pathAliases([outputPath]) : null;
+  const protectedPaths = new Set();
+  if (original) {
+    const maskPaths = [
+      ...original.sources.filter(source => masks?.has(source.id)).map(source => source.path),
+      ...original.layers.flatMap(layer => [layer.mask, ...(layer.regions ?? []).map(region => region.maskRef)]),
+    ];
+    const outputInputs = renderInputPaths(projectRoot, original, declaredInputs, [editPath, ...withMediaBindings(maskPaths)]);
+    if (outputPath) assertOutputPathAvailable(outputPath, outputInputs);
+    // A previous export may be listed as an unused source and can still be overwritten by --out.
+    // Intake must protect every declared original, even when it is unused in this render.
+    for (const path of outputInputs) protectedPaths.add(path);
+    const sourcePaths = withMediaBindings(original.sources.flatMap(source => [source.path, source.proxy]));
+    for (const path of pathAliases(sourcePaths.map(path => resolve(projectRoot, path)))) protectedPaths.add(path);
+    // Use the alpha resolver to find the actual destinations, including library cache paths.
+    // Probe only metadata here so the batch can be checked before intake writes anything.
+    await prepareAlphaLayers(original, {
+      projectRoot, env, resolveInput,
+      ensure(input, { colorOut = colorPathFor(input), maskOut = alphaMaskPathFor(input) }) {
+        let probeFailure;
+        try {
+          const video = probeVideoColor(input, { includeAlpha: true });
+          if (!hasVideoAlpha(video)) {
+            if (video?.pix_fmt && video.pix_fmt !== "unknown") return { ok: true, alpha: false };
+            probeFailure = "video pixel format unavailable";
+          }
+        } catch (error) {
+          probeFailure = messageOf(error);
+        }
+        // With an inconclusive probe, refuse only a potential overwrite. Otherwise let the
+        // existing alpha intake handle the probe failure as it normally would.
+        const detail = probeFailure ? ` (could not determine alpha for ${relative(projectRoot, input)}: ${probeFailure})` : "";
+        for (const path of [colorOut, maskOut]) {
+          if (pathOverlapsInputs(path, protectedPaths)) {
+            throw new RefusalError(`alpha intake would replace a declared input: ${relative(projectRoot, path)}${detail}`);
+          }
+          if (outputAliases && pathOverlapsInputs(path, outputAliases)) {
+            throw new RefusalError(`--out must not replace an input file${detail}`);
+          }
+        }
+        return { ok: true, alpha: false };
+      },
+    });
+  }
   const intake = await applyColorIntakeToEdit(normalizedEdit, {
     projectRoot,
     proxyPolicy: "never",
@@ -444,6 +514,23 @@ export async function prepareRenderColorIntake(normalizedEdit, {
     platform,
     env,
     resolveInput,
+    async ensure(input, options) {
+      let refusal;
+      const result = await ensureColorIntake(input, {
+        ...options, runFfmpegImpl, probeVideo,
+        checkOutputPaths(paths) {
+          const collision = paths.find(path => pathOverlapsInputs(path, protectedPaths));
+          if (collision) {
+            refusal = new RefusalError(`color intake would replace a declared input: ${relative(projectRoot, collision)}`);
+          } else if (outputAliases && paths.some(path => pathOverlapsInputs(path, outputAliases))) {
+            refusal = new RefusalError("--out must not replace an input file");
+          }
+          if (refusal) throw refusal;
+        },
+      });
+      if (refusal) throw refusal;
+      return result;
+    },
     ...(env.FFMPEG ? { ffmpeg: env.FFMPEG } : {}),
     ...(env.FFPROBE ? { ffprobe: env.FFPROBE } : {}),
     ...(original ? { exportSourceUsage: (id, source) => exportSourceLayerUsage(original, id, source.path, masks) } : {}),
@@ -515,36 +602,46 @@ export async function renderProject(input, options = {}, io = console) {
   const captions = captionsRoot === undefined ? undefined : toAnchorCaptions(captionsRoot);
   const normalizedEdit = parsedEdit?.version === 2 && parsedEdit.sources === undefined
     ? { ...parsedEdit, sources: [] } : parsedEdit;
-  // 取り込み時の色の揃え方（media-bin `color-intake`）。元の edit.json は書き換えず、
-  // 描く側へ渡す写しの `sources[].path` だけを派生物へ差し替える。
-  // `--plan-only` は prepare 段を実行しないので、派生物も作らない（計画の観察だけ）。
-  const platform = options.platform ?? process.platform;
-  const captureMedia = typeof options.onCaptureMediaPrepared === "function"
-    && exportIntermediatePolicy({ platform, env }) !== "never";
-  const colorIntake = options.planOnly === true && !captureMedia
-    ? { edit: normalizedEdit, results: [], warnings: [] }
-    : await prepareRenderColorIntake(normalizedEdit, {
-      projectRoot, platform, env, captions,
-      logger: warning => io.log?.(`[color-intake] ${warning}`),
-    });
-  const renderEdit = colorIntake.edit;
-  // 門と receipt は宣言どおりの v2 tracks[] を見る（互換ビューには tracks が無い）。
-  const storyboardSlots = collectStoryboardSlots(renderEdit);
-  const renderRead = readRenderEdit(renderEdit, renderTmpRoot, { captions });
-  let edit = renderRead.edit;
-  const internalEdit = renderRead.internal;
-  validateEditShape(edit, internalEdit);
-  // CLI legacy is retired. API callers still receive the vgpu-specific refusal before
-  // capability probing or any render setup; other retired-engine calls keep their refusal.
+  const storyboardSlots = collectStoryboardSlots(normalizedEdit);
+  const original = readRenderEdit(normalizedEdit, renderTmpRoot, { captions });
+  validateEditShape(original.edit, original.internal);
+  // CLI legacy is retired. Preserve the specific refusal for vgpu overlays.
   if (!["gpu", "osr"].includes(resolvedEngine)) {
-    const overlays = await loadOverlays(projectRoot, edit, env);
+    const overlays = await loadOverlays(projectRoot, original.edit, env);
     if (overlays.some(overlay => /data-akari-vgpu-scene/u.test(overlay.html))) {
       throw new RefusalError("vgpu overlays require --engine gpu");
     }
     resolveEngineChoice(engineRequested, process.platform);
   }
+  const lint = await validateLint(projectRoot, options.force === true);
+  const slotGate = resolveStoryboardGate(storyboardSlots, options);
+  if (slotGate.refusal !== null) throw new RefusalError(slotGate.refusal, 2);
 
-  let { lint, capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, storyboardSlots, colorIntake });
+  const explicitOutput = options.out ? resolveOutput(projectRoot, options.out) : null;
+  const platform = options.platform ?? process.platform;
+  const captureMedia = typeof options.onCaptureMediaPrepared === "function"
+    && exportIntermediatePolicy({ platform, env }) !== "never";
+  let colorIntake = { edit: normalizedEdit, results: [], warnings: [] };
+  // --plan-only は観察だけ。capture は同じ門と衝突検査を通してから素材を準備する。
+  if (options.planOnly !== true || captureMedia) {
+    for (const source of usedSources(original.edit)) resolveRenderSource(projectRoot, source, env);
+    const originals = await collectDeclaredRenderInputs({
+      projectRoot, edit: original.edit, editText, internalEdit: original.internal, env,
+    });
+    const plannedOutput = explicitOutput ?? selectDefaultOutput(projectRoot, original.edit, existsSync, codec);
+    colorIntake = await prepareRenderColorIntake(normalizedEdit, {
+      projectRoot, platform, env, captions, editPath,
+      originalEdit: original.edit, declaredInputs: originals, outputPath: plannedOutput,
+      logger: warning => io.log?.(`[color-intake] ${warning}`),
+    });
+  }
+  const renderEdit = colorIntake.edit;
+  const renderRead = colorIntake.results.some(result => result.role)
+    ? readRenderEdit(renderEdit, renderTmpRoot, { captions }) : original;
+  let edit = renderRead.edit;
+  const internalEdit = renderRead.internal;
+
+  let { capabilities, encodingPolicy, plannedCaptions, captionFontAsset, declaredInputs, inputSnapshot, inputs, captionOverlays, captionLayout, loadedOverlays, embeddedOverlays, inlinedScripts } = await collectRenderInputs({ options, codec, env, projectRoot, editText, edit, internalEdit, colorIntake });
   // 出力形式に依らず、エンジンの判定は edit-lint の予告と同じ関数を通す。
   const gate = await evaluateExportGate({
     projectRoot,
@@ -655,7 +752,6 @@ export async function renderProject(input, options = {}, io = console) {
   resolvedEngine = bakeResult.attempted
     ? resolveEngineChoice(engineRequested, process.platform, effectiveGpuEligibility)
     : gate.engine;
-  const explicitOutput = options.out ? resolveOutput(projectRoot, options.out) : null;
   const outputPath = explicitOutput ?? selectDefaultOutput(projectRoot, edit, existsSync, codec);
   // 原本（宣言済み入力）と派生物の両方を、出力の削除より前に衝突検査へ入れる（E4）。
   ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, declaredInputs);
@@ -712,7 +808,6 @@ export async function renderProject(input, options = {}, io = console) {
   if (options.storyboard === true) {
     state.provenance.storyboard = { slots: storyboardSlots.map(slot => ({ ...slot })) };
   }
-  const slotGate = resolveStoryboardGate(storyboardSlots, options);
   if (slotGate.warning !== null) addWarning(state, slotGate.warning);
   if (engineRequested === "auto" && effectiveGpuEligibility?.eligible === false) {
     addWarning(state, `GPU export is ineligible; using OSR: ${formatGpuEligibilityFailures(effectiveGpuEligibility)}`);
@@ -1002,7 +1097,16 @@ export async function renderProject(input, options = {}, io = console) {
       await runContactSheetStage({ edit, loadedOverlays, captionOverlays, plan, projectRoot, capabilities, outputPath, temporaryDirectory, state, emitTiming });
     }
     if (verification.verdict === "pass" && codec !== "png") {
-      await runReceiptStage({ editPath, outputPath, projectRoot, edit, internalEdit, captionFontAsset, env, state, plan, verification, capabilities, captionLayout, options, emitTiming, declaredInputs, inputSnapshot, bakeInputs, colorIntake });
+      // The receipt stage relabels converted cuts itself. Supply the extra derived inputs
+      // that have no cut binding alongside the other generated inputs.
+      const cutIds = new Set(edit.cuts.map(cut => cut.src));
+      const extraRoles = new Set(intermediates.filter(result => !cutIds.has(result.id)).map(result => result.role));
+      const receiptExtraInputs = [...bakeInputs, ...declaredInputs.filter(input => extraRoles.has(input.role))];
+      await runReceiptStage({
+        editPath, outputPath, projectRoot, edit, internalEdit, captionFontAsset, env, state, plan,
+        verification, capabilities, captionLayout, options, emitTiming, declaredInputs, inputSnapshot,
+        bakeInputs: receiptExtraInputs, colorIntake,
+      });
     }
     if (state.audio_qc?.verdict === "MEASUREMENT_ERROR") {
       throw new RefusalError("audio QC decoded artifact measurement failed");
@@ -1158,6 +1262,18 @@ async function validateLint(projectRoot, force) {
   };
 }
 
+function resolveRenderSource(projectRoot, source, env) {
+  const role = `source:${source.id}`;
+  try {
+    return resolveDeclaredProjectInput(projectRoot, source.path, role, env);
+  } catch (error) {
+    // Preserve the CLI diagnostic for sources absent from both the project and its library.
+    if (!(error instanceof RenderInputError) || !error.message.startsWith(`${role} could not be resolved:`)) throw error;
+    const path = resolve(projectRoot, source.path);
+    throw new ExecutionError(`ffprobe failed for ${basename(path)}: ${path}: No such file or directory`);
+  }
+}
+
 async function measureCapabilities(
   projectRoot,
   edit,
@@ -1191,27 +1307,7 @@ async function measureCapabilities(
     nodeVersion: process.version,
   };
   const sourceInputs = usedSources(edit).map((source) => {
-    const declaredPath = resolve(projectRoot, source.path);
-    let path;
-    try {
-      path = resolveDeclaredProjectInput(
-        projectRoot,
-        source.path,
-        `source:${source.id}`,
-        env,
-      );
-    } catch (error) {
-      // Keep the established CLI error for an absent declared source. The resolver still owns
-      // containment and library fallback; after both permitted bindings fail, reproduce the old
-      // ffprobe diagnostic without opening the unresolved path.
-      if (!(error instanceof RenderInputError)
-          || !error.message.startsWith(`source:${source.id} could not be resolved:`)) {
-        throw error;
-      }
-      throw new ExecutionError(
-        `ffprobe failed for ${basename(declaredPath)}: ${declaredPath}: No such file or directory`,
-      );
-    }
+    const path = resolveRenderSource(projectRoot, source, env);
     const probe = probeMediaImpl(ffprobeCommand, path);
     const video = probe.streams.find((stream) => stream.codec_type === "video");
     // docs/contract-2026-08-12-still-image-cut-source-v0.md: same still-image duration exemption
@@ -1577,8 +1673,9 @@ function resolveOutput(projectRoot, value) {
   return isAbsolute(value) ? value : resolve(projectRoot, value);
 }
 
-export function ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, declaredInputs = []) {
+function renderInputPaths(projectRoot, edit, declaredInputs, additionalPaths = []) {
   const inputs = [
+    ...additionalPaths.filter(path => typeof path === "string" && path !== "").map(path => resolve(projectRoot, path)),
     resolve(projectRoot, "edit.json"),
     ...usedSources(edit).map((source) => resolve(projectRoot, source.path)),
     ...edit.overlays.map((overlay) => resolve(projectRoot, overlaySourcePath(overlay))),
@@ -1610,21 +1707,31 @@ export function ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, d
       inputs.push(resolve(input.absolute_path));
     }
   }
-  const resolvedInputs = new Set(inputs.map((value) => resolve(value)));
-  for (const value of inputs) {
-    try {
-      resolvedInputs.add(realpathSync(value));
-    } catch {}
+  return pathAliases(inputs);
+}
+
+function pathAliases(paths) {
+  const aliases = new Set();
+  const add = value => aliases.add(process.platform === "win32" ? value.toLowerCase() : value);
+  for (const path of paths) {
+    add(resolve(path));
+    try { add(realpathSync.native(path)); } catch {}
   }
-  const outputs = new Set([resolve(outputPath)]);
-  try {
-    outputs.add(realpathSync(outputPath));
-  } catch {}
-  for (const candidate of outputs) {
-    if (resolvedInputs.has(resolve(candidate))) {
-      throw new RefusalError("--out must not replace an input file");
-    }
+  return aliases;
+}
+
+function pathOverlapsInputs(path, inputs) {
+  return [...pathAliases([path])].some(candidate => inputs.has(candidate));
+}
+
+function assertOutputPathAvailable(outputPath, inputs) {
+  if (pathOverlapsInputs(outputPath, inputs)) {
+    throw new RefusalError("--out must not replace an input file");
   }
+}
+
+export function ensureOutputDoesNotReplaceInput(projectRoot, edit, outputPath, declaredInputs = []) {
+  assertOutputPathAvailable(outputPath, renderInputPaths(projectRoot, edit, declaredInputs));
 }
 
 function usedSources(edit) {

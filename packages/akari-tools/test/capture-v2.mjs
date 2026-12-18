@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { copyFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -172,7 +172,9 @@ test("capture v2 manifest records the resolved OSR renderer and one multi-frame 
 
 test("Linux capture launches with the same HEVC intermediate as render-cut", async t => {
   const { spawnSync } = await import("node:child_process");
-  const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
+  const probe = spawnSync("ffprobe", ["-version"], { stdio: "ignore", timeout: 10_000 });
+  const encoders = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 10_000 });
+  if (probe.status !== 0 || encoders.status !== 0) return t.skip("ffmpeg/ffprobe are required");
   if (!/\blibx265\b/u.test(encoders.stdout ?? "")) return t.skip("ffmpeg has no libx265 HEVC encoder");
   const project = await mkdtemp(join(tmpdir(), "capture-linux-hevc-"));
   t.after(() => rm(project, { recursive: true, force: true }));
@@ -229,6 +231,6 @@ test("Linux capture launches with the same HEVC intermediate as render-cut", asy
   assert.equal(launches, 1);
   assert.equal(result.records.length, 1);
   assert.ok(warnings.some(warning => warning.includes("source.mp4")));
-  assert.ok(result.manifest.materials.some(item => item.path === intermediate));
+  assert.ok(result.manifest.materials.some(item => normalize(item.path) === normalize(intermediate)));
   assert.equal(await readFile(join(project, "edit.json"), "utf8"), original);
 });
