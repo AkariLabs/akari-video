@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { t as toolsText } from '../../i18n/index.mjs';
+import { normalizeLanguage, t as toolsText } from '../../i18n/index.mjs';
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { homedir } from 'node:os';
@@ -340,8 +340,13 @@ async function runWhisperCli(verb, json, { env, homeDir, stdout, stderr, fetchIm
     if (linux && !bin) {
         const script = join(repoRoot, 'packages', 'media-bin', 'scripts', 'build-whisper.mjs');
         const outDir = resolve(whisperToolsDir(homeDir, env), 'bin');
-        const build = spawn(process.execPath, [script, '--out', outDir], { stdio: ['inherit', 2, 'inherit'], env, cwd });
-        if (build.status !== 0 || !findWhisperBin(search)) {
+        const PATH = (env.PATH ?? '').split(':').filter(posix.isAbsolute).join(':');
+        if (!PATH) {
+            const language = env.AKARI_LANG ? normalizeLanguage(env.AKARI_LANG) : undefined;
+            stderr.write(`${toolsText('tools.whisper.cli.cmakeMissingLinux', {}, language)}\n`);
+        }
+        const build = PATH ? spawn(process.execPath, [script, '--out', outDir], { stdio: ['inherit', 2, 'inherit'], env: { ...env, PATH }, cwd }) : null;
+        if (build?.status !== 0 || !findWhisperBin(search)) {
             const message = toolsText('tools.whisper.cli.buildFailedLinux');
             stdout.write(`${json ? JSON.stringify({ ok: false, outcome: 'failed', message }) : message}\n`);
             return 1;

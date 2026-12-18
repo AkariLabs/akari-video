@@ -27,6 +27,7 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { normalizeLanguage, t as toolsText } from "../../i18n/index.mjs";
 import { VENDOR_ROOT, WHISPER_CPP_SOURCE, currentTarget, vendorBinaryPath } from "../src/binary-manifest.mjs";
 
 const MAX_REDIRECTS = 5;
@@ -178,14 +179,20 @@ export async function buildWhisperCli({
     return { supported: false, reason: "not-darwin" };
   }
 
+  // POSIX command lookup treats empty and relative PATH entries as relative to the working directory.
+  const childEnv = linux ? { ...env, PATH: (env.PATH ?? "").split(":").filter(path.posix.isAbsolute).join(":") } : env;
+  const canSearchPath = !linux || Boolean(childEnv.PATH);
   const dest = outDir ? path.resolve(outDir, "whisper-cli") : vendorBinaryPath("whisper-cli", target);
-  if (!force && existsSync(dest) && (!linux || (!portable && canReuseLinuxBinary(dest, spawn, env, log)))) {
+  if (canSearchPath && !force && existsSync(dest) && (!linux || (!portable && canReuseLinuxBinary(dest, spawn, childEnv, log)))) {
     log(`build-whisper: 既に存在するためスキップします: ${path.relative(VENDOR_ROOT, dest)}`);
     return { supported: true, whisperCli: dest, skipped: true };
   }
 
-  if (!commandExists("cmake", spawn, env)) {
-    log(
+  if (!canSearchPath || !commandExists("cmake", spawn, childEnv)) {
+    if (linux) {
+      const language = env.AKARI_LANG ? normalizeLanguage(env.AKARI_LANG) : undefined;
+      log(`build-whisper: ${toolsText('tools.whisper.cli.cmakeMissingLinux', {}, language)}`);
+    } else log(
       "build-whisper: cmake が見つかりません。whisper-cli のソースビルドをスキップします " +
         "（システムへの自動インストールはしません — 必要なら手動で cmake を導入してください）。",
     );
@@ -193,11 +200,11 @@ export async function buildWhisperCli({
   }
 
   if (linux) {
-    if (!compilerExists(env.CC, ["cc", "gcc", "clang"], spawn, env)) {
+    if (!compilerExists(env.CC, ["cc", "gcc", "clang"], spawn, childEnv)) {
       log("build-whisper: C compiler (cc, gcc or clang) not found. Make it available on PATH or set CC.");
       return { supported: false, reason: "c-compiler-missing" };
     }
-    if (!compilerExists(env.CXX, ["c++", "g++", "clang++"], spawn, env)) {
+    if (!compilerExists(env.CXX, ["c++", "g++", "clang++"], spawn, childEnv)) {
       log("build-whisper: C++ compiler (c++, g++ or clang++) not found. Make it available on PATH or set CXX.");
       return { supported: false, reason: "cxx-compiler-missing" };
     }
@@ -211,7 +218,7 @@ export async function buildWhisperCli({
     buildWorkDir = await mkdtemp(path.join(workRoot, "akari-build-whisper-"));
   }
   try {
-    return await build({ dest, workDir: buildWorkDir, linux, portable, target, spawn, env, source, downloadFile, log });
+    return await build({ dest, workDir: buildWorkDir, linux, portable, target, spawn, env: childEnv, source, downloadFile, log });
   } finally {
     if (linux) await rm(buildWorkDir, { recursive: true, force: true });
   }
