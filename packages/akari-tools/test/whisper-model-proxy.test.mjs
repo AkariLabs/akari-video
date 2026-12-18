@@ -71,6 +71,32 @@ test("install whisper selects HTTP_PROXY, honors lowercase precedence and NO_PRO
   ]);
 });
 
+test("Whisper uses the mirror only for rejected HTTP statuses without proxy settings", async (t) => {
+  const requests = [];
+  const origin = await listen(t, createServer((request, response) => {
+    requests.push(request.url);
+    if (request.url === "/mirror") response.writeHead(302, { location: "/model" }).end();
+    else if (request.url === "/model") response.end(payload);
+    else response.writeHead(Number(request.url.slice(1))).end();
+  }));
+  for (const status of [401, 403, 407, 451, 404]) {
+    await t.test(`HTTP ${status}`, async (t) => {
+      requests.length = 0;
+      const model = { ...modelAt(`${origin}/${status}`), mirrorUrl: `${origin}/mirror` };
+      const result = await installWhisperModel({ homeDir: await tempHome(t), env: {}, model });
+      if (status === 404) {
+        assert.equal(result.outcome, "failed");
+        assert.match(result.message, /HTTP 404/);
+        assert.deepEqual(requests, ["/404"]);
+      } else {
+        assert.equal(result.outcome, "installed", result.message);
+        assert.deepEqual(requests, [`/${status}`, "/mirror", "/model"]);
+        assert.deepEqual(await readFile(result.path), payload);
+      }
+    });
+  }
+});
+
 test("Whisper reports an HTTPS proxy CONNECT rejection and how to place the model manually", async (t) => {
   const connects = [];
   let status = 407;

@@ -299,6 +299,7 @@
   "tools.whisper.cli.prebuiltTarStartLinux": "could not start tar",
   "tools.whisper.cli.prebuiltTarExtractLinux": "tar could not extract the archive (status {status})",
   "tools.whisper.cli.prebuiltPrepareLinux": "could not prepare the prebuilt files{code}",
+  "tools.whisper.cli.prebuiltCleanupFailedLinux": "Warning: could not remove the temporary directory for the prebuilt whisper-cli ({path}, {reason}).",
   "tools.whisper.cli.prebuiltHelpFailedLinux": "whisper-cli --help failed ({error})",
   "tools.whisper.cli.downloading": "Downloading the model",
   "tools.whisper.cli.statusReady": "ready: {path}",

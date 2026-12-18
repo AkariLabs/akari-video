@@ -441,11 +441,13 @@ test("Linux install whisper builds into AKARI_HOME before installing the model",
 });
 
 test("Linux install whisper tries the pinned download before probing the build toolchain", async t => {
-  for (const [name, downloadFails, helpFails, buildFails, expected] of [
+  for (const [name, downloadFails, helpFails, buildFails, expected, cleanupLanguage] of [
     ["no CMake required", false, false, false, ["download", "prebuilt --help", "model"]],
     ["download fails", true, false, false, ["download", "build", "built --help", "model"]],
     ["prebuilt --help fails", false, true, false, ["download", "prebuilt --help", "build", "built --help", "model"]],
     ["both attempts fail", true, false, true, ["download", "build"]],
+    ["cleanup fails after prebuilt success", false, false, false, ["download", "prebuilt --help", "model"], "en"],
+    ["cleanup fails before source fallback", true, false, false, ["download", "build", "built --help", "model"], "ja"],
   ]) {
     await t.test(name, async t => {
       const homeDir = await tempHome(t);
@@ -462,10 +464,20 @@ test("Linux install whisper tries the pinned download before probing the build t
       const archiveUrl = "https://release.invalid/whisper-cli-linux-x64.tar.gz";
       const calls = [];
       let stagedBin;
+      let stage;
+      if (cleanupLanguage) {
+        env.AKARI_LANG = cleanupLanguage;
+        const rm = fs.promises.rm;
+        t.mock.method(fs.promises, "rm", async (file, options) => {
+          if (file === stage) throw Object.assign(new Error("stage is busy"), { code: "EBUSY" });
+          return rm(file, options);
+        });
+      }
       const code = await runToolsCli(["install", "whisper", "--json"], {
         platform: "linux", arch: "x64", homeDir, repoRoot: homeDir, appBin: null, cwd, env, stdout, stderr, whisperModel,
         fetchWhisperVendor: async ({ target, vendorRoot, linuxWhisperOnly, downloadFile }) => {
           calls.push("download");
+          stage = vendorRoot;
           assert.equal(target, "linux-x64");
           assert.equal(linuxWhisperOnly, true);
           const archive = path.join(vendorRoot, "archive.tar.gz");
@@ -508,6 +520,11 @@ test("Linux install whisper tries the pinned download before probing the build t
       assert.deepEqual(calls, expected);
       assert.equal(code, buildFails ? 1 : 0);
       const result = JSON.parse(stdout.chunks.join(""));
+      if (cleanupLanguage) {
+        assert.match(stderr.chunks.join(""), cleanupLanguage === "en"
+          ? /Warning.*could not remove.*EBUSY/
+          : /警告.*削除できません.*EBUSY/);
+      }
       if (buildFails) {
         assert.match(result.message, /release\.invalid.*403/s);
         assert.ok(result.message.includes(toolsText("tools.whisper.cli.cmakeMissingLinux")));

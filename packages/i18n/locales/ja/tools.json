@@ -299,6 +299,7 @@
   "tools.whisper.cli.prebuiltTarStartLinux": "tar を起動できません",
   "tools.whisper.cli.prebuiltTarExtractLinux": "tar でアーカイブを展開できません（終了状態 {status}）",
   "tools.whisper.cli.prebuiltPrepareLinux": "ビルド済みのファイルを準備できません{code}",
+  "tools.whisper.cli.prebuiltCleanupFailedLinux": "警告: ビルド済み whisper-cli の一時ディレクトリを削除できません（{path}、{reason}）。",
   "tools.whisper.cli.prebuiltHelpFailedLinux": "whisper-cli --help に失敗しました（{error}）",
   "tools.whisper.cli.downloading": "認識モデルを取得中",
   "tools.whisper.cli.statusReady": "ready: {path}",

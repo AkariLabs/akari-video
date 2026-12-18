@@ -384,7 +384,11 @@ async function installLinuxWhisperBinary(search, { fetchImpl, fetchWhisperVendor
         } catch (error) {
             prebuiltFailure = prebuiltWhisperFailure(error, language);
         } finally {
-            if (stage) await fs.rm(stage, { recursive: true, force: true });
+            if (stage) {
+                await fs.rm(stage, { recursive: true, force: true }).catch(error => {
+                    stderr.write(`${toolsText('tools.whisper.cli.prebuiltCleanupFailedLinux', { path: stage, reason: error.code ?? error.message }, language)}\n`);
+                });
+            }
         }
     }
     const script = join(repoRoot, 'packages', 'media-bin', 'scripts', 'build-whisper.mjs');

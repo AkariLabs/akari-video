@@ -57,7 +57,8 @@ const modelSaveFs = {
 };
 
 async function downloadModelToFile(url, temporary, { env, fetchImpl, onProgress, source }) {
-  await downloadModel(url, { env, fetchImpl }, async (response) => {
+  // Node's fetch rejects HTTP 407 without exposing its status for mirror selection.
+  await downloadModel(url, { env, fetchImpl, useHttpWithoutProxy: true }, async (response) => {
     const total = Number(response.headers?.get?.("content-length")) || undefined;
     const body = response.body?.getReader ? response.body : [Buffer.from(await response.arrayBuffer())];
     const output = createWriteStream(temporary, { fs: modelSaveFs });
@@ -263,10 +264,10 @@ async function requestModel(url, proxyValue) {
 }
 
 /**
- * Use the normal fetch path without proxy settings. With a configured proxy,
- * route each redirect independently using Node's HTTP and TLS clients.
+ * With a configured proxy, route each redirect independently using Node's HTTP and TLS clients.
+ * Without a proxy, use fetch by default. Callers can opt into the HTTP client to inspect all statuses.
  */
-export async function downloadModel(url, { env = process.env, fetchImpl = fetch } = {}, consume) {
+export async function downloadModel(url, { env = process.env, fetchImpl = fetch, useHttpWithoutProxy = false } = {}, consume) {
   let target;
   let proxied = false;
   try {
@@ -274,7 +275,7 @@ export async function downloadModel(url, { env = process.env, fetchImpl = fetch 
     const httpProxy = env.http_proxy || env.HTTP_PROXY;
     const httpsProxy = env.https_proxy || env.HTTPS_PROXY || httpProxy;
     const noProxy = env.no_proxy || env.NO_PROXY || "";
-    if (fetchImpl !== fetch || !httpsProxy) {
+    if (fetchImpl !== fetch || (!httpsProxy && !useHttpWithoutProxy)) {
       const response = await fetchImpl(url, { redirect: "follow" });
       if (response.url) target = new URL(response.url);
       if (!response.ok) {
