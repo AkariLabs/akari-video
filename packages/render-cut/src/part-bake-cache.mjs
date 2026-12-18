@@ -15,6 +15,8 @@ import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, 
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { readElectronVersion } from "../../gpu-export/src/capability-cache.mjs";
+import { ALPHA_DERIVATIVE_KINDS, alphaMetaMatches } from "../../media-bin/src/alpha-intake.mjs";
+import { canonicalIntakePath, resolveIntakeProtectedPaths } from "../../media-bin/src/intake-target.mjs";
 import { extractRuntimeAssetReferences } from "../../overlay-runtime/runtimes.mjs";
 import { extractFragmentAssetReferences, scanFragmentCssUrls } from "./fragment-assets.mjs";
 import { sha256File } from "./render-support.mjs";
@@ -168,7 +170,23 @@ export async function inspectBakeCacheDirectory(projectRoot) {
   return { directory, safe: true, reason: null };
 }
 
-async function scanCacheFiles(directory) {
+async function ownsAlphaMarker(directory, key, name, path, kind, protectedPaths) {
+  if (protectedPaths.has(resolve(path)) || protectedPaths.has(canonicalIntakePath(path))) return false;
+  try {
+    if (!(await lstat(path)).isFile()) return false;
+    const meta = JSON.parse(await readFile(path, "utf8"));
+    return alphaMetaMatches({
+      meta,
+      kind,
+      input: join(directory, `${key}.mov`),
+      output: join(directory, name.slice(0, -".json".length)),
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function scanCacheFiles(directory, protectedPaths) {
   let names;
   try {
     names = await readdir(directory);
@@ -188,7 +206,9 @@ async function scanCacheFiles(directory) {
       continue;
     }
     if (!info.isFile()) continue;
-    entries.push({ key, name, path, bytes: info.size });
+    const alphaKind = ALPHA_DERIVATIVE_KINDS[name.match(/\.(color|mask)\.mp4\.json$/u)?.[1]];
+    if (alphaKind && !(await ownsAlphaMarker(directory, key, name, path, alphaKind, protectedPaths))) continue;
+    entries.push({ key, name, path, bytes: info.size, alphaKind });
   }
   return entries;
 }
@@ -236,8 +256,8 @@ async function readCacheTimestamp(directory, key) {
 /**
  * キャッシュを容量上限まで LRU で間引く（純関数。I/O は fs だけ）。
  * `lastUsedAt ?? createdAt` の古い順に、合計が `maxBytes` 以下になるまで `<key>.mov` /
- * `<key>.json`、色・マスクの MP4 と付随 JSON を消す。`keep` の key は消さない。
- * sidecar の無い孤児 mov・壊れた json は最古として先に消す。`maxBytes: 0` は無制限。
+ * `<key>.json`、色・マスクの MP4 と所有確認済みの付随 JSON を消す。`keep` の key は消さない。
+ * 有効な台帳に載らないキーは残す。`maxBytes: 0` は無制限。
  * 削除の失敗（EACCES 等）は `onWarning` に渡して続行する。
  * @returns {Promise<{ before: number, after: number, removed: Array<{ key: string, bytes: number, lastUsedAt: string | null }> }>}
  */
@@ -250,7 +270,8 @@ export async function pruneBakeCache({ projectRoot, maxBytes = BAKE_CACHE_DEFAUL
     return { before: 0, after: 0, removed: [], warning: `bake cache disabled: ${inspection.reason}` };
   }
   const directory = inspection.directory;
-  const files = await scanCacheFiles(directory);
+  const protectedPaths = await resolveIntakeProtectedPaths({ projectRoot });
+  const files = await scanCacheFiles(directory, protectedPaths);
   const before = files.reduce((sum, file) => sum + file.bytes, 0);
   if (!(Number(maxBytes) > 0) || before <= Number(maxBytes)) {
     return { before, after: before, removed: [], warning: null };
@@ -279,6 +300,7 @@ export async function pruneBakeCache({ projectRoot, maxBytes = BAKE_CACHE_DEFAUL
     let removedBytes = 0;
     let removedAny = false;
     for (const file of entry.files) {
+      if (file.alphaKind && !(await ownsAlphaMarker(directory, file.key, file.name, file.path, file.alphaKind, protectedPaths))) continue;
       try {
         await rm(file.path, { force: true });
         removedBytes += file.bytes;
@@ -293,7 +315,7 @@ export async function pruneBakeCache({ projectRoot, maxBytes = BAKE_CACHE_DEFAUL
     }
   }
   // 失敗した削除も含めた「実際に残った量」を返す。
-  const remaining = await scanCacheFiles(directory);
+  const remaining = await scanCacheFiles(directory, protectedPaths);
   const after = remaining.reduce((sum, file) => sum + file.bytes, 0);
   return { before, after, removed, warning: null };
 }

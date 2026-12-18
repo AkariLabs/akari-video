@@ -76,6 +76,7 @@ export function enumerateBakeRenderInputs(projectRoot, bakes, { env = process.en
 export async function enumerateDeclaredRenderInputs({
   projectRoot,
   edit,
+  editPath = null,
   editText = null,
   captionFontAsset = null,
   internalEdit = null,
@@ -97,7 +98,24 @@ export async function enumerateDeclaredRenderInputs({
     value,
     env,
   );
-  addInput("edit", "edit.json", { text: editText });
+  if (editPath === null) {
+    addInput("edit", "edit.json", { text: editText });
+  } else {
+    // An explicitly selected edit is a CLI input. Its asset references still
+    // follow the project binding rules below.
+    const lexical = resolve(projectRoot, editPath);
+    const actual = realpathSync(lexical);
+    if (!lstatSync(actual).isFile()) throw new RenderInputError("edit is not a regular file");
+    inputs.push({
+      role: "edit",
+      path: relative(resolve(projectRoot), lexical),
+      lexical_path: lexical,
+      absolute_path: actual,
+      project_root: root,
+      scope: isWithin(root, actual) ? "project" : "external",
+      text: editText,
+    });
+  }
 
   const used = new Set((edit.cuts ?? []).map((cut) => cut?.src));
   for (const source of (edit.sources ?? []).filter((value) => used.has(value.id))) {

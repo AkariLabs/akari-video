@@ -638,11 +638,12 @@ function queueColorIntake(output, work) {
   return pending;
 }
 
-function lockColorTarget(input, baseOutput, kind, options) {
+function selectColorTarget(input, baseOutput, kind, options) {
   const projectRoot = options.projectRoot ?? inferProjectRootFromPath(baseOutput);
   const protectedPaths = normalizeIntakeProtectedPaths(options, projectRoot);
   addIntakeProtectedPath(protectedPaths, input, projectRoot);
   const available = ({ state }) => state === "missing" || state === "owned";
+  const isFresh = (candidate, inputStat) => options.force !== true && freshColorTarget(candidate, input, inputStat);
   for (let attempt = 1; attempt <= 16; attempt += 1) {
     const output = versionedIntakePath(baseOutput, attempt);
     const inspect = () => {
@@ -650,16 +651,26 @@ function lockColorTarget(input, baseOutput, kind, options) {
       if (candidate.state === "unsafe") throw new Error(`派生物の末端が安全ではありません（${candidate.reason}）`);
       return candidate;
     };
-    if (!available(inspect())) continue;
-    fs.mkdirSync(path.dirname(output), { recursive: true });
+    const initial = inspect();
+    if (!available(initial)) continue;
     const lockPath = `${canonicalIntakePath(output)}.intake.lock`;
+    const unlocked = () => fs.lstatSync(lockPath, { throwIfNoEntry: false }) === undefined;
+    if (initial.state === "owned" && options.force !== true && unlocked()) {
+      const inputStat = fs.statSync(input);
+      if (isFresh(initial, inputStat) && unlocked()) {
+        return { output, lockPath: null, candidate: initial, inputStat, cached: true };
+      }
+    }
+    fs.mkdirSync(path.dirname(output), { recursive: true });
     acquireFileLock(lockPath);
     let locked = false;
     try {
       const candidate = inspect();
       if (!available(candidate)) continue;
+      const inputStat = fs.statSync(input);
+      const cached = isFresh(candidate, inputStat);
       locked = true;
-      return { output, lockPath, candidate, inspect };
+      return { output, lockPath, candidate, inspect, inputStat, cached };
     } finally {
       if (!locked) releaseFileLock(lockPath);
     }
@@ -667,12 +678,58 @@ function lockColorTarget(input, baseOutput, kind, options) {
   throw new Error("色の取り込みの代替キャッシュ先を確保できません");
 }
 
+function removeNewColorFile(file, created) {
+  const current = inspectTerminalFile(file);
+  if (current.state === "file" && current.info.dev === created.dev && current.info.ino === created.ino) {
+    fs.rmSync(file, { force: true });
+  }
+}
+
+function publishNewColorFile(temporary, destination) {
+  const source = fs.statSync(temporary);
+  try {
+    fs.linkSync(temporary, destination);
+    return source;
+  } catch (error) {
+    if (!["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS"].includes(error?.code)) throw error;
+  }
+
+  // Some volumes lack hard links. Reserve the name before copying so an
+  // existing file is never overwritten, even if it appeared after inspection.
+  const input = fs.openSync(temporary, "r");
+  try {
+    const output = fs.openSync(destination, "wx", source.mode & 0o777);
+    let created;
+    try {
+      try {
+        created = fs.fstatSync(output);
+        const buffer = Buffer.alloc(64 * 1024);
+        let size;
+        while ((size = fs.readSync(input, buffer, 0, buffer.length, null)) > 0) {
+          let written = 0;
+          while (written < size) {
+            written += fs.writeSync(output, buffer, written, size - written, null);
+          }
+        }
+      } finally {
+        fs.closeSync(output);
+      }
+    } catch (error) {
+      if (created) removeNewColorFile(destination, created);
+      throw error;
+    }
+    return created;
+  } finally {
+    fs.closeSync(input);
+  }
+}
+
 function writeMeta(metaPath, payload, replace) {
   const temporary = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
-    if (replace) fs.renameSync(temporary, metaPath);
-    else fs.linkSync(temporary, metaPath);
+    if (!replace) return publishNewColorFile(temporary, metaPath);
+    fs.renameSync(temporary, metaPath);
   } finally {
     fs.rmSync(temporary, { force: true });
   }
@@ -684,9 +741,14 @@ function publishColorDerivative(temporary, output, inspect, meta) {
     throw new Error(`色の取り込みの出力先が変更されました: ${output}`);
   }
   const metaPath = intakeMetaPath(output);
-  if (!candidate.meta) writeMeta(metaPath, { ...meta, pending: true }, false);
-  if (candidate.state === "owned") fs.renameSync(temporary, output);
-  else fs.linkSync(temporary, output);
+  const pending = candidate.meta ? null : writeMeta(metaPath, { ...meta, pending: true }, false);
+  try {
+    if (candidate.state === "owned") fs.renameSync(temporary, output);
+    else publishNewColorFile(temporary, output);
+  } catch (error) {
+    if (pending) removeNewColorFile(metaPath, pending);
+    throw error;
+  }
   writeMeta(metaPath, meta, true);
 }
 
@@ -791,12 +853,12 @@ async function ensureTaggedSidecarSync(input, output, options) {
         elapsedMs: performance.now() - startedAt,
       };
     }
-    const target = lockColorTarget(input, output, "tagged", options);
+    const target = selectColorTarget(input, output, "tagged", options);
     output = target.output;
     Object.assign(base, { outputPath: output, sidecar: output });
     try {
-      const inputStat = fs.statSync(input);
-      if (options.force !== true && freshColorTarget(target.candidate, input, inputStat)) {
+      const { inputStat } = target;
+      if (target.cached) {
         return {
           ...base,
           ok: true,
@@ -858,7 +920,7 @@ async function ensureTaggedSidecarSync(input, output, options) {
         elapsedMs: performance.now() - startedAt,
       };
     } finally {
-      releaseFileLock(target.lockPath);
+      if (target.lockPath !== null) releaseFileLock(target.lockPath);
     }
   } catch (error) {
     return {
@@ -918,12 +980,12 @@ function ensureBrowserProxySync(input, output, options) {
     if (classification.browserDecodable) {
       return { ...base, ok: true, applied: false, skipped: true, reason: "browser-decodable", classification, elapsedMs: performance.now() - startedAt };
     }
-    const target = lockColorTarget(input, output, "browser-proxy", options);
+    const target = selectColorTarget(input, output, "browser-proxy", options);
     output = target.output;
     Object.assign(base, { outputPath: output, sidecar: output });
     try {
-      const inputStat = fs.statSync(input);
-      if (options.force !== true && freshColorTarget(target.candidate, input, inputStat)) {
+      const { inputStat } = target;
+      if (target.cached) {
         return {
           ...base,
           ok: true,
@@ -993,7 +1055,7 @@ function ensureBrowserProxySync(input, output, options) {
         elapsedMs: performance.now() - startedAt,
       };
     } finally {
-      releaseFileLock(target.lockPath);
+      if (target.lockPath !== null) releaseFileLock(target.lockPath);
     }
   } catch (error) {
     return {

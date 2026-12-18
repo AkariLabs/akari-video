@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import fs, { readFileSync } from "node:fs";
 import { lstat, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -115,6 +115,91 @@ async function makeFixture(root, name, codec) {
     throw new Error(`unknown fixture codec: ${codec}`);
   }
   return out;
+}
+
+for (const [codec, filename, intake] of [
+  ["untagged", "clip.mp4", ensureTaggedSidecar],
+  ["prores", "clip.mov", ensureBrowserProxy],
+]) {
+  test(`color intake publishes and reuses the ${codec} derivative without hard links`, {
+    skip: !hasFfmpeg,
+  }, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "akari-color-no-hard-links-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const input = await makeFixture(root, filename, codec);
+    const out = join(root, "derived.mp4");
+    t.mock.method(fs, "linkSync", () => {
+      throw Object.assign(new Error("hard links are unsupported"), { code: "ENOTSUP" });
+    });
+    const options = { out, ffmpeg: "ffmpeg", ffprobe: "ffprobe" };
+
+    const first = await intake(input, options);
+    assert.equal(first.ok, true, first.reason);
+    assert.equal(first.applied, true);
+    assert.equal(first.outputPath, out);
+    assert.ok((await stat(out)).size > 0);
+    const marker = JSON.parse(await readFile(`${out}.json`, "utf8"));
+    assert.equal(marker.output, out);
+    assert.equal(marker.pending, undefined);
+    assert.equal((await intake(input, options)).reason, "cached");
+    assert.deepEqual((await readdir(root)).sort(), [filename, "derived.mp4", "derived.mp4.json"]);
+  });
+}
+
+test("color intake preserves a file that appears before exclusive publication", {
+  skip: !hasFfmpeg,
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akari-color-exclusive-publish-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = await makeFixture(root, "clip.mov", "prores");
+  const out = join(root, "derived.mp4");
+  t.mock.method(fs, "linkSync", (_source, destination) => {
+    if (destination === out) fs.writeFileSync(out, "foreign video", { flag: "wx" });
+    throw Object.assign(new Error("hard links are unsupported"), { code: "ENOTSUP" });
+  });
+  const options = { out, ffmpeg: "ffmpeg", ffprobe: "ffprobe" };
+
+  assert.equal((await ensureBrowserProxy(input, options)).ok, false);
+  assert.equal(await readFile(out, "utf8"), "foreign video");
+  await assert.rejects(stat(`${out}.json`), { code: "ENOENT" });
+  const retry = await ensureBrowserProxy(input, options);
+  assert.equal(retry.applied, true, retry.reason);
+  assert.equal(retry.outputPath, join(root, "derived.v2.mp4"));
+  assert.equal(await readFile(out, "utf8"), "foreign video");
+});
+
+for (const [codec, filename, intake] of [
+  ["untagged", "clip.mp4", ensureTaggedSidecar],
+  ["prores", "clip.mov", ensureBrowserProxy],
+]) {
+  test(`color intake reuses the ${codec} derivative in a read-only cache`, {
+    skip: !hasFfmpeg,
+  }, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "akari-color-read-only-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const input = await makeFixture(root, filename, codec);
+    const cacheDir = join(root, ".akari", "cache", "media");
+    const options = { projectRoot: root, cacheDir, ffmpeg: "ffmpeg", ffprobe: "ffprobe" };
+    const first = await intake(input, options);
+    assert.equal(first.applied, true, first.reason);
+    const lockError = Object.assign(new Error("read-only cache"), { code: "EROFS" });
+    const mkdirSync = fs.mkdirSync;
+    t.mock.method(fs, "mkdirSync", (directory, ...args) => {
+      if (directory.endsWith(".intake.lock")) throw lockError;
+      return mkdirSync(directory, ...args);
+    });
+
+    const cached = await intake(input, options);
+    assert.equal(cached.reason, "cached");
+    assert.equal(cached.outputPath, first.outputPath);
+    assert.equal(cached.inputSha256, first.inputSha256);
+    const forced = await intake(input, { ...options, force: true });
+    assert.equal(forced.ok, false);
+    assert.match(forced.reason, /read-only cache/u);
+    const protectedResult = await intake(input, { ...options, protectedPaths: [first.outputPath] });
+    assert.equal(protectedResult.ok, false);
+    assert.match(protectedResult.reason, /read-only cache/u);
+  });
 }
 
 test("classifyVideoColor: 0-c の S1〜S5 の probe を分類する", () => {

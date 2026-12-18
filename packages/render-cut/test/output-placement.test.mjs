@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -116,4 +116,35 @@ process.exitCode = failed ? 1 : 0;
       }
     });
   }
+
+  await t.test("relative output above an aliased project uses the requested root", async () => {
+    const project = join(root, "gpu-mp4");
+    const work = join(root, "work");
+    const alias = join(work, "current");
+    await mkdir(work);
+    await symlink(project, alias);
+    const existing = join(root, "delivery", "movie.mp4");
+    await mkdir(join(root, "delivery"));
+    await writeFile(existing, "existing movie");
+    const expected = join(await realpath(work), "delivery", "movie.mp4");
+    const args = [cli, alias, "--engine", "gpu", "--codec", "h264", "--encoder", "x264",
+      "--no-verify-blank", "--no-settle", "--out", "../delivery/movie.mp4"];
+    const spawnOptions = {
+      encoding: "utf8",
+      env: {
+        ...process.env, AKARI_EXPORT_ALLOW_DESKTOP: "1", AKARI_EXPORT_SKIP_GUI_SESSION_CHECK: "1",
+        AKARI_OSR_ELECTRON: launcher, AKARI_FFMPEG_BIN: "ffmpeg", AKARI_FFPROBE_BIN: "ffprobe",
+        FIXTURE_GPU_FALLBACK: "0",
+      },
+    };
+    const plan = spawnSync(process.execPath, [...args, "--plan-only"], spawnOptions);
+    assert.equal(plan.status, 0, plan.stdout + plan.stderr);
+    assert.ok(plan.stdout.includes(`PLAN: ${expected} (`), plan.stdout);
+    const result = spawnSync(process.execPath, args, spawnOptions);
+    // The video is published before receipt validation, which requires a project-local output.
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /render output is not a regular contained project file/u);
+    assert.ok((await readFile(expected)).length > 0);
+    assert.equal(await readFile(existing, "utf8"), "existing movie");
+  });
 });
