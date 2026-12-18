@@ -618,6 +618,8 @@ export async function renderProject(input, options = {}, io = console) {
   if (slotGate.refusal !== null) throw new RefusalError(slotGate.refusal, 2);
 
   const explicitOutput = options.out ? resolveOutput(projectRoot, options.out) : null;
+  const statePath = join(projectRoot, ".akari", "render.json");
+  const reportPath = join(projectRoot, ".akari", "reports", "render-report.html");
   const platform = options.platform ?? process.platform;
   const captureMedia = typeof options.onCaptureMediaPrepared === "function"
     && exportIntermediatePolicy({ platform, env }) !== "never";
@@ -629,11 +631,32 @@ export async function renderProject(input, options = {}, io = console) {
       projectRoot, edit: original.edit, editText, internalEdit: original.internal, env,
     });
     const plannedOutput = explicitOutput ?? selectDefaultOutput(projectRoot, original.edit, existsSync, codec);
-    colorIntake = await prepareRenderColorIntake(normalizedEdit, {
-      projectRoot, platform, env, captions, editPath,
-      originalEdit: original.edit, declaredInputs: originals, outputPath: plannedOutput,
-      logger: warning => io.log?.(`[color-intake] ${warning}`),
-    });
+    try {
+      colorIntake = await prepareRenderColorIntake(normalizedEdit, {
+        projectRoot, platform, env, captions, editPath,
+        originalEdit: original.edit, declaredInputs: originals, outputPath: plannedOutput,
+        logger: warning => io.log?.(`[color-intake] ${warning}`),
+      });
+    } catch (error) {
+      if (error instanceof ExecutionError && options.writeState !== false) {
+        // Intake can fail before the command plan and input hashes are available.
+        const state = {
+          version: 1,
+          validation: { lint },
+          plan: {
+            output: relativeOrAbsolute(projectRoot, plannedOutput),
+            predicted_duration_seconds: timelineDurationSeconds(original.internal).seconds,
+            preset: original.edit.output,
+            rasterizer: { selected: resolvedEngine },
+            intermediates: [],
+            commands: {},
+          },
+          ...renderExecutionFailure(error),
+        };
+        await writeState(state, statePath, reportPath, projectRoot);
+      }
+      throw error;
+    }
   }
   const renderEdit = colorIntake.edit;
   const renderRead = colorIntake.results.some(result => result.role)
@@ -885,8 +908,6 @@ export async function renderProject(input, options = {}, io = console) {
     }));
   }
 
-  const statePath = join(projectRoot, ".akari", "render.json");
-  const reportPath = join(projectRoot, ".akari", "reports", "render-report.html");
   if (options.writeState !== false) await writeState(state, statePath, reportPath, projectRoot);
   if (options.planOnly) {
     if (captureMedia) {
@@ -1118,12 +1139,7 @@ export async function renderProject(input, options = {}, io = console) {
     reporter.done();
     return state;
   } catch (error) {
-    state.phase = "error";
-    state.verify = {
-      verdict: "fail",
-      findings: [{ severity: "error", check: "render.execution", message: messageOf(error) }],
-      measured: null,
-    };
+    Object.assign(state, renderExecutionFailure(error));
     try {
       await writeState(state, statePath, reportPath, projectRoot);
     } finally {
@@ -1131,6 +1147,17 @@ export async function renderProject(input, options = {}, io = console) {
     }
     throw error;
   }
+}
+
+function renderExecutionFailure(error) {
+  return {
+    phase: "error",
+    verify: {
+      verdict: "fail",
+      findings: [{ severity: "error", check: "render.execution", message: messageOf(error) }],
+      measured: null,
+    },
+  };
 }
 
 export async function withGpuDecoderEnvironment(options, run) {
