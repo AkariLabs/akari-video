@@ -685,3 +685,71 @@ test('カットの無い（HTML だけの）動画でも保存済みの注釈を
     await context.close();
   }
 });
+
+test('字幕と重なる追加映像のクロップのハンドルは、字幕の選択に横取りされない', { timeout: 120_000 }, async () => {
+  const edit = baseEdit();
+  edit.tracks.push({ id: 'v3', lane: 'visual', items: [
+    { id: 'layer-crop', at: 0, duration: 300, transform: { x: 0, y: 0, scale: 0.5 },
+      source: { kind: 'media', src: 'main', in: 0, out: 10 } },
+  ] });
+  const captions = {
+    default_text_style: { size_px: 56 },
+    captions: [
+      { id: 'c-0001', start: 0, end: 9, text: '重なる位置の長い字幕です重なる位置の長い字幕です', speaker: null, sourceRef: null, edited: false,
+        text_style: { text_anchor: 'mc', position: { x: 0.5, y: 0.75 } } },
+    ],
+  };
+  const project = await startProject({ edit, captions });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  const captionWrites = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/api/caption-write')) captionWrites.push(request.postDataJSON());
+  });
+  try {
+    await openPreview(page, project.baseUrl);
+    await seekTo(page, 1, '重なる位置');
+    await setEditMode(page, true);
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-layer-id="layer-crop"]');
+      return el && el.getBoundingClientRect().width > 10;
+    }, null, { timeout: 15000 });
+    // 字幕と重ならない上の方で追加映像を選び、クロップのモードへ
+    const layerRect = await page.evaluate(() => {
+      const r = document.querySelector('[data-layer-id="layer-crop"]').getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    });
+    await page.mouse.click(layerRect.left + layerRect.width / 2, layerRect.top + layerRect.height * 0.2);
+    await page.waitForFunction(() => document.getElementById('layer-crop-toggle')?.style.display !== 'none');
+    // （クロップの切り替えボタンは字幕と重ならない位置にあるので、ここではボタンの押下を直接送る）
+    await page.evaluate(() => {
+      const toggle = document.getElementById('layer-crop-toggle');
+      toggle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1 }));
+      toggle.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+    });
+    await page.waitForFunction(() => document.getElementById('layer-crop-box')?.style.display !== 'none');
+    // 下のハンドルは下半分がクロップ枠の外で切れているので、見えている上半分を押す
+    const handle = await page.evaluate(() => {
+      const r = document.querySelector('[data-akari-crop-handle="s"]').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height * 0.25 };
+    });
+    const overlap = await page.evaluate(({ x, y }) => [...document.querySelectorAll('.caption-row-plate')].some(plate => {
+      const r = plate.getBoundingClientRect();
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    }), handle);
+    assert.equal(overlap, true, '前提: クロップの下のハンドルが字幕と重なっている');
+    const write = page.waitForResponse(r => r.url().endsWith('/api/item-write'), { timeout: 8000 });
+    await page.mouse.move(handle.x, handle.y);
+    await page.mouse.down();
+    await page.mouse.move(handle.x, handle.y - 40, { steps: 6 });
+    await page.mouse.up();
+    assert.equal((await write).status(), 200, 'クロップのハンドルの操作が保存される');
+    assert.deepEqual(captionWrites, [], '字幕は選ばれず動かない');
+    await waitForCheck(() => {
+      const item = project.readJson('edit.json').tracks.find(track => track.id === 'v3').items[0];
+      return Boolean(item.crop) || Boolean(item.source?.crop);
+    }, 5000, 'crop saved');
+  } finally {
+    await context.close();
+  }
+});

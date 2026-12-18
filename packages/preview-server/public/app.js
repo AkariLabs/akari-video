@@ -1557,6 +1557,35 @@ layerCropToggle.addEventListener('pointerup', (e) => {
   e.stopPropagation();
   setCropMode(!cropModeActive);
 });
+// 編集 ON では #overlay-stage（全面・pointer-events:auto）が追加映像の操作 UI より上にあり、
+// さらに字幕の選択は window の capture で座標だけを見て押下を取る。そのため字幕と重なる
+// クロップのハンドルや切り替え・パースのボタンへ押下が届かず、字幕が選ばれて動いていた。
+// 操作 UI の上の押下は、字幕の選択より先（モジュールの読み込み時に登録する window の capture）に
+// 座標で拾って操作 UI へ渡す（操作 UI の上では字幕の当たり判定をしない）。
+const LAYER_CONTROL_SELECTOR = '[data-akari-crop-handle], #layer-crop-toggle, #layer-perspective-toggle, [data-akari-perspective-preset]';
+function layerControlAt(x, y) {
+  for (const el of document.elementsFromPoint(x, y)) {
+    const control = el.closest?.(LAYER_CONTROL_SELECTOR);
+    if (control) return control;
+  }
+  return null;
+}
+window.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || penActive || !canModifyPreviewItems()) return;
+  if (e.target?.closest?.(LAYER_CONTROL_SELECTOR)) return; // 操作 UI へ直接届いている
+  const control = layerControlAt(e.clientX, e.clientY);
+  if (!control) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  control.dispatchEvent(new PointerEvent('pointerdown', {
+    bubbles: true, cancelable: true, composed: true,
+    clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY,
+    pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: e.isPrimary,
+    button: e.button, buttons: e.buttons,
+    shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey,
+  }));
+}, true);
+
 // Escape でのクロップモード終了は、既存のグローバル Escape ハンドラ（setLayerSelected(null) を
 // 呼ぶ）が setLayerSelected 内の cropModeActive ガード経由で兼ねる（専用リスナーは不要）。
 

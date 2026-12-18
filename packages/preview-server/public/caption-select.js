@@ -1117,6 +1117,12 @@ export function createCaptionSelectController(options = {}) {
     refreshSelectionBox();
   }
 
+  function isForeignControl(target) {
+    const control = target?.closest?.('[data-akari-interaction], button, input, select, textarea, [contenteditable="true"]');
+    if (!control) return false;
+    return !(box && (control === box || box.contains?.(control)));
+  }
+
   function onWindowPointerDown(event) {
     if (event.button !== 0 && event.button !== undefined) return;
     if (isDrawingTool()) return;
@@ -1136,6 +1142,10 @@ export function createCaptionSelectController(options = {}) {
       event.stopPropagation?.();
       return;
     }
+    // ほかの操作 UI（追加映像のクロップのハンドル・パースのボタン、部品の選択枠のハンドル、
+    // ボタンや入力欄）の上では字幕の当たり判定をしない。字幕は座標だけで判定するので、
+    // 重なっていると対象のハンドラへ届く前に字幕が横取りしていた。
+    if (isForeignControl(event.target)) return;
     const entry = hitCaptionAt(event.clientX, event.clientY);
     if (!entry) {
       if (activeEdit) {
