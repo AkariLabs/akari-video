@@ -80,8 +80,10 @@ import { clipLookForCut, sourceEffectsForCut, layerChromaEffects } from '/video-
 import { engineRenderTime, transitionAudioBoundaries, snapToCut } from '/timeline-read.js';
 import { applySelectionPayload, selectionLockedIds } from '/selection-data.js';
 import { createCaptionSelectController } from '/caption-select.js';
+import { setToolbarLabel, setupTransportToolbar } from '/transport-toolbar.js';
 
 captionOutlineRuntime().install(document);
+const toolbarMessages = window.__AKARI_PREVIEW_MESSAGES__?.toolbarCatalog ?? {};
 
 const SETTINGS_KEY = 'akari-preview-settings';
 function loadSettings() {
@@ -415,16 +417,6 @@ function setupAnnotationUi() {
   annotationController.init();
   if (annotationPanel) annotationPanel.setAttribute('aria-label', t('preview.previewAnnotations.ui.panelTitle'));
   if (annotationPanelTitle) annotationPanelTitle.textContent = t('preview.previewAnnotations.ui.panelTitle');
-  for (const [toggle, key] of [
-    [annotationPinToggle, 'preview.previewAnnotations.tool.pin'],
-    [annotationRangeToggle, 'preview.previewAnnotations.tool.range'],
-    [penToggle, 'preview.previewAnnotations.tool.pen'],
-  ]) {
-    if (!toggle) continue;
-    const label = t(key);
-    toggle.title = label;
-    toggle.setAttribute('aria-label', label);
-  }
   window.akari = window.akari || {};
   window.akari.annotationController = annotationController;
   document.addEventListener('keydown', event => annotationController?.handleKeydown(event), true);
@@ -2900,8 +2892,7 @@ function play() {
   if (frameEngineEnabled) {
     playToggle.innerHTML = pauseIcon;
     updateAudioStatus();
-    playToggle.setAttribute('aria-label', '一時停止');
-    playToggle.title = '一時停止';
+    setToolbarLabel(playToggle, toolbarMessages.pause);
     requestAnimationFrame(playbackLoop);
     return;
   }
@@ -2920,8 +2911,7 @@ function play() {
   if (!onStillImage) video.play();
   for (const lv of layerVideos) if (lv.visible && !lv.isFilter) lv.el.play();
   playToggle.innerHTML = pauseIcon;
-  playToggle.setAttribute('aria-label', '一時停止');
-  playToggle.title = '一時停止';
+  setToolbarLabel(playToggle, toolbarMessages.pause);
   requestAnimationFrame(playbackLoop);
 }
 
@@ -2955,8 +2945,7 @@ function pause() {
     finishPausingPlayback();
   }
   playToggle.innerHTML = playIcon;
-  playToggle.setAttribute('aria-label', '再生');
-  playToggle.title = '再生';
+  setToolbarLabel(playToggle, toolbarMessages.play);
 }
 
 let lastWallMs = 0;
@@ -3711,6 +3700,9 @@ seek.addEventListener('dblclick', () => { showCutInfoAt(Number(seek.value)); });
 const NON_TEXT_INPUT_TYPES = ['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image'];
 document.addEventListener('keydown', (e) => {
   if (e.target?.tagName === 'SELECT' || isTextEditingTarget(e.target)) return;
+  if (e.code === 'Space' && e.target?.closest?.('#toolbar-more, #toolbar-overflow button')) return;
+  if (e.target === zoomSlider && zoomSlider.closest('#toolbar-overflow')
+      && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.code)) return;
   // 断片のダブルクリック編集中（contenteditable）は文字入力とカーソル操作が優先。
   // ここを抜けないと ← → が「1 コマ戻す/送る」に取られてキャレットが動かず、
   // Space も再生トグルになって空白が打てない
@@ -3878,6 +3870,7 @@ indicatorBtn.addEventListener('click', () => {
   const h = indicatorPopup.hidden;
   indicatorPopup.hidden = !h;
   indicatorBtn.setAttribute('aria-pressed', String(!h));
+  indicatorBtn.setAttribute('aria-expanded', String(h));
   // h = 「閉じていた」= これから開く時に描画する（P2-8: 判定が反転していて開くと空白だった）
   if (h) renderIndicators();
 });
@@ -5554,5 +5547,6 @@ if (isOutputMode) {
   });
 }
 
+setupTransportToolbar(toolbarMessages);
 init();
 connectWs();

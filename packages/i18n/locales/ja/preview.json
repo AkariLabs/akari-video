@@ -809,5 +809,10 @@
   "preview.webUi.lock.parent": "親「{name}」がロック中です",
   "preview.webUi.lock.child": "中の「{name}」がロック中です",
   "preview.webUi.lock.background": "背景は画面に固定されています",
-  "preview.webUi.write.conflict": "ほかで変更されました。読み直してからやり直してください"
+  "preview.webUi.write.conflict": "ほかで変更されました。読み直してからやり直してください",
+  "preview.webUi.toolbar.timeline": "タイムライン",
+  "preview.webUi.toolbar.edit": "編集",
+  "preview.webUi.toolbar.record": "レビュー録音",
+  "preview.webUi.toolbar.indicator": "指標",
+  "preview.webUi.toolbar.more": "その他"
 }

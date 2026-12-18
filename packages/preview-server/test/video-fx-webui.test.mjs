@@ -307,6 +307,7 @@ test('audio.master is disclosed in the indicators popup', async (t) => {
   });
   // 指標は読み込み（init）の後に揃う。load 直後に押すと init と競争になり、開いた瞬間は「指標なし」になる
   await opened.page.waitForFunction(() => Boolean(window.akari?.videoFx));
+  await opened.page.click('#toolbar-more');
   await opened.page.click('#indicator-toggle');
   assert.match(await opened.page.locator('#indicator-popup').textContent(), /音声マスター処理/);
 });
@@ -318,6 +319,7 @@ test('forced rail failure collapses canvases, discloses LUT and keeps playback r
   t.after(async () => { await closeProject(opened); await browser.close(); });
   await opened.page.waitForFunction(() => document.getElementById('preview-video').readyState >= 2);
   assert.equal(await opened.page.locator('canvas.akari-video-fx-rail').count(), 0);
+  await opened.page.click('#toolbar-more');
   await opened.page.click('#indicator-toggle');
   assert.match(await opened.page.locator('#indicator-popup').textContent(), /LUT/);
   await opened.page.click('#play-toggle');
