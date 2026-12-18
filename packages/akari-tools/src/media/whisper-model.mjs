@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, statSync } from "node:fs";
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 // アプリの backend（esbuild の cjs 出力）にも束ねられるので、top-level await を含む ../i18n.mjs ではなく
@@ -37,9 +37,16 @@ export async function installWhisperModel({ homeDir = os.homedir(), env = proces
   if (existsSync(destination) && statSync(destination).isFile() && await sha256OfFile(destination) === model.sha256) {
     return { outcome: "unchanged", message: toolsText("tools.whisper.cli.alreadyReady", { path: destination }), path: destination };
   }
-  await mkdir(directory, { recursive: true });
-  const temporary = `${destination}.tmp-${process.pid}`;
+  let stage;
   try {
+    await mkdir(directory, { recursive: true });
+    stage = await mkdtemp(path.join(directory, ".whisper-download-"));
+  } catch (error) {
+    const message = toolsText("tools.whisper.cli.modelDirectoryFailed", { directory, error: error.message });
+    return { outcome: "failed", message, path: destination };
+  }
+  try {
+    const temporary = path.join(stage, "model");
     const response = await fetchImpl(model.url, { redirect: "follow" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const total = Number(response.headers?.get?.("content-length")) || undefined;
@@ -75,6 +82,6 @@ export async function installWhisperModel({ homeDir = os.homedir(), env = proces
   } catch (error) {
     return { outcome: "failed", message: toolsText("tools.whisper.cli.downloadFailed", { error: error instanceof Error ? error.message : String(error) }), path: destination };
   } finally {
-    await rm(temporary, { force: true });
+    await rm(stage, { recursive: true, force: true });
   }
 }

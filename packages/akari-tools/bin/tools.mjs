@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-import { t as toolsText } from '../../i18n/index.mjs';
+import { normalizeLanguage, t as toolsText } from '../../i18n/index.mjs';
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { isMainModule } from '../src/common/main-module.mjs';
-import { findWhisperBin, whisperModelCandidates, isWhisperModelExcluded, whisperToolsDir } from '../src/media/whisper-model-candidates.mjs';
+import { findWhisperBin, whisperBinOverride, whisperModelCandidates, isWhisperModelExcluded, whisperToolsDir } from '../src/media/whisper-model-candidates.mjs';
 import { WHISPER_MODEL, installWhisperModel } from '../src/media/whisper-model.mjs';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -316,31 +316,37 @@ export async function runToolsCli(argv, { env = process.env, homeDir = homedir()
 
 async function runWhisperCli(verb, json, { env, homeDir, stdout, stderr, fetchImpl, whisperModel, platform, arch, cwd, spawn,
     repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'), appBin }) {
-    const search = { env, homeDir, repoRoot, platform, arch, appBin };
+    const search = { env, homeDir, repoRoot, platform, arch, appBin, cwd, spawn };
     const linux = platform === 'linux';
-    const findUsableBin = () => {
-        const bin = findWhisperBin(search);
-        if (!bin) return null;
-        const help = spawn(resolve(bin), ['--help'], { env, stdio: 'ignore', timeout: 5000 });
-        return help.status === 0 ? bin : null;
-    };
+    const bin = linux ? findWhisperBin(search) : null;
+    const override = linux && !bin && whisperBinOverride(env);
+    const overrideError = override ? toolsText('tools.whisper.cli.invalidBinOverride', { name: override }) : null;
     if (verb === 'status') {
-        const bin = linux ? findUsableBin() : null;
         const model = whisperModelCandidates({ ...search, bin: bin ?? '' })
             .find(candidate => existsSync(candidate) && !isWhisperModelExcluded(candidate)) ?? null;
         const ready = Boolean(model && (!linux || bin));
-        const result = { state: ready ? 'ready' : 'missing', model, ...(linux ? { bin } : {}) };
+        const result = { state: ready ? 'ready' : 'missing', model, ...(linux ? { bin } : {}),
+            ...(overrideError ? { message: overrideError } : {}) };
         const modelStatus = model ? toolsText('tools.whisper.cli.statusReady', { path: model }) : toolsText('tools.whisper.cli.statusMissing');
-        const message = linux && !bin ? toolsText('tools.whisper.cli.statusBinMissing')
+        const message = linux && !bin ? overrideError ?? toolsText('tools.whisper.cli.statusBinMissing')
             : bin ? `${modelStatus}\n${toolsText('tools.whisper.cli.statusBinFound', { path: bin })}` : modelStatus;
         stdout.write(`${json ? JSON.stringify(result) : message}\n`);
         return ready ? 0 : 1;
     }
-    if (linux && !findUsableBin()) {
+    if (overrideError) {
+        stdout.write(`${json ? JSON.stringify({ ok: false, outcome: 'failed', message: overrideError }) : overrideError}\n`);
+        return 1;
+    }
+    if (linux && !bin) {
         const script = join(repoRoot, 'packages', 'media-bin', 'scripts', 'build-whisper.mjs');
         const outDir = resolve(whisperToolsDir(homeDir, env), 'bin');
-        const build = spawn(process.execPath, [script, '--out', outDir], { stdio: ['inherit', 2, 'inherit'], env, cwd });
-        if (build.status !== 0 || !findUsableBin()) {
+        const PATH = (env.PATH ?? '').split(':').filter(posix.isAbsolute).join(':');
+        if (!PATH) {
+            const language = env.AKARI_LANG ? normalizeLanguage(env.AKARI_LANG) : undefined;
+            stderr.write(`${toolsText('tools.whisper.cli.cmakeMissingLinux', {}, language)}\n`);
+        }
+        const build = PATH ? spawn(process.execPath, [script, '--out', outDir], { stdio: ['inherit', 2, 'inherit'], env: { ...env, PATH }, cwd }) : null;
+        if (build?.status !== 0 || !findWhisperBin(search)) {
             const message = toolsText('tools.whisper.cli.buildFailedLinux');
             stdout.write(`${json ? JSON.stringify({ ok: false, outcome: 'failed', message }) : message}\n`);
             return 1;

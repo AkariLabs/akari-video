@@ -112,6 +112,7 @@ Run `akari tools install whisper` once to build whisper-cli if needed and downlo
 The command works in headless containers and uses `~/.akari/tools/{bin,models}` by default.
 If your home is read-only, export `AKARI_HOME` pointing to a writable directory before setup and transcription.
 To put temporary build files on a different filesystem, set `AKARI_WHISPER_WORK_DIR` or `TMPDIR`.
+For long recordings, also set `TMPDIR` when running transcription to a writable directory with enough free space for the temporary WAV file.
 Retry with `akari media transcribe <media-file> --backend whisper-cpp`.
 
 ## Editing & data

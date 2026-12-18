@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -45,7 +46,7 @@ async function fixture(t, { target = "linux-x64", missing = [], helpStatus = () 
   };
   return {
     calls, log, outDir, root,
-    options: { outDir, target, env: {}, spawn, source, log: line => log.push(line),
+    options: { outDir, target, env: { PATH: "/usr/bin:/bin" }, spawn, source, log: line => log.push(line),
       downloadFile: async (_url, dest) => writeFileSync(dest, payload) },
   };
 }
@@ -60,6 +61,49 @@ test("Linux x64 and arm64 are eligible, while Windows and other Linux targets sk
     const f = await fixture(t);
     assert.deepEqual(await builder.buildWhisperCli({ ...f.options, target }), { supported: false, reason: "not-darwin" });
     assert.deepEqual(f.calls, []);
+  }
+});
+
+test("Linux builder never runs cmake from its working directory", { skip: process.platform === "win32" }, async t => {
+  const f = await fixture(t);
+  const missingDir = path.join(f.root, "missing");
+  const marker = path.join(f.root, "cmake-ran");
+  await writeFile(path.join(f.root, "cmake"), "#!/bin/sh\n: > cmake-ran\n", { mode: 0o755 });
+  for (const PATH of [`${missingDir}:`, `.:${missingDir}`, ":.", "", undefined]) {
+    await t.test(`PATH=${JSON.stringify(PATH)}`, async () => {
+      await rm(marker, { force: true });
+      const result = await builder.buildWhisperCli({
+        ...f.options,
+        env: { PATH, CC: path.join(missingDir, "cc") },
+        spawn: (command, args, options) => spawnSync(command, args, { ...options, cwd: f.root }),
+        downloadFile: () => assert.fail("unexpected download"),
+      });
+      assert.deepEqual(result, { supported: false, reason: "cmake-missing" });
+      await assert.rejects(stat(marker), { code: "ENOENT" });
+    });
+  }
+});
+
+test("Linux builder sanitizes PATH for every child process without mutating the caller environment", async t => {
+  const f = await fixture(t);
+  const env = { PATH: ":/tools/bin:.:relative::/usr/bin:", KEEP: "value" };
+  const result = await builder.buildWhisperCli({ ...f.options, portable: true, env, spawn(command, args, options) {
+    assert.equal(options.env.PATH, "/tools/bin:/usr/bin", command);
+    assert.equal(options.env.KEEP, "value", command);
+    return f.options.spawn(command, args);
+  } });
+  assert.equal(result.supported, true);
+  assert.equal(env.PATH, ":/tools/bin:.:relative::/usr/bin:");
+});
+
+test("missing CMake on Linux gives a localized pip hint without trying to install it", async t => {
+  for (const [AKARI_LANG, message] of [["en", /CMake was not found/], ["ja", /CMake が見つかりません/]]) {
+    const f = await fixture(t, { missing: ["cmake"] });
+    const result = await builder.buildWhisperCli({ ...f.options, env: { ...f.options.env, AKARI_LANG } });
+    assert.deepEqual(result, { supported: false, reason: "cmake-missing" });
+    assert.deepEqual(f.calls, [["cmake", ["--version"]]]);
+    assert.match(f.log.join("\n"), message);
+    assert.match(f.log.join("\n"), /\n[^\n]*python3 -m pip install --user cmake/);
   }
 });
 
@@ -89,6 +133,9 @@ test("native and portable builds use the requested output directory and distinct
       assert.ok(f.log.some(line => line.endsWith(validLdd[target])));
       assert.ok(configure.includes("-DGGML_OPENMP=OFF"));
       assert.ok(configure.includes("-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc"));
+      const march = target === "linux-x64" ? "x86-64" : "armv8-a";
+      assert.ok(configure.includes(`-DCMAKE_C_FLAGS=-march=${march}`));
+      assert.ok(configure.includes(`-DCMAKE_CXX_FLAGS=-march=${march}`));
       const archFlags = target === "linux-x64"
         ? ["-DGGML_SSE42=OFF", "-DGGML_AVX=OFF", "-DGGML_AVX2=OFF", "-DGGML_FMA=OFF", "-DGGML_F16C=OFF", "-DGGML_BMI2=OFF"]
         : ["-DGGML_CPU_ARM_ARCH=armv8-a"];
@@ -109,7 +156,7 @@ test("Linux extracts as the current user in the selected work directory and clea
   for (const choice of ["workDir", "AKARI_WHISPER_WORK_DIR", "TMPDIR"]) {
     const f = await fixture(t);
     const parent = path.join(f.root, choice);
-    const env = { TMPDIR: f.root };
+    const env = { ...f.options.env, TMPDIR: f.root };
     const options = { ...f.options, env };
     if (choice === "workDir") {
       options.workDir = parent;
