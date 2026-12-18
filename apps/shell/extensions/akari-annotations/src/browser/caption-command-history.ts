@@ -2,6 +2,8 @@ import { t } from '@akari-video/i18n';
 import type { WriteEditSnapshotRequest, WriteBackResult } from '../common/akari-annotations-protocol';
 import type { HistoryEntry } from './akari-edit-history-service';
 
+import { HistoryConflictError } from './caption-snapshot-write';
+
 type Version = { hash: string | null; text: string | null };
 export type CaptionCommandSnapshot = { written: string[]; roles?: { captions: string; edit?: string }; before: Record<string, Version>;
     after: Record<string, Version> };
@@ -28,7 +30,7 @@ export function captionCommandHistory(snapshot: CaptionCommandSnapshot, label: s
         const result = await write(request);
         if (result?.conflict) {
             await reload().catch(() => undefined);
-            throw new Error(t(kind === 'undo'
+            throw new HistoryConflictError(t(kind === 'undo'
                 ? 'annotations.captionCommandHistory.text.cannotUndoAfterOtherChanges'
                 : 'annotations.captionCommandHistory.text.cannotRedoAfterOtherChanges'));
         }

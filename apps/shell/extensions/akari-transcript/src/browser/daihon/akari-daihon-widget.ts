@@ -1,5 +1,5 @@
 import type { CaptionWriteSnapshot } from 'akari-annotations/lib/common/akari-annotations-protocol';
-import { writeCaptionSnapshot } from 'akari-annotations/lib/browser/caption-snapshot-write';
+import { HistoryConflictError, writeCaptionSnapshot } from 'akari-annotations/lib/browser/caption-snapshot-write';
 import { t } from '../transcript-text';
 import { formatDate, getLanguage, localizedPresetText, t as catalogText } from '@akari-video/i18n';
 import { PLACE_TEXT_COMMAND_ID } from 'akari-annotations/lib/common/place-text';
@@ -5924,7 +5924,7 @@ export class AkariDaihonWidget extends BaseWidget {
                     captionsUri: this.captionsUri!.toString(), editSource, captionsSource,
                     editBaseSource: expectedEdit, captionsBaseSource: expectedCaptions };
                 const result = await this.annotationsService.writeEditSnapshot(request);
-                if (result?.conflict) throw new Error(result.message);
+                if (result?.conflict) throw new HistoryConflictError(result.message);
                 if (refreshTimeline) this.refreshCutTimeline();
                 await this.reload();
             };

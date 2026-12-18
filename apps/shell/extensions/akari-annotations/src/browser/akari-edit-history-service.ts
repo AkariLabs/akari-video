@@ -5,6 +5,8 @@ import { injectable, postConstruct } from '@theia/core/shared/inversify';
 import { isEditableEventTarget } from 'akari-preview/lib/common/review-tool-mode';
 import type { PreviewCaptionWrite } from 'akari-preview/lib/common/preview-caption-write';
 
+import { HistoryConflictError } from './caption-snapshot-write';
+
 const HISTORY_LIMIT = 50;
 
 export interface HistoryEntry {
@@ -97,7 +99,7 @@ export class AkariEditHistoryService {
     pushPreviewCaptionWrite(change: PreviewCaptionWrite, io: PreviewCaptionHistoryIO): HistoryEntry {
         const restore = async (expected: string, content: string): Promise<void> => {
             if (await io.read(change.captionsUri) !== expected) {
-                throw new Error(t('annotations.editHistoryService.text.theSubtitleFileHasBeenChangedSince'));
+                throw new HistoryConflictError(t('annotations.editHistoryService.text.theSubtitleFileHasBeenChangedSince'));
             }
             await io.write(change, content);
         };
@@ -153,9 +155,10 @@ export class AkariEditHistoryService {
             } catch (error) {
                 const current = kind === 'undo' ? this.past : this.future;
                 const stillTop = generation === this.historyGeneration && current[current.length - 1] === entry;
-                const skipped = stillTop && this.failedExecution?.kind === kind && this.failedExecution.entry === entry;
+                const conflict = error instanceof HistoryConflictError;
+                const skipped = conflict && stillTop && this.failedExecution?.kind === kind && this.failedExecution.entry === entry;
                 if (skipped) current.pop();
-                this.failedExecution = stillTop && !skipped ? { kind, entry } : undefined;
+                this.failedExecution = conflict && stillTop && !skipped ? { kind, entry } : undefined;
                 this.onDidExecuteEmitter.fire({ kind, entry, error, ...(skipped ? { skipped: true } : {}) });
                 throw error;
             } finally {

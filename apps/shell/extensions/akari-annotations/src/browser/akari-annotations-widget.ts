@@ -554,7 +554,7 @@ import { AkariEditHistoryService, HistoryEntry, HistoryExecution } from './akari
 import { projectFileContentHash } from '@akari-video/edit-store';
 import { captionCommandHistory } from './caption-command-history';
 import type { CaptionWriteSnapshot } from '../common/akari-annotations-protocol';
-import { writeCaptionSnapshot } from './caption-snapshot-write';
+import { HistoryConflictError, writeCaptionSnapshot } from './caption-snapshot-write';
 import { offerCaptionLookMigration } from './caption-look-migration-offer';
 import { ReviewModel } from './review-model';
 import {
@@ -5555,7 +5555,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 }
             };
             const result = await this.annotationsService.writeEditSnapshot(request);
-            if (result?.conflict) throw new Error(result.message);
+            if (result?.conflict) throw new HistoryConflictError(result.message);
             await this.reloadEdit();
             await this.reloadCaptions();
         };
@@ -16351,7 +16351,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
             } } : {})
         });
         if (result?.conflict) {
-            throw new Error(captionsSource === undefined ? t('annotations.timeline.history.editSnapshotConflict') : result.message);
+            throw new HistoryConflictError(captionsSource === undefined ? t('annotations.timeline.history.editSnapshotConflict') : result.message);
         }
     }
 

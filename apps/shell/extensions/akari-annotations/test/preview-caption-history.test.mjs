@@ -189,9 +189,9 @@ function snapshotWidget() {
         assert.ok(start >= 0, name);
         return source.slice(start, source.indexOf('\n    }', start) + 6);
     };
-    return new Function('edit_store_3', 'edit_store_7', 'edit_v2_mutations_1',
+    return new Function('edit_store_3', 'edit_store_7', 'edit_v2_mutations_1', 'caption_snapshot_write_1',
         `return class { ${method('performEditMutation')} ${method('writeEditSnapshotGuarded')} }`)(
-        editStore, editStore, editMutations);
+        editStore, editStore, editMutations, captionSnapshotWrite);
 }
 
 async function snapshotFixture(t) {

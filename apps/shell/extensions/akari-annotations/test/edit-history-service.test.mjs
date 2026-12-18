@@ -3,6 +3,8 @@ import test from 'node:test';
 
 import { AkariEditHistoryService } from '../lib/browser/akari-edit-history-service.js';
 
+import { HistoryConflictError } from '../lib/browser/caption-snapshot-write.js';
+
 function historyEntry(label, calls = []) {
     return {
         label,
@@ -211,7 +213,7 @@ test('entry.redo が reject すると redo も reject し past へ積まない',
 
 test('保存の競合が解消したら同じ Undo と Redo を再試行できる', async () => {
     const service = new AkariEditHistoryService();
-    const error = new Error('conflict');
+    const error = new HistoryConflictError('conflict');
     let blocked = true;
     let applied = true;
     const entry = service.push({
@@ -342,4 +344,35 @@ test('keydown は ⌘Z・⌘⇧Z を処理し、編集中の要素では何も�
             delete globalThis.document;
         }
     }
+});
+
+test('temporary write failures keep the Undo and Redo entry available for retry', async () => {
+    const history = new AkariEditHistoryService();
+    const first = new Error('project write lock timed out');
+    const second = new Error('read failed');
+    let errors = [first, second];
+    let disk = 'after';
+    const write = async value => {
+        const error = errors.shift();
+        if (error) throw error;
+        disk = value;
+    };
+    const entry = history.push({ label: 'edit', undo: () => write('before'), redo: () => write('after') });
+    const executions = [];
+    history.onDidExecute(event => executions.push(event));
+
+    await assert.rejects(history.undo(), first);
+    await assert.rejects(history.undo(), second);
+    assert.equal(history.isTop(entry), true);
+    assert.equal(disk, 'after');
+    await history.undo();
+    assert.equal(disk, 'before');
+    errors = [first, second];
+    await assert.rejects(history.redo(), first);
+    await assert.rejects(history.redo(), second);
+    assert.equal(history.canRedo, true);
+    assert.equal(disk, 'before');
+    await history.redo();
+    assert.equal(disk, 'after');
+    assert.equal(executions.some(event => event.skipped), false);
 });
