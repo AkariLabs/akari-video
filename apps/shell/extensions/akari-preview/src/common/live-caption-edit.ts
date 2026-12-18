@@ -33,6 +33,31 @@ export class LiveCaptionEdit {
         this.input(value);
     }
 
+    committableValue(value: string): string {
+        return this.composing ? this.latest : value;
+    }
+
+    async writeRange(value: string, write: () => Promise<void>): Promise<boolean> {
+        if (this.stopped || this.composing || !value.trim()) return false;
+        // The range write includes this exact text. Any older unsent draft is obsolete.
+        this.latest = value;
+        this.stablePending = undefined;
+        this.firstPending = undefined;
+        this.clearTimer();
+        await this.queueWrite(value, write);
+        return true;
+    }
+
+    private queueWrite(value: string, write: () => Promise<void>): Promise<void> {
+        const pending = this.writing ? this.writing.then(write) : write();
+        this.writing = pending;
+        const clear = (): void => {
+            if (this.writing === pending) this.writing = undefined;
+        };
+        void pending.then(() => { this.saved = value; clear(); }, clear);
+        return pending;
+    }
+
     private schedule(): void {
         if (!this.latest.trim() || this.latest === this.saved) return;
         if (this.firstPending === undefined) this.firstPending = this.now();
@@ -54,14 +79,13 @@ export class LiveCaptionEdit {
         this.stablePending = undefined;
         if ((this.composing && !hadStable) || !value.trim() || value === this.saved) return;
         this.firstPending = undefined;
-        this.writing = this.write(value);
-        try { await this.writing; this.saved = value; }
-        finally { this.writing = undefined; }
+        await this.queueWrite(value, () => this.write(value));
         if (this.stablePending !== undefined || (this.latest !== this.saved && !this.composing)) await this.flush();
     }
 
     async finish(value: string): Promise<boolean> {
         this.stopped = true;
+        this.composing = false;
         this.latest = value;
         this.stablePending = undefined;
         if (!value.trim()) { this.clearTimer(); if (this.writing) await this.writing; return false; }
@@ -74,7 +98,8 @@ export class LiveCaptionEdit {
         this.clearTimer();
         this.composing = false;
         this.stablePending = undefined;
-        this.latest = this.original;
-        await this.flush();
+        // The host restores the saved snapshot after outstanding writes settle.
+        this.latest = '';
+        await this.writing;
     }
 }
