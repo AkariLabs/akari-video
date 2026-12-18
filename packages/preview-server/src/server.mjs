@@ -1170,7 +1170,7 @@ async function writeWithHistory(label, write) {
         // Read the committed generation before releasing the shared write lock.
         historyHashes = Object.fromEntries(Object.keys(HASH_HEADER).map(name =>
           [name, hashOrNull(readBytesOrNull(path.join(projectRoot, name))) ?? 'none']));
-        lastPublishedJsonHashes = historyHashes;
+        lastPublishedJsonHashes = new Map(Object.entries(historyHashes));
         if (publish) snapshot = await publish();
       } catch (error) {
         console.error('[history] 退避に失敗しました', error.message);
@@ -2225,7 +2225,7 @@ wss.on('seek', (msg, socket) => {
 // 原因は (a) PUT 自身の通知 (b) atomic 書き込み（tmp + rename）が watch を複数回発火させること。
 // 自分で書いた直後の watch イベントは PUT が既に通知済みなので捨て、残りはまとめて 1 回にする。
 let selfWriteAt = 0;
-let lastPublishedJsonHashes = null;
+let lastPublishedJsonHashes = new Map();
 const selfWrittenPaths = new Map();
 function markSelfWrite(changedPath) {
   selfWriteAt = Date.now();
@@ -2251,8 +2251,10 @@ function scheduleReload(changedPath, overlayIds = []) {
     if (Date.now() - selfWriteAt < 1000) return;
     try {
       const hash = hashOrNull(readBytesOrNull(path.join(projectRoot, changedPath))) ?? 'none';
-      if (lastPublishedJsonHashes?.[changedPath] === hash) return;
+      if (lastPublishedJsonHashes.get(changedPath) === hash) return;
     } catch { /* Report changes that cannot be read. */ }
+    // A later external undo may restore the bytes from our last save.
+    lastPublishedJsonHashes.delete(changedPath);
   }
   changedReloadPaths.add(changedPath);
   for (const id of overlayIds) changedOverlayIds.add(String(id));

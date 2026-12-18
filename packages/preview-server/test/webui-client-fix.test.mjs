@@ -184,6 +184,50 @@ test('保存の応答は履歴の状態を返し、通知には送った操作 I
   assert.equal('opId' in badBroadcast, false);
 });
 
+for (const { name, route, body, notification, change } of [
+  {
+    name: 'edit.json', route: '/api/item-write', notification: 'reload',
+    body: { kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 12 } } },
+    change: doc => { doc.output.width += 2; },
+  },
+  {
+    name: 'captions.json', route: '/api/caption-write', notification: 'captions-reload',
+    body: { captionId: 'c-0001', patch: { text: 'Web の保存' } },
+    change: doc => { doc.captions[0].text = '外部の保存'; },
+  },
+]) {
+  test(`${name} は外部変更の後に Web の直近の保存と同じ内容へ戻っても通知する`, async (t) => {
+    const env = await makeServer(t);
+    if (!env) return;
+    const socket = await openSocket(env.port);
+    t.after(() => socket.close());
+    const file = path.join(env.project, name);
+    const isWatchReload = message => message.type === 'reload' && message.changedPaths?.includes(name);
+
+    const saved = await post(env.base, route, body, { 'x-akari-op-id': 'web-save' });
+    assert.equal(saved.status, 200, await saved.text());
+    await socket.next(message => message.type === notification && message.opId === 'web-save');
+    const stateA = await readFile(file);
+
+    // Give the watch events from the Web write time to arrive and check for a duplicate reload.
+    await assert.rejects(socket.next(isWatchReload, 1250), /timed out waiting for a broadcast/u);
+    const stateB = JSON.parse(stateA.toString('utf8'));
+    change(stateB);
+    await writeFile(file, JSON.stringify(stateB));
+    const externalChange = await socket.next(isWatchReload).catch(error => {
+      throw new Error('外部の状態 B の通知が届かない', { cause: error });
+    });
+    assert.equal(externalChange.opId, undefined);
+
+    await writeFile(file, stateA);
+    const externalUndo = await socket.next(message => isWatchReload(message) && message !== externalChange).catch(error => {
+      throw new Error('外部で状態 A に戻した通知が届かない', { cause: error });
+    });
+    assert.equal(externalUndo.opId, undefined);
+    assert.deepEqual(await readFile(file), stateA);
+  });
+}
+
 // --- 字幕の表示用の文字と部分装飾 ---
 
 test('字幕の文字の変更で表示用の文字と部分装飾が消える書き込みは拒否し、原文＝表示文字の行は装飾を保って通す', async (t) => {
