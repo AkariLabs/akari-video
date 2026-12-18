@@ -223,18 +223,74 @@ test('Linux doctor follows a reachable PATH symlink before walking to its parent
   assert.deepEqual(report.path, { cli_shim_dir: desktopBin, on_path: true, entry_exists: true });
 });
 
-test('Linux doctor advises reinstalling when neither directory has a usable CLI entry point', { skip: process.platform === 'win32' }, async (t) => {
-  const { options } = await fixture(t, { managed: true });
-  const home = options.env.AKARI_HOME;
-  const desktopBin = join(home, 'cli', 'bin');
-  await put(join(home, 'bin', 'akari'), '', 0o644);
-  await mkdir(desktopBin, { recursive: true });
-  options.env.PATH = `${options.env.PATH}:${desktopBin}`;
-  const report = await resolveDoctorReport(options);
-  assert.deepEqual(report.path, { cli_shim_dir: desktopBin, on_path: false, entry_exists: false });
-  assert.doesNotMatch(report.next_steps.join('\n'), /PATH/u);
-  assert.match(report.next_steps.join('\n'), /Reinstall AKARI Video/u);
+for (const platform of ['darwin', 'linux', 'win32']) {
+  test(`${platform} doctor omits PATH guidance when no known entry point exists`, async (t) => {
+    const { options, installRefPath } = await fixture(t, { managed: true });
+    const home = options.env.AKARI_HOME;
+    const desktopBin = join(home, 'cli', 'bin');
+    options.platform = platform;
+    options.gpuLauncher = { tier: 3, reason: 'Electron unavailable' };
+    await writeFile(installRefPath, 'v1.2.3\n');
+    // The old PATH check accepted this directory even though it held no shim.
+    await mkdir(desktopBin, { recursive: true });
+    options.env.PATH = desktopBin;
+    if (platform === 'linux' && process.platform !== 'win32') {
+      await put(join(home, 'bin', 'akari'), '', 0o644);
+    }
+
+    const report = await resolveDoctorReport(options);
+    assert.deepEqual(report.next_steps, []);
+    assert.deepEqual(report.path, { cli_shim_dir: desktopBin, on_path: false, entry_exists: false });
+  });
+}
+
+test('npm .bin/akari runs doctor without advice about unknown entry points', { skip: process.platform === 'win32' }, async (t) => {
+  const { root, options, installRefPath } = await fixture(t, { managed: true });
+  await writeFile(installRefPath, 'v1.2.3\n');
+  const launcher = join(root, 'node_modules', 'akari-video');
+  const entry = join(launcher, 'bin', 'akari.mjs');
+  const npmBin = join(root, 'node_modules', '.bin');
+  const shim = join(npmBin, 'akari');
+  await cp(new URL('../src/', import.meta.url), join(launcher, 'src'), { recursive: true });
+  await cp(new URL('../../i18n/', import.meta.url), join(launcher, 'vendor', 'packages', 'i18n'), { recursive: true });
+  await put(entry, `#!/usr/bin/env node
+import { runDoctorCommand } from '../src/doctor-command.mjs';
+const { exitCode } = await runDoctorCommand(process.argv.slice(3), {
+  platform: 'darwin', cliVersion: '1.2.3', defaultAppResources: [],
+  gpuLauncher: { tier: 3, reason: 'Electron unavailable' },
 });
+process.exitCode = exitCode;
+`, 0o755);
+  await mkdir(npmBin);
+  await symlink(entry, shim);
+  await symlink(process.execPath, join(root, 'node'));
+  const env = { ...options.env, PATH: `${npmBin}:${root}`, AKARI_LANG: 'en' };
+  const { status, stdout, stderr } = spawnSync(shim, ['doctor', '--json'], { env, encoding: 'utf8' });
+  assert.equal(status, 0, stdout + stderr);
+  const report = JSON.parse(stdout);
+  assert.equal(report.cli.entry_path, shim);
+  assert.equal(report.verdict, 'ok');
+  assert.deepEqual(report.next_steps, []);
+  assert.deepEqual(report.path, {
+    cli_shim_dir: join(options.env.AKARI_HOME, 'cli', 'bin'), on_path: false, entry_exists: false,
+  });
+});
+
+for (const pathOrder of [['checkout'], ['checkout', 'desktop'], ['desktop', 'checkout']]) {
+  test(`Windows doctor finds checkout akari.cmd (PATH: ${pathOrder.join(', ')})`, async (t) => {
+    const { options, packages } = await fixture(t);
+    const bins = { checkout: dirname(packages), desktop: join(options.env.AKARI_HOME, 'cli', 'bin') };
+    for (const name of pathOrder) await put(join(bins[name], 'akari.cmd'), '@echo off\n', 0o755);
+    options.platform = 'win32';
+    options.gpuLauncher = { tier: 3, reason: 'Electron unavailable' };
+    options.env.PATH = pathOrder.map((name) => bins[name]).join(';');
+
+    const report = await resolveDoctorReport(options);
+    assert.equal(report.verdict, 'ok');
+    assert.deepEqual(report.next_steps, []);
+    assert.deepEqual(report.path, { cli_shim_dir: bins[pathOrder[0]], on_path: true, entry_exists: true });
+  });
+}
 
 for (const hasDesktopShim of [false, true]) {
   test(`Windows doctor ignores POSIX installer shims (desktop shim: ${hasDesktopShim})`, async (t) => {
@@ -720,8 +776,8 @@ test('B4: Linux diagnoses a stored non-release install ref without the installat
 
 // Byte-for-byte snapshots for non-Linux reports with no installed shim, using POSIX fixture paths.
 for (const [platform, jsonHash] of [
-  ['darwin', '083f6e758e46ee837941372a84dfae779d22167fbeeec686124ae111775649e7'],
-  ['win32', '3fee4f8066b185ee41a3111afe8414b6bca16301f70305efee1d1efcba64520a'],
+  ['darwin', '3b86523da95a33532e04be2a5147e82767b06808e5cab911d70a9cf181d6f7ed'],
+  ['win32', '0d38e8177109d9b69c44bc73503a8b9b822623b550bf2b48974b62144cfd8fa8'],
 ]) {
   test(`${platform} doctor JSON and text match the snapshots without a CLI shim`, { skip: process.platform === 'win32' }, async () => {
     const options = {
@@ -739,7 +795,7 @@ for (const [platform, jsonHash] of [
     };
     for (const [args, hash] of [
       [['--json'], jsonHash],
-      [[], '6622cd8619b116c7096c5419bfda81b9d768956afb50667621d0e0e91c0d78c0'],
+      [[], 'ea83ca1646bd64d8530d6dc333f0ef14e92f6757585d55565279271c5109b4af'],
     ]) {
       const result = await runDoctorCommand(args, {
         ...options, log: (output) => assert.equal(createHash('sha256').update(output).digest('hex'), hash),

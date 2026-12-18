@@ -193,7 +193,7 @@ export async function resolveDoctorReport(options = {}) {
     ffprobe: mediaBin.ffprobe,
     gpu_export: gpuExport,
     fal_key: falKey,
-    path: describeCliPath(akariHome, pathEnv, platform),
+    path: describeCliPath(akariHome, pathEnv, platform, options.launcherDirectory ?? THIS_DIRECTORY),
   };
   let exportLauncher;
   if (platform === 'linux') {
@@ -544,11 +544,13 @@ function describeMediaExecutable(executable) {
   return { path: executable, origin: normalized.includes('/media-bin/') ? 'media-bin' : 'path' };
 }
 
-function describeCliPath(akariHome, pathEnv, platform) {
+function describeCliPath(akariHome, pathEnv, platform, launcherDirectory) {
   const windows = platform === 'win32';
   const desktopBin = join(akariHome, 'cli', 'bin');
   const entryName = windows ? 'akari.cmd' : 'akari';
   const candidates = windows ? [desktopBin] : [join(akariHome, 'bin'), desktopBin];
+  const checkout = windows ? launcherCheckout(launcherDirectory) : null;
+  if (checkout) candidates.push(checkout);
   const installed = candidates.filter((directory) => isExecutableFile(join(directory, entryName)));
   if (installed.length === 0) return { cli_shim_dir: desktopBin, on_path: false, entry_exists: false };
 
@@ -609,10 +611,8 @@ function doctorNextSteps(report, exportLauncher) {
   if (missingLibraries?.length) {
     steps.push(cliText('cli.doctor.steps.electronMissingLibs', { names: missingLibraries.join(', ') }));
   }
-  if (!report.path.on_path) {
-    steps.push(report.path.entry_exists
-      ? cliText('cli.doctor.steps.pathMissing', { directory: report.path.cli_shim_dir })
-      : cliText('cli.doctor.steps.cliEntryMissing'));
+  if (report.path.entry_exists && !report.path.on_path) {
+    steps.push(cliText('cli.doctor.steps.pathMissing', { directory: report.path.cli_shim_dir }));
   }
   if (report.fal_key?.source === 'missing') {
     steps.push(cliText('cli.doctor.steps.falMissing'));
