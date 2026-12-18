@@ -696,6 +696,18 @@
         engine: window.akari.engine ?? null
       };
     }
+    function isLockedId(id) {
+      const locked = window.akari.lockedIds;
+      if (id === void 0 || id === null || !locked?.has) return false;
+      const tree = Array.isArray(window.akari.state?.summary?.tree) ? window.akari.state.summary.tree : [];
+      const seen = /* @__PURE__ */ new Set();
+      for (let current = String(id); current && !seen.has(current); ) {
+        if (locked.has(current)) return true;
+        seen.add(current);
+        current = tree.find((node) => node?.id === current)?.parentId ?? null;
+      }
+      return false;
+    }
     function enqueueWrite(context, overlayId, patch, kind) {
       const generation = ++writeGeneration;
       const promise = writeTail.then(() => {
@@ -1417,17 +1429,6 @@
     }
     function isBackgroundRole(container) {
       return Boolean(container?.dataset?.role === "background");
-    }
-    function isLockedId(id) {
-      const locked = window.akari.lockedIds;
-      if (id === void 0 || id === null || !locked?.has) return false;
-      const seen = /* @__PURE__ */ new Set();
-      for (let current = String(id); current && !seen.has(current); ) {
-        if (locked.has(current)) return true;
-        seen.add(current);
-        current = treeNode(current)?.parentId ?? null;
-      }
-      return false;
     }
     function isLockedItem(container) {
       return isBackgroundRole(container) || isLockedId(container?.dataset?.overlayId);

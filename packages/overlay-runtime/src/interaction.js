@@ -743,6 +743,21 @@ function elementBoxCompanions(style, parentStyle, width, height) {
     };
   }
 
+  // edit.json の locked（とロックしたグループ・部品袋の中）。選択の木（window.akari.state.summary.tree）の
+  // 親をたどる。書き込みの手前でも使うので、この関数だけで完結させる。
+  function isLockedId(id) {
+    const locked = window.akari.lockedIds;
+    if (id === undefined || id === null || !locked?.has) return false;
+    const tree = Array.isArray(window.akari.state?.summary?.tree) ? window.akari.state.summary.tree : [];
+    const seen = new Set();
+    for (let current = String(id); current && !seen.has(current);) {
+      if (locked.has(current)) return true;
+      seen.add(current);
+      current = tree.find(node => node?.id === current)?.parentId ?? null;
+    }
+    return false;
+  }
+
   function enqueueWrite(context, overlayId, patch, kind) {
     const generation = ++writeGeneration;
     const promise = writeTail.then(() => {
@@ -1633,18 +1648,7 @@ function elementBoxCompanions(style, parentStyle, width, height) {
   }
 
   // edit.json の locked も「選べるが動かせない」（シェルは window.akari.lockedIds に id を置く）。
-  // ロックしたグループ・部品袋の中の部品も、親のロックに従って動かさない。
-  function isLockedId(id) {
-    const locked = window.akari.lockedIds;
-    if (id === undefined || id === null || !locked?.has) return false;
-    const seen = new Set();
-    for (let current = String(id); current && !seen.has(current);) {
-      if (locked.has(current)) return true;
-      seen.add(current);
-      current = treeNode(current)?.parentId ?? null;
-    }
-    return false;
-  }
+  // ロックしたグループ・部品袋の中の部品も、親のロックに従って動かさない（isLockedId）。
   function isLockedItem(container) {
     return isBackgroundRole(container) || isLockedId(container?.dataset?.overlayId);
   }
