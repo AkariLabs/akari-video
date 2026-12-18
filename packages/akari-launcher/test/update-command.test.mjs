@@ -110,7 +110,7 @@ test('install-ref の未記録と破損を区別し、破損時は --force の�
     assert.ok(!missing.lines.some((line) => line.includes('壊れています')));
 
     await mkdir(join(env.AKARI_HOME, 'app'), { recursive: true });
-    await writeFile(resolveInstallRefPath(env), 'nightly\n', 'utf8');
+    await writeFile(resolveInstallRefPath(env), 'invalid ref!\n', 'utf8');
     // stable 設定ではキャッシュ内の beta フィードを捨てる仕様。
     // リポ自身が beta 版でも修復経路を検査できるよう、安定版を明示して揃える。
     const feed = {
@@ -143,6 +143,23 @@ test('install-ref の未記録と破損を区別し、破損時は --force の�
     });
     assert.equal(repaired.applied, true);
     assert.equal(applied, true, '破損 install-ref も管理本体として --force の修復対象になること');
+  });
+});
+
+test('akari update: Linux では非リリースの install-ref を表示し、修復を案内しない', async () => {
+  await withScratchHome(async (env) => {
+    await mkdir(join(env.AKARI_HOME, 'app'), { recursive: true });
+    await writeFile(resolveInstallRefPath(env), 'nightly\n', 'utf8');
+    const { log, lines } = collectLogs();
+
+    const result = await runUpdateCommand([], {
+      log, env, platform: 'linux', cliVersion: STABLE_CLI_VERSION, fetchImpl: OFFLINE_FETCH
+    });
+
+    assert.equal(result.exitCode, 0);
+    assert.ok(lines.includes('リリース版の代わりに nightly を導入済み'));
+    assert.ok(!lines.some((line) => line.includes('本体版を判定できません')));
+    assert.ok(!lines.some((line) => line.includes('akari update --force')));
   });
 });
 
