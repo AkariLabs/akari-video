@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
@@ -46,15 +46,8 @@ async function fixture(t, { managed = false } = {}) {
   await put(join(dirname(electron), 'version'), 'v39.8.7\n');
   await put(join(dirname(electron), 'LICENSE'));
   await put(join(dirname(electron), 'LICENSES.chromium.html'));
-  const gpuRunner = 'gpu-export/src/runner.mjs';
-  const osrRunner = 'osr-export/src/runner.mjs';
-  for (const file of [
-    gpuRunner, osrRunner, 'osr-export/src/gpu-preference.mjs', 'gpu-export/src/bitrate.mjs',
-    'render-cut/src/encode-preset.mjs', 'render-cut/src/i18n.mjs',
-    'media-bin/src/index.mjs', 'media-bin/src/binary-manifest.mjs',
-  ]) {
-    await mkdir(dirname(join(packages, file)), { recursive: true });
-    await copyFile(new URL(`../../${file}`, import.meta.url), join(packages, file));
+  for (const name of ['gpu-export', 'osr-export', 'render-cut', 'media-bin']) {
+    await cp(new URL(`../../${name}/src/`, import.meta.url), join(packages, name, 'src'), { recursive: true });
   }
   const env = { AKARI_HOME: home, AKARI_CREDENTIALS_FILE: join(root, 'credentials.env'), PATH: root, FAL_KEY: 'fixture' };
   return {
@@ -70,7 +63,7 @@ async function fixture(t, { managed = false } = {}) {
         resolveFfmpeg: () => join(root, 'ffmpeg'), resolveFfprobe: () => join(root, 'ffprobe'),
       }),
       resolveGpuLauncher: async (options) => {
-        const { resolveGpuLauncher } = await import(pathToFileURL(join(packages, gpuRunner)).href);
+        const { resolveGpuLauncher } = await import(pathToFileURL(join(packages, 'gpu-export', 'src', 'runner.mjs')).href);
         return resolveGpuLauncher(options);
       },
       linuxProbes: {

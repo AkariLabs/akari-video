@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -165,11 +165,8 @@ async function fixture(t, { missing = '', oldLauncher = false, archiveLink = '',
   // The scaffold script is byte-identical to the entry point in older releases.
   const entry = oldLauncher ? 'templates/project-default/akari.sh' : 'akari.sh';
   await copyFile(join(repo, entry), join(source, 'akari.sh'));
-  const runner = 'packages/osr-export/src';
-  await mkdir(join(source, runner), { recursive: true });
-  for (const file of ['runner.mjs', 'gpu-preference.mjs']) {
-    await copyFile(join(repo, runner, file), join(source, runner, file));
-  }
+  const osrSource = 'packages/osr-export/src';
+  await cp(join(repo, osrSource), join(source, osrSource), { recursive: true });
   if (archiveLink) {
     const entry = join(source, archiveLink);
     const target = join(root, 'link-target');
