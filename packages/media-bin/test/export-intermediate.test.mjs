@@ -128,9 +128,11 @@ function inspect(file) {
   return JSON.parse(command("ffprobe", ["-v", "error", "-show_streams", "-show_packets", "-of", "json", file]));
 }
 
-for (const [name, inputDuration, outputDuration, inputContainer, outputContainer, inputFrames, outputFrames, reportDifference] of [
+for (const [name, inputDuration, outputDuration, inputContainer, outputContainer, inputFrames, outputFrames, reportDifference, rate = "30/1"] of [
   ["30 fps phone recording with a 3.333 ms difference", "8.931667", "8.935", "8.931667", "8.935", 270, 269, false],
   ["one frame of duration and count difference", "9", "9.033333", "9", "9.034", 270, 271, false],
+  ["exactly one frame of duration difference at 25 fps", "1", "1.04", "1", "1.04", 25, 25, false, "25/1"],
+  ["one microsecond beyond one frame at 25 fps", "1", "1.040001", "1", "1.040001", 25, 25, true, "25/1"],
   ["no source stream duration and differing container durations", undefined, "9", "9.100", "9.004", 270, 270, false],
   ["VFR with a longer output stream duration", "0.533333", "0.600000", "0.610", "0.610", 15, 15, true],
   ["two extra frames and a longer stream", "9", "10.2", "9", "10.2", 270, 272, true],
@@ -152,7 +154,7 @@ for (const [name, inputDuration, outputDuration, inputContainer, outputContainer
             streams: [
               { ...(original ? hevc : h264), codec_type: "video",
                 duration: original ? inputDuration : outputDuration, nb_frames: original ? inputFrames : outputFrames,
-                avg_frame_rate: "30/1", r_frame_rate: "30/1", time_base: "1/30000" },
+                avg_frame_rate: rate, r_frame_rate: rate, time_base: "1/30000" },
               { codec_name: "aac", codec_type: "audio" },
             ],
             format: { duration: original ? inputContainer : outputContainer },
@@ -392,6 +394,35 @@ test("rechecking cached HEVC uses the source frame count from generation when me
   assert.equal(encodes, 2);
 });
 
+test("rebuilds an export intermediate whose cache metadata predates the source frame count", async t => {
+  const { input, ...options } = fixture(t);
+  let encodes = 0;
+  let counts = 0;
+  const run = () => ensureColorIntake(input, {
+    ...linux, ...options,
+    probeVideo: (file, { countFrames }) => {
+      if (file !== input) return h264;
+      if (countFrames) counts += 1;
+      return { ...hevc, nb_frames: "N/A", ...(countFrames ? { nb_read_frames: "10" } : {}) };
+    },
+    runFfmpegImpl: args => { encodes += 1; writeFileSync(args.at(-1), "encoded"); },
+  });
+  const first = await run();
+  assert.equal(first.ok, true, first.reason);
+  const metaPath = `${first.outputPath}.json`;
+  const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+  assert.equal(meta.sourceFrames, 10);
+  delete meta.sourceFrames;
+  writeFileSync(metaPath, JSON.stringify(meta));
+
+  const rebuilt = await run();
+  assert.equal(rebuilt.ok, true, rebuilt.reason);
+  assert.equal(rebuilt.applied, true);
+  assert.equal(encodes, 2);
+  assert.equal(counts, 2);
+  assert.equal((await run()).reason, "cached");
+});
+
 test("Linux export never transcodes a source used only in an audio lane", async t => {
   const { input, projectRoot } = fixture(t);
   const edit = {
@@ -501,6 +532,7 @@ test("cache retains the applied ALAC fallback and rotation remux settings", asyn
 
 for (const [field, invalid, expectedError, duration = 1] of [
   ["duration", 8, /duration.*expected 9, got 8/u, 9],
+  ["duration", 0.4, /duration.*expected 1\.4, got 0\.4/u, 1.4],
   ["duration", 38, /duration.*expected 40, got 38/u, 40],
   ["nb_frames", "8", /nb_frames.*expected 10, got 8/u],
   ["nb_frames", "5", /nb_frames.*expected 10, got 5/u],
