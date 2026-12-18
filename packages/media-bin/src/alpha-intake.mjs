@@ -10,7 +10,7 @@ import { ensureMask, probeAlphaSource } from "../../../skills/analyze-footage/bi
 import { MASK_CRF, MASK_FORMAT } from "../../../skills/analyze-footage/bin/person-matte/mask-format.mjs";
 import { hasProjectAkariDirectory } from "../../asset-resolver/src/project-root.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "./index.mjs";
-import { addIntakeProtectedPath, normalizeIntakeProtectedPaths, resolveIntakeProtectedPaths, canonicalIntakePath, inspectIntakeTarget, inspectTerminalFile, intakeMetaPath, versionedIntakePath } from "./intake-target.mjs";
+import { addIntakeProtectedPath, normalizeIntakeProtectedPaths, resolveIntakeProtectedPaths, canonicalIntakePath, inspectIntakeTarget, inspectTerminalFile, intakeMetaPath, isProtectedIntakeTarget, versionedIntakePath } from "./intake-target.mjs";
 import { inspectColorIntakeCacheDirectory } from "./color-intake.mjs";
 
 // ベイク部品（telop.baked など、ベイク由来のレイヤー）のアルファ取り込み失敗の理由コード。
@@ -79,13 +79,14 @@ function inputDecoderArguments(source) {
   return [];
 }
 
-function probeVideo(filePath, ffprobe) {
+function probeVideo(filePath, ffprobe, { countFrames = true } = {}) {
   const status = inspectTerminalFile(filePath);
   if (status.state !== "file") {
     throw new Error(`映像ファイルが通常ファイルではありません: ${filePath}${status.reason ? ` (${status.reason})` : ""}`);
   }
   const result = run(ffprobe, [
-    "-v", "error", "-select_streams", "v:0", "-count_frames",
+    "-v", "error", "-select_streams", "v:0",
+    ...(countFrames ? ["-count_frames"] : []),
     "-show_entries", "stream=codec_name,profile,pix_fmt,color_range,width,height,r_frame_rate,nb_frames,nb_read_frames,start_pts,duration",
     "-of", "json", filePath,
   ]);
@@ -366,6 +367,40 @@ function hasAmbiguousLegacySource(input) {
       && canonicalIntakePath(path.join(dir, entry)) !== actualInput);
 }
 
+// Successful legacy checks are immutable and tied to both file identities.
+function legacyConfirmation(input, output, kind, projectRoot, protectedPaths) {
+  const cacheDir = path.join(projectRoot, ".akari", "cache", "media");
+  if (!inspectColorIntakeCacheDirectory(projectRoot, cacheDir).safe) return null;
+  const stamp = (file) => {
+    const stat = fs.statSync(file, { bigint: true });
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String);
+  };
+  const content = JSON.stringify({
+    version: 1,
+    kind,
+    input: canonicalIntakePath(input),
+    output: canonicalIntakePath(output),
+    inputStat: stamp(input),
+    outputStat: stamp(output),
+  });
+  const key = createHash("sha256").update(content).digest("hex");
+  const record = path.join(cacheDir, `alpha-legacy-${key}.json`);
+  if (isProtectedIntakeTarget(record, protectedPaths)) return null;
+  const state = inspectTerminalFile(record).state;
+  return { cacheDir, record, content, state };
+}
+
+function rememberLegacyConfirmation(confirmation) {
+  if (confirmation?.state !== "missing") return;
+  try {
+    fs.mkdirSync(confirmation.cacheDir, { recursive: true });
+    // An interrupted or concurrent write cannot replace another file.
+    fs.writeFileSync(confirmation.record, confirmation.content, { encoding: "utf8", flag: "wx" });
+  } catch {
+    // Compatibility checks still work when the optional cache is read-only.
+  }
+}
+
 function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
   const startedAt = performance.now();
   const input = path.resolve(inputPath);
@@ -420,6 +455,14 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
     const legacyUsable = (name, outputPath, info) => {
       if (!info || !info.isFile() || info.isSymbolicLink()) return false;
       if (info.mtimeMs < inputStat.mtimeMs) return false;
+      let confirmation;
+      try {
+        confirmation = legacyConfirmation(input, outputPath, name, projectRoot, protectedPaths);
+        if (confirmation?.state === "file"
+          && fs.readFileSync(confirmation.record, "utf8") === confirmation.content) return true;
+      } catch {
+        // A cache miss or a changed file still has to pass the original probe.
+      }
       let source;
       try { source = getSourceFresh(); } catch { return false; }
       if (!source?.has_alpha) return false;
@@ -439,6 +482,7 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
         && Math.abs(probe.duration - source.duration) > 1 / source.fps + 1e-9) {
         return false;
       }
+      rememberLegacyConfirmation(confirmation);
       return true;
     };
     const chooseTarget = (name, defaultPath) => {
@@ -522,9 +566,13 @@ function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
         const info = readTargetInfo(colorTarget);
         if (!info || info.mtimeMs < inputStat.mtimeMs || needsRefresh(colorTarget)) return false;
         if (!colorTarget.writable || !/\.mov$/iu.test(input)) return true;
-        const source = getSourceFresh();
+        const source = probedSource ?? (options.probe ?? probeAlphaSource)(input, { ffprobe: getFfprobe(), countFrames: false });
         if (colorPixelFormatFor(source) !== "yuv444p") return true;
-        try { return probeVideo(colorTarget.path, getFfprobe()).pix_fmt === "yuv444p"; } catch { return false; }
+        try {
+          return probeVideo(colorTarget.path, getFfprobe(), { countFrames: false }).pix_fmt === "yuv444p";
+        } catch {
+          return false;
+        }
       };
       if (!forceRequested && maskFresh() && colorFresh()) {
         verifyOrigins();

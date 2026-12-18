@@ -842,3 +842,59 @@ test("alpha intake never pairs a linked WebM with another input's mask", async (
   assert.deepEqual(again.edit, prepared.edit);
   assert.equal(again.layerResults[0].intake.skipped, true);
 });
+
+test("alpha intake reuses a legacy verification across processes until a file changes", {
+  skip: process.platform === "win32" && "the test wraps ffprobe with an executable script",
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akari-alpha-legacy-verification-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, "person.webm");
+  generateAlphaWebm(input);
+  const first = await ensureAlphaIntake(input, { ffmpeg, ffprobe });
+  assert.equal(first.ok, true, first.reason);
+  const original = await Promise.all([first.colorPath, first.maskPath].map(file => readFile(file)));
+  for (const output of [first.colorPath, first.maskPath]) await rm(`${output}.json`);
+
+  const probeLog = join(root, "frame-count.log");
+  const wrapper = join(root, "ffprobe.mjs");
+  await writeFile(wrapper, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const args = process.argv.slice(2);
+if (args.includes("-count_frames")) appendFileSync(${JSON.stringify(probeLog)}, args.at(-1) + "\\n");
+const result = spawnSync(${JSON.stringify(ffprobe)}, args, { stdio: "inherit" });
+process.exitCode = result.status ?? 1;
+`, { mode: 0o700 });
+
+  const moduleUrl = new URL("../src/alpha-intake.mjs", import.meta.url).href;
+  const reload = () => {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { ensureAlphaIntake } from ${JSON.stringify(moduleUrl)};
+      const result = await ensureAlphaIntake(${JSON.stringify(input)}, ${JSON.stringify({ ffmpeg, ffprobe: wrapper })});
+      console.log(JSON.stringify(result));
+    `], { encoding: "utf8", timeout: 30_000 });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    return JSON.parse(result.stdout);
+  };
+  const firstReuse = reload();
+  assert.equal(firstReuse.ok, true, firstReuse.reason);
+  assert.equal(firstReuse.skipped, true);
+  assert.ok((await readFile(probeLog, "utf8")).includes(first.maskPath));
+  await writeFile(probeLog, "");
+  const secondReuse = reload();
+  assert.equal(secondReuse.ok, true, secondReuse.reason);
+  assert.equal(secondReuse.skipped, true);
+  assert.equal(await readFile(probeLog, "utf8"), "", "repeat intake must avoid frame counting");
+  for (const [index, output] of [first.colorPath, first.maskPath].entries()) {
+    assert.deepEqual(await readFile(output), original[index]);
+    await assert.rejects(stat(`${output}.json`), { code: "ENOENT" });
+  }
+
+  await writeFile(first.maskPath, "no longer a valid mask");
+  const changed = reload();
+  assert.equal(changed.ok, true, changed.reason);
+  assert.notEqual(changed.maskPath, first.maskPath);
+  assert.equal(changed.colorPath, first.colorPath);
+  assert.equal(await readFile(first.maskPath, "utf8"), "no longer a valid mask");
+  assert.ok((await readFile(probeLog, "utf8")).includes(first.maskPath));
+});
