@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -808,3 +808,37 @@ for (const declaration of ["keyframes", "undeclared", "missing-keyframes"]) {
     await assert.rejects(stat(join(root, "motion/person.color.mp4")), { code: "ENOENT" });
   });
 }
+
+test("alpha intake never pairs a linked WebM with another input's mask", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "akari-alpha-pair-origin-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const mov = join(root, "person.mov");
+  const webm = join(root, "person.webm");
+  generateAlphaMov(mov);
+  generateAlphaWebm(webm);
+  await symlink("person.webm", join(root, "alias.webm"));
+  // Produce a reference from WebM alone and leave the default slots to MOV.
+  const reference = await ensureAlphaIntake(webm, {
+    ffmpeg, ffprobe, colorOut: join(root, "reference.color.mp4"), maskOut: join(root, "reference.mask.mp4"),
+  });
+  const first = await ensureAlphaIntake(mov, { ffmpeg, ffprobe });
+  assert.equal(reference.ok, true, reference.reason);
+  assert.equal(first.ok, true, first.reason);
+  const movMask = await readFile(first.maskPath);
+  const webmMask = await readFile(reference.maskPath);
+  assert.notDeepEqual(movMask, webmMask);
+
+  const edit = { layers: [{ id: "person", src: "alias.webm" }] };
+  const prepared = await prepareAlphaLayers(edit, { projectRoot: root });
+  assert.deepEqual(prepared.warnings, []);
+  const actual = prepared.layerResults[0].intake;
+  assert.notEqual(actual.maskPath, first.maskPath);
+  assert.deepEqual(await readFile(actual.maskPath), webmMask);
+  assert.deepEqual(await readFile(first.maskPath), movMask);
+  for (const output of [actual.colorPath, actual.maskPath]) {
+    assert.equal(JSON.parse(await readFile(`${output}.json`, "utf8")).input, await realpath(webm));
+  }
+  const again = await prepareAlphaLayers(edit, { projectRoot: root });
+  assert.deepEqual(again.edit, prepared.edit);
+  assert.equal(again.layerResults[0].intake.skipped, true);
+});

@@ -16,7 +16,7 @@ import { ensureMask, probeAlphaSource } from "../../../skills/analyze-footage/bi
 import { MASK_CRF, MASK_FORMAT } from "../../../skills/analyze-footage/bin/person-matte/mask-format.mjs";
 import { hasProjectAkariDirectory } from "../../asset-resolver/src/project-root.mjs";
 import { resolveFfmpeg, resolveFfprobe } from "./index.mjs";
-import { canonicalIntakePath, inspectTerminalFile, intakeMetaPath, isProtectedIntakeTarget } from "./intake-target.mjs";
+import { canonicalIntakePath, inspectIntakeTarget, inspectTerminalFile, intakeMetaPath, versionedIntakePath } from "./intake-target.mjs";
 import { inspectColorIntakeCacheDirectory } from "./color-intake.mjs";
 
 // ベイク部品（telop.baked など、ベイク由来のレイヤー）のアルファ取り込み失敗の理由コード。
@@ -114,7 +114,8 @@ function probeVideo(filePath, ffprobe) {
   };
 }
 
-function verifyPair(source, colorPath, maskPath, ffprobe) {
+function verifyPair(source, colorPath, maskPath, ffprobe, verifyOrigins) {
+  verifyOrigins();
   const color = probeVideo(colorPath, ffprobe);
   const mask = maskPath === null ? null : probeVideo(maskPath, ffprobe);
   const failures = [];
@@ -142,33 +143,18 @@ function verifyPair(source, colorPath, maskPath, ffprobe) {
   return { color, mask };
 }
 
-function readAlphaMeta(output) {
-  const metaPath = intakeMetaPath(output);
-  const status = inspectTerminalFile(metaPath);
-  if (status.state === "missing") return { status: "missing", meta: null, metaPath };
-  if (status.state === "unsafe") return { status: "unsafe", meta: null, metaPath, reason: status.reason };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { status: "invalid", meta: null, metaPath };
-    }
-    return { status: "ok", meta: parsed, metaPath };
-  } catch {
-    return { status: "invalid", meta: null, metaPath };
-  }
-}
-
 function alphaMetaMatches({ meta, kind, input, output }) {
   return meta?.cache_version === ALPHA_CACHE_VERSION
     && meta?.kind === kind
-    && typeof meta?.input === "string" && path.resolve(meta.input) === path.resolve(input)
-    && typeof meta?.output === "string" && path.resolve(meta.output) === path.resolve(output);
+    && Number.isFinite(meta.input_size) && Number.isFinite(meta.input_mtime_ms)
+    && typeof meta.input === "string" && canonicalIntakePath(meta.input) === canonicalIntakePath(input)
+    && typeof meta.output === "string" && canonicalIntakePath(meta.output) === canonicalIntakePath(output);
 }
 
-function writeAlphaMeta(output, { kind, input, inputStat, extra = {} }) {
+function writeAlphaMeta(output, { kind, input, inputStat, protectedPaths, extra = {} }) {
   const metaPath = intakeMetaPath(output);
-  const existing = readAlphaMeta(output);
-  if (existing.status !== "missing" && !alphaMetaMatches({ meta: existing.meta, kind, input, output })) {
+  const existing = inspectAlphaCandidate(output, kind, input, protectedPaths);
+  if (existing.state !== "missing" && existing.state !== "owned") {
     throw new Error(`alpha 取り込みのメタデータを置き換えられません: ${metaPath}`);
   }
   const temporary = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
@@ -552,35 +538,26 @@ function normalizeAlphaProtectedPaths(options, projectRoot) {
   return set;
 }
 
-function alphaCachePathVariant(input, cacheDir, name, attempt) {
-  const paths = alphaCacheOutputPaths(input, cacheDir);
-  const base = name === "mask" ? paths.maskOut : paths.colorOut;
-  if (attempt <= 1) return base;
-  const parsed = path.parse(base);
-  return path.join(parsed.dir, `${parsed.name}.v${attempt}${parsed.ext}`);
+function inspectAlphaCandidate(output, kind, input, protectedPaths) {
+  const candidate = inspectIntakeTarget(output, {
+    protectedPaths,
+    ownsMeta: (meta) => alphaMetaMatches({ meta, kind, input, output }),
+  });
+  if (candidate.state === "unsafe") {
+    throw new Error(`alpha 取り込みの末端が安全ではありません: ${candidate.reason}`);
+  }
+  return candidate;
 }
 
-function inspectAlphaCandidate(filePath, kind, input) {
-  const terminal = inspectTerminalFile(filePath);
-  if (terminal.state === "unsafe") {
-    throw new Error(`alpha 取り込みの派生物の末端が安全ではありません: ${terminal.reason}`);
-  }
-  const metaRead = readAlphaMeta(filePath);
-  if (metaRead.status === "unsafe") {
-    throw new Error(`alpha 取り込みのメタデータの末端が安全ではありません: ${metaRead.reason}`);
-  }
-  if (terminal.state === "missing") {
-    const compatible = metaRead.status === "missing"
-      || alphaMetaMatches({ meta: metaRead.meta, kind, input, output: filePath });
-    return { state: compatible ? "missing" : "occupied", info: null };
-  }
-  if (metaRead.status === "ok" && alphaMetaMatches({ meta: metaRead.meta, kind, input, output: filePath })) {
-    return { state: "owned", info: terminal.info };
-  }
-  return { state: "unconfirmed", info: terminal.info };
+function hasAmbiguousLegacySource(input) {
+  const { dir, name } = path.parse(input);
+  const actualInput = canonicalIntakePath(input);
+  return fs.readdirSync(dir).some((entry) =>
+    ALPHA_CONTAINER_PATTERN.test(entry) && path.parse(entry).name === name
+      && canonicalIntakePath(path.join(dir, entry)) !== actualInput);
 }
 
-function ensureAlphaIntakeSync(inputPath, options) {
+function ensureAlphaIntakeSync(inputPath, options, retry = 0) {
   const startedAt = performance.now();
   const input = path.resolve(inputPath);
   const defaultColorPath = path.resolve(options.colorOut ?? colorPathFor(input));
@@ -614,6 +591,7 @@ function ensureAlphaIntakeSync(inputPath, options) {
     skipMask ? [defaultColorPath] : [defaultColorPath, defaultMaskPath],
   );
   const protectedPaths = normalizeAlphaProtectedPaths(options, projectRoot);
+  addAlphaProtectedPath(protectedPaths, input, projectRoot);
   const forceRequested = options.force === true;
   try {
     const inputStat = fs.statSync(input);
@@ -654,91 +632,93 @@ function ensureAlphaIntakeSync(inputPath, options) {
       }
       return true;
     };
-    const chooseCacheTarget = (name) => {
-      if (projectRoot === null) {
-        throw new Error("alpha 取り込みの代替キャッシュ先を決められません（projectRoot がありません）");
-      }
+    const chooseTarget = (name, defaultPath) => {
+      const kind = ALPHA_DERIVATIVE_KINDS[name];
+      const inspect = (output) => inspectAlphaCandidate(output, kind, input, protectedPaths);
+      const select = (output) => {
+        const candidate = inspect(output);
+        if (candidate.state === "missing" || candidate.state === "owned") {
+          return { path: output, kind, writable: true };
+        }
+        if (candidate.state === "legacy" && !forceRequested
+          && !hasAmbiguousLegacySource(input) && legacyUsable(name, output, candidate.info)) {
+          return { path: output, kind, writable: false };
+        }
+        return null;
+      };
+      const adjacent = select(defaultPath);
+      if (adjacent) return adjacent;
       const cacheDir = path.join(projectRoot, ".akari", "cache", "media");
       const inspection = inspectColorIntakeCacheDirectory(projectRoot, cacheDir);
       if (!inspection.safe) {
         throw new Error(`alpha 取り込みのキャッシュ保存先が安全ではありません: ${inspection.reason ?? "unsafe-cache-directory"}`);
       }
+      const outputs = alphaCacheOutputPaths(input, cacheDir);
+      const base = name === "mask" ? outputs.maskOut : outputs.colorOut;
       for (let attempt = 1; attempt <= 16; attempt += 1) {
-        const candidatePath = alphaCachePathVariant(input, cacheDir, name, attempt);
-        if (isProtectedIntakeTarget(candidatePath, protectedPaths)) continue;
-        const candidate = inspectAlphaCandidate(candidatePath, ALPHA_DERIVATIVE_KINDS[name], input);
-        if (candidate.state === "missing") {
-          return { path: candidatePath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: true, owned: false, legacy: false, exists: false };
-        }
-        if (candidate.state === "owned") {
-          return { path: candidatePath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: true, owned: true, legacy: false, exists: true };
-        }
-        if (!forceRequested && legacyUsable(name, candidatePath, candidate.info)) {
-          return { path: candidatePath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: false, owned: false, legacy: true, exists: true };
-        }
+        const candidate = select(versionedIntakePath(base, attempt));
+        if (candidate) return candidate;
       }
       throw new Error("alpha 取り込みの代替キャッシュ先を確保できません");
     };
-    const chooseTarget = (name, defaultPath) => {
-      if (isProtectedIntakeTarget(defaultPath, protectedPaths)) return chooseCacheTarget(name);
-      const candidate = inspectAlphaCandidate(defaultPath, ALPHA_DERIVATIVE_KINDS[name], input);
-      if (candidate.state === "missing") {
-        return { path: defaultPath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: true, owned: false, legacy: false, exists: false };
-      }
-      if (candidate.state === "owned") {
-        return { path: defaultPath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: true, owned: true, legacy: false, exists: true };
-      }
-      if (!forceRequested && legacyUsable(name, defaultPath, candidate.info)) {
-        return { path: defaultPath, kind: ALPHA_DERIVATIVE_KINDS[name], writable: false, owned: false, legacy: true, exists: true };
-      }
-      return chooseCacheTarget(name);
-    };
     const colorTarget = chooseTarget("color", defaultColorPath);
     colorPath = colorTarget.path;
-    let maskTarget = null;
-    if (!skipMask) {
-      maskTarget = chooseTarget("mask", defaultMaskPath);
-      maskPath = maskTarget.path;
+    const maskTarget = skipMask ? null : chooseTarget("mask", defaultMaskPath);
+    maskPath = maskTarget?.path ?? null;
+    if (maskPath && canonicalIntakePath(maskPath) === canonicalIntakePath(colorPath)) {
+      throw new Error("alpha 取り込みの色とマスクの出力先が同じです");
     }
-    if (!forceRequested && !colorTarget.writable && (skipMask || !maskTarget?.writable)) {
-      return {
-        ok: true, alpha: true, skipped: true, input, colorPath, maskPath,
-        maskFormat: MASK_FORMAT, reason: null, elapsedMs: performance.now() - startedAt,
-      };
-    }
-    if (colorTarget.writable) fs.mkdirSync(path.dirname(colorPath), { recursive: true });
-    if (maskTarget && maskTarget.writable) fs.mkdirSync(path.dirname(maskTarget.path), { recursive: true });
-    const lockBase = colorTarget.writable ? colorPath : (maskTarget?.writable ? maskTarget.path : colorPath);
-    const lockPath = `${lockBase}.intake.lock`;
-    const joinedAnotherProcess = acquireFileLock(lockPath);
+    const targets = maskTarget ? [colorTarget, maskTarget] : [colorTarget];
+    const locks = targets.filter((target) => target.writable)
+      .map((target) => `${canonicalIntakePath(target.path)}.intake.lock`).sort();
+    const acquired = [];
+    let joinedAnotherProcess = false;
     try {
-      const readTargetInfo = (target) => {
-        if (!target) return null;
-        if (isProtectedIntakeTarget(target.path, protectedPaths)) {
-          throw new Error(`alpha 取り込みの出力先が宣言済み入力です: ${target.path}`);
-        }
-        const candidate = inspectAlphaCandidate(target.path, target.kind, input);
-        if (candidate.state === "occupied" || (target.writable && candidate.state === "unconfirmed")) {
-          throw new Error(`alpha 取り込みの出力先を置き換えられません: ${target.path}`);
-        }
-        return candidate.info;
+      for (const lock of locks) {
+        fs.mkdirSync(path.dirname(lock), { recursive: true });
+        joinedAnotherProcess = acquireFileLock(lock) || joinedAnotherProcess;
+        acquired.push(lock);
+      }
+      const states = new Map(targets.map((target) => [
+        target, inspectAlphaCandidate(target.path, target.kind, input, protectedPaths),
+      ]));
+      const compatible = (target) => {
+        const state = states.get(target).state;
+        return target.writable ? (state === "missing" || state === "owned") : state === "legacy";
       };
-      readTargetInfo(colorTarget);
-      readTargetInfo(maskTarget);
+      if (!targets.every(compatible)) {
+        if (retry >= 15) throw new Error("alpha 取り込みの出力先が変更されました");
+        for (const lock of acquired.splice(0).reverse()) releaseFileLock(lock);
+        return ensureAlphaIntakeSync(inputPath, options, retry + 1);
+      }
+      const readTargetInfo = (target) => states.get(target)?.info;
+      const stillOwned = (target) => {
+        const current = inspectAlphaCandidate(target.path, target.kind, input, protectedPaths);
+        return target.writable ? current.state === "owned" : current.state === "legacy";
+      };
+      const verifyOrigins = () => {
+        if (!targets.every(stillOwned)) throw new Error("alpha 取り込みの色とマスクの入力を確認できません");
+      };
+      const needsRefresh = (target) => {
+        const { meta } = states.get(target);
+        return Boolean(meta && (meta.pending === true
+          || meta.input_size !== inputStat.size || meta.input_mtime_ms !== inputStat.mtimeMs));
+      };
       const maskFresh = () => {
         if (skipMask) return true;
         const info = readTargetInfo(maskTarget);
-        return Boolean(info && info.mtimeMs >= inputStat.mtimeMs);
+        return Boolean(info && info.mtimeMs >= inputStat.mtimeMs && !needsRefresh(maskTarget));
       };
       const colorFresh = () => {
         const info = readTargetInfo(colorTarget);
-        if (!info || info.mtimeMs < inputStat.mtimeMs) return false;
-        if (!/\.mov$/iu.test(input)) return true;
+        if (!info || info.mtimeMs < inputStat.mtimeMs || needsRefresh(colorTarget)) return false;
+        if (!colorTarget.writable || !/\.mov$/iu.test(input)) return true;
         const source = getSourceFresh();
         if (colorPixelFormatFor(source) !== "yuv444p") return true;
         try { return probeVideo(colorTarget.path, getFfprobe()).pix_fmt === "yuv444p"; } catch { return false; }
       };
       if (!forceRequested && maskFresh() && colorFresh()) {
+        verifyOrigins();
         return {
           ok: true, alpha: true, skipped: true, input, colorPath, maskPath,
           maskFormat: MASK_FORMAT, reason: null, elapsedMs: performance.now() - startedAt,
@@ -751,29 +731,35 @@ function ensureAlphaIntakeSync(inputPath, options) {
       const force = forceRequested && !joinedAnotherProcess;
       const ffmpeg = options.ffmpeg ?? resolveFfmpeg();
       const ffprobe = getFfprobe();
+      const mark = (target, pending = false) => writeAlphaMeta(target.path, {
+        kind: target.kind,
+        input,
+        inputStat,
+        protectedPaths,
+        extra: {
+          ...(target === maskTarget ? { mask_format: MASK_FORMAT } : {}),
+          ...(pending ? { pending: true } : {}),
+        },
+      });
+      // Reserve ownership before publishing a new MP4 so another intake cannot
+      // mistake a partially published pair for unmarked legacy media.
+      for (const target of targets) {
+        const state = states.get(target);
+        if (state.state === "missing" && !state.meta) mark(target, true);
+      }
       let maskResult = { ok: true, skipped: true, path: skipMask ? null : maskPath };
       if (!skipMask && maskTarget.writable) {
         maskResult = (options.ensureMask ?? ensureMask)(input, {
-          out: maskPath, force, ffmpeg, ffprobe,
+          out: maskPath, force: force || needsRefresh(maskTarget), ffmpeg, ffprobe,
         });
         if (!maskResult.ok) throw new Error(maskResult.reason);
       }
       const colorResult = colorTarget.writable
-        ? ensureColor(input, source, { output: colorPath, ffmpeg, ffprobe, force })
+        ? ensureColor(input, source, { output: colorPath, ffmpeg, ffprobe, force: force || needsRefresh(colorTarget) })
         : { skipped: true };
-      const probe = verifyPair(source, colorPath, skipMask ? null : maskPath, ffprobe);
-      const maybeWriteMeta = (name, target, result) => {
-        if (!target || !target.writable) return;
-        if (target.owned && result.skipped) return;
-        writeAlphaMeta(target.path, {
-          kind: ALPHA_DERIVATIVE_KINDS[name],
-          input,
-          inputStat,
-          extra: name === "mask" ? { mask_format: MASK_FORMAT } : {},
-        });
-      };
-      maybeWriteMeta("mask", maskTarget, maskResult);
-      maybeWriteMeta("color", colorTarget, colorResult);
+      const probe = verifyPair(source, colorPath, skipMask ? null : maskPath, ffprobe, verifyOrigins);
+      if (!maskResult.skipped) mark(maskTarget);
+      if (!colorResult.skipped) mark(colorTarget);
       return {
         ok: true,
         alpha: true,
@@ -787,7 +773,7 @@ function ensureAlphaIntakeSync(inputPath, options) {
         probe,
       };
     } finally {
-      releaseFileLock(lockPath);
+      for (const lock of acquired.reverse()) releaseFileLock(lock);
     }
   } catch (error) {
     return failure(summarize(error?.message, "alpha 素材の取り込みに失敗しました"));
@@ -849,7 +835,7 @@ function projectPath(projectRoot, value) {
 
 function alphaCacheOutputPaths(input, cacheDir) {
   const base = path.basename(input, path.extname(input));
-  const hash = createHash("sha256").update(path.resolve(input)).digest("hex").slice(0, 12);
+  const hash = createHash("sha256").update(canonicalIntakePath(input)).digest("hex").slice(0, 12);
   return {
     colorOut: path.join(cacheDir, `${base}.${hash}.color.mp4`),
     maskOut: path.join(cacheDir, `${base}.${hash}.mask.mp4`),

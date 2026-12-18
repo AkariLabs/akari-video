@@ -41,3 +41,30 @@ export function isProtectedIntakeTarget(output, protectedPaths) {
   return [output, intakeMetaPath(output)].some((file) =>
     protectedPaths.has(path.resolve(file)) || protectedPaths.has(canonicalIntakePath(file)));
 }
+
+export function inspectIntakeTarget(output, { protectedPaths, ownsMeta }) {
+  if (isProtectedIntakeTarget(output, protectedPaths)) return { state: "occupied" };
+  const terminal = inspectTerminalFile(output);
+  const metaPath = intakeMetaPath(output);
+  const metaTerminal = inspectTerminalFile(metaPath);
+  for (const status of [terminal, metaTerminal]) {
+    if (status.state === "unsafe") return status;
+  }
+  if (metaTerminal.state === "missing") {
+    return { state: terminal.state === "missing" ? "missing" : "legacy", info: terminal.info };
+  }
+  let meta;
+  try {
+    meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  } catch {
+    return { state: "occupied" };
+  }
+  if (!ownsMeta(meta)) return { state: "occupied" };
+  return { state: terminal.state === "missing" ? "missing" : "owned", info: terminal.info, meta };
+}
+
+export function versionedIntakePath(output, attempt) {
+  if (attempt === 1) return output;
+  const { dir, name, ext } = path.parse(output);
+  return path.join(dir, `${name}.v${attempt}${ext}`);
+}
