@@ -42,7 +42,7 @@ function isInsideOrSame(root: string, target: string): boolean {
 
 /**
  * 履歴の置き場（.akari / .akari/history）の実体がプロジェクト内にあることを確かめる。
- * どちらかがプロジェクト外を指すリンクなら、退避・一覧の整理（古い世代の削除）・復元を外で行わない。
+ * .akari/history 自体がリンクの場合や、実体がプロジェクト外の場合は履歴として扱わない。
  * プロジェクト自体がリンク配下にある場合は実体どうしで比べるので拒否しない。
  */
 async function assertHistoryDirectoryInsideProject(projectDir: string): Promise<void> {
@@ -66,9 +66,11 @@ async function assertHistoryDirectoryInsideProject(projectDir: string): Promise<
             if (!isInsideOrSame(realRoot, real)) {
                 throw new Error(`History directory resolves outside the project: ${relative(projectDir, current)}`);
             }
+            if (segment === 'history') throw new Error('History directory is a symbolic link');
         }
     }
 }
+const HISTORY_ID = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[\p{Letter}\p{Number}-]+$/u;
 const hash = (content: Buffer | string): string => createHash('sha256').update(content).digest('hex');
 
 function safeFiles(files: readonly string[]): string[] {
@@ -99,7 +101,9 @@ async function reserveId(directory: string, base: string): Promise<string> {
 
 async function prune(directory: string, keep: number): Promise<void> {
     const names = await fs.readdir(directory, { withFileTypes: true });
-    const directories = names.filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+    const entries = await Promise.all(names.filter(entry => entry.isDirectory() && HISTORY_ID.test(entry.name))
+        .map(entry => readDirectoryEntry(directory, entry.name)));
+    const directories = entries.flatMap(entry => entry ? [entry.id] : []).sort();
     for (const name of directories.slice(0, Math.max(0, directories.length - keep))) {
         await fs.rm(join(directory, name), { recursive: true, force: true });
     }
@@ -144,13 +148,22 @@ export async function snapshot(options: SnapshotOptions): Promise<HistoryMeta | 
 
 async function readDirectoryEntry(directory: string, id: string): Promise<HistoryMeta | null> {
     try {
-        const value = JSON.parse(await fs.readFile(join(directory, id, 'meta.json'), 'utf8')) as Partial<HistoryMeta>;
-        if (typeof value.label !== 'string' || typeof value.at !== 'string' || !Array.isArray(value.files)) return null;
+        if (!HISTORY_ID.test(id)) return null;
+        const metaPath = join(directory, id, 'meta.json');
+        if (!(await fs.lstat(metaPath)).isFile()) return null;
+        const value = JSON.parse(await fs.readFile(metaPath, 'utf8')) as Partial<HistoryMeta>;
+        if (value.id !== id || typeof value.label !== 'string' || typeof value.at !== 'string'
+            || !id.startsWith(`${value.at.replace(/[:.]/g, '-')}-`) || !Array.isArray(value.files)
+            || value.files.length === 0 || !value.files.every(file => typeof file === 'string')
+            || safeFiles(value.files).length !== value.files.length) return null;
+        for (const file of value.files) {
+            if (!(await fs.lstat(join(directory, id, file))).isFile()) return null;
+        }
         return {
             id,
             label: value.label,
             at: value.at,
-            files: safeFiles(value.files.filter((file): file is string => typeof file === 'string')),
+            files: value.files,
             sha256: value.sha256 && typeof value.sha256 === 'object' ? value.sha256 : {}
         };
     } catch { return null; }
@@ -177,7 +190,6 @@ export async function list(projectDir: string): Promise<HistoryMeta[]> {
     let entries: import('fs').Dirent[];
     try {
         await assertHistoryDirectoryInsideProject(projectDir);
-        await prune(directory, DEFAULT_HISTORY_KEEP);
         entries = await fs.readdir(directory, { withFileTypes: true });
     } catch { return []; }
     const loaded = await Promise.all(entries.map(entry => {

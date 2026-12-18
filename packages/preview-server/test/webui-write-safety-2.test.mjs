@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ConflictError, projectFileHash, writeProjectFilesTransactional } from '../../edit-store/lib/write-gate.js';
+import { list as listHistory, restore as restoreHistory, snapshot as snapshotHistory } from '../../edit-store/lib/history-store.js';
 import { openProject } from '../../edit-store/lib/project.js';
 
 const packageRoot = path.resolve(import.meta.dirname, '..');
@@ -565,4 +566,43 @@ test('保存用の .akari の実体が外を指す場合は対象指定と全体
     }
     await rm(link, { force: true });
   }
+});
+
+test('別のプロジェクト内ディレクトリを指す履歴リンクは一覧・退避・復元に使わない', async (t) => {
+  const { project, cleanupRoot } = await makeProject();
+  t.after(() => rm(cleanupRoot, { recursive: true, force: true }));
+  const entry = await snapshotHistory({ projectDir: project, label: 'before' });
+  const realHistory = path.join(project, 'assets', 'nearby');
+  const history = path.join(project, '.akari', 'history');
+  await cp(history, realHistory, { recursive: true });
+  await rm(history, { recursive: true });
+  await symlink(realHistory, history, 'dir');
+  assert.deepEqual(await listHistory(project), []);
+  await assert.rejects(() => snapshotHistory({ projectDir: project, label: 'later' }), /symbolic link/u);
+  await assert.rejects(() => restoreHistory(project, entry.id), /symbolic link/u);
+  assert.deepEqual(await readdir(realHistory), [entry.id]);
+});
+
+test('履歴一覧では整理せず、保存後も履歴の形式と目印を持つ世代だけを整理する', async (t) => {
+  const { project, cleanupRoot } = await makeProject();
+  t.after(() => rm(cleanupRoot, { recursive: true, force: true }));
+  const history = path.join(project, '.akari', 'history');
+  const ids = [];
+  for (let i = 0; i < 101; i++) {
+    const entry = await snapshotHistory({ projectDir: project, label: 'save', now: new Date(i), keep: 101 });
+    ids.push(entry.id);
+  }
+  const unrelated = path.join(history, '000-assets');
+  const incomplete = path.join(history, '1900-01-01T00-00-00-000Z-assets');
+  await mkdir(unrelated);
+  await mkdir(incomplete);
+  await writeFile(path.join(unrelated, 'meta.json'), await readFile(path.join(history, ids[0], 'meta.json')));
+
+  assert.equal((await listHistory(project)).length, 101);
+  assert.ok(existsSync(path.join(history, ids[0])));
+  await snapshotHistory({ projectDir: project, label: 'new' });
+  assert.equal((await listHistory(project)).length, 100);
+  assert.equal(existsSync(path.join(history, ids[0])), false);
+  assert.ok(existsSync(unrelated));
+  assert.ok(existsSync(incomplete));
 });

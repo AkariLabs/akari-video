@@ -18,7 +18,7 @@ function isInsideOrSame(root, target) {
 }
 /**
  * 履歴の置き場（.akari / .akari/history）の実体がプロジェクト内にあることを確かめる。
- * どちらかがプロジェクト外を指すリンクなら、退避・一覧の整理（古い世代の削除）・復元を外で行わない。
+ * .akari/history 自体がリンクの場合や、実体がプロジェクト外の場合は履歴として扱わない。
  * プロジェクト自体がリンク配下にある場合は実体どうしで比べるので拒否しない。
  */
 async function assertHistoryDirectoryInsideProject(projectDir) {
@@ -48,9 +48,12 @@ async function assertHistoryDirectoryInsideProject(projectDir) {
             if (!isInsideOrSame(realRoot, real)) {
                 throw new Error(`History directory resolves outside the project: ${(0, path_1.relative)(projectDir, current)}`);
             }
+            if (segment === 'history')
+                throw new Error('History directory is a symbolic link');
         }
     }
 }
+const HISTORY_ID = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[\p{Letter}\p{Number}-]+$/u;
 const hash = (content) => (0, crypto_1.createHash)('sha256').update(content).digest('hex');
 function safeFiles(files) {
     return [...new Set(files)].filter(file => (0, path_1.basename)(file) === file && file !== '.' && file !== '..');
@@ -86,7 +89,9 @@ async function reserveId(directory, base) {
 }
 async function prune(directory, keep) {
     const names = await fs_1.promises.readdir(directory, { withFileTypes: true });
-    const directories = names.filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+    const entries = await Promise.all(names.filter(entry => entry.isDirectory() && HISTORY_ID.test(entry.name))
+        .map(entry => readDirectoryEntry(directory, entry.name)));
+    const directories = entries.flatMap(entry => entry ? [entry.id] : []).sort();
     for (const name of directories.slice(0, Math.max(0, directories.length - keep))) {
         await fs_1.promises.rm((0, path_1.join)(directory, name), { recursive: true, force: true });
     }
@@ -133,14 +138,26 @@ async function snapshot(options) {
 }
 async function readDirectoryEntry(directory, id) {
     try {
-        const value = JSON.parse(await fs_1.promises.readFile((0, path_1.join)(directory, id, 'meta.json'), 'utf8'));
-        if (typeof value.label !== 'string' || typeof value.at !== 'string' || !Array.isArray(value.files))
+        if (!HISTORY_ID.test(id))
             return null;
+        const metaPath = (0, path_1.join)(directory, id, 'meta.json');
+        if (!(await fs_1.promises.lstat(metaPath)).isFile())
+            return null;
+        const value = JSON.parse(await fs_1.promises.readFile(metaPath, 'utf8'));
+        if (value.id !== id || typeof value.label !== 'string' || typeof value.at !== 'string'
+            || !id.startsWith(`${value.at.replace(/[:.]/g, '-')}-`) || !Array.isArray(value.files)
+            || value.files.length === 0 || !value.files.every(file => typeof file === 'string')
+            || safeFiles(value.files).length !== value.files.length)
+            return null;
+        for (const file of value.files) {
+            if (!(await fs_1.promises.lstat((0, path_1.join)(directory, id, file))).isFile())
+                return null;
+        }
         return {
             id,
             label: value.label,
             at: value.at,
-            files: safeFiles(value.files.filter((file) => typeof file === 'string')),
+            files: value.files,
             sha256: value.sha256 && typeof value.sha256 === 'object' ? value.sha256 : {}
         };
     }
@@ -171,7 +188,6 @@ async function list(projectDir) {
     let entries;
     try {
         await assertHistoryDirectoryInsideProject(projectDir);
-        await prune(directory, exports.DEFAULT_HISTORY_KEEP);
         entries = await fs_1.promises.readdir(directory, { withFileTypes: true });
     }
     catch {
