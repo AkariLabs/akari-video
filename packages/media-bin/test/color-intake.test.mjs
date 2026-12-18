@@ -968,3 +968,28 @@ for (const [codec, extension, pathFor] of [
     });
   }
 }
+
+test("color intake protects a previously owned derivative once it is declared as input", {
+  skip: !hasFfmpeg && "ffmpeg/ffprobe are required",
+}, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "akari-color-declared-owned-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = await makeFixture(root, "source.mp4", "untagged");
+  const first = await ensureTaggedSidecar(input, { projectRoot: root });
+  assert.equal(first.applied, true, first.reason);
+  await symlink(first.outputPath, join(root, "declared.mp4"));
+  const markerPath = `${first.outputPath}.json`;
+  const original = await readFile(first.outputPath);
+  const marker = await readFile(markerPath);
+
+  const edit = {
+    sources: [{ id: "source", path: "source.mp4" }, { id: "declared", path: "declared.mp4" }],
+    tracks: tracksFor("source", "declared"),
+  };
+  const result = await applyColorIntakeToEdit(edit, { projectRoot: root, force: true });
+  assert.deepEqual(result.warnings, []);
+  assert.match(result.results[0].outputPath, /\.v2\.mp4$/u);
+  assert.deepEqual(await readFile(first.outputPath), original);
+  assert.deepEqual(await readFile(markerPath), marker);
+  assert.equal(result.edit.sources[1].path, "declared.mp4");
+});
