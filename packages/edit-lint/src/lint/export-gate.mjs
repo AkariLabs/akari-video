@@ -113,6 +113,7 @@ function realBlockers(gate) {
 }
 
 function osrReasons(gate) {
+  if (gate.engineReason) return gate.engineReason;
   const reasons = [];
   for (const entry of realBlockers(gate)) reasons.push(osrReason(entry));
   for (const entry of gate.gpuRefusal?.entries ?? []) {
@@ -129,7 +130,7 @@ function osrReasons(gate) {
 /** 部品ごとの表（report / --json）に使う読みやすい形へ落とす。 */
 export function summarizeExportGate(gate) {
   if (!isRecord(gate)) return null;
-  const bakeIds = new Set((gate.bake?.candidates ?? []).map(String));
+  const bakeIds = selectedBakeIds(gate);
   const entries = (gate.eligibility?.entries ?? gate.effectiveEligibility?.entries ?? []).map((entry) => {
     const classification = entry.classification;
     const outcome = classification === "unsupported"
@@ -149,6 +150,7 @@ export function summarizeExportGate(gate) {
   return {
     requested: gate.requested ?? "auto",
     engine: gate.engine,
+    ...(gate.engineReason ? { engineReason: gate.engineReason } : {}),
     line: formatExportGateLine(gate),
     summary: gate.eligibility?.summary ?? gate.effectiveEligibility?.summary ?? null,
     ...(Array.isArray(gate.slots) && gate.slots.length > 0 ? { slots: gate.slots } : {}),
@@ -184,15 +186,13 @@ export function validateExportGate(gate, findings) {
       path: "edit.json",
     });
   }
-  const bakeIds = new Set((gate.bake?.candidates ?? []).map(String));
+  const bakeIds = selectedBakeIds(gate);
   for (const entry of entries) {
     if (entry.classification === "degraded") {
       const baked = bakeIds.has(String(entry.id));
       const outcome = baked
         ? lintText("lint-messages.export.gate.outcome.bake")
-        : lintText("lint-messages.export.gate.outcome.osr", {
-            condition: blockedOutcomeCondition(gate, entry),
-          });
+        : degradedOsrOutcome(gate, entry);
       addFinding(findings, {
         severity: "warning",
         check: EXPORT_GATE_DEGRADED_CHECK,
@@ -238,6 +238,17 @@ export function validateExportGate(gate, findings) {
       });
     }
   }
+}
+
+function selectedBakeIds(gate) {
+  return new Set(gate.engineReason === "linux-headless" ? [] : (gate.bake?.candidates ?? []).map(String));
+}
+
+function degradedOsrOutcome(gate, entry) {
+  if (gate.engineReason === "linux-headless" && gate.bake?.candidates?.includes(String(entry.id))) {
+    return lintText("lint-messages.export.gate.report.outcome.osr");
+  }
+  return lintText("lint-messages.export.gate.outcome.osr", { condition: blockedOutcomeCondition(gate, entry) });
 }
 
 function blockedOutcomeCondition(gate, entry) {

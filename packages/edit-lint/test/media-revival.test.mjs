@@ -14,10 +14,11 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { lintProject } from "../src/edit-lint.mjs";
 import { collectFixtureDefaultSnapshot } from "./helpers/fixture-default-snapshot.mjs";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -151,7 +152,10 @@ test("--media runs per referenced source, caches ffprobe, and reports three shor
       3,
       JSON.stringify(result.findings, null, 2),
     );
-    assert.equal(result.findings.filter((finding) => finding.check === "media.volume").length, 2);
+    assert.deepEqual(
+      result.findings.filter(finding => finding.check === "media.volume").map(finding => finding.path),
+      [join("assets", "clip.mp4#source=clip"), join("assets", "vo.m4a#source=vo")],
+    );
     assert.equal(result.findings.filter((finding) => finding.check === "media.silence").length, 2);
     assert.ok(result.findings.some(
       (finding) => finding.check === "media.caption-silence-coverage" && finding.path.includes("clip"),
@@ -167,29 +171,42 @@ test("--media runs per referenced source, caches ffprobe, and reports three shor
   }
 });
 
-test("default execution never invokes ffprobe", async () => {
-  const project = await makeProject();
-  try {
-    const media = await makeInvocationLoggingMediaStubs(project);
-    const executed = run(project, [], media);
-    assert.equal(executed.status, 0, executed.stderr || executed.stdout);
-    assert.ok(resultOf(executed).skipped.some(
-      (item) => item.check === "media" && item.reason === "media checks require --media",
-    ));
-    await assert.rejects(access(media.invocationLog), { code: "ENOENT" });
-
-    const mediaExecuted = run(project, ["--media"], media);
-    assert.equal(mediaExecuted.status, 0, mediaExecuted.stderr || mediaExecuted.stdout);
-    const invocations = (await readFile(media.invocationLog, "utf8")).trim().split("\n");
-    assert.equal(
-      invocations.filter((line) => line.startsWith("ffprobe ")).length,
-      2,
-      invocations.join("\n"),
-    );
-    assert.ok(invocations.some((line) => line.startsWith("ffmpeg ")), invocations.join("\n"));
-  } finally {
-    await rm(project, { recursive: true, force: true });
+test("default execution probes only the visual file on Linux and skips audio analysis", async t => {
+  for (const platform of ["linux", "darwin", "win32"]) {
+    await t.test(platform, async t => {
+      const project = await makeProject();
+      t.after(() => rm(project, { recursive: true, force: true }));
+      const calls = [];
+      const result = await lintProject(project, {
+        platform, env: { ...process.env, AKARI_EXPORT_INTERMEDIATE: "auto" },
+        ffprobeCommand: "ffprobe",
+        exportAdvisorySpawnImpl: (command, args) => {
+          calls.push({ command, args });
+          return { status: 0, stdout: '{"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p"}]}' };
+        },
+      });
+      assert.equal(result.verdict, "pass");
+      assert.ok(result.skipped.some(item => item.check === "media" && item.reason === "media checks require --media"));
+      assert.equal(calls.length, platform === "linux" ? 1 : 0);
+      if (platform === "linux") {
+        const [{ command, args }] = calls;
+        assert.equal(command, "ffprobe");
+        assert.equal(args[args.indexOf("-select_streams") + 1], "v:0");
+        assert.equal(basename(args.at(-1)), "clip.mp4");
+      }
+    });
   }
+});
+
+test("explicit media checks probe both referenced files and run ffmpeg audio analysis", async t => {
+  const project = await makeProject();
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const media = await makeInvocationLoggingMediaStubs(project);
+  const executed = run(project, ["--media"], media);
+  assert.equal(executed.status, 0, executed.stderr || executed.stdout);
+  const calls = (await readFile(media.invocationLog, "utf8")).trim().split("\n");
+  assert.equal(calls.filter(line => line.startsWith("ffprobe ")).length, 2, calls.join("\n"));
+  assert.ok(calls.some(line => line.startsWith("ffmpeg ")), calls.join("\n"));
 });
 
 test("caption/silence coverage skips ambiguous multi-visual-source captions with a reason", async () => {

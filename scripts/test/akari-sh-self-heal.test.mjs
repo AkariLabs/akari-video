@@ -96,12 +96,52 @@ test('L0: bash -n templates/project-default/akari.sh — 構文チェック gree
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('同期テスト: ルートと雛形の akari.sh が同一内容', async () => {
-  const [rootContent, templateContent] = await Promise.all([
-    readFile(rootAkariSh, 'utf8'),
-    readFile(templateAkariSh, 'utf8')
-  ]);
-  assert.equal(templateContent, rootContent);
+test('ルートと雛形の差は導入先の復元、Node の選択、更新引数の転送に限る', async () => {
+  const [source, template] = await Promise.all([rootAkariSh, templateAkariSh].map(path => readFile(path, 'utf8')));
+  const resolveNode = /^resolve_node\(\) \{\n(?:[ \t].*\n|\n)*^\}\n/m;
+  const templateResolveNode = template.match(resolveNode);
+  assert.ok(templateResolveNode);
+  const normalized = source
+    .replace('  local install_dir="${AKARI_INSTALL_DIR:-${AKARI_HOME:-$HOME/.akari}/app}"',
+      '  local install_dir="${AKARI_INSTALL_DIR:-$HOME/.akari/app}"')
+    .replace([
+      '# A managed app can recover its home even in a shell that never loaded the rc file.',
+      'if [[ -z "${AKARI_HOME:-}" && -f "$MONOREPO/.akari-install-ref" ]]; then',
+      '  if [[ -f "$MONOREPO/.akari-install-home" ]]; then',
+      '    AKARI_HOME="$(cat "$MONOREPO/.akari-install-home")"',
+      '  elif [[ "${MONOREPO##*/}" == "app" ]]; then',
+      '    AKARI_HOME="${MONOREPO%/*}"',
+      '  fi',
+      '  export AKARI_HOME',
+      'fi', '', '',
+    ].join('\n'), '')
+    .replace(/^node_version_supported\(\) \{\n(?:[ \t].*\n|\n)*^\}\n\n/m, '')
+    .replace(/^find_portable_node\(\) \(\n(?:[ \t].*\n|\n)*^\)\n\n/m, '')
+    .replace('#     $AKARI_HOME/runtime/ fallback for machines without a usable Node).',
+      '#     ~/.akari/runtime/ fallback for machines without a system Node).')
+    .replace(resolveNode, () => templateResolveNode[0])
+    .replace('  update) exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "$@" ;;',
+      '  update) exec "$NODE_BIN" "$MONOREPO/packages/akari-launcher/bin/akari.mjs" "update" ;;');
+  assert.equal(normalized, template);
+});
+
+test('ルートと雛形の akari.sh は標準の導入先で CLI に引数を渡す', async () => {
+  await withScratchRoot(async (scratchRoot) => {
+    const home = join(scratchRoot, 'home');
+    const marker = join(scratchRoot, 'launched.json');
+    await createDummyApp(join(home, '.akari', 'app'), marker);
+    for (const source of [rootAkariSh, templateAkariSh]) {
+      const scriptPath = await setupProjectCopy(scratchRoot, source);
+      const result = spawnSync('bash', [scriptPath, '--version'], {
+        env: { PATH: process.env.PATH, HOME: home },
+        encoding: 'utf8',
+        timeout: 20_000
+      });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')).args, ['--version']);
+      await rm(marker);
+    }
+  });
 });
 
 test('app 有り環境: ~/.akari/app フォールバックで見つけて exec する（プロジェクトフォルダ単体）', async () => {

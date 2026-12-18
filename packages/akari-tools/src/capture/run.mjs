@@ -41,7 +41,7 @@ export async function runCapture(argv, options = {}) {
   const editText = await readFile(parsed.edit, "utf8");
   const parsedEdit = JSON.parse(editText);
   const compatibility = readRenderEdit(editText, join(projectRoot, ".akari", "render-tmp"));
-  const edit = projectRendererCompatibilityEdit(
+  let edit = projectRendererCompatibilityEdit(
     parsedEdit,
     compatibility.internal,
     join(projectRoot, ".akari", "render-tmp"),
@@ -60,6 +60,8 @@ export async function runCapture(argv, options = {}) {
     const originalWarn = console.warn;
     console.warn = (...values) => console.error(...values);
     let state;
+    let captureMedia;
+    const env = options.env ?? process.env;
     try {
       state = await renderProject(projectRoot, {
         planOnly: true,
@@ -67,12 +69,19 @@ export async function runCapture(argv, options = {}) {
         engine: parsed.engine,
         editPath: parsed.edit,
         writeState: false,
+        platform: options.platform,
+        env,
+        onCaptureMediaPrepared: prepared => { captureMedia = prepared; },
         temporaryDirectory: join(work, "plan"),
         out: join(outputDirectory, ".capture-plan.mp4"),
       }, { log() {}, error() {} });
     } finally {
       console.warn = originalWarn;
     }
+    if (captureMedia) edit = captureMedia.edit;
+    const warn = options.warn ?? ((line) => console.error(line));
+    const intakeWarnings = captureMedia?.warnings ?? [];
+    for (const warning of intakeWarnings) warn(warning);
     const captions = await loadCaptions(projectRoot, edit);
     const overlays = await loadOverlays(projectRoot, edit);
     const fps = state.plan.preset.fps;
@@ -94,7 +103,10 @@ export async function runCapture(argv, options = {}) {
     );
     if (times.length === 0) throw new Error("capture did not resolve any timeline frames");
     const frameNumbers = times.map((time) => Math.round(time * fps));
-    const shouldEvaluateGpu = parsed.engine === "gpu" || parsed.engine === "auto";
+    // render-cut's export gate has already applied the shared Linux display policy.
+    // Use the same lack of GPU eligibility for both the parity check and launcher selection.
+    const shouldEvaluateGpu = parsed.engine === "gpu"
+      || (parsed.engine === "auto" && state.provenance.engine_reason !== "linux-headless");
     const gpuEligibility = shouldEvaluateGpu
       ? evaluateGpuEligibility({
           edit: { ...edit, overlays },
@@ -118,7 +130,7 @@ export async function runCapture(argv, options = {}) {
 
     const commonCaptureOptions = {
         projectRoot,
-        editPath: parsed.edit,
+        editPath: captureMedia?.editPath ?? parsed.edit,
         frameNumbers,
         fps,
         width: edit.output.width,
@@ -129,7 +141,8 @@ export async function runCapture(argv, options = {}) {
       };
       // render-cut と同じ媒体表で子を走らせる。無いとプロジェクト内に実体の無い素材ライブラリ参照が
       // 静的サーバーで 404 になり、その層が描けない（書き出し同様、capture も層を抜かずに失敗する）。
-      const declaredInputs = await enumerateProjectRenderInputs({ projectRoot, editPath: parsed.edit });
+      const declaredInputs = captureMedia?.declaredInputs
+        ?? await enumerateProjectRenderInputs({ projectRoot, editPath: parsed.edit, env });
       const execution = await withRenderMediaReferences(projectRoot, declaredInputs, () => runCaptureV2WithRuntimeFallback({
         requested: parsed.engine,
         engine,
@@ -261,7 +274,7 @@ export async function runCapture(argv, options = {}) {
       },
       renderer: `${rendererPackage.name.replace("@akari-video/", "")}@${rendererPackage.version}`,
       verify: engineReceipt.verify,
-      warnings: runtimeWarnings,
+      warnings: [...intakeWarnings, ...runtimeWarnings],
       generated_at: now.toISOString(),
     };
     const manifestPath = join(outputDirectory, "capture.json");

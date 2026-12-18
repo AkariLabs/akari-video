@@ -4182,6 +4182,8 @@
         unsupported.gpuDiagnostics = gpuDiagnostics;
         throw unsupported;
       }
+      // 初回の評価より先に、起動時の再試行を終える境界を親へ届ける。
+      if (sequenceLength > 0 && config.reportFrameStart) await bridge.frameStart();
       for (let sequenceIndex = 0; sequenceIndex < sequenceLength; sequenceIndex += 1) {
         const frameNumber = captureMode ? frameSequence[sequenceIndex] : sequenceIndex;
         // overlay の時間窓判定・CSS アニメ位相・item keyframes のフレーム番号はすべてこの seconds から

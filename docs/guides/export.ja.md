@@ -17,6 +17,10 @@
 アプリでは、上の帯の書き出しボタン（「書き出し」）からも始められます。押すと書き出しの
 画面が開き、書き出し中は進み具合が出ます。書き出せないときは理由が出ます。
 
+ターミナルでは `akari lint --write [<project>]` で `.akari/lint.json` と検査レポートを保存します。
+lint が PASS し、書き出しが承認されたら `akari render [<project>]` を実行します。
+プロジェクトを省略するとカレントディレクトリが対象です。オプションは `akari render --help` で確認できます。
+
 ## 流れ — 承認してから走る
 
 1. **validate** — 入力の妥当性確認
@@ -105,6 +109,16 @@ OK になったら、場面の代表コマを並べたコンタクトシート�
 
 ## うまくいかないとき
 
+- **Linux で書き出しの準備を確認する** → `akari doctor --json` を実行し、
+  `export.available`・`export.blockers`・`next_steps` を確認します。
+  選ばれた `render-cut` と同じ導入先の GPU と OSR の起動手段を調べます。
+  どちらにも実行できる Electron がない場合（tier 3）は `broken` と判定され、終了コードは 1 です。
+  起動モジュールを読み込めない場合、Electron がない場合、Electron を実行できない場合で対処案が変わります。
+  共有ライブラリが不足している場合は、`linux.electron_libs` と対処案に不足名が出ます。
+  `ldd` は `LD_LIBRARY_PATH` を除いたシステム標準のライブラリ検索で確認します。
+  OSR だけが使える場合は、`next_steps` に `render-cut` へ `--engine osr` を指定する案内が出ます。
+  `linux` には画面環境と Xvfb の有無、root での実行有無、一時フォルダと AKARI の置き場の
+  空き容量、置き場への書き込み可否も出ます。`akari doctor` では同じ項目を表で確認できます。
 - **lint FAIL で始まらない** → [QA・レビューして直す](./review-and-fix.ja.md)。
   FAIL 理由はレポートに件数付きで出ます
 - **verify FAIL** → レポートの stderr 要約を確認。「render の失敗を調べて」で診断まで頼めます

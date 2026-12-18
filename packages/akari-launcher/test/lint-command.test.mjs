@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,9 +11,10 @@ import { setLanguage } from '../../i18n/index.mjs';
 import { lintHelp, runLintCommand } from '../src/lint-command.mjs';
 
 const EDIT_LINT = fileURLToPath(new URL('../../edit-lint/bin/edit-lint.mjs', import.meta.url));
+const AKARI = fileURLToPath(new URL('../bin/akari.mjs', import.meta.url));
 const HOME = await mkdtemp(join(tmpdir(), 'akari-lint-home-'));
 after(() => rm(HOME, { recursive: true, force: true }));
-const CHILD_ENV = { ...process.env, AKARI_HOME: HOME, AKARI_LANG: 'ja' };
+const CHILD_ENV = { ...process.env, HOME, USERPROFILE: HOME, AKARI_HOME: HOME, AKARI_LANG: 'ja', AKARI_NO_AUTO_UPDATE: '1' };
 
 const EDIT = {
   version: 2,
@@ -104,6 +106,7 @@ test('--fix rewrites the project and prints the change summary first', async (t)
   assert.match(lines[0], /^修正しました（--fix）: 1 ファイル$/u);
   assert.match(stdout, /^--- a\/edit\.json$/mu);
   assert.match(stdout, /バックアップ: \.akari\/work\/tmp\/lint-fix-/u);
+  assert.doesNotMatch(stdout, /akari lint --write/u);
   assert.notEqual(await readFile(join(root, 'edit.json'), 'utf8'), before);
   assert.equal(existsSync(join(root, '.akari', 'lint.json')), true);
 });
@@ -115,6 +118,12 @@ test('forwards the project, flags and --no-reports to edit-lint', async () => {
     { argv: ['--fix'], expected: [EDIT_LINT, '--fix', '.'] },
     { argv: ['--engine', 'gpu'], expected: [EDIT_LINT, '--engine', 'gpu', '.', '--no-reports'] },
     { argv: ['--engine=osr', '/tmp/p', '--media'], expected: [EDIT_LINT, '--engine=osr', '/tmp/p', '--media', '--no-reports'] },
+    { argv: ['--ffprobe', '--write'], expected: [EDIT_LINT, '--ffprobe', '--write', '.', '--no-reports'] },
+    { argv: ['--ffprobe', '--fix'], expected: [EDIT_LINT, '--ffprobe', '--fix', '.', '--no-reports'] },
+    { argv: ['--ffprobe', '--no-reports'], expected: [EDIT_LINT, '--ffprobe', '--no-reports', '.', '--no-reports'] },
+    { argv: ['--ffprobe', '--help'], expected: [EDIT_LINT, '--ffprobe', '--help', '.', '--no-reports'] },
+    { argv: ['/tmp/p', '--ffprobe'], expected: [EDIT_LINT, '/tmp/p', '--no-reports', '--ffprobe'] },
+    { argv: ['--ffprobe'], expected: [EDIT_LINT, '.', '--no-reports', '--ffprobe'] },
   ];
   for (const entry of cases) {
     const { calls, spawn } = fakeSpawn(0);
@@ -124,6 +133,56 @@ test('forwards the project, flags and --no-reports to edit-lint', async () => {
     assert.equal(calls[0].execPath, process.execPath);
   }
 });
+
+test('a missing --ffprobe value remains a child parse error with no reports', async (t) => {
+  const root = await makeProject(t);
+  const result = await runLintCommand([root, '--ffprobe'], {
+    editLintPath: EDIT_LINT, stdio: 'pipe', env: CHILD_ENV,
+  });
+  assert.equal(result.exitCode, 2);
+  assert.match(result.stderr.toString('utf8'), /--ffprobe requires a path/u);
+  assert.equal(existsSync(join(root, '.akari', 'lint.json')), false);
+});
+
+test('--write enables edit-lint reports without forwarding the launcher flag', async () => {
+  const { calls, spawn } = fakeSpawn();
+  const result = await runLintCommand(['--write', '--engine', 'osr'], { editLintPath: EDIT_LINT, spawn });
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(calls[0].args, [EDIT_LINT, '--engine', 'osr', '.']);
+});
+
+for (const args of [['lint'], ['lint', '--json'], ['lint', '--write'], ['edit-lint']]) {
+  test(`akari ${args.join(' ')} checks the current directory with the expected report behavior`, async (t) => {
+    const root = await makeProject(t);
+    const track = EDIT.tracks[1];
+    const edit = { ...EDIT, tracks: [{ ...track, items: [...track.items].reverse() }] };
+    const editText = JSON.stringify(edit);
+    await writeFile(join(root, 'edit.json'), editText);
+    const result = spawnSync(process.execPath, [AKARI, ...args], {
+      cwd: root, env: CHILD_ENV, encoding: 'utf8', timeout: 15_000,
+    });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.equal(await readFile(join(root, 'edit.json'), 'utf8'), editText);
+    const lintPath = join(root, '.akari', 'lint.json');
+    const reportPath = join(root, '.akari', 'reports', 'edit-lint-report.html');
+    const writes = args.includes('--write') || args[0] === 'edit-lint';
+    const notice = /書き出し用の検査記録は保存していません。.*akari lint --write/u;
+    if (writes) {
+      assert.doesNotMatch(result.stdout, notice);
+    } else if (args.includes('--json')) {
+      assert.equal(JSON.parse(result.stdout).verdict, 'pass');
+      assert.doesNotMatch(result.stderr, notice);
+    } else {
+      const lines = result.stdout.trimEnd().split('\n');
+      assert.match(lines[0], /^PASS:/u);
+      assert.match(lines.at(-1), notice);
+      assert.equal(lines.filter((line) => notice.test(line)).length, 1);
+    }
+    assert.equal(existsSync(lintPath), writes);
+    assert.equal(existsSync(reportPath), writes);
+    if (writes) assert.equal(JSON.parse(await readFile(lintPath, 'utf8')).verdict, 'pass');
+  });
+}
 
 test('propagates the child exit code and reports a missing edit-lint', async () => {
   const failed = fakeSpawn(1);

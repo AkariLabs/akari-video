@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import electron from "electron";
-import { appendExportDisabledFeatures } from "../../osr-export/src/runner.mjs";
+import { appendExportDisabledFeatures, LINUX_FRAME_START } from "../../osr-export/src/runner.mjs";
 
 import { collectGpuDevices } from "../../osr-export/src/gpu-adapters.mjs";
 import { createMemorySampler, memoryHardStopError, MEMORY_HARD_STOP_MARKER, MEMORY_HARD_STOP_REASON, resolveMemoryBudget } from "../../osr-export/src/memory.mjs";
@@ -16,7 +16,7 @@ import { createIncrementalMp4Writer } from "./mp4-mux.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
 import { isReadbackSinkCodec, startReadbackSink } from "./readback-sink.mjs";
 import { CAPTION_MEASURE_UNSTABLE_REASON, DOM_FRAGMENT_RUNTIME_REASON } from "./eligibility.mjs";
-import { describeError, extractGpuDiagnostics, stripGpuDiagnosticsMarker } from "./gpu-diagnostics.mjs";
+import { describeError, extractGpuDiagnostics, H264_ENCODER_UNSUPPORTED_REASON, isH264HardwareEncoderUnsupported, stripGpuDiagnosticsMarker } from "./gpu-diagnostics.mjs";
 import { resolveDecoderOptions } from "./decoder-options.mjs";
 import { DOM_LAYER_UNAVAILABLE_REASON, runDomCapabilityProbe } from "./dom-capability-probe.js";
 import { readCapabilityCache } from "./capability-cache.mjs";
@@ -234,6 +234,7 @@ export async function runGpuExport(options) {
     onHardStop: (bytes) => { fatalMemoryError = memoryHardStopError(bytes); },
   });
   const runtimeConfig = {
+    reportFrameStart: process.platform === "linux",
     decoder: resolveDecoderOptions(process.env),
     frames,
     queueDepth,
@@ -272,7 +273,7 @@ export async function runGpuExport(options) {
   let viewport = null;
   let previewFramesWritten = 0;
   const channels = [
-    "gpu:config", "gpu:log", "gpu:checkpoint", "gpu:chunks-start", "gpu:chunk", "gpu:chunks-finish",
+    "gpu:config", "gpu:frame-start", "gpu:log", "gpu:checkpoint", "gpu:chunks-start", "gpu:chunk", "gpu:chunks-finish",
     "gpu:capture-frame",
     "gpu:dump-frame",
     "gpu:preview-frame",
@@ -282,6 +283,11 @@ export async function runGpuExport(options) {
 
   const register = (channel, handler) => ipcMain.handle(channel, handler);
   register("gpu:config", () => runtimeConfig);
+  register("gpu:frame-start", async (event) => {
+    if (runtimeConfig.reportFrameStart && event.senderFrame === windowRef?.webContents.mainFrame) {
+      await new Promise((resolve) => process.stdout.write(`${LINUX_FRAME_START}\n`, resolve));
+    }
+  });
   register("gpu:log", (_event, message) => { (String(message).startsWith("WARN ") ? process.stderr : process.stdout).write(`[gpu-renderer] ${message}\n`); return true; });
   register("gpu:checkpoint", async (_event, value) => {
     if (fatalMemoryError) throw fatalMemoryError;
@@ -603,9 +609,10 @@ export async function runGpuExport(options) {
   }
 }
 
-export function gpuFailureReasonCode(error, { eligibility = null } = {}) {
+export function gpuFailureReasonCode(error, { eligibility = null, platform = process.platform } = {}) {
   const message = describeError(error);
   if (message.includes(HEVC_UNSUPPORTED_REASON)) return HEVC_UNSUPPORTED_REASON;
+  if (platform === "linux" && isH264HardwareEncoderUnsupported(message)) return H264_ENCODER_UNSUPPORTED_REASON;
   // RSS hard stop は「この機械では GPU 経路が通らない」であって編集の不備ではないので、
   // auto なら OSR で完走させる（issue #52）
   if (message.includes(MEMORY_HARD_STOP_MARKER)) return MEMORY_HARD_STOP_REASON;

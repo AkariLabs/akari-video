@@ -77,7 +77,7 @@ function run(projectRoot, env) {
   return spawnSync(
     process.execPath,
     [cliPath, projectRoot, "--json", "--media", "--ffprobe", "ffprobe"],
-    { encoding: "utf8", env },
+    { encoding: "utf8", env: { ...env, AKARI_EXPORT_INTERMEDIATE: "auto" } },
   );
 }
 
@@ -95,7 +95,8 @@ test("lint: ライブラリ参照のタグなし H.264 / ProRes にも色の war
   assert.equal(untagged[0].severity, "warning");
   assert.equal(untagged[0].path, "edit.json#sources[0].path");
   assert.match(untagged[0].message, /s3/u);
-  const undecodable = findings.filter(finding => finding.check === "media.browser-undecodable");
+  const linux = process.platform === "linux";
+  const undecodable = findings.filter(finding => finding.check === (linux ? "media.export-intermediate" : "media.browser-undecodable"));
   assert.equal(undecodable.length, 1, JSON.stringify(findings));
   assert.equal(undecodable[0].path, "edit.json#sources[1].path");
   assert.match(undecodable[0].message, /s5/u);

@@ -36,6 +36,12 @@ async function put(file, contents = '#!/usr/bin/env node\n') {
   await writeFile(file, contents, { mode: 0o755 });
 }
 
+function testOnDoctorPlatforms(name, run) {
+  for (const platform of ['darwin', 'linux']) {
+    test(`${name} (${platform})`, () => run(platform));
+  }
+}
+
 for (const fixture of [
   {
     name: 'electron / win32', platform: 'win32', execPath: 'C:\\App\\AKARI Video.exe',
@@ -224,25 +230,25 @@ test('Windows app bundle は NSIS 既定を従来導入先より先に探索す�
   }).path, legacyCandidate);
 });
 
-test('media-bin が import 不能でも PATH 探索へ安全に縮退する', async () => {
+testOnDoctorPlatforms('media-bin が import 不能でも PATH 探索へ安全に縮退する', async (platform) => {
   await withFixture(async (root) => {
     const binDirectory = join(root, 'bin');
-    const launcherDirectory = join(root, 'checkout', 'packages', 'akari-launcher', 'src');
+    const electron = join(binDirectory, 'electron');
     await put(join(binDirectory, 'ffmpeg'));
     await put(join(binDirectory, 'ffprobe'));
-    await put(join(root, 'checkout', 'packages', 'render-cut', 'bin', 'render-cut.mjs'));
-    await put(join(root, 'checkout', 'packages', 'edit-lint', 'bin', 'edit-lint.mjs'));
-    await mkdir(launcherDirectory, { recursive: true });
+    await put(electron);
     const report = await resolveDoctorReport({
-      env: { AKARI_HOME: join(root, 'home'), PATH: binDirectory },
-      launcherDirectory,
+      platform,
+      env: { AKARI_HOME: join(root, 'home'), PATH: binDirectory, AKARI_OSR_ELECTRON: electron },
       defaultAppResources: [],
       loadMediaBin: async () => { throw new Error('fixture unavailable'); },
+      linuxProbes: { findExecutable: () => null },
       entryPath: 'akari.mjs',
     });
     assert.deepEqual(report.ffmpeg, { path: join(binDirectory, 'ffmpeg'), origin: 'path' });
     assert.deepEqual(report.ffprobe, { path: join(binDirectory, 'ffprobe'), origin: 'path' });
     assert.equal(report.verdict, 'ok');
+    if (platform === 'linux') assert.equal(report.export.available, true);
   });
 });
 
@@ -291,16 +297,14 @@ for (const fixture of [
   { name: 'credentials.env', source: 'credentials.env', envValue: null, fileValue: 'fal-file-test-secret' },
   { name: 'missing', source: 'missing', envValue: null, fileValue: null },
 ]) {
-  test(`doctor --json の fal_key は ${fixture.name} を値なしで報告する`, async () => {
+  testOnDoctorPlatforms(`doctor --json の fal_key は ${fixture.name} を値なしで報告する`, async (platform) => {
     await withFixture(async (root) => {
       const binDirectory = join(root, 'bin');
-      const launcherDirectory = join(root, 'checkout', 'packages', 'akari-launcher', 'src');
+      const electron = join(binDirectory, 'electron');
       const credentialsPath = join(root, 'credentials.env');
       await put(join(binDirectory, 'ffmpeg'));
       await put(join(binDirectory, 'ffprobe'));
-      await put(join(root, 'checkout', 'packages', 'render-cut', 'bin', 'render-cut.mjs'));
-      await put(join(root, 'checkout', 'packages', 'edit-lint', 'bin', 'edit-lint.mjs'));
-      await mkdir(launcherDirectory, { recursive: true });
+      await put(electron);
       if (fixture.fileValue !== null) {
         await writeFile(credentialsPath, `FAL_KEY=${fixture.fileValue}\n`, 'utf8');
       }
@@ -308,16 +312,17 @@ for (const fixture of [
         AKARI_HOME: join(root, 'home'),
         AKARI_CREDENTIALS_FILE: credentialsPath,
         PATH: binDirectory,
+        AKARI_OSR_ELECTRON: electron,
         ...(fixture.envValue === null ? {} : { FAL_KEY: fixture.envValue }),
       };
       const report = await resolveDoctorReport({
+        platform,
         env,
-        launcherDirectory,
         defaultAppResources: [],
         installInfo: { status: 'valid', version: '1.0.0', path: join(root, 'managed', '.akari-install-ref') },
         appBundle: { found: false, path: null, version: null },
         loadMediaBin: async () => { throw new Error('fixture unavailable'); },
-        resolveGpuLauncher: async () => ({ tier: 0, reason: 'fixture unavailable' }),
+        linuxProbes: { findExecutable: () => null },
         entryPath: 'akari.mjs',
       });
       const lines = [];

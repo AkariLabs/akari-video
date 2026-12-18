@@ -17,16 +17,18 @@ const MIME = new Map([
 // close() を待てる上限。書き出しは既に終わっているので、ここで待ち続けるより打ち切って終了させる方がよい。
 export const STATIC_SERVER_CLOSE_TIMEOUT_MS = 5_000;
 
-// Electron は render-cut の直接の子。プロセスごとに分け、並行 CLI の表を混ぜない。
-export function renderMediaReferencesPath(projectRoot, parentPid = process.ppid) {
-  return join(projectRoot, ".akari", "render-tmp", `media-references-${parentPid}.json`);
+// プロセスごとに分け、並行 CLI の表を混ぜない。直接起動では親の PID を使う。
+export function renderMediaReferencesPath(projectRoot, ownerPid = process.ppid) {
+  return join(projectRoot, ".akari", "render-tmp", `media-references-${ownerPid}.json`);
 }
 
 function readMediaReferences(projectRoot, env) {
   const token = env.AKARI_RENDER_MEDIA_REFERENCES_TOKEN;
   if (typeof token !== "string" || !token) return {};
+  const pid = env.AKARI_RENDER_MEDIA_REFERENCES_PID;
+  if (pid !== undefined && (typeof pid !== "string" || !/^[1-9]\d*$/u.test(pid) || !Number.isSafeInteger(Number(pid)))) return {};
   try {
-    const table = JSON.parse(readFileSync(renderMediaReferencesPath(projectRoot), "utf8"));
+    const table = JSON.parse(readFileSync(renderMediaReferencesPath(projectRoot, pid), "utf8"));
     if (typeof table?.token !== "string") return {};
     const expected = Buffer.from(token), actual = Buffer.from(table.token);
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return {};

@@ -103,6 +103,22 @@ and your GPU has a hardware encoder; otherwise it uses OSR (Electron off-screen 
 The export dialog says when it chose OSR and why. `--engine gpu` fails with the reason when
 the project does not qualify, and `--engine osr` always works.
 
+### Linux CLI transcription
+
+These steps are for Linux x64 or arm64 with the CLI installed via `install.sh` or run from a repository checkout.
+Run `akari tools install whisper` to download the model and fetch a prebuilt whisper-cli if needed.
+If the prebuilt binary cannot be downloaded or run, the CLI tries a source build using CMake, make and a C/C++ compiler (`cmake` and `build-essential` on Debian and Ubuntu).
+If Hugging Face is unreachable, the CLI tries the model mirror on [AKARI Video GitHub Releases](https://github.com/AkariLabs/akari-video/releases/tag/tools-whisper-linux-1.9.2).
+Both the prebuilt whisper-cli and the recognition model are MIT-licensed.
+The command works in headless containers and uses `~/.akari/tools/{bin,models}` by default.
+Both downloads honor `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, including their lowercase forms.
+If access is denied, copy `ggml-large-v3-turbo-q5_0.bin` to `~/.akari/tools/models/` (or `$AKARI_HOME/tools/models/`).
+You can also set `WHISPER_CPP_MODEL` to the absolute path of a local ggml model before running transcription.
+If your home is read-only, export `AKARI_HOME` pointing to a writable directory before setup and transcription.
+To put temporary build files on a different filesystem, set `AKARI_WHISPER_WORK_DIR` or `TMPDIR`.
+For long recordings, also set `TMPDIR` when running transcription to a writable directory with enough free space for the temporary WAV file.
+Retry with `akari media transcribe <media-file> --backend whisper-cpp`.
+
 ## Editing & data
 
 **Q. Can I edit edit.json by hand?**
@@ -142,6 +158,7 @@ Each skill walks you through installation when it detects this. To check
 everything at once, say "check my setup status" (the tool check in
 setup-library), or run `akari doctor`. The whisper model is fetched with
 `akari tools install whisper`.
+For whisper-cli setup on Linux, see [Linux CLI transcription](#linux-cli-transcription).
 
 **Q. I set an API key but it's still not working**
 Ask to "run doctor" for a connectivity diagnosis. The key itself should live at

@@ -1,15 +1,16 @@
 #!/usr/bin/env node
-import { t as toolsText } from '../../i18n/index.mjs';
+import { normalizeLanguage, t as toolsText } from '../../i18n/index.mjs';
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { isMainModule } from '../src/common/main-module.mjs';
-import { whisperModelCandidates, isWhisperModelExcluded } from '../src/media/whisper-model-candidates.mjs';
-import { WHISPER_MODEL, installWhisperModel } from '../src/media/whisper-model.mjs';
-import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { findWhisperBin, whisperBinOverride, whisperModelCandidates, isWhisperModelExcluded, whisperToolsDir } from '../src/media/whisper-model-candidates.mjs';
+import { WHISPER_MODEL, downloadModel, installWhisperModel, modelDownloadFailure, whisperModelsDir } from '../src/media/whisper-model.mjs';
+import { createWriteStream, existsSync } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync as spawnChildProcess } from 'node:child_process';
 
 const modelPins = [
@@ -168,9 +169,7 @@ async function unpackTarball(gzip, destination, pin) {
     if (!await packagePresent(destination, pin)) throw new Error(toolsText('tools.voice.cli.incompletePackage'));
 }
 
-async function fetchBytes(fetchImpl, url, progress) {
-    const response = await fetchImpl(url, { redirect: 'follow' });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+async function readDownloadBytes(response, progress) {
     if (!response.body?.getReader) {
         const bytes = Buffer.from(await response.arrayBuffer());
         progress(bytes.length);
@@ -195,7 +194,7 @@ async function writeManifest(voiceHome, manifest) {
     } finally { await fs.rm(temp, { force: true }); }
 }
 
-export async function installVoiceEngine({ voiceHome = resolveVoiceHome(), platform = process.platform, arch = process.arch,
+export async function installVoiceEngine({ env = process.env, voiceHome = resolveVoiceHome({ env }), platform = process.platform, arch = process.arch,
     fetchImpl = fetch, statfs = fs.statfs, onProgress, pins = VOICE_ENGINE_PINS } = {}) {
     const key = `${platform}-${arch}`;
     const packages = pins.runtimes[key];
@@ -214,6 +213,7 @@ export async function installVoiceEngine({ voiceHome = resolveVoiceHome(), platf
     const stage = join(voiceHome, `.staging-${process.pid}-${Date.now()}`);
     const backups = [];
     let committed = false;
+    let recoveryMessage;
     try {
         if (items.length) {
             const required = items.reduce((sum, { pin, kind }) => sum + (kind === 'package' ? pin.unpackedBytes : pin.bytes), 64 * 1024 * 1024);
@@ -231,7 +231,10 @@ export async function installVoiceEngine({ voiceHome = resolveVoiceHome(), platf
                 downloadedBytes += delta;
                 onProgress?.({ phase: toolsText('tools.voice.cli.downloading', { index: index + 1, count: items.length }), downloadedBytes, totalBytes, index: index + 1, count: items.length, name });
             };
-            const bytes = await fetchBytes(fetchImpl, url, report);
+            recoveryMessage = kind === 'model'
+                ? toolsText('tools.voice.cli.placeModel', { path: join(voiceHome, 'models', pin.file) })
+                : toolsText('tools.voice.cli.retryPackage', { package: `${pin.name}@${pin.version}`, path: voiceHome });
+            const bytes = await downloadModel(url, { env, fetchImpl }, response => readDownloadBytes(response, report));
             const actual = createHash(kind === 'package' ? 'sha512' : 'sha256').update(bytes).digest(kind === 'package' ? 'base64' : 'hex');
             const wanted = kind === 'package' ? pin.integrity.slice(7) : pin.sha256;
             if (actual !== wanted) throw new Error(`VERIFY:${name}`);
@@ -266,9 +269,16 @@ export async function installVoiceEngine({ voiceHome = resolveVoiceHome(), platf
         return { outcome: 'installed', message: toolsText('tools.voice.cli.installed'), fetched };
     } catch (error) {
         const name = typeof error.message === 'string' && error.message.startsWith('VERIFY:') ? error.message.slice(7) : undefined;
-        return { outcome: 'failed', message: name
+        const failure = modelDownloadFailure(error);
+        let message = name
             ? toolsText('tools.voice.cli.verifyFailed', { name })
-            : toolsText('tools.voice.cli.downloadFailed'), fetched };
+            : failure
+                ? toolsText('tools.voice.cli.downloadFailedAt', { error: failure.detail })
+                : toolsText('tools.voice.cli.downloadFailed');
+        if (failure?.rejected) {
+            message += ` ${toolsText('tools.models.download.rejected')} ${recoveryMessage}`;
+        }
+        return { outcome: 'failed', message, fetched };
     } finally {
         if (!committed) for (const { target, backup } of backups.reverse()) {
             await fs.rm(target, { recursive: true, force: true });
@@ -281,7 +291,7 @@ export async function installVoiceEngine({ voiceHome = resolveVoiceHome(), platf
 
 export async function runToolsCli(argv, { env = process.env, homeDir = homedir(), stdout = process.stdout, stderr = process.stderr,
     fetchImpl = fetch, statfs = fs.statfs, platform = process.platform, arch = process.arch, pins = VOICE_ENGINE_PINS, whisperModel = WHISPER_MODEL,
-    cwd = process.cwd(), spawn = spawnChildProcess } = {}) {
+    cwd = process.cwd(), spawn = spawnChildProcess, repoRoot, appBin, fetchWhisperVendor = fetchLinuxWhisperVendor } = {}) {
     const usage = toolsText('tools.whisper.cli.usage');
     // `akari tools localize-external`（外部 URL の取り込み）は whisper / voice とは別の引数を持つ。
     // 本体は別プロセスで走らせる: アプリ側の backend はこのファイルを静的に読み込むので、
@@ -296,7 +306,7 @@ export async function runToolsCli(argv, { env = process.env, homeDir = homedir()
     if (!['install', 'status'].includes(verb) || !['voice', 'whisper'].includes(subject) || rest.some(value => value !== '--json')) {
         stderr.write(`${usage}\n`); return 2;
     }
-    if (subject === 'whisper') return runWhisperCli(verb, rest.includes('--json'), { env, homeDir, stdout, stderr, fetchImpl, whisperModel });
+    if (subject === 'whisper') return runWhisperCli(verb, rest.includes('--json'), { env, homeDir, stdout, stderr, fetchImpl, whisperModel, platform, arch, cwd, spawn, repoRoot, appBin, fetchWhisperVendor });
     const voiceHome = resolveVoiceHome({ env, homeDir });
     const json = rest.includes('--json');
     if (verb === 'status') {
@@ -305,7 +315,7 @@ export async function runToolsCli(argv, { env = process.env, homeDir = homedir()
         return result.state === 'ready' ? 0 : 1;
     }
     let lastStep = -1;
-    const result = await installVoiceEngine({ voiceHome, platform, arch, fetchImpl, statfs, pins, onProgress: progress => {
+    const result = await installVoiceEngine({ env, voiceHome, platform, arch, fetchImpl, statfs, pins, onProgress: progress => {
         const step = Math.min(10, Math.floor(progress.downloadedBytes / progress.totalBytes * 10));
         if (step > lastStep) { lastStep = step; stderr.write(`${progress.phase} ${step * 10}%\n`); }
     } });
@@ -314,15 +324,149 @@ export async function runToolsCli(argv, { env = process.env, homeDir = homedir()
     return ok ? 0 : 1;
 }
 
-async function runWhisperCli(verb, json, { env, homeDir, stdout, stderr, fetchImpl, whisperModel }) {
+async function fetchLinuxWhisperVendor({ repoRoot, ...options }) {
+    // The repo CLI ships this script alongside the source builder. Desktop only ships media-bin/src.
+    const script = join(repoRoot, 'packages', 'media-bin', 'scripts', 'fetch-binaries.mjs');
+    const { fetchVendorBinaries } = await import(pathToFileURL(script).href);
+    return fetchVendorBinaries(options);
+}
+
+function prebuiltWhisperFailure(error, language) {
+    const download = modelDownloadFailure(error);
+    if (download) return download.detail;
+    switch (error.code) {
+        case 'AKARI_MEDIA_BIN_SHA256_MISMATCH':
+            return toolsText('tools.whisper.cli.prebuiltChecksumLinux', {}, language);
+        case 'AKARI_MEDIA_BIN_MANIFEST_INCONSISTENT':
+            return toolsText('tools.whisper.cli.prebuiltManifestLinux', {}, language);
+        case 'AKARI_MEDIA_BIN_TAR_START':
+            return toolsText('tools.whisper.cli.prebuiltTarStartLinux', {}, language);
+        case 'AKARI_MEDIA_BIN_TAR_EXTRACT':
+            return toolsText('tools.whisper.cli.prebuiltTarExtractLinux', { status: error.signal ?? error.status }, language);
+        default: {
+            const code = error.cause?.code ?? error.code;
+            return toolsText('tools.whisper.cli.prebuiltPrepareLinux', { code: code ? ` (${code})` : '' }, language);
+        }
+    }
+}
+
+async function installLinuxWhisperBinary(search, { fetchImpl, fetchWhisperVendor, stderr }) {
+    const { arch, env, homeDir, repoRoot, cwd, spawn } = search;
+    const { BINARY_MANIFEST, BUNDLED_LICENSE_TEXTS, currentTarget } = await import('../../media-bin/src/binary-manifest.mjs');
+    const target = currentTarget('linux', arch);
+    const outDir = resolve(whisperToolsDir(homeDir, env), 'bin');
+    const PATH = (env.PATH ?? '').split(':').filter(posix.isAbsolute).join(':');
+    const language = env.AKARI_LANG ? normalizeLanguage(env.AKARI_LANG) : undefined;
+    let prebuiltFailure;
+    if (BINARY_MANIFEST[target]?.entries['whisper-cli']) {
+        let stage;
+        try {
+            await fs.mkdir(outDir, { recursive: true });
+            stage = await fs.mkdtemp(join(outDir, '.whisper-prebuilt-'));
+            const result = await fetchWhisperVendor({
+                repoRoot, target, vendorRoot: stage, platform: 'linux', linuxWhisperOnly: true,
+                env: { ...env, PATH: PATH || '/usr/bin:/bin' },
+                spawn: (command, args, options) => spawn(command, args, { ...options, cwd }),
+                downloadFile: (url, destination) => downloadModel(url, { env, fetchImpl },
+                    response => pipeline(response.body, createWriteStream(destination))),
+            });
+            const binary = result['whisper-cli'];
+            const help = spawn(binary, ['--help'], { cwd, env, encoding: 'utf8', timeout: 5000 });
+            if (help.error || help.status !== 0) {
+                const error = help.error?.message || help.stderr?.trim().split(/\r?\n/u)[0] || help.signal || String(help.status);
+                prebuiltFailure = toolsText('tools.whisper.cli.prebuiltHelpFailedLinux', { error }, language);
+            } else {
+                const license = BUNDLED_LICENSE_TEXTS.whisper.fileName;
+                await fs.rename(join(dirname(binary), license), join(outDir, license));
+                await fs.rename(binary, join(outDir, 'whisper-cli'));
+                return null;
+            }
+        } catch (error) {
+            prebuiltFailure = prebuiltWhisperFailure(error, language);
+        } finally {
+            if (stage) {
+                await fs.rm(stage, { recursive: true, force: true }).catch(error => {
+                    stderr.write(`${toolsText('tools.whisper.cli.prebuiltCleanupFailedLinux', { path: stage, reason: error.code ?? error.message }, language)}\n`);
+                });
+            }
+        }
+    }
+    const script = join(repoRoot, 'packages', 'media-bin', 'scripts', 'build-whisper.mjs');
+    const cmakeMissing = toolsText('tools.whisper.cli.cmakeMissingLinux', {}, language);
+    if (!PATH) stderr.write(`${cmakeMissing}\n`);
+    // fd 3 carries the skip reason. Build logs still stream to stderr.
+    const build = PATH ? spawn(process.execPath, [script, '--out', outDir, '--report-skip'], {
+        stdio: ['inherit', 2, 'inherit', 'pipe'], env: { ...env, PATH }, cwd,
+    }) : null;
+    if (build?.status === 0 && findWhisperBin(search)) return null;
+    const prebuiltMessage = prebuiltFailure && toolsText('tools.whisper.cli.prebuiltFailedLinux', { error: prebuiltFailure }, language);
+    const message = toolsText('tools.whisper.cli.buildFailedLinux', {}, language);
+    let detail = build?.error?.message;
+    if (!PATH) detail = cmakeMissing;
+    else if (build?.status === 0) {
+        const reason = build.output?.[3]?.toString().trim();
+        switch (reason) {
+            case 'cmake-missing':
+                detail = cmakeMissing;
+                break;
+            case 'c-compiler-missing':
+                detail = toolsText('tools.whisper.cli.cCompilerMissingLinux', {}, language);
+                break;
+            case 'cxx-compiler-missing':
+                detail = toolsText('tools.whisper.cli.cxxCompilerMissingLinux', {}, language);
+                break;
+            default:
+                detail = toolsText('tools.whisper.cli.buildNoExecutableLinux', {}, language);
+        }
+    } else if (build?.status) detail = toolsText('tools.whisper.cli.buildExitLinux', { status: build.status }, language);
+    else if (build?.signal) detail = toolsText('tools.whisper.cli.buildSignalLinux', { signal: build.signal }, language);
+    return [prebuiltMessage, message, detail].filter(Boolean).join('\n');
+}
+
+async function runWhisperCli(verb, json, { env, homeDir, stdout, stderr, fetchImpl, whisperModel, platform, arch, cwd, spawn, fetchWhisperVendor,
+    repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'), appBin }) {
+    const search = { env, homeDir, repoRoot, platform, arch, appBin, cwd, spawn };
+    const linux = platform === 'linux';
+    const bin = linux ? findWhisperBin(search) : null;
+    const override = linux && !bin && whisperBinOverride(env);
+    const overrideError = override ? toolsText('tools.whisper.cli.invalidBinOverride', { name: override }) : null;
     if (verb === 'status') {
-        const model = whisperModelCandidates({ env, homeDir, repoRoot: resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'), bin: '' })
-            .find(candidate => existsSync(candidate) && !isWhisperModelExcluded(candidate));
-        stdout.write(`${json ? JSON.stringify({ state: model ? 'ready' : 'missing', model: model ?? null }) : model ? toolsText('tools.whisper.cli.statusReady', { path: model }) : toolsText('tools.whisper.cli.statusMissing')}\n`);
-        return model ? 0 : 1;
+        const model = whisperModelCandidates({ ...search, bin: bin ?? '' })
+            .find(candidate => existsSync(candidate) && !isWhisperModelExcluded(candidate)) ?? null;
+        const ready = Boolean(model && (!linux || bin));
+        const modelPath = model ? null : join(whisperModelsDir(homeDir, env), whisperModel.file);
+        const result = { state: ready ? 'ready' : 'missing', model, ...(linux ? { bin } : {}),
+            ...(modelPath ? { model_path: modelPath } : {}),
+            ...(overrideError ? { message: overrideError } : {}) };
+        const modelStatus = model ? toolsText('tools.whisper.cli.statusReady', { path: model }) : toolsText('tools.whisper.cli.statusMissing');
+        const message = linux && !bin ? overrideError ?? toolsText('tools.whisper.cli.statusBinMissing')
+            : bin ? `${modelStatus}\n${toolsText('tools.whisper.cli.statusBinFound', { path: bin })}` : modelStatus;
+        const lines = [message];
+        if (modelPath) {
+            if (overrideError) lines.push(modelStatus);
+            lines.push(toolsText('tools.whisper.cli.placeModel', { path: modelPath }));
+        }
+        stdout.write(`${json ? JSON.stringify(result) : lines.join('\n')}\n`);
+        return ready ? 0 : 1;
+    }
+    if (overrideError) {
+        stdout.write(`${json ? JSON.stringify({ ok: false, outcome: 'failed', message: overrideError }) : overrideError}\n`);
+        return 1;
+    }
+    if (linux && !bin) {
+        const message = await installLinuxWhisperBinary(search, { fetchImpl, fetchWhisperVendor, stderr });
+        if (message) {
+            stdout.write(`${json ? JSON.stringify({ ok: false, outcome: 'failed', message }) : message}\n`);
+            return 1;
+        }
     }
     let lastStep = -1;
-    const result = await installWhisperModel({ homeDir, fetchImpl, model: whisperModel, onProgress: ({ downloadedBytes, totalBytes }) => {
+    let lastSource;
+    const result = await installWhisperModel({ homeDir, env, fetchImpl, model: whisperModel, onProgress: ({ downloadedBytes, totalBytes, source }) => {
+        if (source !== lastSource) {
+            lastSource = source;
+            lastStep = -1;
+        }
         if (!totalBytes) return;
         const step = Math.min(10, Math.floor(downloadedBytes / totalBytes * 10));
         if (step > lastStep) { lastStep = step; stderr.write(`${toolsText('tools.whisper.cli.downloading')} ${step * 10}%\n`); }

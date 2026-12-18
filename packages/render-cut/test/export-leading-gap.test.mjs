@@ -82,7 +82,7 @@ test("GPU and OSR exports keep a two-second main-track gap aligned with source a
   const verificationInputs = [{ id: "main", path: join(project, "assets", "main.mp4") }];
   for (const engine of ["auto", "osr"]) {
     const output = join(project, "exports", `${engine}.mp4`);
-    const env = { ...process.env, AKARI_HOME: join(root, "akari-home") };
+    const env = { ...process.env, AKARI_HOME: join(root, "akari-home"), AKARI_EXPORT_LINUX_DISPLAY: "none" };
     delete env.AKARI_EXPORT_ALLOW_DESKTOP;
     delete env.AKARI_OSR_ELECTRON;
     const render = spawnSync(process.execPath, [join(repo, "packages/render-cut/bin/render-cut.mjs"), project,

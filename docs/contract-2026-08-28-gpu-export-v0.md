@@ -319,7 +319,7 @@ OSR receipt と同じ warning/hard-stop 語彙を使う。`--engine osr` と `--
 
 - 語矩形で表せない演出、色補間と幾何変形が同居する cue、縦書きの語単位字幕は glyph atlas 等の次段が必要。
 - 動的自由 HTML は OSR または事前ベイクが必要。
-- 全 platform で launcher tier 1 / 2 があれば `auto` で適格時に GPU、不適格時に OSR を使う。
+- launcher tier 1 / 2 があれば、`auto` のエンジン選択は §8.1 に従う。
 - 長尺の区間並列、複数 process 並列は非対応。
 - ~~インストール済みデスクトップアプリ経由（launcher tier 1）の GPU 書き出しは未配線~~ **2026-08-29 解消**: shell の `electron-entry.js` が `--akari-main packages/gpu-export/src/electron-main.mjs` を受け、`buildElectronArguments` が tier 1 にそれを渡す（osr 契約 §6）。`resolveGpuLauncher` の fail-closed（allowDesktop 既定 false）は v0.1.28 で解除。以下は v0.1.26〜v0.1.27 の記録: （v0.1.25 で判明）。shell の `--render` は OSR ランタイムしか読まず、`buildElectronArguments` は tier 2 にしか mainScript を渡さない。v0.1.26 から `resolveGpuLauncher` は tier 1 を候補から外す（fail-closed）: `auto` は OSR へ（provenance に `engine_fallback` と理由）、`--engine gpu` 明示は拒否。tier 1 の配線（shell contribution に GPU ランタイム選択を足す）は別票。
 
@@ -329,7 +329,7 @@ OSR receipt と同じ warning/hard-stop 語彙を使う。`--engine osr` と `--
 |---|---|---|---|
 | macOS | 明示利用可 | 適格なら GPU、不適格なら OSR | tier 1 / 2（ただし tier 1 は現状未配線で fail-closed） |
 | Windows | 明示利用可 | 適格なら GPU、不適格なら OSR | tier 1 / 2（同上）。ハイブリッド GPU 機では子プロセス（tier 1 / 2 とも）が既定で iGPU に載り `prefer-hardware` が解像度に関係なく unsupported になる（2026-09-01 実測）ため、launcher が GPU 出口の launch で Windows のアプリ別 GPU 設定（HKCU `UserGpuPreferences`・`GpuPreference=2;`）を spawn 直前に一時上書きし終了後に復元する（`auto` は GPU 出口だけ・OSR 出口は `force` のみ・2026-09-02 改訂）（osr 契約 §6 / §11.7・`AKARI_EXPORT_GPU_PREFERENCE=auto|off|force` / `render-cut --gpu-preference`）。下の注記も参照 |
-| Linux | 明示利用可 | 適格なら GPU、不適格なら OSR | tier 1 / 2（同上） |
+| Linux | 明示利用可 | 画面モードが headless ならソフトウェア描画の OSR（§12.3）。それ以外は適格なら GPU、不適格なら OSR | tier 1 / 2 |
 
 **Windows の注記（2026-09-01 追記・2026-09-02 改訂）**: 一時上書きの判定表・順序・sidecar・記録は osr 契約 §11.7 裁定 1〜7 を正とする。`auto` の一時上書きは GPU 出口（`launchGpuExport` が `exit: "gpu"` を渡す launch）だけに適用し、OSR 出口は `force` のときだけ書く（裁定 1 改訂・根拠は §11.7）。receipt の `provenance.gpu_preference` に `exit` が載る。GPU 出口固有の追加は次の 3 点。
 
@@ -824,7 +824,17 @@ cut 段は `cut-audio.mp4`、尺延長が必要な場合は続けて `cut-audio-
   参照を receipt に残す。中間物は捨てて osr を最初から回す（部分再利用しない）
 - 明示 `--engine gpu` は従来どおり fail-closed（理由を表示して exit ≠ 0）。フォールバックは `auto` だけ
 - `akari capture --engine auto` も同じ関数・同じ理由コード集合でフォールバックし、`capture.json.engine.fallback` に記録する
-- フォールバック対象外の失敗（デコード不可・Electron クラッシュ等）は従来どおり失敗のまま。集合を広げるときは本契約に追記する
+- フォールバック対象外の失敗（デコード不可・フレーム処理開始後の Electron クラッシュ等）は従来どおり失敗を返す。
+- Linux に限り、WebCodecs の `prefer-hardware` で H.264 の設定が非対応だった場合は `h264-encoder-unsupported` を記録する。
+  DOM 層の有無にかかわらず `--engine auto` は OSR へ切り替える。フレーム capture は PNG のため、このエンコーダを使わない。
+- Linux の画面モードが headless に決まる場合、`render-cut --engine auto` は GPU の起動と部品ベイクを省き、
+  最初からソフトウェア描画の OSR を選ぶ。lint は `linux-headless` を選択理由に示し、GPU の部品診断とベイク候補も返す（OSR 契約 §11.9）。
+- Linux で GPU の Electron の終了を最初のフレーム処理前にシグナルとして受け取ったら、stderr が空でも
+  `render-cut --engine auto` は `linux-gpu-startup-signal` で OSR に切り替える。vGPU のエラーは vGPU 契約 §6 に従って伝播する。
+  headless で画面または GPU の初期化失敗を検出した場合は `linux-headless-gpu-startup-failed` を優先する。
+  画面ありで GPU の初期化失敗を検出し、シグナル情報を受け取らなかった場合は `linux-gpu-startup-failed` を使う。
+  レンダラーが初期化とエンコーダ準備を終え、
+  最初のフレームを処理する直前に開始を通知する。この起動時の切り替えは render-cut に適用する。capture は共有の理由コード集合に従う。
 
 ### 12.4 要求 C — gpu 書き出しの生フレーム dump（検証専用）
 

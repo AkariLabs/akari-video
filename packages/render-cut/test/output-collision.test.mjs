@@ -323,3 +323,27 @@ test("render-cut はリンクを含む絶対・相対 --out の実体側を検�
   const state = await render(join(root, "root-alias"), "linked/../new-frames");
   assert.equal(state.plan.output, "actual/new-frames");
 });
+
+test("render-cut protects the selected edit and rejects an external link at the default edit path", {
+  skip: process.platform === "win32",
+}, async t => {
+  const root = await makeProject({
+    "project/overlay.html": "<div>overlay</div>",
+    "alternate.json": JSON.stringify({
+      version: 2, output: { width: 160, height: 90, fps: 10 }, sources: [],
+      tracks: [{ id: "visual", lane: "visual", items: [
+        { id: "title", at: 0, duration: 10, source: { kind: "html", path: "overlay.html" } },
+      ] }],
+    }),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const projectRoot = join(root, "project");
+  const editPath = join(root, "alternate.json");
+  const options = { engine: "osr", planOnly: true, writeState: false, force: true };
+  const io = { log() {}, error() {} };
+
+  await assert.rejects(renderProject(projectRoot, { ...options, editPath, out: editPath }, io),
+    /--out must not replace an input file/u);
+  await symlink(editPath, join(projectRoot, "edit.json"));
+  await assert.rejects(renderProject(projectRoot, options, io), /edit is not a regular project file/u);
+});

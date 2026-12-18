@@ -96,6 +96,22 @@ Pro の素材は購入や権利に応じて解錠され、AKARI の素材ライ�
 OSR になったときは書き出しの画面に理由が出ます。`--engine gpu` は条件を満たさないと理由つきで止まり、
 `--engine osr` は常に使えます。
 
+### Linux CLI で文字起こし
+
+対象は Linux x64 または arm64 で、`install.sh` で導入した CLI またはリポジトリのチェックアウトを使う場合です。
+`akari tools install whisper` を実行すると、認識モデルを取得し、必要に応じてビルド済みの whisper-cli を取得します。
+ビルド済みの whisper-cli を取得または実行できない場合は、CMake、make、C/C++ コンパイラでソースビルドを試します（Debian と Ubuntu では `cmake` と `build-essential`）。
+Hugging Face に接続できない場合は、[AKARI Video の GitHub リリース](https://github.com/AkariLabs/akari-video/releases/tag/tools-whisper-linux-1.9.2)を予備の配布元として試します。
+ビルド済みの whisper-cli と認識モデルは、どちらも MIT ライセンスです。
+画面のないコンテナでも実行でき、既定の置き場は `~/.akari/tools/` の `bin/` と `models/` です。
+どちらの取得にも `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`（小文字の変数名も可）が反映されます。
+取得を拒否された場合は、入手した `ggml-large-v3-turbo-q5_0.bin` を `~/.akari/tools/models/`（または `$AKARI_HOME/tools/models/`）に置きます。
+手元の ggml モデルを使う場合は、文字起こしの前に `WHISPER_CPP_MODEL` にファイルの絶対パスを設定します。
+ホームが読み取り専用の場合は、導入と文字起こしの前に書き込み可能なディレクトリを `AKARI_HOME` に設定します。
+ビルドの一時ファイルを別のファイルシステムに置くには、`AKARI_WHISPER_WORK_DIR` または `TMPDIR` を設定します。
+長時間の素材を文字起こしするときも、一時 WAV 用に十分な空き容量がある書き込み可能なディレクトリを `TMPDIR` に設定します。
+`akari media transcribe <素材のパス> --backend whisper-cpp` を実行します。
+
 ## 編集・データ
 
 **Q. edit.json を手で編集していい？**
@@ -132,6 +148,7 @@ OSR になったときは書き出しの画面に理由が出ます。`--engine 
 各スキルが検出時に導入手順を案内します。まとめて確認したいときは
 「セットアップの状態を確認して」（setup-library のツールチェック）か `akari doctor`。
 whisper のモデルは `akari tools install whisper` で取得できます。
+Linux で whisper-cli が見つからないときは、[Linux CLI で文字起こし](#linux-cli-で文字起こし)を参照してください。
 
 **Q. API キーを設定したのに使えない**
 「doctor かけて」で疎通診断を。キーの実体は <!-- F paths.credentials -->`~/.akari/credentials.env`<!-- /F -->

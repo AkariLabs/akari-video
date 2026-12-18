@@ -1,12 +1,15 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { access, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { withGpuPreference } from "./gpu-preference.mjs";
+import { LINUX_DISPLAY_ENV, resolveLinuxDisplayMode } from "./linux-display.mjs";
+
+export { resolveLinuxDisplayMode };
 
 // BTM は Chromium のバウンス追跡対策（機能名 DIPS）で、user-data-dir に DIPS という SQLite データベース（DB）を作る。
 // DB を開く・閉じる処理は優先度の低い裏のスレッドで走り、始まると Chromium の終了処理は完了まで待つ。
@@ -38,7 +41,8 @@ export const SOFT_CHROMIUM_SWITCHES = Object.freeze([
 // パートナー CLI サーバーが「同梱 Electron を node として使う」ために親側で 1 を立てるが、そのまま継承すると
 // 子の AKARI Video / npm Electron も Node モードで起動する（tier 1 は Chromium スイッチを bad option で拒否して exit 9、
 // tier 2 は electron-main.mjs が素の Node で走り app が undefined）。名前の比較は Windows の大文字小文字非区別に合わせる。
-export const ELECTRON_CHILD_ENV_BLOCKLIST = Object.freeze(["ELECTRON_RUN_AS_NODE"]);
+// 素材参照表の PID は呼び出し元の環境から除き、xvfb-run を使うときだけ現在の PID を設定する。
+export const ELECTRON_CHILD_ENV_BLOCKLIST = Object.freeze(["ELECTRON_RUN_AS_NODE", "AKARI_RENDER_MEDIA_REFERENCES_PID"]);
 // 開発用の脱出口: allowDesktop が未指定のとき AKARI_EXPORT_ALLOW_DESKTOP=0 で desktop 全体を候補から外す。
 // 1 は dev レイアウトの自動判定を無効化し、インストール済みアプリを従来どおり許可する。
 // インストール済みアプリは --akari-main を resourcesPath 優先で解決するため、リポジトリ側の変更が実機に乗らない。
@@ -47,6 +51,9 @@ export const EXPORT_ALLOW_DESKTOP_ENV = "AKARI_EXPORT_ALLOW_DESKTOP";
 const GUI_SESSION_HINT = "書き出し用の Electron が起動直後に落ちました。ログイン中の画面（GUI セッション）に繋がらない環境（SSH・バックグラウンドのサービス・サンドボックス）から起動すると、macOS が Electron の登録を拒否して SIGABRT になります。ログイン中のターミナルか AKARI Video のアプリ内から書き出してください。";
 const GPU_SANDBOX_DLL_HINT = "Windows の保護機能（GPU サンドボックス）の中で、GPU プロセスがシステムの DLL を読み込めず起動できませんでした。セキュリティソフトや権限変更ツールが C:\\Windows\\System32 のアクセス権を変えている可能性があります。";
 const GPU_UNSANDBOXED_DLL_HINT = "GPU サンドボックスを外しても、GPU プロセスがシステムの DLL を読み込めませんでした。セキュリティソフトや権限変更ツールが C:\\Windows\\System32 のアクセス権を変えている可能性があります。";
+const LINUX_HEADLESS_SWITCH = "--ozone-platform=headless";
+const LINUX_DISPLAY_HINT = "Linux の書き出し用の画面を初期化できませんでした。画面が無い環境では xvfb（xvfb-run）をインストールするか、接続できる画面を用意して DISPLAY を設定してください。";
+export const LINUX_FRAME_START = "PROGRESS frame-start";
 const NON_AQUA_MANAGERS = new Set(["Background", "System", "LoginWindow", "StandardIO"]);
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_REPOSITORY_ROOT = resolve(PACKAGE_ROOT, "..", "..");
@@ -153,6 +160,46 @@ export function shouldRetryGpuSandbox({ platform, stderrTail = "", gpuDllLoadFai
     && !gpuSandboxDisabled(args);
 }
 
+function hasLinuxDisplayStartupFailure(stderr) {
+  return /Missing X server or \$DISPLAY|Could not open the default X display|ANGLE Display::initialize error|The platform failed to initialize\.|Invalid ozone platform:|ozone_platform_[^\s:]+\.cc:[^\r\n]*(?:failed to (?:initialize|connect)|unable to (?:initialize|connect))|xvfb-run: error:/iu.test(stderr);
+}
+
+function hasLinuxGpuStartupFailure(stderr) {
+  return /WebGL2 is unavailable|GPU process launch failed|Failed to launch GPU process|GPU process exited unexpectedly|GPU process isn't usable|Exiting GPU process due to errors during initialization/iu.test(stderr);
+}
+
+function linuxGpuStartupReason({ headless, displayStartupFailed, gpuStartupFailed, signal }) {
+  if (headless && (displayStartupFailed || gpuStartupFailed)) return "linux-headless-gpu-startup-failed";
+  if (signal) return "linux-gpu-startup-signal";
+  return gpuStartupFailed ? "linux-gpu-startup-failed" : null;
+}
+
+function absoluteLinuxPathEntries(path = "/usr/bin:/bin") {
+  return path.split(":").filter((directory) => posix.isAbsolute(directory));
+}
+
+export async function findXvfbRun(path, { accessFile = access, statFile = stat } = {}) {
+  for (const directory of absoluteLinuxPathEntries(path)) {
+    const candidate = posix.join(directory, "xvfb-run");
+    try {
+      await accessFile(candidate, constants.X_OK);
+      if ((await statFile(candidate)).isFile()) return candidate;
+    } catch { /* Keep searching PATH. */ }
+  }
+  return null;
+}
+
+function addChromiumSwitches(launcher, args, switches) {
+  // tier 2 keeps its main script first; tier 1 puts switches before --akari-main.
+  const index = launcher.tier === 2 ? 1 : 0;
+  return [...args.slice(0, index), ...switches.filter((flag) => !args.includes(flag)), ...args.slice(index)];
+}
+
+function withLinuxDisplayHint(error) {
+  error.message += `\n${LINUX_DISPLAY_HINT}`;
+  return error;
+}
+
 function electronExitHint({ code, signal, stderrTail = "", platform, args = [], gpuDllLoadFailed = hasGpuDllLoadFailure(stderrTail) }) {
   if (platform === "win32" && gpuDllLoadFailed) return gpuSandboxDisabled(args) ? GPU_UNSANDBOXED_DLL_HINT : GPU_SANDBOX_DLL_HINT;
   return platform === "darwin" && (signal === "SIGABRT" || code === 134) ? GUI_SESSION_HINT : null;
@@ -171,6 +218,10 @@ export async function launchElectronExport(launcher, options, {
   env = process.env,
   // Windows のアプリ別 GPU 設定の一時上書き（gpu-preference.mjs・osr 契約 §11.7）。テストは registry / sidecar を注入する。
   platform = process.platform,
+  getEffectiveUid = process.geteuid,
+  findXvfbRun: findXvfbRunImpl = findXvfbRun,
+  listDescendantPids = listXvfbDescendantPids,
+  killProcess = process.kill,
   guiSession = { probe: defaultGuiSessionProbe },
   registry = undefined,
   sidecar = undefined,
@@ -195,62 +246,112 @@ export async function launchElectronExport(launcher, options, {
     ? await mkdtemp(join(temporaryDirectory(), "akari-osr-")) : null;
   const launchOptions = { ...options, userDataDir: temporaryUserData ?? options.userDataDir };
   try {
-    const args = argumentBuilder(launcher, launchOptions);
-    const effectiveExitGraceMs = resolveExitGraceMs(exitGraceMs === undefined ? env.AKARI_EXPORT_EXIT_GRACE_MS : exitGraceMs);
-    let progressLines = 0;
-    let pendingStdout = "";
-    const onStdout = (text, reportExit) => {
-      pendingStdout += text;
-      const lines = pendingStdout.split(/\r?\n/);
-      pendingStdout = lines.pop() ?? "";
-      progressLines += lines.filter((line) => line.startsWith("PROGRESS frame=")).length;
-      for (const line of lines) {
-        const match = /^PROGRESS exit code=(\d+)$/.exec(line);
-        if (match) reportExit(Number(match[1]));
-      }
-      options.onStdout?.(text);
-    };
-    const warnOnExitTimeout = (reportedCode) => {
-      const seconds = effectiveExitGraceMs / 1_000;
-      const result = reportedCode === 0
-        ? "書き出しは完了しましたが"
-        : `書き出しは失敗を報告しましたが（終了コード ${reportedCode}）`;
-      const line = `osr-export warning: ${result}、Electron が ${seconds} 秒たっても終了しないため停止しました\n`;
+    const warn = (message) => {
+      const line = `osr-export warning: ${message}\n`;
       try {
         if (stderr?.write) stderr.write(line);
         else if (options.onStderr) options.onStderr(line);
         else process.stderr.write(line);
       } catch { /* 警告の出力失敗で書き出し結果を変えない。 */ }
     };
+    const displayMode = resolveLinuxDisplayMode({ platform, env });
+    const headless = displayMode === "headless";
+    const gpuExit = options.exit === "gpu";
+    const linuxSwitches = headless ? [LINUX_HEADLESS_SWITCH, ...SOFT_CHROMIUM_SWITCHES] : [];
+    // GPU keeps its encoder policy. OSR also uses the child runtime's soft profile.
+    if (headless && !gpuExit) launchOptions.soft = true;
+    if (platform === "linux" && getEffectiveUid?.() === 0) {
+      linuxSwitches.push("--no-sandbox");
+      warn("Linux で root として実行しているため、Electron を --no-sandbox 付きで起動します");
+    }
+    const baseArgs = argumentBuilder(launcher, launchOptions);
+    const args = linuxSwitches.length ? addChromiumSwitches(launcher, baseArgs, linuxSwitches) : baseArgs;
+    const effectiveExitGraceMs = resolveExitGraceMs(exitGraceMs === undefined ? env.AKARI_EXPORT_EXIT_GRACE_MS : exitGraceMs);
+    let progressLines = 0;
+    let pendingStdout = "";
+    let frameProcessingStarted = false;
+    const onStdout = (text, reportExit) => {
+      pendingStdout += text;
+      const lines = pendingStdout.split(/\r?\n/);
+      pendingStdout = lines.pop() ?? "";
+      progressLines += lines.filter((line) => line.startsWith("PROGRESS frame=")).length;
+      frameProcessingStarted ||= lines.includes(LINUX_FRAME_START);
+      for (const line of lines) {
+        const match = /^PROGRESS exit code=(\d+)$/.exec(line);
+        if (match) reportExit(Number(match[1]));
+      }
+      options.onStdout?.(text);
+    };
+    const warnOnExitTimeout = (reportedCode, stopResult = "停止しました") => {
+      const seconds = effectiveExitGraceMs / 1_000;
+      const result = reportedCode === 0
+        ? "書き出しは完了しましたが"
+        : `書き出しは失敗を報告しましたが（終了コード ${reportedCode}）`;
+      warn(`${result}、Electron が ${seconds} 秒たっても終了しないため${stopResult}`);
+    };
     let gpuSandbox = null;
-    const run = (launchArgs) => {
+    const run = (launchArgs, xvfbRun = null) => {
       progressLines = 0;
       pendingStdout = "";
-      return spawnAndWait(launcher.executable, launchArgs, {
-        spawnImpl, env, onStdout, onStderr: options.onStderr, exit: options.exit, platform,
+      frameProcessingStarted = false;
+      const childEnv = electronChildEnvironment(env);
+      if (xvfbRun) {
+        childEnv.PATH = absoluteLinuxPathEntries(env.PATH).join(":");
+        // Electron の親が xvfb-run になるので、素材参照表を書いた CLI の PID を伝える。
+        childEnv.AKARI_RENDER_MEDIA_REFERENCES_PID = String(process.pid);
+      }
+      return spawnAndWait(xvfbRun ?? launcher.executable, launchArgs, {
+        spawnImpl, env: childEnv,
+        onStdout, onStderr: options.onStderr, exit: options.exit, platform,
+        stopXvfb: xvfbRun ? (child) => stopXvfbTree(child, listDescendantPids, killProcess) : null,
+        detectLinuxDisplayFailure: displayMode !== "none",
+        linuxGpu: platform === "linux" && gpuExit, headless,
+        // 古いランタイムは処理開始を報告しないため、処理済みフレームの報告も検査する。
+        hasStartedFrames: () => frameProcessingStarted || progressLines > 0
+          || pendingStdout === LINUX_FRAME_START || pendingStdout.startsWith("PROGRESS frame="),
         exitGraceMs: effectiveExitGraceMs,
         warnOnExitTimeout,
       });
+    };
+    const runWithXvfb = async (xvfbRun, firstError = null) => {
+      try {
+        await run(["-a", launcher.executable, ...args.filter((arg) => arg !== LINUX_HEADLESS_SWITCH)], xvfbRun);
+      } catch (error) {
+        if (firstError && error.cause) {
+          firstError.message += `\nxvfb-run: ${error.cause.message}`;
+          throw withLinuxDisplayHint(firstError);
+        }
+        if (error.electronExit?.displayStartupFailed || error.cause) {
+          throw withLinuxDisplayHint(error);
+        }
+        throw error;
+      }
     };
     // Keep both attempts inside one GPU preference override and one temporary userData lifetime.
     const { gpuPreference } = await withGpuPreference(
       launcher,
       options,
       async () => {
+        if (displayMode === "xvfb") {
+          const xvfbRun = await findXvfbRunImpl(env.PATH);
+          if (!xvfbRun) throw withLinuxDisplayHint(new Error("xvfb-run was not found in PATH"));
+          await runWithXvfb(xvfbRun);
+          return;
+        }
         try {
           await run(args);
         } catch (error) {
+          if (headless && !error.cause && error.electronExit?.displayStartupFailed) {
+            const xvfbRun = env[LINUX_DISPLAY_ENV] === "headless" ? null : await findXvfbRunImpl(env.PATH);
+            if (!xvfbRun) throw withLinuxDisplayHint(error);
+            warn("画面なしでの Electron の起動に失敗したため、xvfb-run -a で再試行します");
+            await runWithXvfb(xvfbRun, error);
+            return;
+          }
           if (error.cause || !shouldRetryGpuSandbox({ platform, gpuDllLoadFailed: error.electronExit?.gpuDllLoadFailed, args })) throw error;
           gpuSandbox = { disabled: true, reason: "dll-load-failed" };
-          const line = "osr-export warning: GPU プロセスがサンドボックス内でシステム DLL を読み込めなかったため、GPU サンドボックスを外して再試行しました\n";
-          try {
-            if (stderr?.write) stderr.write(line);
-            else if (options.onStderr) options.onStderr(line);
-            else process.stderr.write(line);
-          } catch { /* Warning output must not prevent the retry. */ }
-          // tier 2 keeps its main script first; tier 1 puts switches before --akari-main.
-          const switchIndex = launcher.tier === 2 ? 1 : 0;
-          const retryArgs = [...args.slice(0, switchIndex), "--disable-gpu-sandbox", ...args.slice(switchIndex)];
+          warn("GPU プロセスがサンドボックス内でシステム DLL を読み込めなかったため、GPU サンドボックスを外して再試行しました");
+          const retryArgs = addChromiumSwitches(launcher, args, ["--disable-gpu-sandbox"]);
           try { await run(retryArgs); }
           catch (retryError) {
             const { code, signal, stderrTail } = error.electronExit;
@@ -272,7 +373,7 @@ export async function launchElectronExport(launcher, options, {
       error.gpuPreference = gpuPreference;
       throw error;
     }
-    return { launcher, gpuPreference, ...(gpuSandbox ? { gpuSandbox } : {}) };
+    return { launcher, gpuPreference, ...(headless && !gpuExit ? { soft: true } : {}), ...(gpuSandbox ? { gpuSandbox } : {}) };
   } finally {
     if (temporaryUserData) {
       await rm(temporaryUserData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
@@ -393,11 +494,67 @@ export function resolveExitGraceMs(value) {
   return Number.isSafeInteger(milliseconds) ? milliseconds : 10_000;
 }
 
-function spawnAndWait(command, args, { spawnImpl, env, onStdout, onStderr, exit, platform, exitGraceMs, warnOnExitTimeout }) {
+function listXvfbDescendantPids(wrapperPid) {
+  const ps = existsSync("/bin/ps") ? "/bin/ps" : "/usr/bin/ps";
+  const result = spawnSync(ps, ["-e", "-o", "pid=", "-o", "ppid="], {
+    encoding: "utf8", env: { LC_ALL: "C" }, timeout: 1_000, killSignal: "SIGKILL",
+  });
+  if (result.error || result.status !== 0) throw result.error ?? new Error("ps failed");
+
+  const childrenByParent = new Map();
+  for (const [, pidText, parentText] of result.stdout.matchAll(/^\s*([1-9]\d*)\s+(\d+)\s*$/gm)) {
+    const pid = Number(pidText);
+    const parent = Number(parentText);
+    const children = childrenByParent.get(parent) ?? [];
+    children.push(pid);
+    childrenByParent.set(parent, children);
+  }
+  if (!childrenByParent.get(process.pid)?.includes(wrapperPid)) throw new Error("xvfb-run is no longer a child process");
+
+  const descendants = [...(childrenByParent.get(wrapperPid) ?? [])];
+  for (const pid of descendants) {
+    descendants.push(...(childrenByParent.get(pid) ?? []));
+  }
+  return descendants.reverse();
+}
+
+function stopXvfbTree(child, listDescendantPids, killProcess) {
+  // 中止シグナルが届くよう、xvfb-run は親と同じグループに残す。
+  // 終了猶予切れではこの書き出しの子孫だけを深い順に止め、最後に xvfb-run を止める。
+  let descendantsStopped = true;
+  try {
+    for (const pid of listDescendantPids(child.pid)) {
+      try { if (killProcess(pid, "SIGKILL") === false) descendantsStopped = false; }
+      catch (error) { if (error?.code !== "ESRCH") descendantsStopped = false; }
+    }
+  } catch { descendantsStopped = false; }
+
+  let wrapperStopped;
+  try { wrapperStopped = child.kill("SIGKILL"); }
+  catch (error) { wrapperStopped = error?.code === "ESRCH"; }
+
+  // 停止要求が失敗してパイプが開いたままでも、報告済みの終了結果を返す。
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  child.unref?.();
+
+  if (descendantsStopped && wrapperStopped) return "停止しました";
+  if (descendantsStopped) return "xvfb-run 本体への停止要求に失敗しました";
+  if (wrapperStopped) return "xvfb-run の子孫への停止要求に失敗しました。xvfb-run 本体には停止を要求しました";
+  return "xvfb-run の子孫と本体への停止要求に失敗しました";
+}
+
+function spawnAndWait(command, args, {
+  spawnImpl, env, onStdout, onStderr, exit, platform, stopXvfb,
+  detectLinuxDisplayFailure, linuxGpu, headless, hasStartedFrames, exitGraceMs, warnOnExitTimeout,
+}) {
   return new Promise((resolvePromise, rejectPromise) => {
     let stderrTail = Buffer.alloc(0);
     let gpuDetectionTail = "";
     let gpuDllLoadFailed = false;
+    let displayDetectionTail = "";
+    let displayStartupFailed = false;
+    let linuxGpuStartupFailed = false;
     let exitTimer = null;
     let reportedCode = null;
     let settled = false;
@@ -416,12 +573,21 @@ function spawnAndWait(command, args, { spawnImpl, env, onStdout, onStderr, exit,
       const error = new Error(cause ? `${message}\nElectron の起動エラー: ${cause.message}` : message);
       error.electronExit = { exit, code, signal, hint: electronExitHint({ code, signal, stderrTail: tail, platform, args, gpuDllLoadFailed }) };
       if (platform === "win32") Object.assign(error.electronExit, { stderrTail: tail, gpuDllLoadFailed });
+      if (linuxGpu && headless) error.electronExit.linuxHeadless = true;
+      if (!cause && !hasStartedFrames()) {
+        if (displayStartupFailed) error.electronExit.displayStartupFailed = true;
+        if (linuxGpu) {
+          const reason = linuxGpuStartupReason({ headless, displayStartupFailed, gpuStartupFailed: linuxGpuStartupFailed, signal });
+          if (reason) error.electronExit.linuxGpuStartupReason = reason;
+        }
+      }
       if (cause) error.cause = cause;
       return error;
     };
     let child;
-    try { child = spawnImpl(command, args, { env: electronChildEnvironment(env), stdio: ["ignore", "pipe", "pipe"] }); }
-    catch (error) { finish(null, null, error); return; }
+    try {
+      child = spawnImpl(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) { finish(null, null, error); return; }
     // 子は結果を報告したあとも Chromium の終了処理で待つことがあり、親も close を待つので、
     // ユーザーには「mp4 はできているのに書き出しが終わらない」状態に見える。
     // PROGRESS exit code=<n> の行が来てからだけ猶予を始める。報告がなければ上限を設けず、
@@ -433,13 +599,15 @@ function spawnAndWait(command, args, { spawnImpl, env, onStdout, onStderr, exit,
       exitTimer = setTimeout(() => {
         if (settled) return;
         timedOut = true;
-        // Windows の child.kill() はプロセスを直接停止する。ほかの OS は SIGKILL を使う。
-        try {
-          if (platform === "win32") child.kill();
-          else child.kill("SIGKILL");
+        if (stopXvfb) {
+          warnOnExitTimeout(reportedCode, stopXvfb(child));
+        } else {
+          try {
+            if (platform === "win32") child.kill();
+            else child.kill("SIGKILL");
+          } catch { /* 停止要求の例外で、子が報告した書き出し結果を変えない。 */ }
+          warnOnExitTimeout(reportedCode);
         }
-        catch { /* 停止要求の例外で、子が報告した書き出し結果を変えない。 */ }
-        warnOnExitTimeout(reportedCode);
         finish(reportedCode, null);
       }, exitGraceMs);
     };
@@ -452,6 +620,13 @@ function spawnAndWait(command, args, { spawnImpl, env, onStdout, onStderr, exit,
         gpuDllLoadFailed = hasGpuDllLoadFailure(text, false);
         // Only the ASCII signature can span chunks; keep bounded overlap independently of the display tail.
         gpuDetectionTail = text.slice(-128);
+      }
+      if ((detectLinuxDisplayFailure && !displayStartupFailed) || (linuxGpu && !linuxGpuStartupFailed)) {
+        const text = displayDetectionTail + bytes.toString("utf8");
+        if (detectLinuxDisplayFailure) displayStartupFailed ||= hasLinuxDisplayStartupFailure(text);
+        if (linuxGpu) linuxGpuStartupFailed ||= hasLinuxGpuStartupFailure(text);
+        // stderrTail から消えた起動エラーも再試行の判定に使う。
+        displayDetectionTail = text.slice(-256);
       }
       onStderr?.(chunk.toString());
     });

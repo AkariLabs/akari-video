@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -25,7 +25,7 @@ import {
   UNRECOGNIZED_ALGO_VERSION,
   UNRECOGNIZED_DEFAULTS,
 } from "./unrecognized-spans.mjs";
-import { whisperModelCandidates, whisperModelLocations, isWhisperModelExcluded } from "./whisper-model-candidates.mjs";
+import { findWhisperBin, whisperBinOverride, whisperModelCandidates, whisperModelLocations, whisperModelsDir, isWhisperModelExcluded } from "./whisper-model-candidates.mjs";
 import { parseSilences } from "./waveform.mjs";
 import {
   detectLanguageGaps,
@@ -297,9 +297,9 @@ async function transcribeAsr({ target, ffmpeg, value, range, lang, retryLanguage
     } catch (error) {
       const unsupportedLocale = /Unsupported SpeechTranscriber locale/.test(error instanceof Error ? error.message : String(error));
       const fallback = backend === "speech-analyzer" && (options.backend === undefined || unsupportedLocale)
-        ? resolveWhisper({ ...options, lang }) : null;
-      if (backend === "speech-analyzer" && !fallback && (options.backend === undefined || unsupportedLocale)) throw whisperUnavailableError(error, { lang, unsupportedLocale, options });
+        ? inspectWhisper({ ...options, lang }) : null;
       if (!fallback) throw error;
+      if (!fallback.model) throw whisperUnavailableError(error, { lang, unsupportedLocale, options, bin: fallback.bin });
       writeBackendLog(options, toolsText('tools.transcribe.warning.speechFallback', { message: error instanceof Error ? error.message : String(error) }, options.uiLanguage));
       backendInfo = { name: "whisper-cpp", ...fallback };
       backend = backendInfo.name;
@@ -369,8 +369,8 @@ async function selectBackend(requested, target, options) {
   }
   if (requested === "speech-analyzer") {
     if (options.lang !== "auto" && normalizeLanguage(options.lang) && !speechLocaleForLanguage(options.lang)) {
-      const whisper = resolveWhisper(options);
-      if (!whisper) throw whisperUnavailableError(null, { lang: options.lang, unsupportedLocale: true, options });
+      const whisper = inspectWhisper(options);
+      if (!whisper.model) throw whisperUnavailableError(null, { lang: options.lang, unsupportedLocale: true, options, bin: whisper.bin });
       return { name: "whisper-cpp", ...whisper };
     }
     const availability = speechAnalyzerAvailability(options);
@@ -378,19 +378,19 @@ async function selectBackend(requested, target, options) {
     return { name: requested };
   }
   if (requested === "whisper-cpp") {
-    const whisper = resolveWhisper(options);
-    if (!whisper) throw new Error(`${toolsText('tools.transcribe.error.whisperMissing', {}, options.uiLanguage)}\n${whisperHint(options)}`);
+    const whisper = inspectWhisper(options);
+    if (!whisper.model) throw new Error(`${toolsText('tools.transcribe.error.whisperMissing', {}, options.uiLanguage)}\n${whisperHint(options, whisper.bin)}`);
     return { name: requested, ...whisper };
   }
   const availability = speechAnalyzerAvailability(options);
   if (availability.available && (options.lang === "auto" || !normalizeLanguage(options.lang) || speechLocaleForLanguage(options.lang))) return { name: "speech-analyzer" };
-  const whisper = resolveWhisper(options);
-  if (whisper) {
+  const whisper = inspectWhisper(options);
+  if (whisper.model) {
     writeBackendLog(options, toolsText('tools.transcribe.warning.speechUnavailable', { reason: availability.reason }, options.uiLanguage));
     return { name: "whisper-cpp", ...whisper };
   }
-  if (options.lang !== "auto" && normalizeLanguage(options.lang) && !speechLocaleForLanguage(options.lang)) throw whisperUnavailableError(null, { lang: options.lang, unsupportedLocale: true, options });
-  throw new Error(`${toolsText('tools.transcribe.error.noLocalBackend', {}, options.uiLanguage)}\n${whisperHint(options)}`);
+  if (options.lang !== "auto" && normalizeLanguage(options.lang) && !speechLocaleForLanguage(options.lang)) throw whisperUnavailableError(null, { lang: options.lang, unsupportedLocale: true, options, bin: whisper.bin });
+  throw new Error(`${toolsText('tools.transcribe.error.noLocalBackend', {}, options.uiLanguage)}\n${whisperHint(options, whisper.bin)}`);
 }
 
 export function speechAnalyzerAvailable(options = {}) {
@@ -426,62 +426,50 @@ function speechAnalyzerAvailability(options) {
 }
 
 export function resolveWhisper(options = {}) {
-  if (options.whisperAvailable === false) return null;
-  if (options.whisperBin && options.whisperModel) return { bin: options.whisperBin, model: options.whisperModel };
-  const bin = findWhisperBin();
-  if (!bin) return null;
-  const modelCandidates = whisperModelCandidates({ env: process.env, homeDir: os.homedir(), repoRoot, bin });
-  const model = modelCandidates.find((candidate) => existsSync(candidate) && !isWhisperModelExcluded(candidate, options.lang));
-  return model ? { bin, model } : null;
+  const whisper = inspectWhisper(options);
+  return whisper.model ? whisper : null;
 }
 
-function findWhisperBin() {
-  const binCandidates = [
-    process.env.AKARI_WHISPER_BIN,
-    process.env.WHISPER_CPP_BIN,
-    "/Applications/AKARI Video.app/Contents/Resources/media-bin/whisper-cli",
-    path.join(repoRoot, "packages", "media-bin", "vendor", `${process.platform}-${process.arch}`, process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"),
-    path.join(os.homedir(), ".akari", "tools", "bin", process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"),
-    findOnPath(process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"),
-    path.join(repoRoot, "whisper.cpp", "build", "bin", process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"),
-    path.resolve(repoRoot, "..", "whisper.cpp", "build", "bin", process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli"),
-  ].filter(Boolean);
-  return binCandidates.find(executableFile) ?? null;
+function inspectWhisper(options) {
+  if (options.whisperAvailable === false) return { bin: null, model: null };
+  if (options.whisperBin && options.whisperModel) return { bin: options.whisperBin, model: options.whisperModel };
+  const search = whisperSearchOptions(options);
+  const bin = findWhisperBin(search);
+  if (!bin) return { bin: null, model: null };
+  const modelCandidates = whisperModelCandidates({ ...search, bin });
+  const model = modelCandidates.find((candidate) => existsSync(candidate) && !isWhisperModelExcluded(candidate, options.lang));
+  return { bin, model: model ?? null };
+}
+
+function whisperSearchOptions({ env = process.env, homeDir = os.homedir(), repoRoot: root = repoRoot,
+  platform = process.platform, arch = process.arch, appBin, cwd, spawn }) {
+  return { env, homeDir, repoRoot: root, platform, arch, appBin, cwd, spawn };
 }
 
 // SpeechAnalyzer が失敗し whisper.cpp にも逃げられないとき、元の理由を残したまま次の一手を示す。
 // 元のエラー（helper の JSON など）は末尾の 1 行にそのまま入れ、cause にも付ける。
-function whisperUnavailableError(error, { lang, unsupportedLocale, options }) {
+function whisperUnavailableError(error, { lang, unsupportedLocale, options, bin }) {
   const language = options.uiLanguage;
   const head = toolsText(unsupportedLocale ? 'tools.transcribe.error.whisperFallback.localeUnsupported' : 'tools.transcribe.error.whisperFallback.speechFailed', { lang }, language);
   const reason = error ? toolsText('tools.transcribe.error.whisperFallback.reason', { reason: error instanceof Error ? error.message : String(error) }, language) : null;
-  const message = [head, whisperHint(options), reason].filter(Boolean).join("\n");
+  const message = [head, whisperHint(options, bin), reason].filter(Boolean).join("\n");
   return Object.assign(new Error(message, error ? { cause: error } : undefined), { code: "WHISPER_UNAVAILABLE" });
 }
 
 // whisper.cpp が使えない理由（実行ファイルなし / モデルなし）と、探した場所・直し方。
-function whisperHint(options) {
-  const binMissing = options.whisperAvailable !== false && !findWhisperBin();
-  const locations = whisperModelLocations({ env: process.env, homeDir: os.homedir(), repoRoot, bin: "" })
+function whisperHint(options, bin) {
+  const search = whisperSearchOptions(options);
+  const binMissing = options.whisperAvailable !== false && !bin;
+  if (binMissing && search.platform === "linux") {
+    const override = whisperBinOverride(search.env);
+    if (override) return toolsText('tools.whisper.cli.invalidBinOverride', { name: override }, options.uiLanguage);
+    return toolsText('tools.transcribe.error.whisperFallback.noBinLinux', {}, options.uiLanguage);
+  }
+  if (binMissing) return toolsText('tools.transcribe.error.whisperFallback.noBin', {}, options.uiLanguage);
+  const locations = whisperModelLocations({ ...search, bin: bin ?? "" })
     .map((location) => `  ${location.path}`).join("\n");
-  return toolsText(binMissing ? 'tools.transcribe.error.whisperFallback.noBin' : 'tools.transcribe.error.whisperFallback.noModel', { locations }, options.uiLanguage);
-}
-
-function executableFile(candidate) {
-  try {
-    accessSync(candidate, constants.R_OK | constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function findOnPath(name) {
-  for (const directory of String(process.env.PATH ?? "").split(path.delimiter)) {
-    const candidate = path.join(directory, name);
-    if (executableFile(candidate)) return candidate;
-  }
-  return null;
+  const directory = path.resolve(whisperModelsDir(search.homeDir, search.env));
+  return toolsText('tools.transcribe.error.whisperFallback.noModelAtPath', { locations, directory }, options.uiLanguage);
 }
 
 function validateCloudBackend(requested, target) {

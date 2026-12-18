@@ -4,6 +4,11 @@
 import { t } from "../../i18n/index.mjs";
 
 export const HARDWARE_ENCODER_UNSUPPORTED_MARKER = "WebCodecs H.264 config is unsupported";
+export const H264_ENCODER_UNSUPPORTED_REASON = "h264-encoder-unsupported";
+
+export function isH264HardwareEncoderUnsupported(message) {
+  return typeof message === "string" && message.includes(`${HARDWARE_ENCODER_UNSUPPORTED_MARKER}: prefer-hardware`);
+}
 export const GPU_DIAGNOSTICS_MARKER = "AKARI_GPU_DIAGNOSTICS:";
 const unknownGpu = () => t("render.gpu.diagnostics.unknownGpu");
 

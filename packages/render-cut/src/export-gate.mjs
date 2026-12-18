@@ -1,7 +1,8 @@
 // 書き出し前の門（契約 2026-10-21-part-runtime §6 / gpu-export 契約 §14）。
 //
 // `render-cut --engine auto` が実際に下す「どのエンジンで出るか」の判定を、書き出し本体と
-// edit-lint で同じ関数・同じ入力から出すための切り出し。ここは判断を持たず、
+// edit-lint で同じ関数・同じ入力から出すための切り出し。画面なしの Linux では OSR を選ぶ。
+// GPU を検討するときは、
 //  1. 描く側（page-builder）と同じ `embedFragmentAssets` / `inlineFragmentScripts` を通した HTML
 //  2. 字幕の計画（caption-resolve）
 //  3. Station 6 の能力キャッシュ（Electron は起こさない）
@@ -13,6 +14,7 @@ import { join, resolve } from "node:path";
 import { evaluateGpuEligibility } from "../../gpu-export/src/eligibility.mjs";
 import { readCapabilityCache } from "../../gpu-export/src/capability-cache.mjs";
 import { inlineFragmentScripts } from "../../gpu-export/src/inline-fragment-scripts.mjs";
+import { resolveLinuxDisplayMode } from "../../osr-export/src/linux-display.mjs";
 
 import { resolveCaptionPlan } from "./caption-resolve.mjs";
 import { ExecutionError, messageOf, parseJson } from "./errors.mjs";
@@ -199,10 +201,14 @@ export async function evaluateExportGate({
   engine = "auto",
   force = false,
   planOnly = false,
+  diagnoseHeadlessGpu = false,
   env = process.env,
+  platform = process.platform,
   resolveLauncher = defaultResolveLauncher,
 }) {
-  const shouldEvaluateGpu = engine === "gpu" || engine === "auto";
+  const headlessAuto = engine === "auto" && resolveLinuxDisplayMode({ platform, env }) === "headless";
+  // lint では OSR 直行時も GPU の部品診断を出す。書き出し本体は GPU の準備を省く。
+  const shouldEvaluateGpu = engine === "gpu" || (engine === "auto" && (!headlessAuto || diagnoseHeadlessGpu));
   // eligibility の前に launcher を解決し、前回の書き出しが残した能力キャッシュを読む
   // （2 回目から版に追従する）。キャッシュが無い・壊れている・launcher 不明なら null =
   // 従来どおり保守的に判定する。プローブのためだけに Electron は起動しない。
@@ -309,13 +315,14 @@ export async function evaluateExportGate({
     : null;
 
   let predicted;
-  if (engine === "osr") predicted = "osr";
+  if (engine === "osr" || headlessAuto) predicted = "osr";
   else if (engine === "gpu") predicted = "gpu";
   else predicted = effectiveEligibility?.eligible === true ? "gpu" : "osr";
 
   return {
     requested: engine,
     engine: predicted,
+    engineReason: headlessAuto ? "linux-headless" : null,
     eligibility,
     effectiveEligibility,
     bakeSelection,
@@ -344,6 +351,7 @@ export async function predictExportEngine({
   edit,
   editText,
   env = process.env,
+  platform = process.platform,
   engine = "auto",
   force = false,
   planOnly = false,
@@ -362,7 +370,9 @@ export async function predictExportEngine({
     engine,
     force,
     planOnly,
+    diagnoseHeadlessGpu: true,
     env,
+    platform,
     resolveLauncher,
   });
 }

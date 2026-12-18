@@ -200,7 +200,8 @@ export async function runReceiptStage({ editPath, outputPath, projectRoot, edit,
   await appendRenderedSourceToEdit({ editPath, outputPath, projectRoot, state });
   const receiptEditText = await readFile(editPath, "utf8");
   receiptDeclaredInputs = await enumerateDeclaredRenderInputs({
-    projectRoot, edit, editText: receiptEditText, captionFontAsset, internalEdit, env,
+    projectRoot, edit, editPath: options.editPath ? editPath : null,
+    editText: receiptEditText, captionFontAsset, internalEdit, env,
   });
   receiptDeclaredInputs.push(...await additionalBgmInputs({
     projectRoot, edit, editText: receiptEditText, internalEdit, env,

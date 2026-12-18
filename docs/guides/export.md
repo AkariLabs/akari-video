@@ -17,6 +17,10 @@ Renders the final MP4 from an approved `edit.json`. The skill is `render-cut`.
 In the app you can also start from the export button ("Export") in the top bar. It opens
 the export screen and shows progress while it runs. If it can't export, it tells you why.
 
+From the terminal, run `akari lint --write [<project>]` to save `.akari/lint.json` and the lint reports.
+Once lint passes and the export is approved, run `akari render [<project>]`.
+Omit the project to use the current directory. See `akari render --help` for export options.
+
 ## Flow — approve, then run
 
 1. **validate** — confirm the inputs are valid
@@ -113,6 +117,18 @@ same save data**, so what you saw is exactly what comes out.
 
 ## If something goes wrong
 
+- **Checking export readiness on Linux** → run `akari doctor --json` and read
+  `export.available`, `export.blockers`, and `next_steps`. Doctor checks the GPU and OSR
+  launchers from the selected `render-cut` installation. When neither can find a
+  runnable Electron executable (tier 3), the verdict is `broken` and doctor exits with
+  status 1. The repair guidance distinguishes missing runners, missing Electron,
+  and an Electron path that cannot be executed. Missing shared libraries are listed
+  by name under `linux.electron_libs` and in the repair guidance.
+  The `ldd` check uses the system library search without `LD_LIBRARY_PATH`.
+  When only OSR is usable, `next_steps` tells you to run `render-cut` with `--engine osr`.
+  The `linux` section also shows display and Xvfb availability, whether the process runs as
+  root, free space for the temporary directory and AKARI home, and whether AKARI home is writable.
+  Run `akari doctor` for the same checks in a table.
 - **Doesn't start because of a lint FAIL** → [QA, review, and fix](./review-and-fix.md).
   The report shows FAIL reasons with counts
 - **verify FAIL** → check the stderr summary in the report. You can ask "investigate the

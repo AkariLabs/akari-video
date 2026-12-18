@@ -80,19 +80,31 @@ curl -fsSL https://raw.githubusercontent.com/AkariLabs/akari-video/main/install.
 ```
 
 `install.sh`（Linux / macOS）は次を確認・インストールします:
-- Node.js v20+（無ければポータブル版を `~/.akari/` 配下へ配置 — Homebrew 不要・
+- Node.js v20.19 以上と npm（必要に応じてポータブル版を `~/.akari/` 配下へ配置 — Homebrew 不要・
   管理者パスワード不要）
 - opencode または Claude Code（どちらも無ければ opencode の導入を確認します。Codex・Cursor Agent など、ほかのエージェントは自分で入れてください）
 - ffmpeg（何もしなくて OK — `npm install` が同梱の GPL ビルドを自動で取得します。
   sha256 検証付き。PATH に ffmpeg があればそちらを優先）
 
-`install.sh` は git も不要です — リポジトリを tarball で取得します。
+`install.sh` は通常、リポジトリを tarball で取得するため git は不要です。
+Linux では tarball へのアクセスが遮断されるか到達できない場合、git があれば取得を試みます。更新フィードで導入する版が分からない場合も git でタグを調べます。
+macOS では、目的の版を手動で `git clone` したフォルダを、インストーラーに `bash -s -- -d /path/to/checkout` で渡せます。
 CLI は既定で `~/.akari/app/` にインストールされます。インストール先は
 `AKARI_INSTALL_DIR` で上書きできます。`~/.akari/app/` はアップデート時にディレクトリごと
 入れ替えてよい領域です。一方、`~/.akari/` 直下のその他の項目（`assets/`、`avatars/`、
 `runtime/`、`*.json` ファイルなど）はユーザーデータとして保持されます。旧インストーラーで
 `~/akari-video/` に導入したコピーが見つかると、インストーラーは移行案内を表示しますが、
 旧コピーを自動では削除しません。
+
+`AKARI_HOME` に書き込める場所を指定すると、CLI はその下の `app/`、ポータブル Node.js は `runtime/` に入ります。
+タグ、ブランチ名、コミット SHA を指定するには、パイプの後を `| AKARI_REF=feature/x bash` のようにします。
+`akari --version` はリリースタグの形式を検査するため、ブランチやコミット SHA で正常に導入できた場合も `.akari-install-ref` の破損を表示することがあります。
+AI エージェントの設定を省くには、導入コマンドで `bash -s -- --no-agent` を使うか、`AKARI_INSTALL_NO_AGENT=1` を設定します。
+成功時の標準出力の最終行は `AKARI_INSTALL_RESULT ` で始まり、絶対パス、導入した版、`export_ready` が JSON で続きます。
+シェルの起動設定を読まない場合でも、結果の `akari` に表示された `$AKARI_HOME/bin/akari` の絶対パスをそのまま実行できます。
+`source` は取得方法を示します。値は `tarball`、`git`、既存のチェックアウトを使った場合は `existing` です。
+
+Linux でローカル文字起こしを使うには、[Whisper の導入手順](./how-to/faq.ja.md#linux-cli-で文字起こし)を参照してください。
 
 **Windows のインストーラー**（`install.ps1` / `install.cmd`）は動きが少し違います。
 
@@ -368,6 +380,11 @@ akari
 既定は Claude Code です。opencode を使うときは `akari --opencode` とします
 （Claude Code を明示するなら `--claude`）。リポジトリを直接 checkout している場合は、
 同じことを `./akari.sh`（opencode なら `./akari.sh --opencode`）で行えます。
+
+- `akari --help` で `capture`、`media`、`tools install whisper` などのコマンドを確認できます。
+- `akari lint --write [<project>]`（別名 `akari edit-lint`）で検査の記録とレポートを保存します。`akari lint` の既定は読み取り専用です。
+- lint が PASS し、書き出しが承認されたら `akari render [<project>]`（別名 `akari render-cut`）を実行します。プロジェクトを省略するとカレントディレクトリが対象です。
+- 知らないコマンド名は終了コード 2 になります。AI エージェントに直接引数を渡すには `akari -- mcp` や `akari -- <args...>` を使います。
 
 ### B. opencode / Claude Code / Codex セッション内から
 

@@ -40,7 +40,7 @@ export async function exportWithOsr({
   env = process.env,
   io = console,
   launcherResolver = resolveElectronLauncher,
-  launcherRunner = launchElectronExport,
+  launcherRunner = (launcher, options) => launchElectronExport(launcher, options, { env }),
   launcher: suppliedLauncher = null,
   declaredInputs,
 } = {}) {
@@ -161,7 +161,7 @@ export async function exportWithOsr({
         tier: launcher.tier, verify: effectiveVerify, memory: run?.memory, viewport: run?.viewport ?? null, run: receiptRunPath, finalVerify,
         // 起動直後の空 paint の warm-up 記録（run.json warm_up → receipt warm_up・契約 §11.8 裁定 3）
         warmUp: run?.warm_up ?? null,
-        profile: runtime.soft ? "soft" : "gpu",
+        profile: launched?.soft || runtime.soft ? "soft" : "gpu",
         gpuPreference: launched?.gpuPreference ?? null,
         outputScale: outputScaleRecord(width, height, outputWidth, outputHeight),
         codec: effectiveCodec,
@@ -249,7 +249,7 @@ export async function captureFramesWithOsr({
   env = process.env,
   io = console,
   launcherResolver = resolveElectronLauncher,
-  launcherRunner = launchElectronExport,
+  launcherRunner = (launcher, options) => launchElectronExport(launcher, options, { env }),
   launcher: suppliedLauncher = null,
 } = {}) {
   const requestedFrames = normalizeCaptureFrames(frameNumbers, frames);

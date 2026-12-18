@@ -21,7 +21,7 @@
 //   (c) 配布元がライセンス・ソース入手先を明示 (d) バージョン固定 + sha256 検証可能
 //
 // task/2026-08-17-media-bin-whisper: whisper-cli（whisper.cpp、MIT）を追加。ffmpeg と同じ
-// 4 条件で選定した — MIT は (a) を自明に満たす。供給経路は OS で二分する:
+// 4 条件で選定した — MIT は (a) を自明に満たす。供給経路は OS ごとに異なる:
 // - win32-x64: 公式 GitHub Releases のビルド済み zip（whisper-bin-x64.zip、非 BLAS/非 CUDA の
 //   素の Release ビルド — BLAS/cublas 版は追加ランタイム依存が増えるだけで不採用）を
 //   バージョンタグ固定 + sha256 で取得する（4 条件どおり fetch-binaries.mjs の通常経路）。
@@ -37,6 +37,8 @@
 //   ビルド木の絶対パスを指すため dylib をコピー先で解決できない。Metal/CoreML 等の
 //   アクセラレーション既定値には触れていない — BUILD_SHARED_LIBS はリンク形態の切り替えで
 //   高速化オプションではない）
+// - linux-x64 / linux-arm64: AKARI Video の GitHub Releases で配布する portable ビルド。
+//   Ubuntu 22.04 (glibc 2.35) でビルドし、アーカイブに MIT ライセンス本文を含める。
 
 /**
  * macOS 向け whisper.cpp ソースの版固定（win32 のようなビルド済みバイナリ配布が無いため）。
@@ -144,6 +146,29 @@ const BTBN_LICENSE =
   "GPL-3.0-or-later build (--enable-gpl, --disable-libfdk-aac, no --enable-nonfree). " +
   "Build recipe: https://github.com/BtbN/FFmpeg-Builds";
 
+const LINUX_WHISPER_CLI_PINS = {
+  "linux-x64": {
+    url: "https://github.com/AkariLabs/akari-video/releases/download/tools-whisper-linux-1.9.2/whisper-cli-linux-x64.tar.gz",
+    sha256: "ebb2d08c8940ae663e9d1202b91168575c05827b1f4c3faa65933d92b3737879",
+  },
+  "linux-arm64": {
+    url: "https://github.com/AkariLabs/akari-video/releases/download/tools-whisper-linux-1.9.2/whisper-cli-linux-arm64.tar.gz",
+    sha256: "131ec241a514c027f16613431cab349602f76e0a9a059e7142f486d7f5e1412a",
+  },
+};
+
+function linuxWhisperEntries(target) {
+  const pin = LINUX_WHISPER_CLI_PINS[target];
+  return pin ? {
+    "whisper-cli": {
+      ...pin,
+      member: "whisper-cli",
+      extraMembers: [BUNDLED_LICENSE_TEXTS.whisper.fileName],
+      license: WHISPER_CPP_SOURCE.license,
+    },
+  } : {};
+}
+
 export const BINARY_MANIFEST = {
   "darwin-arm64": {
     label: "macOS arm64 (Apple Silicon) — martin-riedl.de release 8.1.2",
@@ -184,6 +209,7 @@ export const BINARY_MANIFEST = {
     license: BTBN_LICENSE,
     source: BTBN_SOURCE,
     entries: {
+      ...linuxWhisperEntries("linux-x64"),
       ffmpeg: {
         url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n8.1.2-34-g9b6c8969e0-linux64-gpl-8.1.tar.xz",
         sha256: "09fc77be269c7053e438b7e96548e4af97604faf96a42c4a3c56a1ad74c22c0a",
@@ -201,6 +227,7 @@ export const BINARY_MANIFEST = {
     license: BTBN_LICENSE,
     source: BTBN_SOURCE,
     entries: {
+      ...linuxWhisperEntries("linux-arm64"),
       ffmpeg: {
         url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n8.1.2-34-g9b6c8969e0-linuxarm64-gpl-8.1.tar.xz",
         sha256: "177e40c91564dec3840096f3bf1ffe696b94330585972462cfc739fa29fe0e1a",

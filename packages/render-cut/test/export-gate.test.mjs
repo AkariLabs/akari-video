@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { predictExportEngine } from "../src/export-gate.mjs";
+import { evaluateExportGate, predictExportEngine, prepareExportInputs } from "../src/export-gate.mjs";
 import { assertGpuEligibility } from "../src/cli-arguments.mjs";
 
 const OUTPUT = { width: 320, height: 180, fps: 30 };
 
 function envWithBake(enabled) {
-  const env = { ...process.env };
+  const env = { ...process.env, AKARI_EXPORT_LINUX_DISPLAY: "none" };
   if (enabled) env.AKARI_GPU_PART_BAKE = "1";
   else delete env.AKARI_GPU_PART_BAKE;
   return env;
@@ -38,13 +38,63 @@ async function createProject(files) {
   return root;
 }
 
+test("predictExportEngine uses the Linux display mode and retains static eligibility", async (t) => {
+  const root = await createProject({ "overlays/plain.html": "<div>overlay</div>" });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const edit = editWithOverlay("plain", "overlays/plain.html");
+  for (const [platform, env, engine, expected] of [
+    ["linux", {}, "auto", "osr"],
+    ["linux", { DISPLAY: ":1", AKARI_EXPORT_LINUX_DISPLAY: "headless" }, "auto", "osr"],
+    ["linux", {}, "gpu", "gpu"],
+    ["linux", { DISPLAY: ":1" }, "auto", "gpu"],
+    ["linux", { WAYLAND_DISPLAY: "wayland-0" }, "auto", "gpu"],
+    ["linux", { AKARI_EXPORT_LINUX_DISPLAY: "none" }, "auto", "gpu"],
+    ["linux", { AKARI_EXPORT_LINUX_DISPLAY: "xvfb" }, "auto", "gpu"],
+    ["darwin", { AKARI_EXPORT_LINUX_DISPLAY: "headless" }, "auto", "gpu"],
+    ["win32", { AKARI_EXPORT_LINUX_DISPLAY: "headless" }, "auto", "gpu"],
+  ]) {
+    const gate = await predictExportEngine({
+      projectRoot: root, edit, platform, env, engine,
+      resolveLauncher: async () => null,
+    });
+    assert.equal(gate.engine, expected, JSON.stringify({ platform, env, engine }));
+    assert.equal(gate.engineReason, expected === "osr" ? "linux-headless" : null);
+    assert.deepEqual(gate.eligibility.entries.map((entry) => entry.id), ["plain"]);
+    assert.deepEqual(gate.bake.candidates, []);
+  }
+});
+
+test("headless Linux diagnoses part bake candidates and skips their preparation during export", async (t) => {
+  const projectRoot = await createProject({ "overlays/clip.html": "<div><video></video></div>" });
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const edit = editWithOverlay("clip", "overlays/clip.html");
+  const env = { AKARI_GPU_PART_BAKE: "1" };
+  const inputs = await prepareExportInputs({ projectRoot, edit, env });
+  const args = { projectRoot, edit, env, platform: "linux" };
+  const gate = await predictExportEngine({ ...args, resolveLauncher: async () => null });
+  assert.equal(gate.engine, "osr");
+  assert.deepEqual(gate.bake.candidates, ["clip"]);
+
+  let launcherCalls = 0;
+  const runtime = await evaluateExportGate({
+    ...args,
+    ...inputs,
+    resolveLauncher: async () => { launcherCalls += 1; return null; },
+  });
+  assert.equal(runtime.engine, "osr");
+  assert.equal(runtime.engineReason, "linux-headless");
+  assert.equal(runtime.eligibility, null);
+  assert.deepEqual(runtime.bakeSelection.candidates, []);
+  assert.equal(launcherCalls, 0);
+});
+
 test("predictExportEngine: eligible html predicts gpu without bake", async () => {
   const root = await createProject({
     "overlays/plain.html": '<div style="position:absolute;inset:0;background:#fff"></div>',
   });
   try {
     const edit = editWithOverlay("plain", "overlays/plain.html");
-    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}" });
+    const gate = await predictExportEngine({ projectRoot: root, edit, editText: "{}", env: envWithBake(false) });
     assert.equal(gate.engine, "gpu");
     assert.equal(gate.eligibility.eligible, true);
     assert.deepEqual(gate.bake.candidates, []);

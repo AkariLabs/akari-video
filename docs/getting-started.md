@@ -80,19 +80,31 @@ curl -fsSL https://raw.githubusercontent.com/AkariLabs/akari-video/main/install.
 ```
 
 `install.sh` (Linux / macOS) automatically checks and installs:
-- Node.js v20+ (if missing, a portable copy is placed under `~/.akari/` — no Homebrew,
+- Node.js v20.19+ and npm (if needed, a portable copy is placed under `~/.akari/` — no Homebrew,
   no admin password)
 - opencode or Claude Code (if neither is found it offers to install opencode; install Codex, Cursor Agent, or any other agent yourself)
 - ffmpeg (nothing to do — `npm install` pulls in a bundled GPL build automatically,
   sha256-verified; a system ffmpeg on PATH is preferred when present)
 
-`install.sh` does not need git either — it fetches the repository as a tarball.
+`install.sh` normally fetches the repository as a tarball and works without git.
+On Linux, if the tarball is blocked or unreachable, the installer tries git when available. It also uses git tags if the update feed cannot resolve a release.
+On macOS, you can clone the repository at the desired ref yourself and pass the checkout to the installer with `bash -s -- -d /path/to/checkout`.
 The CLI is installed to `~/.akari/app/` by default. Set `AKARI_INSTALL_DIR` to override
 that location. The `~/.akari/app/` directory is replaceable as a whole during updates;
 other entries directly under `~/.akari/`—including `assets/`, `avatars/`, `runtime/`, and
 `*.json` files—are user data and are preserved. If an older installer-managed copy is
 found at `~/akari-video/`, the installer shows migration instructions but never deletes
 the old copy automatically.
+
+Set `AKARI_HOME` to a writable directory to put the CLI in its `app/` subdirectory and portable Node.js in `runtime/`.
+Set `AKARI_REF` to a tag, branch name, or commit SHA by prefixing `bash` after the pipe, for example `| AKARI_REF=feature/x bash`.
+For a branch or commit SHA, `akari --version` may report that `.akari-install-ref` is damaged even after a successful install because the version check expects a release tag.
+Pass `bash -s -- --no-agent` in the install command or set `AKARI_INSTALL_NO_AGENT=1` to skip AI agent setup.
+On success, the last stdout line starts with `AKARI_INSTALL_RESULT ` and contains JSON with the
+absolute paths, installed ref, and `export_ready`. Run `$AKARI_HOME/bin/akari` using the path reported as `akari`, even in shells that skip startup files.
+The `source` field is `tarball`, `git`, or `existing` when the installer reuses a checkout.
+
+For local transcription on Linux, follow the [Whisper setup steps](./how-to/faq.md#linux-cli-transcription).
 
 **The Windows installers** (`install.ps1` / `install.cmd`) behave a little differently:
 
@@ -365,6 +377,11 @@ Running `akari` with no arguments opens a project and launches the AI agent. It 
 
 The default is Claude Code. To use opencode, run `akari --opencode` (`--claude` selects Claude Code explicitly).
 If you work straight from a repository checkout, `./akari.sh` (or `./akari.sh --opencode`) does the same.
+
+- `akari --help` lists commands such as `capture`, `media`, and `tools install whisper`.
+- `akari lint --write [<project>]` (alias: `akari edit-lint`) saves the lint record and reports for export. Plain `akari lint` is read-only.
+- After lint passes and the export is approved, run `akari render [<project>]` (alias: `akari render-cut`). Both lint and render default to the current directory.
+- Unknown command names exit with status 2. Use `akari -- mcp` or `akari -- <args...>` to send arguments directly to the AI agent.
 
 ### B. From inside an opencode, Claude Code, or Codex session
 

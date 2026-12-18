@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,6 +10,7 @@ import { buildRenderMediaReferences, enumerateDeclaredRenderInputs, projectResol
 import { withRenderMediaReferences } from "../src/render-cut.mjs";
 import { renderMediaReferencesPath } from "../../osr-export/src/static-server.mjs";
 import { resolveOsrLauncher } from "../../osr-export/src/index.mjs";
+import { launchElectronExport } from "../../osr-export/src/runner.mjs";
 import { HARDWARE_ENCODER_UNSUPPORTED_MARKER } from "../../gpu-export/src/gpu-diagnostics.mjs";
 
 const cli = fileURLToPath(new URL("../bin/render-cut.mjs", import.meta.url));
@@ -103,6 +104,61 @@ test("reference table releases its active marker when preparation fails", async 
     assert.deepEqual(JSON.parse(await readFile(sidecar, "utf8")).references, {});
   });
   await assert.rejects(readFile(sidecar), { code: "ENOENT" });
+});
+
+test("Electron serves library-only video ranges directly and through Xvfb", { timeout: 15_000 }, async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), "render-xvfb-references-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const projectRoot = join(temp, "project");
+  const library = join(temp, "library");
+  const video = join(library, videoPath.slice(7));
+  const sample = new URL("../../gpu-export/test/fixtures/dom-capability/probe-video.mp4", import.meta.url);
+  await mkdir(dirname(video), { recursive: true });
+  await cp(sample, video);
+  await mkdir(projectRoot);
+  const { size } = await stat(video);
+  const expectedBytes = [...(await readFile(video)).subarray(0, 8)];
+  const inputs = [{ scope: "library", path: videoPath, absolute_path: await realpath(video), library_root: await realpath(library) }];
+  const mainScript = fileURLToPath(new URL("fixtures/xvfb-media-electron.mjs", import.meta.url));
+  const xvfbRun = join(temp, "xvfb-run");
+
+  for (const [name, mode, tokenMatches, wrapped] of [
+    ["direct", "none", true, false],
+    ["forced Xvfb", "xvfb", true, true],
+    ["headless retry with Xvfb", "auto", true, true],
+    ["Xvfb with wrong token", "xvfb", false, true],
+  ]) {
+    await t.test(name, async () => {
+      const out = join(temp, `${mode}-${tokenMatches}.json`);
+      let wrapperPid;
+      await withRenderMediaReferences(projectRoot, inputs, () => launchElectronExport({ tier: 2, executable: process.execPath }, {
+        projectRoot, mainScript, out, fps: 1, width: 64, height: 64, duration: 1, frames: 1,
+        onStdout() {}, onStderr() {},
+      }, {
+        platform: "linux",
+        env: {
+          AKARI_EXPORT_LINUX_DISPLAY: mode,
+          AKARI_RENDER_MEDIA_REFERENCES_TOKEN: tokenMatches ? process.env.AKARI_RENDER_MEDIA_REFERENCES_TOKEN : "x".repeat(64),
+          AKARI_RENDER_MEDIA_REFERENCES_PID: "1",
+        },
+        getEffectiveUid: () => 1000,
+        findXvfbRun: async () => xvfbRun,
+        spawnImpl: (command, args, options) => {
+          if (command !== xvfbRun) return spawn(command, args, options);
+          const child = spawn(process.execPath, [mainScript, ...args], options);
+          wrapperPid = child.pid;
+          return child;
+        },
+      }));
+      assert.equal(wrapperPid !== undefined, wrapped);
+      const { ppid, status, contentRange, bytes, referencePid } = JSON.parse(await readFile(out, "utf8"));
+      assert.equal(ppid, wrapped ? wrapperPid : process.pid);
+      assert.equal(status, tokenMatches ? 206 : 404);
+      assert.equal(contentRange, tokenMatches ? `bytes 0-7/${size}` : null);
+      assert.deepEqual(bytes, tokenMatches ? expectedBytes : []);
+      assert.equal(referencePid, wrapped ? String(process.pid) : null);
+    });
+  }
 });
 
 test("reference token and sidecar are scoped to run and restored on success and failure", async (t) => {

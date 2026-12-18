@@ -1,0 +1,67 @@
+name: Build Linux whisper-cli
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: whisper-cli (Linux ${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # Ubuntu 22.04 provides glibc 2.35, older than Debian 12's 2.36.
+    container: ubuntu:22.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl git
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.3.0'
+      - name: Build and check the portable binary
+        run: |
+          test "$(node -p process.arch)" = "$ARCH"
+          test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.35"
+          # The portable builder validates ldd's output when ldd exists.
+          command -v ldd
+          node packages/media-bin/scripts/build-whisper.mjs --portable --out whisper-out
+          test -x whisper-out/whisper-cli
+          whisper-out/whisper-cli --help > /dev/null
+      - name: Package the binary, license and checksum
+        run: |
+          node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process';
+          import { BUNDLED_LICENSE_TEXTS } from './packages/media-bin/src/binary-manifest.mjs';
+
+          const { fileName, url, sha256 } = BUNDLED_LICENSE_TEXTS.whisper;
+          execFileSync('curl', ['-fsSL', url, '-o', fileName], { cwd: 'whisper-out', stdio: 'inherit' });
+          execFileSync('sha256sum', ['--check'], { cwd: 'whisper-out', input: `${sha256}  ${fileName}\n` });
+          JS
+          archive="whisper-cli-linux-$ARCH.tar.gz"
+          tar -czf "$archive" -C whisper-out whisper-cli LICENSE.whisper.cpp.txt
+          sha256sum "$archive" > "$archive.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whisper-cli-linux-${{ matrix.arch }}
+          path: |
+            whisper-cli-linux-${{ matrix.arch }}.tar.gz
+            whisper-cli-linux-${{ matrix.arch }}.tar.gz.sha256
+          retention-days: 14
+          if-no-files-found: error

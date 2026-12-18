@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
 import { run, runSubcommands, runUpdateCommand } from '../src/cli.mjs';
 import { runInitCommand } from '../src/init-command.mjs';
 import { runNewCommand } from '../src/new-command.mjs';
@@ -45,8 +46,7 @@ async function printVersion() {
 // `--help` は claude/opencode へそのまま転送されてしまっていた — AKARI Video 自身の
 // コマンド一覧が一度も出ない行き止まりだったため新設した）。
 async function printCliHelp() {
-  for (const line of [...describeCliHelp(), cliText('cli.help.commands.world'),
-    cliText('cli.help.commands.skills')]) {
+  for (const line of describeCliHelp()) {
     console.log(line);
   }
   return { exitCode: 0 };
@@ -57,7 +57,6 @@ async function printCliHelp() {
 // `akari assets` / `akari clean` は claude へ転送せず、専用のサブコマンドとして扱う（契約 §4-1 /
 // タスク契約 launcher-init（内部リポ）/ 音源カタログ既定化のオーナー裁定 2026-08-03 /
 // AKARI Store 連携 / タスク契約 2026-08-09-agent-assets-discovery）。
-// それ以外の引数はすべて従来どおり claude へ転送する。
 // 候補一覧は、この表と cli.mjs の振り分け表のキーから作る。
 // 後者のコマンドは run を通し、直接 run を呼ぶ利用者とも呼び方を揃える。
 const commands = {
@@ -94,13 +93,19 @@ const flags = {
 };
 
 async function main(argv) {
-  const suggestion = suggestFirstArgument(argv[0], {
-    flags: Object.keys(flags),
-    commands: [...Object.keys(commands), ...Object.keys(runSubcommands)],
-  });
-  if (suggestion) {
-    console.error(firstArgumentTypoError(argv[0], suggestion));
-    return { exitCode: 2 };
+  const first = argv[0];
+  // Quoted prompts can contain spaces or non-ASCII text next to a command name.
+  if (first && first !== '--' && !/[\P{ASCII}\s]/u.test(first) && !existsSync(first)) {
+    const commandNames = [...Object.keys(commands), ...Object.keys(runSubcommands)];
+    const suggestion = suggestFirstArgument(first, { flags: Object.keys(flags), commands: commandNames });
+    if (suggestion) {
+      console.error(firstArgumentTypoError(first, suggestion));
+      return { exitCode: 2 };
+    }
+    if (/^[a-z][a-z0-9-]*$/u.test(first) && !commandNames.includes(first)) {
+      console.error(cliText('cli.argument.first.unknown', { argument: first }));
+      return { exitCode: 2 };
+    }
   }
 
   // 起動の頭で保留中の自動適用があれば適用する（契約 §11・タスク契約

@@ -79,12 +79,20 @@ export function readOwnVersion() {
   return JSON.parse(raw).version;
 }
 
-/** install-ref を「有効・未記録・破損」の 3 状態で読む内部表現。 */
-export function readInstalledAppVersionInfo(env = process.env) {
+/** Read the install marker. Diagnostics can also request the ref without affecting version comparisons. */
+export function readInstalledAppVersionInfo(env = process.env, { includeNonReleaseRef = false } = {}) {
   const path = resolveInstallRefPath(env);
   try {
-    const raw = readFileSync(path, 'utf8').trim();
+    const contents = readFileSync(path, 'utf8');
+    const raw = contents.trim();
     const match = raw.match(/^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
+    if (includeNonReleaseRef) {
+      const ref = contents.replace(/\r?\n$/u, '');
+      if (ref !== raw || !/^[A-Za-z0-9._/-]{1,200}$/u.test(ref) || ref.startsWith('-') || ref.includes('..')) {
+        return { status: 'invalid', version: null, path };
+      }
+      if (!match) return { status: 'invalid', version: null, path, nonReleaseRef: ref };
+    }
     return match
       ? { status: 'valid', version: match[1], path }
       : { status: 'invalid', version: null, path };

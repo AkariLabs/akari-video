@@ -34,7 +34,8 @@ import { runProjectCommand } from './project-command.mjs';
 import { runPlaybookCommand } from './playbook-command.mjs';
 import { runTemplateCommand } from './template-command.mjs';
 import { runRecipeCommand } from './recipe-command.mjs';
-import { runLintCommand } from './lint-command.mjs';
+import { runEditLintCommand, runLintCommand } from './lint-command.mjs';
+import { runRenderCommand } from './render-command.mjs';
 import { runPreviewCommand } from './preview-command.mjs';
 import { resolveRuntimePaths } from './runtime-diagnostics.mjs';
 import { cliText } from './i18n.mjs';
@@ -54,7 +55,15 @@ export const runSubcommands = {
   template: runTemplateCommand,
   recipe: runRecipeCommand,
   lint: runLintCommand,
+  'edit-lint': runEditLintCommand,
+  render: runRenderCommand,
+  'render-cut': runRenderCommand,
   preview: runPreviewCommand,
+  chrome: (_args, options) => {
+    const error = options.error ?? ((line) => console.error(line));
+    error(cliText('cli.launcher.error.retiredBrowser', { command: 'chrome' }));
+    return { exitCode: 1 };
+  },
 };
 
 /**
@@ -67,14 +76,12 @@ export const runSubcommands = {
  * options 経由で差し替え可能にしてあり、node --test から実プロセスを起動せずに分岐を検証できる。
  */
 export async function run(args, options = {}) {
-  const retiredBrowserCommand = 'chrome';
-  if (args[0] === retiredBrowserCommand) {
-    const error = options.error ?? ((line) => console.error(line));
-    error(cliText('cli.launcher.error.retiredBrowser', { command: retiredBrowserCommand }));
-    return { exitCode: 1 };
-  }
+  if (args[0] === '--') return runAgent(args.slice(1), options, true);
   if (Object.hasOwn(runSubcommands, args[0])) return runSubcommands[args[0]](args.slice(1), options);
+  return runAgent(args, options);
+}
 
+async function runAgent(args, options, verbatim = false) {
   const log = options.log ?? ((line) => console.log(line));
   const assets = options.assets ?? resolveLauncherAssets();
   const scaffold = options.scaffold ?? defaultScaffold;
@@ -90,10 +97,10 @@ export async function run(args, options = {}) {
   const now = options.now ?? new Date();
 
   // --opencode / --claude / --claudecode / --yes / --here フラグを解析
-  const useOpencode = args.includes('--opencode');
-  const autoConfirm = args.includes('--yes') || args.includes('-y');
-  const hereOnly = args.includes('--here');
-  const filteredArgs = args.filter(arg =>
+  const useOpencode = !verbatim && args.includes('--opencode');
+  const autoConfirm = !verbatim && (args.includes('--yes') || args.includes('-y'));
+  const hereOnly = !verbatim && args.includes('--here');
+  const filteredArgs = verbatim ? args : args.filter(arg =>
     arg !== '--opencode' && arg !== '--claude' && arg !== '--claudecode'
     && arg !== '--yes' && arg !== '-y' && arg !== '--here'
   );

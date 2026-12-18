@@ -13,7 +13,7 @@ import { verifyPngSequence } from "../../osr-export/src/ffprobe.mjs";
 import { COLOR_ARGS, H264_COLOR_TAG_BSF, HEVC_COLOR_TAG_BSF } from "../../render-cut/src/encode-preset.mjs";
 import { resolveGpuEncoding } from "./bitrate.mjs";
 import { CAPTION_MEASURE_UNSTABLE_REASON, DOM_FRAGMENT_RUNTIME_REASON } from "./eligibility.mjs";
-import { describeHardwareEncoderFailure, firstLine, HARDWARE_ENCODER_UNSUPPORTED_MARKER } from "./gpu-diagnostics.mjs";
+import { describeHardwareEncoderFailure, firstLine, H264_ENCODER_UNSUPPORTED_REASON, HARDWARE_ENCODER_UNSUPPORTED_MARKER, isH264HardwareEncoderUnsupported } from "./gpu-diagnostics.mjs";
 import { isReadbackSinkCodec } from "./readback-sink.mjs";
 import { buildGpuReceipt } from "./receipt.mjs";
 import { buildGpuElectronArguments, buildGpuOutputArguments, launchGpuExport, resolveGpuLauncher } from "./runner.mjs";
@@ -31,6 +31,7 @@ export const HEVC_UNSUPPORTED_REASON = "hevc-unsupported";
 export const FALLBACK_REASONS = Object.freeze([
   CAPTION_MEASURE_UNSTABLE_REASON,
   HEVC_UNSUPPORTED_REASON,
+  H264_ENCODER_UNSUPPORTED_REASON,
   MEMORY_HARD_STOP_REASON,
   // 能力プローブで DOM 層の属性が効かないと分かった版（fail-closed）。
   DOM_LAYER_UNAVAILABLE_REASON,
@@ -101,7 +102,7 @@ export async function exportWithGpu({
   io = console,
   launcher: suppliedLauncher = null,
   launcherResolver = resolveGpuLauncher,
-  launcherRunner = launchGpuExportWithOutputSize,
+  launcherRunner = (launcher, options) => launchGpuExportWithOutputSize(launcher, options, { env }),
   audioMuxer = muxSourceAudio,
   videoTagger = tagVideoOnly,
   finalVerifier = verifyFinalVideoWithDecode,
@@ -318,7 +319,7 @@ export async function exportWithGpu({
       receipt,
     };
   } catch (error) {
-    await attachGpuFailureContext(error, runPath, projectRoot, io);
+    await attachGpuFailureContext(error, runPath, projectRoot, { io });
     // 失敗の記録も出力先の隣に残す。移せなくても元の失敗を隠さない。
     await publishRunArtifacts(workDirectory, dirname(out), checkRunArtifacts).catch((publishError) => {
       warnExport(io, `Could not publish GPU run artifacts: ${publishError.message}`);
@@ -441,8 +442,9 @@ function tagVideoOnly({ ffmpegCommand, videoPath, outputPath, videoTagArgs }) {
   });
 }
 
-function launchGpuExportWithOutputSize(launcher, options) {
+export function launchGpuExportWithOutputSize(launcher, options, dependencies = {}) {
   return launchGpuExport(launcher, options, {
+    ...dependencies,
     argumentBuilder: (resolvedLauncher, resolvedOptions) => [
       ...buildGpuElectronArguments(resolvedLauncher, resolvedOptions),
       ...buildGpuOutputArguments(resolvedOptions),
@@ -468,7 +470,7 @@ export async function captureFramesWithGpu({
   io = console,
   launcher: suppliedLauncher = null,
   launcherResolver = resolveGpuLauncher,
-  launcherRunner = launchGpuExport,
+  launcherRunner = (launcher, options) => launchGpuExport(launcher, options, { env }),
 } = {}) {
   if (eligibility?.eligible !== true && !(force && eligibility?.summary?.unsupported === 0)) {
     throw new Error(`GPU eligibility failed: ${formatEligibilityFailures(eligibility)}`);
@@ -504,7 +506,7 @@ export async function captureFramesWithGpu({
       onStderr: (text) => io.error?.(text.trimEnd()),
     });
   } catch (error) {
-    await attachGpuFailureContext(error, runPath, projectRoot, io);
+    await attachGpuFailureContext(error, runPath, projectRoot, { io });
     throw error;
   }
   const run = JSON.parse(await readFile(runPath, "utf8"));
@@ -687,7 +689,7 @@ function runFfprobeWithStderr(command, args, timeoutMs, spawnImpl) {
   });
 }
 
-export async function attachGpuFailureContext(error, runPath, projectRoot, io = console) {
+export async function attachGpuFailureContext(error, runPath, projectRoot, { platform = process.platform, io = console } = {}) {
   const run = await readFile(runPath, "utf8").then(JSON.parse).catch(() => null);
   if (run?.status !== "failed") return;
   const persistentRunPath = join(projectRoot, ".akari", "gpu-run-failed.json");
@@ -703,7 +705,12 @@ export async function attachGpuFailureContext(error, runPath, projectRoot, io = 
   const runFallback = typeof run.error === "string"
     ? gpuRuntimeFallbackReason({ message: run.error }, FALLBACK_REASONS)
     : null;
-  error.reasonCode = run.reasonCode ?? runFallback ?? gpuRuntimeFallbackReason(error);
+  // 古いデスクトップでは固有の理由コードがなく、platform が欠けていれば親の OS を使う。
+  const linux = platform === "linux" && (run.gpu?.platform ?? platform) === "linux";
+  error.reasonCode = linux && isH264HardwareEncoderUnsupported(run.error)
+    ? H264_ENCODER_UNSUPPORTED_REASON
+    : run.reasonCode ?? runFallback ?? gpuRuntimeFallbackReason(error);
+  if (!linux && error.reasonCode === H264_ENCODER_UNSUPPORTED_REASON) error.reasonCode = null;
   if (persisted) error.gpuFailureRunPath = relative(projectRoot, persistentRunPath).split("\\").join("/");
   error.gpuFailureRun = run;
   // 3D 初期化エラーの本文は run.json の追加フィールド threeError に残る。CLI の最終エラーにも

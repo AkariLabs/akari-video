@@ -83,7 +83,7 @@ seek → ready → invalidate → paint → verify → write
 
 1. インストール済みAKARI VideoのElectron実行体を`--render`付きで再利用する。
 2. npm optionalDependencyの`electron`を使う。`dist`のライセンス2ファイル、version、プラットフォーム実行体が揃うことを検査する。
-3. Electronが無ければ警告を出し、現行render-cut経路へフォールバックする。
+3. Electronが無ければ起動できない。書き出しをエラーで止め、Electronの入手方法を案内する。
 
 第1段・第2段とも、実プロセスのコマンドラインに`--force-device-scale-factor=1`、`--force-color-profile=srgb`、background throttling無効化スイッチを渡す。npm Electronではスクリプトパスを`argv[1]`に保ち、その後へChromiumスイッチを置く。ソフト描画時は加えてGPU無効化とSwiftShaderスイッチを渡す。
 
@@ -93,7 +93,7 @@ seek → ready → invalidate → paint → verify → write
 
 `--render`は`package.json`の`main`（`electron-entry.js`）がTheiaより前に捕捉する。backend fork・初期ウィンドウ・contribution・単一インスタンスロックを起動せず、`--akari-main`で指定したランタイム（既定はosr-export、gpu-exportも指定可能）へ直行するため、スプラッシュは表示されない。通常起動で`--render`が無い場合は従来どおりTheiaを起動する。
 
-Linux v0は第3段を使用する。将来の差し替え席として、Chrome headlessと`HeadlessExperimental.beginFrame`を使うlauncherを第1段と第2段の間へ追加できるものとする。この契約では実装しない。
+Linux も第1段・第2段を順に解決し、起動時に §11.9 の画面・実効 UID 判定を適用する。将来の差し替え席として、Chrome headlessと`HeadlessExperimental.beginFrame`を使うlauncherを第1段と第2段の間へ追加できるものとする。この契約では実装しない。
 
 ## 7. エンコード、音声、照合
 
@@ -303,6 +303,41 @@ RTX 上でも同型。更新後のインストール済みアプリ v0.1.32 の 
 | L1-e 決定論 | 修正後 | Intel 13 走 / RTX 5 走 | 同じ GPU では全 300 コマ SHA-256 が一致（Intel = 直接呼び 10 + render-cut 3・empty_attempts 12〜15、RTX = 5 走・12〜14）。`empty_attempts = 0` の走行は本機では出ない。Intel ↔ RTX は全コマ不一致だが PSNR 平均 48.2 dB（min 46.8）・MSE 0.2〜0.7 の GPU 依存の丸め差で、seek 前に捨てる warm-up は原因ではない |
 
 範囲外: 空 paint の根本原因（合成器の起動過渡）の解明、gpu-export 側、paint timeout（10 s）の変更、render-cut 側のリトライ追加。
+
+### 11.9 Linux での書き出し
+
+- Linux で画面モードが `headless` に決まったときは、`render-cut --engine auto` が最初から OSR を使う。
+  `--plan-only` と npm 配布版を含む lint の予測も同じ判定を使う。進捗、`provenance.engine_reason`、
+  lint の表示と `exportGate.engineReason` に `linux-headless` を記録する。
+  明示 `--engine gpu` は GPU を起動する。headless の Electron が異常終了した場合は
+  `--engine osr` か `--engine auto` を案内する。vGPU と HEVC 非対応は専用のエラーを返す。
+- headless では GPU と OSR の Electron に `--ozone-platform=headless` とソフトウェア描画のスイッチを付ける。
+  OSR は `--soft` と同じプロファイルで動き、receipt に `soft` を記録する。
+- Electron の起動時に画面を初期化できなかった場合（ANGLE の X 画面を開けないエラーを含む）は、
+  PATH の絶対ディレクトリに実行可能な `xvfb-run` があれば、headless スイッチを外して
+  `xvfb-run -a` で 1 回再試行し、警告を出す。フレーム処理が始まると再試行の対象外になる。
+  画面を初期化できないまま終了した場合は、xvfb の導入か利用可能な `DISPLAY` の設定を案内する。
+- `xvfb-run` に渡す PATH は絶対ディレクトリに限る。`xvfb-run` と配下は書き出しの親と同じ
+  プロセスグループに残り、グループへの中止シグナルを受け取る。完了報告後の終了猶予を超えた
+  場合は、`ps` で列挙した子孫と本体へ個別に停止シグナルを送る。列挙できない環境では本体に停止を要求する。
+- 実効 UID が 0 のときは警告を出し、Electron に `--no-sandbox` を付ける（指定済みなら再利用する）。
+- Linux の GPU 経路から OSR へ切り替える条件と理由コードは [GPU 書き出し契約 §12.3](./contract-2026-08-28-gpu-export-v0.md#123-要求-b--実行時フォールバック必須) に従う。
+- Linux の OSR は既定で ffmpeg の libx264 で符号化する。ソフトウェア描画は画面がある場合も
+  `AKARI_OSR_SOFT=1` か、OSR 単体 CLI の `--soft` で指定できる。
+- Linux の `render-cut` と `akari capture` は、Electron で復号できない映像（HEVC、ProRes、DNxHR、
+  10bit や 4:4:4 の H.264 など）を、OSR / GPU に渡す前に同じ H.264 中間ファイルへ変換する。
+  `AKARI_EXPORT_INTERMEDIATE=auto` が既定。`always` は対応する映像素材を常に変換し、`never` は変換を無効にする。
+  ffmpeg に素材のデコーダーと libx264 が必要。変換する映像の寸法が奇数の場合は、偶数の寸法に変換してから使う。
+  透明な .mov / .webm のレイヤーは専用の色・マスク取り込みに渡す。通常のカットの変換ではアルファが失われる。
+  .mov / .webm の中間ファイルは MOV コンテナにし、カットとレイヤーの分類を保つ。それ以外は MP4 にする。
+  `edit-lint` は通常実行でもプロジェクトまたは宣言済みライブラリ内の映像を確認し、変換の影響や奇数寸法を所見に出す。
+  書き出しの警告と `render.json` の `provenance.color_intake` に素材と変換理由を残す。
+  映像が原本より 2 フレーム以上少ないか、尺が 1 秒と原本の尺の 5% のうち大きい方以上短い場合は失敗する。
+  通過した中間ファイルの映像尺が原本と 1 フレーム分を超えて異なる場合は、同じ警告行と provenance に差を残す。
+
+`AKARI_EXPORT_LINUX_DISPLAY` の既定値 `auto` は、`DISPLAY` と `WAYLAND_DISPLAY` が両方空なら headless を選ぶ。
+`headless` は headless 固定、`xvfb` は最初から `xvfb-run -a` で起動する。
+`none` は画面関連のスイッチ追加と再試行を無効にする。実効 UID の判定はこの設定から独立している。
 
 ## 12. GPU 直結出口との共有境界（2026-08-28 追記）
 
