@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { isMainModule } from '../src/common/main-module.mjs';
 import { findWhisperBin, whisperBinOverride, whisperModelCandidates, isWhisperModelExcluded, whisperToolsDir } from '../src/media/whisper-model-candidates.mjs';
-import { WHISPER_MODEL, installWhisperModel } from '../src/media/whisper-model.mjs';
+import { WHISPER_MODEL, downloadModel, installWhisperModel, modelDownloadFailure } from '../src/media/whisper-model.mjs';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { spawnSync as spawnChildProcess } from 'node:child_process';
@@ -168,9 +168,7 @@ async function unpackTarball(gzip, destination, pin) {
     if (!await packagePresent(destination, pin)) throw new Error(toolsText('tools.voice.cli.incompletePackage'));
 }
 
-async function fetchBytes(fetchImpl, url, progress) {
-    const response = await fetchImpl(url, { redirect: 'follow' });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+async function readDownloadBytes(response, progress) {
     if (!response.body?.getReader) {
         const bytes = Buffer.from(await response.arrayBuffer());
         progress(bytes.length);
@@ -195,7 +193,7 @@ async function writeManifest(voiceHome, manifest) {
     } finally { await fs.rm(temp, { force: true }); }
 }
 
-export async function installVoiceEngine({ voiceHome = resolveVoiceHome(), platform = process.platform, arch = process.arch,
+export async function installVoiceEngine({ env = process.env, voiceHome = resolveVoiceHome({ env }), platform = process.platform, arch = process.arch,
     fetchImpl = fetch, statfs = fs.statfs, onProgress, pins = VOICE_ENGINE_PINS } = {}) {
     const key = `${platform}-${arch}`;
     const packages = pins.runtimes[key];
@@ -214,6 +212,7 @@ export async function installVoiceEngine({ voiceHome = resolveVoiceHome(), platf
     const stage = join(voiceHome, `.staging-${process.pid}-${Date.now()}`);
     const backups = [];
     let committed = false;
+    let modelDestination;
     try {
         if (items.length) {
             const required = items.reduce((sum, { pin, kind }) => sum + (kind === 'package' ? pin.unpackedBytes : pin.bytes), 64 * 1024 * 1024);
@@ -231,7 +230,8 @@ export async function installVoiceEngine({ voiceHome = resolveVoiceHome(), platf
                 downloadedBytes += delta;
                 onProgress?.({ phase: toolsText('tools.voice.cli.downloading', { index: index + 1, count: items.length }), downloadedBytes, totalBytes, index: index + 1, count: items.length, name });
             };
-            const bytes = await fetchBytes(fetchImpl, url, report);
+            modelDestination = kind === 'model' ? join(voiceHome, 'models', pin.file) : undefined;
+            const bytes = await downloadModel(url, { env, fetchImpl }, response => readDownloadBytes(response, report));
             const actual = createHash(kind === 'package' ? 'sha512' : 'sha256').update(bytes).digest(kind === 'package' ? 'base64' : 'hex');
             const wanted = kind === 'package' ? pin.integrity.slice(7) : pin.sha256;
             if (actual !== wanted) throw new Error(`VERIFY:${name}`);
@@ -266,9 +266,17 @@ export async function installVoiceEngine({ voiceHome = resolveVoiceHome(), platf
         return { outcome: 'installed', message: toolsText('tools.voice.cli.installed'), fetched };
     } catch (error) {
         const name = typeof error.message === 'string' && error.message.startsWith('VERIFY:') ? error.message.slice(7) : undefined;
-        return { outcome: 'failed', message: name
+        const failure = modelDownloadFailure(error);
+        let message = name
             ? toolsText('tools.voice.cli.verifyFailed', { name })
-            : toolsText('tools.voice.cli.downloadFailed'), fetched };
+            : failure
+                ? toolsText('tools.voice.cli.downloadFailedAt', { error: failure.detail })
+                : toolsText('tools.voice.cli.downloadFailed');
+        if (failure?.rejected) {
+            message += ` ${toolsText('tools.models.download.rejected')}`;
+            if (modelDestination) message += ` ${toolsText('tools.voice.cli.placeModel', { path: modelDestination })}`;
+        }
+        return { outcome: 'failed', message, fetched };
     } finally {
         if (!committed) for (const { target, backup } of backups.reverse()) {
             await fs.rm(target, { recursive: true, force: true });
@@ -305,7 +313,7 @@ export async function runToolsCli(argv, { env = process.env, homeDir = homedir()
         return result.state === 'ready' ? 0 : 1;
     }
     let lastStep = -1;
-    const result = await installVoiceEngine({ voiceHome, platform, arch, fetchImpl, statfs, pins, onProgress: progress => {
+    const result = await installVoiceEngine({ env, voiceHome, platform, arch, fetchImpl, statfs, pins, onProgress: progress => {
         const step = Math.min(10, Math.floor(progress.downloadedBytes / progress.totalBytes * 10));
         if (step > lastStep) { lastStep = step; stderr.write(`${progress.phase} ${step * 10}%\n`); }
     } });
