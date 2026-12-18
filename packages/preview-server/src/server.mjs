@@ -793,13 +793,13 @@ function respondPreviewReadError(res, error) {
 }
 
 function writeJson(filePath, obj) {
+  const tmp = filePath + '.tmp';
   try {
-    const tmp = filePath + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf-8');
     fs.renameSync(tmp, filePath);
-    return {};
-  } catch (e) {
-    return { error: e.message };
+  } catch (error) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* 保存時のエラーを先に伝える。 */ }
+    throw error;
   }
 }
 
@@ -960,16 +960,16 @@ function saveReviewSessionAudio({ rootDir, sessionId, buffer, ffmpegAvailable = 
     const webmPath = reviewAudioPath(rootDir, sessionId, 'audio.webm');
     if (isWavBuffer(data)) {
       fs.writeFileSync(wavPath, data);
-      fs.rmSync(webmPath, { force: true });
       state.audio = 'audio.wav';
       writeReviewSessionState(rootDir, sessionId, state);
+      fs.rmSync(webmPath, { force: true });
       return { status: 200, body: { ok: true, audio: 'audio.wav' } };
     }
     fs.writeFileSync(webmPath, data);
     if (!ffmpegAvailable || !binaryPath) {
-      fs.rmSync(wavPath, { force: true });
       state.audio = 'audio.webm';
       writeReviewSessionState(rootDir, sessionId, state);
+      fs.rmSync(wavPath, { force: true });
       return {
         status: 422,
         body: {
@@ -987,9 +987,9 @@ function saveReviewSessionAudio({ rootDir, sessionId, buffer, ffmpegAvailable = 
       converted = { status: 1, error };
     }
     if (!converted || converted.status !== 0 || !fs.existsSync(wavPath)) {
-      fs.rmSync(wavPath, { force: true });
       state.audio = 'audio.webm';
       writeReviewSessionState(rootDir, sessionId, state);
+      fs.rmSync(wavPath, { force: true });
       return {
         status: 422,
         body: {
@@ -997,9 +997,9 @@ function saveReviewSessionAudio({ rootDir, sessionId, buffer, ffmpegAvailable = 
         },
       };
     }
-    fs.rmSync(webmPath, { force: true });
     state.audio = 'audio.wav';
     writeReviewSessionState(rootDir, sessionId, state);
+    fs.rmSync(webmPath, { force: true });
     return { status: 200, body: { ok: true, audio: 'audio.wav' } };
   } catch (e) {
     return reviewFailure(e);
@@ -1013,15 +1013,20 @@ function endReviewSession({ rootDir, sessionId, endedAt, recT, timelineT, editHa
       return { status: 400, body: { error: 'Invalid review session end request' } };
     }
     assertReviewSessionInsideProject(rootDir, sessionId);
-    const existing = readJson(sessionPath).data || {};
+    const existing = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
+    if (typeof existing.endedAt === 'string') return { status: 200, body: { ok: true } };
     const ended = typeof endedAt === 'string' && !Number.isNaN(Date.parse(endedAt))
       ? endedAt
       : new Date().toISOString();
-    fs.appendFileSync(reviewEventsPath(rootDir, sessionId), `${JSON.stringify({
-      recT,
-      type: 'end',
-      timelineT,
-    })}\n`, 'utf8');
+    const eventsPath = reviewEventsPath(rootDir, sessionId);
+    const lines = readBytesOrNull(eventsPath)?.toString('utf8').split('\n') ?? [];
+    // session.json の更新だけ失敗した再送では、記録済みの終点を使う。
+    const endAlreadyRecorded = lines.some(line => {
+      try { return JSON.parse(line)?.type === 'end'; } catch { return false; }
+    });
+    if (!endAlreadyRecorded) {
+      fs.appendFileSync(eventsPath, `${JSON.stringify({ recT, type: 'end', timelineT })}\n`, 'utf8');
+    }
     let hash = existing.editHash;
     if (typeof hash !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(hash)) {
       const snapshotPath = reviewSnapshotPath(rootDir, sessionId);

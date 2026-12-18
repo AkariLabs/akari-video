@@ -4,7 +4,7 @@
 // 断片の期待ハッシュを、実際のサーバーを起動して固定する。
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import fs, { existsSync, readdirSync } from 'node:fs';
 import {
   copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile,
 } from 'node:fs/promises';
@@ -676,4 +676,28 @@ test('旧形式では未対応のキーフレームと移動の一括指定を�
     kind: 'overlay', itemId: 'overlay-edit', patch: { transform: { x: 51, y: 2 }, xyKeyframes: [] },
   }] });
   assert.throws(() => planPreviewItemWriteBatch({ editText, commands }), /version 2/u);
+});
+
+test('録音終了で manifest の保存失敗を返し、再送しても end は一度だけ記録する', async (t) => {
+  const { __testing } = await import('../src/server.mjs');
+  const { project: rootDir, cleanupRoot } = await makeProject();
+  t.after(() => rm(cleanupRoot, { recursive: true, force: true }));
+  const { id: sessionId } = __testing.startReviewSession({ rootDir, timelineT: 0, playing: false });
+  const session = path.join(rootDir, 'review', 'sessions', sessionId);
+  const request = { rootDir, sessionId, endedAt: '2026-12-18T00:00:00Z', recT: 1, timelineT: 2 };
+  const failure = new Error('manifest rename failed');
+  const originalRename = fs.renameSync;
+  const rename = t.mock.method(fs, 'renameSync', (source, destination) => {
+    if (destination === path.join(session, 'session.json')) throw failure;
+    return originalRename(source, destination);
+  });
+  const failed = __testing.endReviewSession(request);
+  rename.mock.restore();
+  assert.equal(failed.status, 500);
+  assert.equal(failed.body.error, failure.message);
+  assert.equal(__testing.endReviewSession(request).status, 200);
+  assert.equal(__testing.endReviewSession(request).status, 200);
+  const events = (await readFile(path.join(session, 'events.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(events.filter(event => event.type === 'end'), [{ recT: 1, type: 'end', timelineT: 2 }]);
+  assert.equal(JSON.parse(await readFile(path.join(session, 'session.json'), 'utf8')).endedAt, request.endedAt);
 });
