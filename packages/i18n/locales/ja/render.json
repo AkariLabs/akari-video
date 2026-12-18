@@ -59,6 +59,7 @@
   "render.intake.error.alpha": "素材 {source} のアルファを共通の中間ファイルで保てません。カットやマスクには別の素材を使い、透明な .mov または .webm はレイヤーに使ってください。",
   "render.intake.error.alphaLayer": "レイヤーの素材 {source} のアルファを保てませんでした。{detail}",
   "render.intake.warning.alphaLoss": "中間ファイルではアルファが失われます。",
+  "render.intake.warning.durationDifference": "映像の尺は原本 {source} 秒、中間ファイル {intermediate} 秒で、差は {difference} 秒です。",
   "render.captions.warning.wordsMissing": "[{style}-without-words] 字幕 {id}: 語の時刻がない字幕は{display}で表示できません。通常の表示で書き出します",
   "render.captions.style.karaoke": "カラオケ",
   "render.captions.style.pop": "ポップ",

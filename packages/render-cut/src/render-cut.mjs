@@ -554,15 +554,22 @@ export async function prepareRenderColorIntake(normalizedEdit, {
       }[result.failure] ?? "render.intake.error.general";
       throw new ExecutionError(renderText(key, params));
     }
-    const { classification, conversion } = result;
-    const warning = renderText("render.intake.warning.intermediate", {
+    const { classification, conversion, durationDifference } = result;
+    const warnings = [renderText("render.intake.warning.intermediate", {
       id: result.id, source: result.originalPath, codec: classification.codec,
       pixFmt: classification.pixFmt ?? "unknown",
       reason: renderText(conversion.selectionReason === "forced"
         ? "render.intake.reason.forced" : "render.intake.reason.linuxDecoder"),
-    });
-    intake.warnings.push(warning + (conversion.pixelFormatChanges.includes("alpha")
-      ? ` ${renderText("render.intake.warning.alphaLoss")}` : ""));
+    })];
+    if (conversion.pixelFormatChanges.includes("alpha")) warnings.push(renderText("render.intake.warning.alphaLoss"));
+    if (durationDifference) {
+      warnings.push(renderText("render.intake.warning.durationDifference", {
+        source: durationDifference.source_seconds.toFixed(6),
+        intermediate: durationDifference.intermediate_seconds.toFixed(6),
+        difference: durationDifference.difference_seconds.toFixed(6),
+      }));
+    }
+    intake.warnings.push(warnings.join(" "));
   }
 
   const alphaSources = new Set(intake.results.filter(result => result.reason === "alpha-layer").map(result => result.id));
@@ -638,7 +645,7 @@ export async function renderProject(input, options = {}, io = console) {
         logger: warning => io.log?.(`[color-intake] ${warning}`),
       });
     } catch (error) {
-      if (error instanceof ExecutionError && options.writeState !== false) {
+      if (!(error instanceof RefusalError) && options.writeState !== false) {
         // Intake can fail before the command plan and input hashes are available.
         const state = {
           version: 1,
@@ -900,6 +907,7 @@ export async function renderProject(input, options = {}, io = console) {
         },
         cached: result.skipped,
       } : {}),
+      ...(result.durationDifference ? { duration_difference: result.durationDifference } : {}),
       // ライブラリ参照は実体が project の外にある。receipt だけが scope と読み取り root を持つ。
       ...(result.scope === "library" ? {
         scope: "library",

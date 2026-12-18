@@ -320,6 +320,8 @@ RTX 上でも同型。更新後のインストール済みアプリ v0.1.32 の 
   透明な .mov / .webm のレイヤーは専用の色・マスク取り込みに渡す。通常のカットの変換ではアルファが失われる。
   `edit-lint` は通常実行でもプロジェクトまたは宣言済みライブラリ内の映像を確認し、変換の影響や奇数寸法を所見に出す。
   書き出しの警告と `render.json` の `provenance.color_intake` に素材と変換理由を残す。
+  映像が原本より 2 フレーム以上少ないか、尺が 1 秒と原本の尺の 5% のうち大きい方以上短い場合は失敗する。
+  通過した中間ファイルの映像尺が原本と 1 フレーム分を超えて異なる場合は、同じ警告行と provenance に差を残す。
 
 `AKARI_EXPORT_LINUX_DISPLAY` の既定値 `auto` は、`DISPLAY` と `WAYLAND_DISPLAY` が両方空なら headless を選ぶ。
 `headless` は headless 固定、`xvfb` は最初から `xvfb-run -a` で起動する。
