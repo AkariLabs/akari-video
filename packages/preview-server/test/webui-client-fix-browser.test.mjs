@@ -209,23 +209,25 @@ test('字幕 A→B → 元に戻す → C → やり直し で C のまま（新
     await waitForCheck(() => captionText(project, 'c-0001') === '最初の字幕', 5000, 'undo to A');
     await seekTo(page, 1, '最初の字幕');
 
-    const saveReached = Promise.withResolvers();
-    const releaseSave = Promise.withResolvers();
+    let markResponseHeld;
+    let releaseResponse;
+    const responseHeld = new Promise(resolve => { markResponseHeld = resolve; });
+    const responseReleased = new Promise(resolve => { releaseResponse = resolve; });
     await page.route('**/api/caption-write', async route => {
       const response = await route.fetch();
-      saveReached.resolve();
-      await releaseSave.promise;
+      markResponseHeld();
+      await responseReleased;
       await route.fulfill({ response });
     }, { times: 1 });
     const saving = editCaptionText(page, '最初の字幕', '三度目の字幕');
     const earlyRestores = watchWrites(page);
     try {
-      await saveReached.promise;
+      assert.equal(await Promise.race([responseHeld.then(() => true), saving.then(() => false)]), true);
       await page.keyboard.press(redoKey);
       await page.waitForTimeout(300);
       assert.ok(!earlyRestores.includes('/api/edit-history/restore'), '保存の応答を待つ間は復元しない');
     } finally {
-      releaseSave.resolve();
+      releaseResponse();
     }
     assert.equal((await saving).status(), 200);
     await waitForCheck(() => captionText(project, 'c-0001') === '三度目の字幕', 5000, 'C saved');
