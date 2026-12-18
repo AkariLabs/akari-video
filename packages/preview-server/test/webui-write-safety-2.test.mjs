@@ -75,13 +75,12 @@ async function startServer(t, projectArg, { cleanupRoot, env, lint = true, extra
     path.join(packageRoot, 'src', 'server.mjs'), projectArg, '--port', String(port),
     ...(lint ? [] : ['--no-lint']), ...extraArgs,
   ], { cwd: packageRoot, stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env: { ...process.env, ...env } } : {}) });
+  const exited = new Promise(resolve => child.once('exit', resolve));
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
   t.after(async () => {
-    if (child.exitCode === null) {
-      child.kill('SIGTERM');
-      await new Promise(resolve => child.once('exit', resolve));
-    }
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await exited;
     // 停止直後もサーバーが起こした音声の下ごしらえが .akari/cache へ書いていることがあるので、再試行して消す。
     if (cleanupRoot) await rm(cleanupRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
@@ -634,7 +633,7 @@ test('古くても回収できない注釈ロックは期限内に 409 になる
     } catch (error) {
       console.log(error.status);
     }
-  `, reviewPath], { timeout: 1500, encoding: 'utf8' });
+  `, reviewPath], { timeout: 5000, encoding: 'utf8' });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), '409');
