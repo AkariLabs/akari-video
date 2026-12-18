@@ -830,6 +830,7 @@ export interface WriteEditSnapshotRequest {
     editSource?: string;
     captionsUri?: string;
     captionsSource?: string;
+    removeCaptions?: true;
     captionsBaseSource?: string;
     editBaseSource?: string;
     captionSnapshot?: true | CaptionWriteSnapshot;

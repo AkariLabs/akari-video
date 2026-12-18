@@ -1,3 +1,4 @@
+import { projectFileContentHash } from '@akari-video/edit-store';
 import { t as annotationT, setLanguage as setAnnotationLanguage } from '@akari-video/i18n';
 import * as annotationI18n from '@akari-video/i18n';
 import assert from 'node:assert/strict';
@@ -37,13 +38,13 @@ test.beforeEach(() => { setAnnotationLanguage('ja'); globalThis.t = annotationT;
 test.after(() => { setAnnotationLanguage(undefined); delete globalThis.t; delete globalThis.i18n_1; });
 
 const code = ts.transpileModule(`class Widget { ${['placeText', 'withHistory', 'recordMyStyleUsage'].map(name => memberText(name, { in: 'widget' })).join('\n')} }`, { compilerOptions: { target: ts.ScriptTarget.ES2021 } }).outputText;
-const Widget = new Function('placeTextCaption', 'centeredPreviewTextPlacement', 'parseCaptions', 'readInternalEdit', 'toAnchorCaptions', 'timelineDurationSeconds', 'placedMyStyleTextStyle', 'placedMyStyleMotion', 'appliedMyStyleKinds', 'myStyleApplyNotice', 'appendMyStyleUsage', 'supportedMyStyleAttachPart', 'canvasAtFrame', 'canvasDropTargets', 'placeTreeV2CaptionIntoCanvas', 'resolveItemAnchors', 'insertCaptionLine', 'BinaryBuffer', 'window', 'CustomEvent', `${code}; return Widget;`)(
+const Widget = new Function('placeTextCaption', 'centeredPreviewTextPlacement', 'parseCaptions', 'readInternalEdit', 'toAnchorCaptions', 'timelineDurationSeconds', 'placedMyStyleTextStyle', 'placedMyStyleMotion', 'appliedMyStyleKinds', 'myStyleApplyNotice', 'appendMyStyleUsage', 'supportedMyStyleAttachPart', 'canvasAtFrame', 'canvasDropTargets', 'placeTreeV2CaptionIntoCanvas', 'resolveItemAnchors', 'insertCaptionLine', 'BinaryBuffer', 'window', 'CustomEvent', 'projectFileContentHash', `${code}; return Widget;`)(
     placeTextCaption, centeredPreviewTextPlacement, parseCaptions, readInternalEdit, toAnchorCaptions, timelineDurationSeconds,
     placedMyStyleTextStyle, placedMyStyleMotion, appliedMyStyleKinds, myStyleApplyNotice, appendMyStyleUsage,
     supportedMyStyleAttachPart, canvasAtFrame, canvasDropTargets, placeTreeV2CaptionIntoCanvas,
     resolveItemAnchors, insertCaptionLine,
     { fromString: value => value },
-    { dispatchEvent() {} }, class { constructor(type, options) { this.type = type; this.detail = options.detail; } });
+    { dispatchEvent() {} }, class { constructor(type, options) { this.type = type; this.detail = options.detail; } }, projectFileContentHash);
 
 // Keep the real RPC, file reads and edit-store surgery; replace only post-write lint/git I/O.
 class Service extends AkariAnnotationsServiceImpl {
@@ -51,6 +52,7 @@ class Service extends AkariAnnotationsServiceImpl {
     async writeProjectFileGuarded(path, text) { this.writes.push(path); await writeFile(path, text); }
     async commitWrite() { return false; }
     async writeEditSnapshot(request) {
+        if (request.expectedHashes?.edit) return super.writeEditSnapshot(request);
         if (request.editSource !== undefined) await writeFile(fileURLToPath(request.editUri), request.editSource);
         if (request.captionsSource !== undefined) await writeFile(fileURLToPath(request.captionsUri), request.captionsSource);
         return { committed: false };

@@ -2973,7 +2973,7 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
 
     /** Caption snapshots commit with both expected hashes when the edit file changes with them. */
     async writeEditSnapshot(request: WriteEditSnapshotRequest): Promise<WriteBackResult> {
-        if (typeof request.captionsSource !== 'string') return this.writeEditSnapshotUnlocked(request);
+        if (typeof request.captionsSource !== 'string' && !request.removeCaptions) return this.writeEditSnapshotUnlocked(request);
         const captionsPath = this.fsPath(request.captionsUri ?? URI.fromFilePath(
             timelineCaptionsPath(this.fsPath(request.editUri))).toString());
         return this.captionWrites.run(captionsPath, () => this.writeEditSnapshotUnlocked(request));
@@ -2986,6 +2986,11 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         }
         const editPath = timelineEditPath(this.fsPath(request.projectRootUri), request.editUri);
         const projectDir = dirname(editPath);
+        const captionsName = basename(timelineCaptionsPath(editPath));
+        if (request.removeCaptions && (typeof request.captionsSource === 'string'
+            || typeof request.expectedHashes?.captions !== 'string' || typeof request.expectedHashes.edit !== 'string')) {
+            throw new Error(t('annotationscommon.akariAnnotationsService.error.thereNothingWriteBack'));
+        }
         const candidates: Record<string, string> = {};
         if (typeof request.editSource === 'string') {
             assertNoCamelCaseTransitionOut(request.editSource);
@@ -3015,13 +3020,17 @@ export class AkariAnnotationsServiceImpl implements AkariAnnotationsService {
         if (request.expectedHashes !== undefined) {
             await captureProjectLintBaseline(projectDir);
             try {
-                await writeProjectFilesTransactional(projectDir, { label: 'edit-snapshot', files:
-                    Object.fromEntries(Object.entries(candidates).map(([name, next]) => [name, {
-                        next, ...(name === basename(editPath) && Object.prototype.hasOwnProperty.call(request.expectedHashes, 'edit')
-                            ? { expectedHash: request.expectedHashes!.edit } : {}),
-                        ...(name === basename(timelineCaptionsPath(editPath)) && Object.prototype.hasOwnProperty.call(request.expectedHashes, 'captions')
-                            ? { expectedHash: request.expectedHashes!.captions } : {})
-                    }])) }, { onWillWrite: path => this.client?.onWillWrite(URI.fromFilePath(path).toString()),
+                const files: Record<string, { next: string | null; expectedHash?: string | null }> = {
+                    [basename(editPath)]: { next: candidates[basename(editPath)], expectedHash: request.expectedHashes.edit }
+                };
+                if (request.expectedHashes.captions !== undefined) {
+                    files[captionsName] = { next: null, expectedHash: request.expectedHashes.captions };
+                }
+                await writeProjectFilesTransactional(projectDir, { label: 'edit-snapshot', files }, {
+                    ...(request.removeCaptions ? { prepareCommit: async () => async () => {
+                        await fs.unlink(join(projectDir, captionsName));
+                    }, writeUnchanged: true } : {}),
+                    onWillWrite: path => this.client?.onWillWrite(URI.fromFilePath(path).toString()),
                     onDidWrite: async (path, text, name) => {
                         if (name === basename(editPath)) await writeSavedByStamp(projectDir, await this.shellWriterVersion());
                         this.notifyDidWrite(path, text);

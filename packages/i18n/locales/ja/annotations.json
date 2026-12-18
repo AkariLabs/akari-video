@@ -552,6 +552,7 @@
   "annotations.timeline.error.unknown": "不明なエラー",
   "annotations.timeline.history.quotedAction": "「{action}」",
   "annotations.timeline.history.skippedEntry": "再試行しても失敗したため、「{action}」を履歴から外しました。{reason}",
+  "annotations.timeline.history.editSnapshotConflict": "編集データが履歴の内容と一致しないため、この状態のままではこの操作を越えて履歴をたどれません。",
   "annotations.timeline.list.separator": "、",
   "annotations.timeline.myStyleSave.cancel": "キャンセル",
   "annotations.timeline.myStyleSave.decor": "装飾",

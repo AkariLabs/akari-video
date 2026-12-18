@@ -6,7 +6,7 @@ export interface PlaybookDropDependencies {
     };
     commit(mutate: (doc: any) => Promise<any>, options: { history: false }): Promise<{ before: string; after: string }>;
     record(entry: { label: string; undo(): Promise<void>; redo(): Promise<void> }): void;
-    restore(source: string): Promise<unknown>;
+    restore(source: string, expected: string): Promise<unknown>;
     reload(): Promise<unknown>;
 }
 
@@ -27,7 +27,14 @@ export async function executePlaybookDrop(deps: PlaybookDropDependencies): Promi
     }
     const { before, after } = snapshots;
     deps.record({ label: deps.name,
-        undo: async () => { await deps.restore(before); await deps.service.undoPlacePlaybook({ projectUri: deps.projectUri, rollback }); await deps.reload(); },
+        undo: async () => { await deps.restore(before, after); await deps.service.undoPlacePlaybook({ projectUri: deps.projectUri, rollback }); await deps.reload(); },
         redo: async () => { const placed = await deps.service.placePlaybook({ ...request, edit: JSON.parse(before) });
-            rollback = placed.rollback; await deps.restore(after); await deps.reload(); } });
+            try {
+                await deps.restore(after, before);
+            } catch (error) {
+                await deps.service.undoPlacePlaybook({ projectUri: deps.projectUri, rollback: placed.rollback });
+                throw error;
+            }
+            rollback = placed.rollback;
+            await deps.reload(); } });
 }

@@ -1,3 +1,4 @@
+import { projectFileContentHash } from '@akari-video/edit-store';
 import { setLanguage, t as annotationT, setLanguage as setAnnotationLanguage } from '@akari-video/i18n';
 import * as annotationI18n from '@akari-video/i18n';
 import assert from 'node:assert/strict';
@@ -60,6 +61,7 @@ function dialogElement(tag) {
     return element;
 }
 const dependencies = {
+    projectFileContentHash,
     ...require('../lib/common/material-replacement.js'),
     ...kernel, ...mutations, isTrackLocked, lockedTrackMessage, audioClipFxFieldsForSnapshot, updateAudioClipFxDocument,
     removeV2Item: mutations.removeItem, updateV2Item: mutations.updateItem,

@@ -7,11 +7,13 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import * as editStore from '@akari-video/edit-store';
+import * as editMutations from '../lib/common/edit-v2-mutations.js';
 import { projectFileHash } from '@akari-video/edit-store/lib/write-gate';
 import { AkariEditHistoryService } from '../lib/browser/akari-edit-history-service.js';
 import * as captionSnapshotWrite from '../lib/browser/caption-snapshot-write.js';
 import { AkariAnnotationsServiceImpl } from '../lib/node/akari-annotations-service.js';
-import { updateCaptionTextSource } from '../../akari-preview/lib/common/caption-zone-write.js';
+import { updateCaptionTextSource, updateCaptionCuePositionsSource } from '../../akari-preview/lib/common/caption-zone-write.js';
 import { previewCaptionWrite } from '../../akari-preview/lib/common/preview-caption-write.js';
 import { readCompiledSource } from './helpers/widget-source.mjs';
 
@@ -178,4 +180,78 @@ test('speaker, preview text, and another speaker change round-trip through three
         await history.redo();
         assert.equal(await read(), expected);
     }
+});
+
+function snapshotWidget() {
+    const source = readCompiledSource('widget').text;
+    const method = name => {
+        const start = source.indexOf(`    async ${name}(`);
+        assert.ok(start >= 0, name);
+        return source.slice(start, source.indexOf('\n    }', start) + 6);
+    };
+    return new Function('edit_store_3', 'edit_store_7', 'edit_v2_mutations_1',
+        `return class { ${method('performEditMutation')} ${method('writeEditSnapshotGuarded')} }`)(
+        editStore, editStore, editMutations);
+}
+
+async function snapshotFixture(t) {
+    const root = await fs.mkdtemp(join(tmpdir(), 'timeline-snapshot-history-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const location = { editUri: pathToFileURL(join(root, 'edit.json')),
+        captionsUri: pathToFileURL(join(root, 'captions.json')), root: pathToFileURL(root) };
+    const edit = JSON.stringify({ version: 2, output: { width: 1280, height: 720, fps: 30 },
+        sources: [], tracks: [{ id: 'visual', lane: 'visual', items: [
+            { id: 'overlay-1', at: 0, duration: 90, source: { kind: 'html', path: 'overlays/title.html' } }
+        ] }] });
+    const captions = JSON.stringify({ captions: [{ id: 'c1', text: 'one', start: 0, end: 1 },
+        { id: 'c2', text: 'two', start: 1, end: 2 }] });
+    await fs.writeFile(location.editUri, edit);
+    await fs.writeFile(location.captionsUri, captions);
+    const history = new AkariEditHistoryService();
+    const widget = Object.assign(new (snapshotWidget())(), { location,
+        annotationsService: new AkariAnnotationsServiceImpl(),
+        fileService: { readFile: async uri => ({ value: await fs.readFile(uri, 'utf8') }) },
+        frameAt: seconds => seconds * 30, contentEndDuration: () => 3,
+        prepareMotionChanges: async () => [], writeMotionChanges: async () => {},
+        reloadEdit: async () => {}, reloadCaptions: async () => {}, pushHistory: entry => history.push(entry)
+    });
+    const rename = () => widget.performEditMutation('rename', doc =>
+        editMutations.renameTrack(doc, { trackId: 'visual', name: 'new name' }));
+    return { location, edit, captions, history, widget, rename };
+}
+
+test('skipping a conflicting mixed move keeps its overlay and caption positions through the next Undo', async t => {
+    const f = await snapshotFixture(t);
+    await f.rename();
+    await f.widget.performEditMutation('mixed move', doc => JSON.parse(editStore.resolvePreviewItemWriteBatch(
+        JSON.stringify(doc), [{ kind: 'overlay', itemId: 'overlay-1', patch: { transform: { x: 40, y: 50 } } }]
+    ).candidateText), { captions: { before: f.captions, after: updateCaptionCuePositionsSource(
+        f.captions, [{ captionId: 'c1', value: { anchor: 'mc', position: { y: 0.6 } } }]
+    ) } });
+    const movedEdit = await fs.readFile(f.location.editUri, 'utf8');
+    const movedCaptions = await fs.readFile(f.location.captionsUri, 'utf8');
+    const externalCaptions = updateCaptionTextSource(movedCaptions, 'c2', 'externally changed');
+    await fs.writeFile(f.location.captionsUri, externalCaptions);
+    const executions = [];
+    f.history.onDidExecute(event => executions.push(event));
+
+    const results = [];
+    for (let i = 0; i < 3; i++) results.push(await f.history.undo().then(() => 'written', () => 'rejected'));
+
+    assert.equal(await fs.readFile(f.location.editUri, 'utf8'), movedEdit);
+    assert.equal(await fs.readFile(f.location.captionsUri, 'utf8'), externalCaptions);
+    assert.deepEqual(results, ['rejected', 'rejected', 'rejected']);
+    assert.equal(executions[1].skipped, true);
+});
+
+test('edit-only Redo leaves a later edit untouched', async t => {
+    const f = await snapshotFixture(t);
+    await f.rename();
+    await f.history.undo();
+    const externalEdit = JSON.stringify({ ...JSON.parse(f.edit), externallyChanged: true });
+    await fs.writeFile(f.location.editUri, externalEdit);
+
+    const result = await f.history.redo().then(() => 'written', () => 'rejected');
+    assert.equal(await fs.readFile(f.location.editUri, 'utf8'), externalEdit);
+    assert.equal(result, 'rejected');
 });
