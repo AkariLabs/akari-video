@@ -57,8 +57,8 @@ test('旧自動のりしろの削除救済も保存列内で境目を確認す�
 test('text commit は before/after 1 組を 1 history に積み、undo/redo が同じ組を往復する', () => {
   const commit = method('protected async commitEditTextMutation', 'protected async writeEditSnapshotGuarded');
   assert.equal((commit.match(/this\.pushHistory\(/gu) ?? []).length, 1);
-  assert.match(commit, /undo: async \(\) => \{[\s\S]*writeEditSnapshotGuarded\(before\)/u);
-  assert.match(commit, /redo: async \(\) => \{[\s\S]*writeEditSnapshotGuarded\(after\)/u);
+  assert.match(commit, /undo: async \(\) => \{[\s\S]*writeEditSnapshotGuarded\(before, undefined, \{ edit: after \}\)/u);
+  assert.match(commit, /redo: async \(\) => \{[\s\S]*writeEditSnapshotGuarded\(after, undefined, \{ edit: before \}\)/u);
   assert.doesNotMatch(commit, /stringifyEditV2/u);
 });
 

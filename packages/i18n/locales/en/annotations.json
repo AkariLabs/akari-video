@@ -552,6 +552,7 @@
   "annotations.timeline.error.unknown": "Unknown error",
   "annotations.timeline.history.quotedAction": "“{action}”",
   "annotations.timeline.history.skippedEntry": "Skipped “{action}” after it failed again. {reason}",
+  "annotations.timeline.history.editSnapshotConflict": "The edit file differs from the saved snapshot. History cannot continue past this operation with the file in its current state.",
   "annotations.timeline.list.separator": ", ",
   "annotations.timeline.myStyleSave.cancel": "Cancel",
   "annotations.timeline.myStyleSave.decor": "Decoration",

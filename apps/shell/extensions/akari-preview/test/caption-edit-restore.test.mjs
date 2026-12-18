@@ -7,6 +7,8 @@ import test from 'node:test';
 import { harness, source } from './caption-animator-webview-harness.mjs';
 import { captionEditorWrapWidth, captionLineCountFromMetrics, captionEditorFitWidth,
     captionEditorLines, captionEditorValue } from '../lib/common/caption-edit-geometry.js';
+import { updateCaptionRunsInSource } from '@akari-video/edit-store';
+import { updateCaptionTextSource } from '../lib/common/caption-zone-write.js';
 import { LiveCaptionEdit } from '../lib/common/live-caption-edit.js';
 
 function editingHarness(cue, write = async () => {}, visibleLines = []) {
@@ -187,4 +189,45 @@ test('user deselection removes transcript-supplied plate attributes and handles 
     assert.equal(h.plate.hasAttribute('data-selected'), false);
     assert.equal(h.plate.querySelectorAll('.akari-caption-handle').length, 0);
     assert.equal(h.run('captionSelectBox.children.length'), 0);
+});
+
+test('a range style after IME confirmation absorbs older queued text drafts', async () => {
+    const cue = { id: 'title', start: 0, end: 4, text: '元' };
+    const h = editingHarness(cue);
+    let disk = JSON.stringify({ captions: [cue] });
+    let hostTail = Promise.resolve();
+    const firstResponse = Promise.withResolvers();
+    const writes = [];
+    h.context.window.akari.engine.captionWrite = (id, patch, phase) => {
+        writes.push({ patch, phase });
+        hostTail = hostTail.then(async () => {
+            if (patch.text === '元A') await firstResponse.promise;
+            const value = patch.draftText?.current ?? patch.text;
+            disk = updateCaptionTextSource(disk, id, value);
+            if (patch.run) disk = updateCaptionRunsInSource(disk, id, patch.run);
+        });
+        return hostTail;
+    };
+    const start = source.indexOf('const writeCaptionRun =');
+    const end = source.indexOf('const selectedRunStyle =', start);
+    h.run('const currentRunSelection = () => ({ from: 3, to: 4 });' + source.slice(start, end));
+    h.run("beginCaptionEdit(captions[0]); activeCaptionEdit.session.input('元A');");
+    const flushing = h.run('activeCaptionEdit.session.flush()');
+    h.run(`activeCaptionEdit.session.input('元AX');
+        activeCaptionEdit.session.compositionStart();
+        activeCaptionEdit.session.input('元AXに', true);
+        activeCaptionEdit.element.textContent = '元AXに';
+        writeCaptionRun({ kind: 'style', style: { color: '#ff0000' } });
+        activeCaptionEdit.session.compositionEnd('元AX日');
+        activeCaptionEdit.element.textContent = '元AX日';
+        writeCaptionRun({ kind: 'style', style: { font_weight: 900 } });`);
+    firstResponse.resolve();
+    await flushing;
+    await h.run('commitCaptionEdit()');
+
+    const saved = JSON.parse(disk).captions[0];
+    assert.equal(saved.text, '元AX日');
+    assert.deepEqual(saved.runs, [{ from: 3, to: 4, style: { font_weight: 900 } }]);
+    assert.deepEqual(writes.filter(write => write.phase === 'draft').map(write => write.patch.text ?? write.patch.draftText.current),
+        ['元A', '元AX日']);
 });

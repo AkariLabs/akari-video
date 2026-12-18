@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { projectFileHash, writeProjectFilesGuarded } from '@akari-video/edit-store/lib/write-gate';
+import { AkariEditHistoryService } from '../../akari-annotations/lib/browser/akari-edit-history-service.js';
 import { AkariAnnotationsServiceImpl } from '../../akari-annotations/lib/node/akari-annotations-service.js';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -31,12 +32,12 @@ const Host = vm.runInNewContext('(class {' + compiled.slice(start, end) + '})', 
   caption_zone_write_1: captions
 });
 
-async function captionTextSession(t) {
+async function captionTextSession(t, fields = {}) {
   const directory = await fs.mkdtemp(join(tmpdir(), 'preview-caption-text-session-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'captions.json');
   const before = JSON.stringify({ captions: [
-    { id: 'c-0001', start: 0, end: 1, text: '東京', edited: false }
+    { id: 'c-0001', start: 0, end: 1, text: '東京', edited: false, ...fields }
   ] }, null, 2) + '\n';
   await fs.writeFile(path, before);
   const read = () => fs.readFile(path, 'utf8');
@@ -68,7 +69,7 @@ async function captionTextSession(t) {
   const bold = { kind: 'style', from: 2, to: 3, style: { font_weight: 900 } };
   const draftText = { before: '東京', current: '東京駅' };
   const cue = async () => JSON.parse(await read()).captions[0];
-  return { directory, before, read, history, cue, write, save, bold, draftText };
+  return { directory, before, read, host, history, cue, write, save, bold, draftText };
 }
 
 test('preview text draft, run formatting and more typing commit as one history entry', async t => {
@@ -94,6 +95,86 @@ test('preview Esc restores the bytes before typing and formatting, including bef
   assert.equal(await f.read(), f.before);
   assert.deepEqual(f.history, []);
 });
+
+test('returning to the original text restores original runs and replays explicit styling', async t => {
+  const color = { from: 2, to: 3, style: { color: '#ff0000' } };
+  const f = await captionTextSession(t, { text: '東京駅', runs: [color] });
+  const bold = { ...f.bold, from: 0, to: 2 };
+  await f.save({ run: bold, draftText: { before: '東京駅', current: '東京駅' } }, 'draft');
+  await f.save({ text: '東京' }, 'draft');
+  assert.equal((await f.cue()).runs.some(run => run.style.color), false);
+  await f.save({ text: '東京駅' }, 'draft');
+  await f.save({ text: '東京駅' }, 'commit');
+
+  assert.equal((await f.cue()).text, '東京駅');
+  assert.deepEqual((await f.cue()).runs, [color, { from: 0, to: 2, style: { font_weight: 900 } }]);
+  assert.deepEqual(f.history, [{ before: f.before, after: await f.read() }]);
+});
+
+test('range styling a display override keeps both the original and displayed text', async t => {
+  const f = await captionTextSession(t, { text: 'raw', display_text: '最高',
+    runs: [{ from: 1, to: 2, style: { color: '#ff0000' } }] });
+  const bold = { ...f.bold, from: 0, to: 1 };
+  const draftText = { before: '最高', beforeRaw: 'raw', current: '最高' };
+  await f.save({ run: bold, draftText }, 'draft');
+  await f.save({ text: '最高' }, 'commit');
+
+  const cue = await f.cue();
+  assert.equal(cue.text, 'raw');
+  assert.equal(cue.display_text, '最高');
+  assert.deepEqual(cue.runs.map(run => run.style), [{ color: '#ff0000' }, { font_weight: 900 }]);
+  assert.deepEqual(f.history, [{ before: f.before, after: await f.read() }]);
+  const committed = await f.read();
+  const changed = await f.write({ text: '最高です' }, 'draft');
+  assert.equal(changed.ok, false);
+  assert.equal(await f.read(), committed);
+
+  const external = committed.replace('最高', '最良');
+  await writeProjectFilesGuarded(f.directory, { 'captions.json': external },
+    { expectedHashes: { 'captions.json': projectFileHash(committed) } });
+  const stale = await f.write({ run: bold, draftText }, 'draft');
+  assert.equal(stale.ok, false);
+  assert.equal(await f.read(), external);
+});
+
+for (const blockRollback of [false, true]) {
+  test(`failed finalization restores a saved range or keeps its Undo (rollback blocked=${blockRollback})`, async t => {
+    const f = await captionTextSession(t);
+    const run = { ...f.bold, from: 0, to: 2 };
+    await f.save({ run, draftText: { before: '東京', current: '東京' } }, 'draft');
+    const styled = await f.read();
+    assert.equal((await f.cue()).runs[0].style.font_weight, 900);
+    let attemptedRollback = false;
+    const save = f.host.commandRegistry.executeCommand;
+    f.host.commandRegistry.executeCommand = async (id, uri, request) => {
+      if (!request.captionDraft) throw new Error('commit lock timeout');
+      attemptedRollback = true;
+      if (blockRollback) throw new Error('rollback lock timeout');
+      return save(id, uri, request);
+    };
+
+    const result = await f.write({ text: '東京' }, 'commit');
+    assert.equal(result.ok, false);
+    assert.match(result.error, /commit lock timeout/);
+    assert.equal(attemptedRollback, true);
+    if (blockRollback) {
+      assert.match(result.error, /rollback lock timeout/);
+      assert.equal(await f.read(), styled);
+      assert.deepEqual(f.history, [{ before: f.before, after: styled }]);
+      const history = new AkariEditHistoryService();
+      history.pushPreviewCaptionWrite({ ...f.history[0], label: 'caption',
+        captionsUri: pathToFileURL(join(f.directory, 'captions.json')).toString() }, {
+        read: f.read,
+        write: (change, next) => writeProjectFilesGuarded(f.directory, { 'captions.json': next },
+          { expectedHashes: { 'captions.json': projectFileHash(change.after) } })
+      });
+      await history.undo();
+    } else {
+      assert.deepEqual(f.history, []);
+    }
+    assert.equal(await f.read(), f.before);
+  });
+}
 
 test('the first range style write rejects text changed since the preview editor opened', async t => {
   const f = await captionTextSession(t);

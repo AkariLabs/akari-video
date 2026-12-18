@@ -259,7 +259,8 @@ export function isCaptionWriteRequest(message: any): message is CaptionWriteRequ
     const run = message?.patch?.run;
     const draftText = message?.patch?.draftText;
     const hasRun = !!run && (draftText === undefined || (message.phase === 'draft'
-        && typeof draftText?.before === 'string' && typeof draftText?.current === 'string'))
+        && typeof draftText?.before === 'string' && typeof draftText?.current === 'string'
+        && (draftText.beforeRaw === undefined || typeof draftText.beforeRaw === 'string')))
         && (run.kind === 'remove' ? Number.isInteger(run.index) && run.index >= 0
         : Number.isInteger(run.from) && Number.isInteger(run.to) && run.from >= 0 && run.to > run.from
             && (run.kind === 'role' ? typeof run.role === 'string' && run.role.length > 0

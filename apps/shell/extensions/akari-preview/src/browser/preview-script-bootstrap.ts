@@ -5154,11 +5154,11 @@ export function previewBootstrapScript(): string {
                 const selected = currentRunSelection();
                 if (!activeCaptionEdit || !selected) return;
                 const session = activeCaptionEdit;
-                const { captionId, element, originalText } = session;
+                const { captionId, element, originalText, rawText } = session;
                 const current = captionEditorValueFn(element.innerText || '', element.lastChild?.nodeName === 'BR');
-                session.pendingRun = window.akari.engine.captionWrite(captionId,
-                    { run: { ...selected, ...edit }, draftText: { before: originalText, current } }, 'draft')
-                    .then(() => { session.hasRunWrite = true; })
+                session.pendingRun = session.session.writeRange(current, () => window.akari.engine.captionWrite(captionId,
+                    { run: { ...selected, ...edit }, draftText: { before: originalText, beforeRaw: rawText, current } }, 'draft'))
+                    .then(saved => { if (saved) session.hasRunWrite = true; })
                     .catch(error => window.akari.showWriteError(error));
             };
             const selectedRunStyle = () => {
@@ -6010,7 +6010,8 @@ export function previewBootstrapScript(): string {
             const commitCaptionEdit = async () => {
                 if (!activeCaptionEdit) return;
                 const edit = activeCaptionEdit;
-                const nextText = captionEditorValueFn(edit.element.innerText || '', edit.element.lastChild?.nodeName === 'BR');
+                const nextText = edit.session.committableValue(
+                    captionEditorValueFn(edit.element.innerText || '', edit.element.lastChild?.nodeName === 'BR'));
                 activeCaptionEdit = null;
                 window.akari.reportCaptionEditFocus?.(false);
                 window.akari.syncRunSelection?.();
@@ -6095,6 +6096,7 @@ export function previewBootstrapScript(): string {
                 activeCaptionEdit = {
                     captionId,
                     originalText: caption.text || '',
+                    rawText: caption.rawText ?? (caption.text || ''),
                     session: new LiveCaptionEditFn(caption.text || '', value =>
                         window.akari.engine.captionWrite(captionId, { text: value }, 'draft')),
                     element,
@@ -6163,6 +6165,13 @@ export function previewBootstrapScript(): string {
                     void commitCaptionEdit();
                 }
             }, true);
+            captionLayer.addEventListener('beforeinput', event => {
+                const edit = activeCaptionEdit;
+                if (edit && event.target === edit.element && edit.rawText !== edit.originalText) {
+                    event.preventDefault();
+                    window.akari.showWriteError(t('preview.previewWindow.canvas.editDisplayOverrideInScript'));
+                }
+            });
             captionLayer.addEventListener('compositionstart', event => {
                 if (activeCaptionEdit && event.target === activeCaptionEdit.element) activeCaptionEdit.session.compositionStart();
             });

@@ -554,7 +554,7 @@ import { AkariEditHistoryService, HistoryEntry, HistoryExecution } from './akari
 import { projectFileContentHash } from '@akari-video/edit-store';
 import { captionCommandHistory } from './caption-command-history';
 import type { CaptionWriteSnapshot } from '../common/akari-annotations-protocol';
-import { writeCaptionSnapshot } from './caption-snapshot-write';
+import { HistoryConflictError, writeCaptionSnapshot } from './caption-snapshot-write';
 import { offerCaptionLookMigration } from './caption-look-migration-offer';
 import { ReviewModel } from './review-model';
 import {
@@ -4355,11 +4355,11 @@ export class AkariAnnotationsWidget extends BaseWidget {
             this.pushHistory({
                 label,
                 undo: async () => {
-                    await this.writeEditSnapshotGuarded(before);
+                    await this.writeEditSnapshotGuarded(before, undefined, { edit: after });
                     await this.reloadEdit();
                 },
                 redo: async () => {
-                    await this.writeEditSnapshotGuarded(after);
+                    await this.writeEditSnapshotGuarded(after, undefined, { edit: before });
                     await this.reloadEdit();
                 }
             });
@@ -4408,11 +4408,11 @@ export class AkariAnnotationsWidget extends BaseWidget {
             this.pushHistory({
                 label,
                 undo: async () => {
-                    await this.writeEditSnapshotGuarded(before);
+                    await this.writeEditSnapshotGuarded(before, undefined, { edit: after });
                     await this.reloadEdit();
                 },
                 redo: async () => {
-                    await this.writeEditSnapshotGuarded(after);
+                    await this.writeEditSnapshotGuarded(after, undefined, { edit: before });
                     await this.reloadEdit();
                 }
             });
@@ -4446,11 +4446,11 @@ export class AkariAnnotationsWidget extends BaseWidget {
                     this.pushHistory({
                         label,
                         undo: async () => {
-                            await this.writeEditSnapshotGuarded(before);
+                            await this.writeEditSnapshotGuarded(before, undefined, { edit: after });
                             await this.reloadEdit();
                         },
                         redo: async () => {
-                            await this.writeEditSnapshotGuarded(after);
+                            await this.writeEditSnapshotGuarded(after, undefined, { edit: before });
                             await this.reloadEdit();
                         }
                     });
@@ -4480,11 +4480,11 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 this.pushHistory({
                     label: t('annotations.timeline.text.changeAudioMaster'),
                     undo: async () => {
-                        await this.writeEditSnapshotGuarded(before);
+                        await this.writeEditSnapshotGuarded(before, undefined, { edit: after });
                         await this.reloadEdit();
                     },
                     redo: async () => {
-                        await this.writeEditSnapshotGuarded(after);
+                        await this.writeEditSnapshotGuarded(after, undefined, { edit: before });
                         await this.reloadEdit();
                     }
                 });
@@ -5548,16 +5548,14 @@ export class AkariAnnotationsWidget extends BaseWidget {
             const request = {
                 editUri: editUri.toString(), projectRootUri: location.root.toString(), editSource: snapshot.edit,
                 captionsUri: location.captionsUri.toString(), captionsSource: snapshot.captions,
-                ...(snapshot.captions === undefined ? {} : {
-                    captionsBaseSource: expected.captions, editBaseSource: expected.edit,
-                    ...(expected.captions === undefined ? { expectedHashes: { captions: null } } : {})
-                })
+                ...(snapshot.captions === undefined && expected.captions !== undefined ? { removeCaptions: true as const } : {}),
+                expectedHashes: {
+                    edit: projectFileContentHash(expected.edit),
+                    captions: expected.captions === undefined ? null : projectFileContentHash(expected.captions)
+                }
             };
             const result = await this.annotationsService.writeEditSnapshot(request);
-            if (result?.conflict) throw new Error(result.message);
-            if (snapshot.captions === undefined && await this.fileService.exists(location.captionsUri)) {
-                await this.fileService.delete(location.captionsUri);
-            }
+            if (result?.conflict) throw new HistoryConflictError(result.message);
             await this.reloadEdit();
             await this.reloadCaptions();
         };
@@ -7157,11 +7155,10 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 this.footer.textContent = t('annotations.timeline.text.theSelectedItemCouldNotBeDeletedBecause');
                 return;
             }
-            let editAfter = `${JSON.stringify(value, undefined, 2)}\n`;
+            const editAfter = `${JSON.stringify(value, undefined, 2)}\n`;
             await this.writeTimelineSnapshots(editAfter, captionsAfter,
                 { edit: editBefore, captions: captionsBefore });
             await this.reloadAll();
-            editAfter = (await this.fileService.readFile(location.editUri)).value.toString();
             this.pushHistory({
                 label: t('annotations.timeline.text.deleteMultipleItems'),
                 undo: async () => {
@@ -7443,8 +7440,8 @@ export class AkariAnnotationsWidget extends BaseWidget {
                     diagnostic('write');
                     let historyAfter = write.after;
                     const history: HistoryEntry = { label, before: write.before, after: historyAfter,
-                        undo: async () => { await this.writeEditSnapshotGuarded(write.before); await this.reloadEdit(); },
-                        redo: async () => { await this.writeEditSnapshotGuarded(historyAfter); await this.reloadEdit(); } };
+                        undo: async () => { await this.writeEditSnapshotGuarded(write.before, undefined, { edit: historyAfter }); await this.reloadEdit(); },
+                        redo: async () => { await this.writeEditSnapshotGuarded(historyAfter, undefined, { edit: write.before }); await this.reloadEdit(); } };
                     this.pushHistory(history);
                     if (measurement && !box && placedId) void measurement.then(async lateBox => {
                         if (!isUsableOverlayBox(lateBox) || !this.historyService.isTop(history)
@@ -7710,11 +7707,11 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 this.pushHistory({
                     label: t('annotations.timeline.text.addAudioMaterial'),
                     undo: async () => {
-                        await this.writeTimelineSnapshots(editBefore);
+                        await this.writeTimelineSnapshots(editBefore, undefined, { edit: editAfter });
                         await this.reloadEdit();
                     },
                     redo: async () => {
-                        await this.writeTimelineSnapshots(editAfter);
+                        await this.writeTimelineSnapshots(editAfter, undefined, { edit: editBefore });
                         await this.reloadEdit();
                     }
                 });
@@ -7810,18 +7807,17 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 value = insertV2Item(value, targetTrackId, item);
             }
             beyondNote = this.beyondCutsEndNote(timeValue4);
-            let editAfter = stringifyEditV2(value);
+            const editAfter = stringifyEditV2(value);
             await this.writeTimelineSnapshots(editAfter);
             await this.reloadEdit();
-            editAfter = (await this.fileService.readFile(location.editUri)).value.toString();
             this.pushHistory({
                 label: t('annotations.timeline.text.addMaterial'),
                 undo: async () => {
-                    await this.writeTimelineSnapshots(editBefore);
+                    await this.writeTimelineSnapshots(editBefore, undefined, { edit: editAfter });
                     await this.reloadEdit();
                 },
                 redo: async () => {
-                    await this.writeTimelineSnapshots(editAfter);
+                    await this.writeTimelineSnapshots(editAfter, undefined, { edit: editBefore });
                     await this.reloadEdit();
                 }
             });
@@ -8134,7 +8130,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
             void executePlaybookDrop({ projectUri: this.location.root.toString(), playbookDir: playbookPayload.dir,
                 at, trackId: droppedRow?.trackId, name: playbookPayload.name, service: this.annotationsService,
                 commit: (mutate, options) => this.commitEditMutation(playbookPayload.name, mutate, options),
-                record: entry => this.pushHistory(entry), restore: source => this.writeEditSnapshotGuarded(source),
+                record: entry => this.pushHistory(entry), restore: (source, expected) => this.writeEditSnapshotGuarded(source, undefined, { edit: expected }),
                 reload: () => this.reloadEdit() }).catch(error => this.messages.error(this.errorMessage(error)));
             return;
         }
@@ -16216,7 +16212,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
         if (options?.optimistic && options.reload !== false) await this.reloadEdit(after);
         try {
             await this.writeEditSnapshotGuarded(after, options?.captions?.after,
-                options?.captions && { captions: options.captions.before, edit: diskBefore });
+                { captions: options?.captions?.before, edit: diskBefore });
         } catch (error) {
             await this.writeMotionChanges(motionChanges, 'before');
             if (options?.optimistic) await this.reloadEdit();
@@ -16229,14 +16225,14 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 undo: async () => {
                     await this.writeMotionChanges(motionChanges, 'before');
                     await this.writeEditSnapshotGuarded(before, options?.captions?.before,
-                        options?.captions && { captions: options.captions.after, edit: after });
+                        { captions: options?.captions?.after, edit: after });
                     await this.reloadEdit();
                     if (options?.captions) await this.reloadCaptions();
                 },
                 redo: async () => {
                     await this.writeMotionChanges(motionChanges, 'after');
                     await this.writeEditSnapshotGuarded(after, options?.captions?.after,
-                        options?.captions && { captions: options.captions.before, edit: before });
+                        { captions: options?.captions?.before, edit: before });
                     await this.reloadEdit();
                     if (options?.captions) await this.reloadCaptions();
                 }
@@ -16319,11 +16315,11 @@ export class AkariAnnotationsWidget extends BaseWidget {
             this.pushHistory({
                 label,
                 undo: async () => {
-                    await this.writeEditSnapshotGuarded(before);
+                    await this.writeEditSnapshotGuarded(before, undefined, { edit: after });
                     await this.reloadEdit();
                 },
                 redo: async () => {
-                    await this.writeEditSnapshotGuarded(after);
+                    await this.writeEditSnapshotGuarded(after, undefined, { edit: before });
                     await this.reloadEdit();
                 }
             });
@@ -16348,12 +16344,15 @@ export class AkariAnnotationsWidget extends BaseWidget {
             ...(editSource !== undefined ? { editSource } : {}),
             ...(captionsSource !== undefined
                 ? { captionsUri: location.captionsUri.toString(), captionsSource } : {}),
-            ...(captionsSource !== undefined && expected ? { expectedHashes: {
-                captions: expected.captions === undefined ? null : projectFileContentHash(expected.captions),
+            ...(expected ? { expectedHashes: {
+                ...(captionsSource !== undefined
+                    ? { captions: expected.captions === undefined ? null : projectFileContentHash(expected.captions) } : {}),
                 edit: projectFileContentHash(expected.edit)
             } } : {})
         });
-        if (result?.conflict) throw new Error(result.message);
+        if (result?.conflict) {
+            throw new HistoryConflictError(captionsSource === undefined ? t('annotations.timeline.history.editSnapshotConflict') : result.message);
+        }
     }
 
     protected trackHeaderButton(

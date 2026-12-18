@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { findMember } from './helpers/widget-source.mjs';
 import test from 'node:test';
 import ts from 'typescript';
-import { projectLegacyEdit, readInternalEdit } from '@akari-video/edit-store';
+import { projectFileContentHash, projectLegacyEdit, readInternalEdit } from '@akari-video/edit-store';
 import { withCaptionsDisplaySupplement } from '../lib/common/derive-timeline-tracks.js';
 import {
   pinAutomaticBgmDuration, prepareV2KeyframeDistribution, setTrackFlag, stringifyEditV2,
@@ -30,9 +30,9 @@ const code = ts.transpileModule(`class Handler { ${methods.join('\n')} }`, {
   compilerOptions: { target: ts.ScriptTarget.ES2021 },
 }).outputText;
 const Handler = new Function(
-  'pinAutomaticBgmDuration', 'setV2TrackFlag', 'prepareV2KeyframeDistribution', 'stringifyEditV2', 'TRACK_FLAG_STORAGE_PREFIX', 'withCaptionsDisplaySupplement',
+  'pinAutomaticBgmDuration', 'setV2TrackFlag', 'prepareV2KeyframeDistribution', 'stringifyEditV2', 'TRACK_FLAG_STORAGE_PREFIX', 'withCaptionsDisplaySupplement', 'projectFileContentHash',
   `${code}\nreturn Handler;`
-)(pinAutomaticBgmDuration, setTrackFlag, prepareV2KeyframeDistribution, stringifyEditV2, 'test-track-flags', withCaptionsDisplaySupplement);
+)(pinAutomaticBgmDuration, setTrackFlag, prepareV2KeyframeDistribution, stringifyEditV2, 'test-track-flags', withCaptionsDisplaySupplement, projectFileContentHash);
 
 function fixture() {
   const context = new Handler();
@@ -70,7 +70,10 @@ function fixture() {
     },
   };
   context.annotationsService = {
-    writeEditSnapshot: async request => context.fileService.writeFile(request.editUri, request.editSource),
+    writeEditSnapshot: async request => {
+      assert.equal(request.expectedHashes.edit, projectFileContentHash(text));
+      await context.fileService.writeFile(request.editUri, request.editSource);
+    },
   };
   const stored = new Map();
   context.storageWrites = [];
