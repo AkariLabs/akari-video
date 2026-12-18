@@ -1154,9 +1154,9 @@ async function measureCapabilities(
 }
 
 // renderProject が書き出しに渡す宣言済み入力（素材ライブラリへ解決した library scope を含む）の全列挙。
-async function collectDeclaredRenderInputs({ projectRoot, edit, editText, captionFontAsset = null, internalEdit, env }) {
+async function collectDeclaredRenderInputs({ projectRoot, edit, editPath, editText, captionFontAsset = null, internalEdit, env }) {
   const declaredInputs = await enumerateDeclaredRenderInputs({
-    projectRoot, edit, editText, captionFontAsset, internalEdit, env,
+    projectRoot, edit, editPath, editText, captionFontAsset, internalEdit, env,
   });
   declaredInputs.push(...await additionalBgmInputs({ projectRoot, edit, editText, internalEdit, env }));
   declaredInputs.sort((a, b) => a.role.localeCompare(b.role, "en") || a.path.localeCompare(b.path, "en"));
@@ -1172,7 +1172,7 @@ async function collectDeclaredRenderInputs({ projectRoot, edit, editText, captio
  */
 export async function enumerateProjectRenderInputs({
   projectRoot,
-  editPath = join(projectRoot, "edit.json"),
+  editPath = resolve(projectRoot, "edit.json"),
   env = process.env,
 }) {
   const editText = await readRequired(editPath, "edit.json");
@@ -1183,6 +1183,7 @@ export async function enumerateProjectRenderInputs({
   return collectDeclaredRenderInputs({
     projectRoot,
     edit: renderRead.edit,
+    editPath: resolve(editPath) === resolve(projectRoot, "edit.json") ? null : resolve(editPath),
     editText,
     internalEdit: renderRead.internal,
     env,

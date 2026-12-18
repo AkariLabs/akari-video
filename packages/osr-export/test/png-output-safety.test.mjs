@@ -200,6 +200,35 @@ for (const [name, files] of [
   });
 }
 
+test("OSR PNG can replace its previous output when only an alternate edit exists", async (t) => {
+  const root = await makeProject({ "draft.json": JSON.stringify(EMPTY_EDIT) });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { ffprobe, ffmpeg } = await writeFixtures(root);
+  const out = join(root, "exports", "frames");
+  const editPath = join(root, "draft.json");
+  let renderCount = 0;
+  const options = pngExportOptions(root, out, {
+    editPath,
+    ffmpegCommand: ffmpeg,
+    ffprobeCommand: ffprobe,
+    launcherRunner: async (_launcher, { out, extraArgs }) => {
+      assert.equal(extraArgs[extraArgs.indexOf("--edit") + 1], editPath);
+      renderCount += 1;
+      await mkdir(out, { recursive: true });
+      await writeFile(join(out, "frame-00001.png"), `frame ${renderCount}`);
+      await writeFile(join(dirname(out), "run.json"),
+        JSON.stringify({ version: 1, status: "completed", framesRequested: 1, gpu: {} }));
+    },
+  });
+  for (const count of [1, 2]) {
+    const result = await exportWithOsr(options);
+    assert.equal(result.receipt.finalVerify.matched, true);
+    assert.equal(await readFile(join(out, "frame-00001.png"), "utf8"), `frame ${count}`);
+  }
+  assert.equal(await readFile(editPath, "utf8"), JSON.stringify(EMPTY_EDIT));
+  await assert.rejects(lstat(join(root, "edit.json")), { code: "ENOENT" });
+});
+
 test("OSR PNG の相対 --edit は起動元からの絶対パスを子に渡す", async (t) => {
   const root = await makeProject({
     "edit.json": JSON.stringify(EMPTY_EDIT),
