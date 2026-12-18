@@ -212,7 +212,7 @@ export async function installVoiceEngine({ env = process.env, voiceHome = resolv
     const stage = join(voiceHome, `.staging-${process.pid}-${Date.now()}`);
     const backups = [];
     let committed = false;
-    let modelDestination;
+    let recoveryMessage;
     try {
         if (items.length) {
             const required = items.reduce((sum, { pin, kind }) => sum + (kind === 'package' ? pin.unpackedBytes : pin.bytes), 64 * 1024 * 1024);
@@ -230,7 +230,9 @@ export async function installVoiceEngine({ env = process.env, voiceHome = resolv
                 downloadedBytes += delta;
                 onProgress?.({ phase: toolsText('tools.voice.cli.downloading', { index: index + 1, count: items.length }), downloadedBytes, totalBytes, index: index + 1, count: items.length, name });
             };
-            modelDestination = kind === 'model' ? join(voiceHome, 'models', pin.file) : undefined;
+            recoveryMessage = kind === 'model'
+                ? toolsText('tools.voice.cli.placeModel', { path: join(voiceHome, 'models', pin.file) })
+                : toolsText('tools.voice.cli.retryPackage', { package: `${pin.name}@${pin.version}`, path: voiceHome });
             const bytes = await downloadModel(url, { env, fetchImpl }, response => readDownloadBytes(response, report));
             const actual = createHash(kind === 'package' ? 'sha512' : 'sha256').update(bytes).digest(kind === 'package' ? 'base64' : 'hex');
             const wanted = kind === 'package' ? pin.integrity.slice(7) : pin.sha256;
@@ -273,8 +275,7 @@ export async function installVoiceEngine({ env = process.env, voiceHome = resolv
                 ? toolsText('tools.voice.cli.downloadFailedAt', { error: failure.detail })
                 : toolsText('tools.voice.cli.downloadFailed');
         if (failure?.rejected) {
-            message += ` ${toolsText('tools.models.download.rejected')}`;
-            if (modelDestination) message += ` ${toolsText('tools.voice.cli.placeModel', { path: modelDestination })}`;
+            message += ` ${toolsText('tools.models.download.rejected')} ${recoveryMessage}`;
         }
         return { outcome: 'failed', message, fetched };
     } finally {

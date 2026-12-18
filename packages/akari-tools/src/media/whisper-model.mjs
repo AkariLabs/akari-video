@@ -70,7 +70,13 @@ export async function installWhisperModel({ homeDir = os.homedir(), env = proces
     if (hash.digest("hex") !== model.sha256) {
       return { outcome: "failed", message: toolsText("tools.whisper.cli.verifyFailed"), path: destination };
     }
-    await rename(temporary, destination);
+    try {
+      await rename(temporary, destination);
+    } catch (error) {
+      const code = errorCodes.has(error.code) ? ` (${error.code})` : "";
+      const message = toolsText("tools.whisper.cli.modelSaveFailed", { path: destination, code });
+      return { outcome: "failed", message, path: destination };
+    }
     return { outcome: "installed", message: toolsText("tools.whisper.cli.installed", { path: destination }), path: destination };
   } catch (error) {
     const failure = modelDownloadFailure(error);
@@ -93,6 +99,7 @@ const errorCodes = new Set([
   "ENETUNREACH", "EPIPE", "UND_ERR_SOCKET", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT",
   "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
   "ERR_TLS_CERT_ALTNAME_INVALID", "EPROTO", "EACCES", "ENOSPC", "EISDIR",
+  "EBUSY", "EEXIST", "ENOENT", "ENOTEMPTY", "EPERM", "EROFS", "EXDEV",
 ]);
 const timeoutCodes = new Set(["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
 
@@ -127,11 +134,16 @@ function request(url, options, event = "response") {
     const req = client.request({
       hostname: hostname(url), port: url.port, path: url.pathname + url.search, ...options,
     });
-    const timeout = () => req.destroy(Object.assign(new Error("Download timed out"), { code: "ETIMEDOUT" }));
+    let response;
+    const timeout = () => {
+      // Once the body is exposed, destroy it with the timeout cause before the socket can report a reset.
+      (response ?? req).destroy(Object.assign(new Error("Download timed out"), { code: "ETIMEDOUT" }));
+    };
     const timer = setTimeout(timeout, TIMEOUT_MS);
     req.setTimeout(TIMEOUT_MS, timeout);
     req.once(event, (...args) => {
       clearTimeout(timer);
+      if (event === "response") response = args[0];
       resolve(args);
     });
     req.once("error", (error) => {
@@ -151,6 +163,9 @@ async function requestModel(url, proxyValue) {
   }
   const proxy = new URL(proxyValue.includes("://") ? proxyValue : `http://${proxyValue}`);
   if (!["https:", "http:"].includes(proxy.protocol)) throw new Error("Unsupported proxy protocol");
+  const proxyHost = hostname(proxy);
+  // The Host header addresses the origin. The outer TLS connection authenticates the proxy.
+  const proxyConnection = { agent: false, servername: isIP(proxyHost) ? "" : proxyHost };
   const headers = {};
   if (proxy.username || proxy.password) {
     const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
@@ -161,13 +176,13 @@ async function requestModel(url, proxyValue) {
   if (url.protocol === "http:") {
     url.hash = "";
     const [response] = await request(proxy, {
-      agent: false, path: url.href, headers: { ...downloadHeaders, ...headers, host: url.host },
+      ...proxyConnection, path: url.href, headers: { ...downloadHeaders, ...headers, host: url.host },
     });
     return response;
   }
   const authority = `${url.hostname}:${url.port || "443"}`;
   const [handshake, socket, head] = await request(proxy, {
-    agent: false, method: "CONNECT", path: authority, headers: { ...headers, host: authority },
+    ...proxyConnection, method: "CONNECT", path: authority, headers: { ...headers, host: authority },
   }, "connect");
   if (handshake.statusCode !== 200) {
     socket.destroy();

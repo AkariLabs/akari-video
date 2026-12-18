@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { createServer } from "node:http";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import http, { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { connect } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import tls from "node:tls";
 import { runToolsCli } from "../bin/tools.mjs";
-import { installWhisperModel } from "../src/media/whisper-model.mjs";
+import { installWhisperModel, whisperModelsDir } from "../src/media/whisper-model.mjs";
 
 const payload = Buffer.from("fake recognition model");
 const sha256 = createHash("sha256").update(payload).digest("hex");
@@ -19,9 +22,14 @@ async function tempHome(t) {
 }
 
 async function listen(t, server) {
+  const sockets = new Set();
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => {
-    server.closeAllConnections();
+    for (const socket of sockets) socket.destroy();
     return new Promise((resolve) => server.close(resolve));
   });
   return `http://127.0.0.1:${server.address().port}`;
@@ -89,6 +97,121 @@ test("Whisper reports an HTTPS proxy CONNECT rejection and how to place the mode
   assert.deepEqual(connects, Array(2).fill(["127.0.0.1:1", `Basic ${Buffer.from("proxyUser:proxySecret").toString("base64")}`]));
 });
 
+// These certificates and keys identify only the loopback servers in this test.
+async function tlsIdentity(name) {
+  const [key, cert] = await Promise.all(["key", "crt"].map((ext) =>
+    readFile(new URL(`./fixtures/model-download-tls/${name}.${ext}`, import.meta.url))));
+  return { key, cert };
+}
+
+test("HTTPS proxy and redirected HTTPS model each use their own TLS identity", { timeout: 5000 }, async (t) => {
+  const [proxyIdentity, modelIdentity] = await Promise.all(["proxy", "model"].map(tlsIdentity));
+  const tlsConnect = tls.connect;
+  t.mock.method(tls, "connect", (options) => tlsConnect({
+    ...options,
+    ca: [proxyIdentity.cert, modelIdentity.cert],
+    lookup: (_name, { all }, callback) => all
+      ? callback(null, [{ address: "127.0.0.1", family: 4 }])
+      : callback(null, "127.0.0.1", 4),
+  }));
+
+  const requests = [];
+  const origin = new URL(await listen(t, createHttpsServer(modelIdentity, (request, response) => {
+    requests.push([request.url, request.socket.servername, request.headers["proxy-authorization"], request.headers.authorization]);
+    if (request.url === "/redirect") response.writeHead(302, { location: "/model" }).end();
+    else response.end(payload);
+  })));
+  const connects = [];
+  const proxy = new URL(await listen(t, createHttpsServer(proxyIdentity).on("connect", (request, socket, head) => {
+    connects.push([request.url, request.socket.servername, request.headers["proxy-authorization"]]);
+    const upstream = connect(Number(origin.port), origin.hostname, () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) upstream.write(head);
+      socket.pipe(upstream).pipe(socket);
+    });
+    upstream.once("error", () => socket.destroy());
+    socket.once("close", () => upstream.destroy());
+  })));
+  const homeDir = await tempHome(t);
+  const proxyUrl = (host) => `https://proxyUser:proxySecret@${host}:${proxy.port}`;
+  const modelAuthority = `model.test:${origin.port}`;
+  const modelUrl = `https://${modelAuthority}/redirect`;
+  const proxyAuth = `Basic ${Buffer.from("proxyUser:proxySecret").toString("base64")}`;
+
+  const result = await installWhisperModel({
+    homeDir, env: { HTTPS_PROXY: proxyUrl("proxy.test") }, model: modelAt(modelUrl),
+  });
+  assert.equal(result.outcome, "installed", result.message);
+  assert.deepEqual(await readFile(result.path), payload);
+  assert.deepEqual(connects, Array(2).fill([modelAuthority, "proxy.test", proxyAuth]));
+  assert.deepEqual(requests, [
+    ["/redirect", "model.test", undefined, undefined],
+    ["/model", "model.test", undefined, undefined],
+  ]);
+
+  const withIpProxy = await installWhisperModel({
+    homeDir: await tempHome(t), env: { HTTPS_PROXY: proxyUrl("127.0.0.1") }, model: modelAt(modelUrl),
+  });
+  assert.equal(withIpProxy.outcome, "installed", withIpProxy.message);
+  assert.deepEqual(connects.slice(2), Array(2).fill([modelAuthority, false, proxyAuth]));
+
+  const mismatchedModel = await installWhisperModel({
+    homeDir: await tempHome(t), env: { HTTPS_PROXY: proxyUrl("proxy.test") },
+    model: modelAt(`https://wrong.test:${origin.port}/model`),
+  });
+  assert.equal(mismatchedModel.outcome, "failed");
+  assert.match(mismatchedModel.message, /wrong\.test.*ERR_TLS_CERT_ALTNAME_INVALID/);
+  assert.equal(requests.length, 4);
+});
+
+test("Whisper distinguishes a stalled proxy response body from an interrupted connection", { timeout: 5000 }, async (t) => {
+  // Shorten the socket's idle timer so the test exercises the normal timeout event.
+  const setTimeout = http.ClientRequest.prototype.setTimeout;
+  t.mock.method(http.ClientRequest.prototype, "setTimeout", function (_ms, callback) {
+    return setTimeout.call(this, 250, callback);
+  });
+  let peer;
+  const proxy = await listen(t, createServer((request, response) => {
+    peer = request.socket;
+    response.writeHead(200, { "content-length": payload.length });
+    response.write(payload.subarray(0, 4));
+  }));
+  const url = "http://model.test/model?token=querySecret";
+  for (const [disconnect, cause] of [[true, /ECONNRESET/], [false, /timed out|タイムアウト/]]) {
+    const progress = [];
+    const result = await installWhisperModel({
+      homeDir: await tempHome(t),
+      env: { HTTP_PROXY: proxy.replace("//", "//proxyUser:proxySecret@") },
+      model: modelAt(url),
+      onProgress: ({ downloadedBytes }) => {
+        progress.push(downloadedBytes);
+        if (disconnect) peer.destroy();
+      },
+    });
+    assert.equal(result.outcome, "failed");
+    assert.deepEqual(progress, [4]);
+    assert.match(result.message, /model\.test/);
+    assert.match(result.message, /via proxy|プロキシ経由/);
+    assert.match(result.message, cause);
+    assert.doesNotMatch(result.message, /proxyUser|proxySecret|querySecret|token=/);
+    assert.deepEqual(await readdir(path.dirname(result.path)), []);
+  }
+});
+
+test("Whisper reports a verified model that could not be moved into place as a save failure", async (t) => {
+  const homeDir = await tempHome(t);
+  const model = modelAt("https://model.test/model");
+  const directory = whisperModelsDir(homeDir, {});
+  const destination = path.join(directory, model.file);
+  await mkdir(destination, { recursive: true });
+  const result = await installWhisperModel({ homeDir, env: {}, model, fetchImpl: async () => new Response(payload) });
+  assert.equal(result.outcome, "failed");
+  assert.match(result.message, /save|保存/);
+  assert.ok(result.message.includes(destination));
+  assert.match(result.message, /EISDIR|EEXIST|ENOTEMPTY|EPERM|EACCES/);
+  assert.deepEqual(await readdir(directory), [model.file]);
+});
+
 test("Whisper reports direct errors without raw URLs or credential text", async (t) => {
   const secret = "https://urlUser:urlSecret@model.invalid/model?token=querySecret";
   const cases = [
@@ -146,4 +269,22 @@ test("tools install voice uses the same proxy for the diarization models", async
   assert.equal(code, 0, stdout.join(""));
   assert.equal(requestUrl, url);
   assert.deepEqual(await readFile(path.join(JSON.parse(stdout[0]).voiceHome, "models", "ggml-test.bin")), payload);
+});
+
+test("tools install voice names the package and gives recovery instructions after a registry rejection", async (t) => {
+  const proxy = await listen(t, createServer().on("connect", (_request, socket) => {
+    socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+  }));
+  const stdout = [];
+  const pin = { name: "test-runtime", version: "1.2.3", bytes: 256, unpackedBytes: 512 };
+  const code = await runToolsCli(["install", "voice", "--json"], {
+    env: { HTTPS_PROXY: proxy }, homeDir: await tempHome(t), platform: "darwin", arch: "arm64",
+    pins: { runtimes: { "darwin-arm64": [pin] }, models: [] },
+    statfs: async () => ({ bavail: 100000, bsize: 4096 }),
+    stdout: { write: (line) => stdout.push(line) }, stderr: { write() {} },
+  });
+  assert.equal(code, 1);
+  const { message, voiceHome } = JSON.parse(stdout[0]);
+  assert.match(message, /registry\.npmjs\.org.*HTTP 403.*test-runtime@1\.2\.3.*akari tools install voice/);
+  assert.ok(message.includes(voiceHome));
 });
