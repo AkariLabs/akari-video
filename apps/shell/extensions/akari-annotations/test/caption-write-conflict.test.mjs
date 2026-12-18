@@ -183,3 +183,19 @@ test('当て直しは他の行、ファイルの改行、1 行 1 字幕の書式
     assert.equal(result.conflict, undefined);
     assert.equal(await f.saved(), latest.replace('"A"', '"app"'));
 });
+
+test('同じ強調語の変更は組み合わせず、外部の保存を保つ', async t => {
+    const f = await fixture(t);
+    const emphasis = { id: 'w1', word: 'A', t_start: 1, t_end: 3 };
+    const source = value => JSON.stringify({ ...JSON.parse(f.original), emphasis_words: [value] });
+    const base = source(emphasis);
+    const latest = source({ ...emphasis, t_end: 1.5 });
+    await fs.writeFile(f.path, latest);
+    const result = await f.service.writeEditSnapshot({
+        editUri: pathToFileURL(join(f.root, 'edit.json')).toString(),
+        projectRootUri: f.request.projectRootUri, captionsUri: f.request.captionsUri,
+        captionsBaseSource: base, captionsSource: source({ ...emphasis, t_start: 2 })
+    });
+    assert.equal(result.conflict, true);
+    assert.equal(await f.saved(), latest);
+});

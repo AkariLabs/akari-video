@@ -746,11 +746,18 @@ export interface SetOverlayVarRequest {
     value: string;
 }
 
+export interface CaptionWriteSnapshot {
+    before: string;
+    after: string;
+}
+
 export interface SetCaptionFieldsRequest {
     captionsUri: string;
     projectRootUri: string;
     captionId: string;
     draft?: boolean;
+    /** Capture the bytes for this write, or extend the same editing session. */
+    captionSnapshot?: true | CaptionWriteSnapshot;
     text?: string;
     speaker?: string | null;
     unrecognized?: ReadonlyArray<{ start: number; end: number }> | null;
@@ -789,6 +796,7 @@ export interface SetCaptionStylePresetRequest {
 export interface WriteBackResult {
     committed: boolean;
     notices?: string[];
+    captionSnapshot?: CaptionWriteSnapshot;
     conflict?: true;
     files?: string[];
     message?: string;
@@ -822,6 +830,8 @@ export interface WriteEditSnapshotRequest {
     editSource?: string;
     captionsUri?: string;
     captionsSource?: string;
+    captionsBaseSource?: string;
+    editBaseSource?: string;
     expectedHashes?: { edit?: string | null; captions?: string | null };
 }
 

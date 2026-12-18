@@ -554,6 +554,7 @@ import { AkariAnnotationsClientImpl } from './akari-annotations-client';
 import { AkariEditHistoryService, HistoryEntry, HistoryExecution } from './akari-edit-history-service';
 import { projectFileContentHash } from '@akari-video/edit-store';
 import { captionCommandHistory } from './caption-command-history';
+import type { CaptionWriteSnapshot } from '../common/akari-annotations-protocol';
 import { writeCaptionSnapshot } from './caption-snapshot-write';
 import { offerCaptionLookMigration } from './caption-look-migration-offer';
 import { ReviewModel } from './review-model';
@@ -1385,7 +1386,7 @@ export class AkariAnnotationsWidget extends BaseWidget {
     protected scriptLines: ScriptLines | undefined;
     protected scriptReloadGeneration = 0;
     protected captions: CaptionRecord[] = [];
-    protected readonly captionTextSessions = new Map<string, { before: string; saved: string }>();
+    protected readonly captionTextSessions = new Map<string, CaptionWriteSnapshot>();
     protected captionDisplayLocale = 'ja';
     protected hasCaptionDisplayPolicy = false;
     protected lastAppliedCaptionsSource: string | undefined;
@@ -3813,54 +3814,47 @@ export class AkariAnnotationsWidget extends BaseWidget {
                 case 'caption-speaker': {
                     const captionsUri = location.captionsUri.toString();
                     const projectRootUri = location.root.toString();
+                    const restore = async (captionsSource: string, captionsBaseSource: string): Promise<void> => {
+                        await writeCaptionSnapshot(this.annotationsService, { editUri: location.editUri.toString(),
+                            projectRootUri, captionsUri, captionsSource, captionsBaseSource });
+                        await this.reloadCaptions();
+                    };
                     if (request.kind === 'caption-text' && request.phase) {
-                        const read = async (): Promise<string> => (await this.fileService.readFile(location.captionsUri)).value.toString();
                         const key = `${captionsUri}\0${request.id}`;
+                        const session = this.captionTextSessions.get(key);
+                        if (request.phase === 'cancel') {
+                            if (session && session.before !== session.after) await restore(session.before, session.after);
+                            this.captionTextSessions.delete(key);
+                            return { ok: true };
+                        }
+                        if (request.phase === 'draft' && !request.value.trim()) return { ok: true };
+                        const reloadGeneration = this.captionReloadGeneration;
+                        const result = await this.annotationsService.setCaptionFields({ captionsUri, projectRootUri,
+                            captionId: request.id, text: request.value, draft: request.phase === 'draft',
+                            captionSnapshot: session ?? true });
+                        const snapshot = result.captionSnapshot;
                         if (request.phase === 'draft') {
-                            if (!request.value.trim()) return { ok: true };
-                            if (!this.captionTextSessions.has(key)) {
-                                const before = await read();
-                                this.captionTextSessions.set(key, { before, saved: before });
-                            }
-                            const reloadGeneration = this.captionReloadGeneration;
-                            await this.annotationsService.setCaptionFields({ captionsUri, projectRootUri,
-                                captionId: request.id, text: request.value, draft: true });
-                            const session = this.captionTextSessions.get(key);
-                            if (session) session.saved = await read();
+                            if (snapshot) this.captionTextSessions.set(key, snapshot);
                             if (reloadGeneration === this.captionReloadGeneration) {
                                 await this.reloadCaptionsFromSource(undefined, true);
                             }
                             return { ok: true };
                         }
-                        const session = this.captionTextSessions.get(key);
                         this.captionTextSessions.delete(key);
-                        if (request.phase === 'cancel' && !session) return { ok: true };
-                        if (session) {
-                            const restore = async (captionsSource: string, captionsBaseSource: string): Promise<void> => {
-                                await writeCaptionSnapshot(this.annotationsService, { editUri: location.editUri.toString(),
-                                    projectRootUri, captionsUri, captionsSource, captionsBaseSource });
-                                await this.reloadCaptions();
-                            };
-                            if (request.phase === 'cancel') {
-                                await restore(session.before, session.saved);
-                                return { ok: true };
-                            }
-                            await this.annotationsService.setCaptionFields({
-                                captionsUri, projectRootUri, captionId: request.id, text: request.value });
-                            const after = await read();
-                            if (after !== session.before) this.pushHistory({ label: t('annotations.annotationsWidget.ui.captionTextChangedLabel'),
-                                undo: () => restore(session.before, after), redo: () => restore(after, session.before) });
-                            await this.reloadCaptions();
-                            this.hideNotice();
-                            this.footer.textContent = t('annotations.annotationsWidget.ui.captionUpdatedMessage');
-                            return { ok: true };
+                        if (snapshot && snapshot.before !== snapshot.after) {
+                            const { before, after } = snapshot;
+                            this.pushHistory({ label: t('annotations.annotationsWidget.ui.captionTextChangedLabel'),
+                                undo: () => restore(before, after), redo: () => restore(after, before) });
                         }
+                        await this.reloadCaptions();
+                        this.hideNotice();
+                        this.footer.textContent = t('annotations.annotationsWidget.ui.captionUpdatedMessage');
+                        return { ok: true };
                     }
                     const caption = this.captions.find(candidate => candidate.id === request.id);
                     if (!caption) {
                         throw new Error(t('annotations.timeline.text.subtitleNotFound', { id: request.id }));
                     }
-                    const originalText = caption.text;
                     const originalSpeaker = caption.speaker;
                     const nextText = request.kind === 'caption-text' ? request.value : undefined;
                     const nextSpeaker = request.kind === 'caption-speaker' ? request.value : undefined;
@@ -3869,35 +3863,29 @@ export class AkariAnnotationsWidget extends BaseWidget {
                         projectRootUri,
                         captionId: request.id,
                         text: nextText,
-                        speaker: nextSpeaker
+                        speaker: nextSpeaker,
+                        ...(nextText !== undefined ? { captionSnapshot: true } : {})
                     });
                     for (const notice of result.notices ?? []) {
                         if (this.lastCaptionRunNotice !== notice) void this.messages.info(notice, { timeout: 4000 });
                         this.lastCaptionRunNotice = notice;
                     }
-                    this.pushHistory({
-                        label: request.kind === 'caption-text' ? t('annotations.timeline.text.changeSubtitleText') : t('annotations.timeline.text.changeSubtitleSpeaker'),
-                        undo: async () => {
-                            await this.annotationsService.setCaptionFields({
-                                captionsUri,
-                                projectRootUri,
-                                captionId: request.id,
-                                text: request.kind === 'caption-text' ? originalText : undefined,
-                                speaker: request.kind === 'caption-speaker' ? originalSpeaker : undefined
-                            });
-                            await this.reloadCaptions();
-                        },
-                        redo: async () => {
-                            await this.annotationsService.setCaptionFields({
-                                captionsUri,
-                                projectRootUri,
-                                captionId: request.id,
-                                text: nextText,
-                                speaker: nextSpeaker
-                            });
-                            await this.reloadCaptions();
+                    const snapshot = result.captionSnapshot;
+                    if (request.kind === 'caption-text') {
+                        if (snapshot && snapshot.before !== snapshot.after) {
+                            const { before, after } = snapshot;
+                            this.pushHistory({ label: t('annotations.timeline.text.changeSubtitleText'),
+                                undo: () => restore(before, after), redo: () => restore(after, before) });
                         }
-                    });
+                    } else {
+                        const setSpeaker = async (speaker: string | null | undefined): Promise<void> => {
+                            await this.annotationsService.setCaptionFields({ captionsUri, projectRootUri,
+                                captionId: request.id, speaker });
+                            await this.reloadCaptions();
+                        };
+                        this.pushHistory({ label: t('annotations.timeline.text.changeSubtitleSpeaker'),
+                            undo: () => setSpeaker(originalSpeaker), redo: () => setSpeaker(nextSpeaker) });
+                    }
                     await this.reloadCaptions();
                     this.hideNotice();
                     this.footer.textContent = t('annotations.timeline.text.updatedSubtitles');
