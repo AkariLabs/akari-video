@@ -32,6 +32,7 @@ module.exports = {
     ...require("./ja/transcript.json"),
     ...require("./ja/transition.json"),
     ...require("./ja/vibe.json"),
+    ...require("./ja/web-editor.json"),
     ...require("./ja/world.json"),
   },
   en: {
@@ -64,6 +65,7 @@ module.exports = {
     ...require("./en/transcript.json"),
     ...require("./en/transition.json"),
     ...require("./en/vibe.json"),
+    ...require("./en/web-editor.json"),
     ...require("./en/world.json"),
   },
 };

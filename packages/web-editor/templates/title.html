@@ -1,0 +1,30 @@
+<div class="akari-web-title">
+  <style>
+    .akari-web-title {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 0 6vw var(--safe-bottom, 9vh);
+      box-sizing: border-box;
+      pointer-events: none;
+      font-family: "AKARI Noto Sans JP", "Noto Sans JP", sans-serif;
+    }
+    .akari-web-title__text {
+      max-width: var(--max-width, 88vw);
+      padding: var(--padding, 0.35em 0.8em);
+      border-radius: var(--radius, 0.25em);
+      background: var(--background, rgb(12 16 24 / 82%));
+      color: var(--color, #ffffff);
+      font-size: var(--font-size, 6.4vh);
+      font-weight: 700;
+      line-height: var(--line-height, 1.35);
+      text-align: center;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      pointer-events: auto;
+    }
+  </style>
+  <span class="akari-web-title__text" data-akari-slot="title">Title</span>
+</div>

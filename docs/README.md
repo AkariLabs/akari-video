@@ -147,6 +147,7 @@ All contracts follow the
 
 | File | Contents |
 |---|---|
+| [contract-2026-12-24-web-editor-v0.md](./contract-2026-12-24-web-editor-v0.md) | Shared web editor v0 — files stay canonical; one HTTP API for the screen and AI over the existing save path, revision checks, storage and render adapters, binding and authentication (Japanese) |
 | [contract-2026-08-02-preview-parity.md](./contract-2026-08-02-preview-parity.md) | Engine v2 parity — one `T → frame` evaluator, two preview containers, one OSR exit, and a single golden-frame acceptance suite (Japanese) |
 | [contract-2026-09-03-preview-playback-rate-v1.md](./contract-2026-09-03-preview-playback-rate-v1.md) | Preview playback rate v1 — 0.5×–3× transport presets, widget-lifetime state, output-timeline clock semantics, and pitch preservation across frame-engine and legacy audio paths (Japanese) |
 | [contract-2026-09-03-clip-adjust-v0.md](./contract-2026-09-03-clip-adjust-v0.md) | Clip adjust v0 — per-item basic correction, LUT references, and section bypass (Japanese) |

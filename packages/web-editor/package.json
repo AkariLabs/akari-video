@@ -1,0 +1,17 @@
+{
+  "name": "@akari-video/web-editor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI にも実行環境にも依存しない共通 Web エディターと、画面と AI が共用する HTTP API。",
+  "type": "module",
+  "bin": {
+    "akari-web-editor": "bin/akari-web-editor.mjs"
+  },
+  "scripts": {
+    "start": "node bin/akari-web-editor.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="__LANGUAGE__">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title data-i18n="page.title"></title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/editor/editor.css">
+<script type="application/json" id="messages">__MESSAGES__</script>
+<script type="module" src="/editor/login.mjs"></script>
+</head>
+<body class="login">
+<form id="login">
+  <h1 data-i18n="login.heading"></h1>
+  <label><span data-i18n="login.label"></span><input id="token" type="password" autocomplete="current-password" required></label>
+  <p id="login-error" role="alert"></p>
+  <button type="submit" class="primary" data-i18n="login.submit"></button>
+</form>
+</body>
+</html>

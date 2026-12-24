@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="__LANGUAGE__">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title data-i18n="page.title"></title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/editor/editor.css">
+<script type="application/json" id="messages">__MESSAGES__</script>
+<script type="module" src="/editor/editor.mjs"></script>
+</head>
+<body data-tab="timeline">
+<header class="bar">
+  <h1 id="project-name"></h1>
+  <p id="save-state" class="save-state" role="status"></p>
+</header>
+<div id="notice" class="notice" role="alert" hidden>
+  <div>
+    <strong id="notice-heading"></strong>
+    <span id="notice-body"></span>
+  </div>
+  <div class="actions" id="conflict-actions" hidden>
+    <button type="button" id="use-latest" data-i18n="conflict.useLatest"></button>
+    <button type="button" id="reapply" class="primary" data-i18n="conflict.reapply"></button>
+  </div>
+  <button type="button" id="notice-dismiss" data-i18n="error.dismiss" hidden></button>
+</div>
+<main>
+  <section class="preview" data-i18n-label="preview.label">
+    <iframe id="preview" src="/index.html" data-i18n-title="preview.label" allow="autoplay; fullscreen"></iframe>
+  </section>
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-tab="timeline" aria-controls="panel-timeline" data-i18n="tab.timeline"></button>
+    <button type="button" role="tab" data-tab="inspector" aria-controls="panel-inspector" data-i18n="tab.inspector"></button>
+    <button type="button" role="tab" data-tab="export" aria-controls="panel-export" data-i18n="tab.export"></button>
+    <button type="button" role="tab" data-tab="ai" aria-controls="panel-ai" data-i18n="tab.ai"></button>
+  </nav>
+  <section class="panel" id="panel-timeline" data-i18n-label="tab.timeline">
+    <div class="tools">
+      <button type="button" id="split" data-i18n="timeline.split"></button>
+      <button type="button" id="remove" data-i18n="timeline.remove"></button>
+      <button type="button" id="add-title" data-i18n="timeline.addTitle"></button>
+      <output id="playhead-time" data-i18n-label="timeline.position"></output>
+      <label class="zoom"><span data-i18n="timeline.zoom"></span><input id="zoom" type="range" min="1" max="20" step="0.5" value="1"></label>
+    </div>
+    <div class="timeline" id="timeline"></div>
+  </section>
+  <section class="panel" id="panel-inspector" data-i18n-label="tab.inspector">
+    <h2 data-i18n="tab.inspector"></h2>
+    <div id="inspector"></div>
+  </section>
+  <section class="panel" id="panel-export" data-i18n-label="tab.export">
+    <h2 data-i18n="tab.export"></h2>
+    <div class="actions">
+      <button type="button" id="export-start" class="primary" data-i18n="export.start"></button>
+      <button type="button" id="export-cancel" data-i18n="export.cancel" hidden></button>
+    </div>
+    <div id="export-state" role="status"></div>
+    <div id="export-result" hidden></div>
+  </section>
+  <aside class="panel" id="panel-ai" data-i18n-label="tab.ai">
+    <h2 data-i18n="tab.ai"></h2>
+    <dl class="facts">
+      <dt data-i18n="ai.connection"></dt><dd id="connection" role="status"></dd>
+      <dt data-i18n="ai.lastActivity"></dt><dd id="last-ai"></dd>
+      <dt data-i18n="ai.endpoint"></dt>
+      <dd class="endpoint"><code id="endpoint"></code><button type="button" id="copy-endpoint" data-i18n="ai.copy"></button></dd>
+    </dl>
+    <h3 data-i18n="ai.history"></h3>
+    <p id="history-empty" class="muted" data-i18n="ai.historyEmpty"></p>
+    <ol id="history"></ol>
+  </aside>
+</main>
+</body>
+</html>
