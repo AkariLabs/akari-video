@@ -8,7 +8,7 @@ const baselinePath = path.join(root, 'scripts/ci/i18n-baseline.json');
 const japanese = /[\u3040-\u30ff\u3400-\u9fff]/u;
 const sourceRoots = [
   'apps/shell/extensions',
-  ...['akari-launcher', 'analysis-report', 'decision-log-report', 'decision-cards', 'edit-lint', 'render-cut', 'web-editor'].map(name => `packages/${name}`)
+  ...['akari-launcher', 'analysis-report', 'decision-log-report', 'decision-cards', 'edit-lint', 'render-cut', 'web-editor', 'artifact-editor'].map(name => `packages/${name}`)
 ];
 const catalogRoot = path.join(root, 'packages/i18n/locales');
 const allowlist = new Set();

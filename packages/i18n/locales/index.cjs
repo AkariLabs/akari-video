@@ -5,6 +5,7 @@ module.exports = {
   ja: {
     ...require("./ja/annotations.json"),
     ...require("./ja/annotationscommon.json"),
+    ...require("./ja/artifact-editor.json"),
     ...require("./ja/chat.json"),
     ...require("./ja/cli.json"),
     ...require("./ja/common.json"),
@@ -38,6 +39,7 @@ module.exports = {
   en: {
     ...require("./en/annotations.json"),
     ...require("./en/annotationscommon.json"),
+    ...require("./en/artifact-editor.json"),
     ...require("./en/chat.json"),
     ...require("./en/cli.json"),
     ...require("./en/common.json"),

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AKARI Video エディター</title>
+<meta name="claude:search" content="ブラウザだけで動く動画エディターです。動画・画像・音声を追加し、タイムラインでカット、分割、並べ替え、テロップ、BGM の調整をして、そのまま MP4 に書き出せます。編集は自動で保存され、画面の中の AI にも編集を頼めます。暗い背景に、プレビュー、素材、編集の設定、タイムラインが並ぶ、動画編集ソフトの見た目です。">
+<!--
+  Data (artifact db). An agent edits by writing projects/<id>; the open page picks it up live.
+    projects/<id>            { schema: "akari-artifact-project/1", name, edit, rev, log: [{ at, by, note }], updatedAt, updatedBy, clientId }
+        edit = AKARI Video edit.json version 2, verbatim (packages/schemas/edit.schema.json). Timeline values are integer frames, source in/out are seconds.
+    projects/<id>/media/<m>  { name, kind: video|image|audio, path, width, height, duration, hasAudio, parts: [{ asset, duration, size }], status, thumb }
+        m = edit.sources[].id. Parts are standalone files to be played back to back; the bytes are the artifact asset with that id.
+  To change an edit: read the document, write it back with rev + 1, updatedBy "ai", clientId "claude", a new first log entry
+  { at: <ms>, by: "ai", note }, and ifVersion set to the version you read.
+  Titles are items with source { kind: "html", path: "overlays/web-editor-title.html", params: { title }, vars }.
+-->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap">
+<script type="importmap">{ "imports": {
+  "mediabunny": "https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/dist/bundles/mediabunny.min.mjs",
+  "@mediabunny/aac-encoder": "https://cdn.jsdelivr.net/npm/@mediabunny/aac-encoder@1.66.5/dist/bundles/mediabunny-aac-encoder.min.mjs"
+} }</script>
+<style>
+/* editor.css */
+</style>
+</head>
+<body data-tab="media">
+<header>
+  <strong class="brand">AKARI Video</strong>
+  <select id="project" data-label="project.label"></select>
+  <button id="project-new" class="icon" data-label="project.new"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button id="project-rename" class="icon" data-label="project.rename"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></svg></button>
+  <span id="save" role="status"></span>
+  <span class="grow"></span>
+  <claude-share></claude-share>
+  <button id="export-open" class="primary" data-text="export.open"></button>
+</header>
+<section id="stage">
+  <div id="viewer"><canvas id="canvas" width="1280" height="720"></canvas><div id="box" hidden><i></i></div>
+    <div id="empty"><p data-text="empty.heading"></p><button class="primary big" data-pick data-text="empty.pick"></button><ol><li data-text="empty.step1"></li><li data-text="empty.step2"></li><li data-text="empty.step3"></li></ol><small data-text="empty.hint"></small></div></div>
+  <div id="transport">
+    <button id="undo" class="icon" data-label="edit.undo"><svg viewBox="0 0 24 24"><path d="M9 6 4 11l5 5M4 11h10a5 5 0 0 1 0 10h-3"/></svg></button>
+    <button id="redo" class="icon" data-label="edit.redo"><svg viewBox="0 0 24 24"><path d="m15 6 5 5-5 5M20 11H10a5 5 0 0 0 0 10h3"/></svg></button>
+    <button id="play" class="icon play" data-label="play.start"><svg viewBox="0 0 24 24"><path class="p1" d="M7 4v16l13-8z"/><path class="p2" d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
+    <output id="clock">0:00.00 / 0:00.00</output>
+  </div>
+</section>
+<nav id="tabs" role="tablist">
+  <button role="tab" data-tab="media" data-text="tab.media"></button>
+  <button role="tab" data-tab="edit" data-text="tab.edit"></button>
+  <button role="tab" data-tab="ai" data-text="tab.ai"></button>
+</nav>
+<section class="panel" id="panel-media" data-panel="media">
+  <h2 data-text="tab.media"></h2>
+  <button class="wide" data-pick data-text="media.add"></button>
+  <input type="file" id="files" accept="video/*,image/*,audio/*,.mov,.mkv" multiple hidden>
+  <div id="media-list"></div>
+  <p id="quota" class="muted"></p>
+</section>
+<section class="panel" id="panel-edit" data-panel="edit"></section>
+<section class="panel" id="panel-ai" data-panel="ai">
+  <div id="ai-turns"></div>
+  <form id="ai-form">
+    <textarea id="ai-text" rows="3" data-label="ai.label"></textarea>
+    <div class="actions"><button class="primary" id="ai-send" data-text="ai.send"></button><button type="button" id="ai-stop" data-text="ai.stop" hidden></button></div>
+    <p class="muted" id="ai-note" data-text="ai.note"></p>
+  </form>
+  <h3 data-text="log.heading"></h3>
+  <ol id="log"></ol>
+</section>
+<section id="timeline-area">
+  <div id="tools">
+    <button id="add-title" data-text="tool.title"></button>
+    <button id="split" data-text="tool.split"></button>
+    <button id="remove" data-text="tool.remove"></button>
+    <span class="grow"></span>
+    <button id="zoom-out" class="icon" data-label="zoom.out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+    <button id="zoom-fit" data-text="zoom.fit"></button>
+    <button id="zoom-in" class="icon" data-label="zoom.in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  </div>
+  <div id="timeline"></div>
+</section>
+<dialog id="export-dialog">
+  <h2 data-text="export.heading"></h2>
+  <label for="export-quality" data-text="export.quality"></label>
+  <select id="export-quality"><option value="high" data-text="export.high"></option><option value="standard" selected data-text="export.standard"></option><option value="light" data-text="export.light"></option></select>
+  <p class="muted" id="export-info"></p>
+  <progress id="export-progress" max="1" value="0" hidden></progress>
+  <p id="export-status" role="status"></p>
+  <video id="export-video" controls playsinline hidden></video>
+  <div class="actions">
+    <button class="primary" id="export-start" data-text="export.start"></button>
+    <button class="primary" id="export-save" data-text="export.save" hidden></button>
+    <button id="export-cancel" data-text="export.cancel" hidden></button>
+    <button id="export-close" data-text="dialog.close"></button>
+  </div>
+  <hr>
+  <h3 data-text="package.heading"></h3>
+  <p class="muted" data-text="package.body"></p>
+  <button id="package" data-text="package.start"></button>
+</dialog>
+<dialog id="ask"><form method="dialog"><p id="ask-text"></p><input id="ask-input" maxlength="80"><div class="actions"><button class="primary" id="ask-ok" value="ok"></button><button value="" data-text="dialog.cancel" formnovalidate></button></div></form></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module">
+/* main.mjs */
+</script>
+</body>
+</html>

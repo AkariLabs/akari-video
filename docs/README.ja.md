@@ -143,6 +143,7 @@
 
 | ファイル | 内容 |
 |---|---|
+| [contract-2026-12-24-artifact-editor-v0.md](./contract-2026-12-24-artifact-editor-v0.md) | アーティファクト版エディター v0 — サーバーなしで `edit.json` v2 を編集し MP4 に書き出す。保存データ・素材の扱い・変更の重なり・扱わないこと |
 | [contract-2026-12-24-web-editor-v0.md](./contract-2026-12-24-web-editor-v0.md) | 共通 Web エディター v0 — 正本はファイルのまま、画面と AI が同じ保存処理を使う共通 API・版の照合・ストレージとレンダーの差し替え口・待ち受けと認証 |
 | [contract-2026-08-02-preview-parity.md](./contract-2026-08-02-preview-parity.md) | エンジン v2 パリティ契約 — `T → frame` 評価関数 1 個・プレビューの器 2 個・OSR 出口 1 個・golden frame 検収 1 本 |
 | [contract-2026-09-03-preview-playback-rate-v1.md](./contract-2026-09-03-preview-playback-rate-v1.md) | プレビュー再生速度 v1 — 0.5×〜3× のプリセット・widget 生存期間の状態保持・出力タイムライン時計・frame-engine / legacy 両音声経路のピッチ保持 |

@@ -10,7 +10,7 @@
 | ディレクトリ | 内容 |
 |---|---|
 | `apps/shell/` | Theia + Electron のデスクトップアプリ本体（`extensions/` に拡張 14 個。ホーム・プロジェクトパネル・ライブラリ・プレビュー・注釈・タイムライン・台本・AI パートナーなど）。Windows のビルドは [docs/dev/windows-build.md](docs/dev/windows-build.md) |
-| `packages/` | シェル非依存のライブラリと CLI（`akari-launcher` = `akari` コマンド・`schemas`・`edit-store`・`edit-lint`・`render-cut`・`i18n`・`web-editor` = 共通 Web エディター ほか） |
+| `packages/` | シェル非依存のライブラリと CLI（`akari-launcher` = `akari` コマンド・`schemas`・`edit-store`・`edit-lint`・`render-cut`・`i18n`・`web-editor` = 共通 Web エディター・`artifact-editor` = Claude のアーティファクトの中で動くエディター ほか） |
 | `skills/` | エージェント側のスキル 28 本（調査・企画・編集・QA。ステージはアプリ機能にしない）。一覧は [docs/skills.md](docs/skills.md) |
 | `plugin/` `.claude-plugin/` | Claude Code プラグインとマーケットプレイス定義（[plugin/README.md](plugin/README.md)）。スキルは `skills/` へのシンボリックリンクで正本を共有する |
 | `templates/` | **空のプロジェクトの土台**（`project-default/` = scaffold。コードとスキルが参照する製品の一部）と、解説ショートの見本（`kaisetsu-short/`）。画面の「テンプレート」とは別物（[templates/INDEX.md](templates/INDEX.md)） |

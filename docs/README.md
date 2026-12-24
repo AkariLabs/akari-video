@@ -147,6 +147,7 @@ All contracts follow the
 
 | File | Contents |
 |---|---|
+| [contract-2026-12-24-artifact-editor-v0.md](./contract-2026-12-24-artifact-editor-v0.md) | Artifact editor v0 — edits `edit.json` v2 and exports MP4 entirely inside a Claude artifact, without a server: stored data, media handling, conflict rules, and what is out of scope (Japanese) |
 | [contract-2026-12-24-web-editor-v0.md](./contract-2026-12-24-web-editor-v0.md) | Shared web editor v0 — files stay canonical; one HTTP API for the screen and AI over the existing save path, revision checks, storage and render adapters, binding and authentication (Japanese) |
 | [contract-2026-08-02-preview-parity.md](./contract-2026-08-02-preview-parity.md) | Engine v2 parity — one `T → frame` evaluator, two preview containers, one OSR exit, and a single golden-frame acceptance suite (Japanese) |
 | [contract-2026-09-03-preview-playback-rate-v1.md](./contract-2026-09-03-preview-playback-rate-v1.md) | Preview playback rate v1 — 0.5×–3× transport presets, widget-lifetime state, output-timeline clock semantics, and pitch preservation across frame-engine and legacy audio paths (Japanese) |

@@ -1,0 +1,17 @@
+{
+  "name": "@akari-video/artifact-editor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Claude のアーティファクトの中だけで動く動画エディター。サーバーを使わず、edit.json version 2 を編集して MP4 に書き出す。",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
