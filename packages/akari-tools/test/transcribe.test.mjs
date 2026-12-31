@@ -53,8 +53,15 @@ test("whisper cache key versions only explicitly requested spaced-word languages
   assert.doesNotMatch(speech.cache.key, /-words3$/u);
 });
 
-for (const rejectsDtw of [false, true]) {
-  test(`whisper-cli は -dtw を${rejectsDtw ? "拒否時だけ外して再実行する" : "モデル preset 付きで実行する"}`, async (t) => {
+for (const { name, stderr, rejectsDtw = false, expectedDtw } of [
+  { name: "モデル preset 付きで実行する", stderr: "", expectedDtw: true },
+  { name: "拒否時だけ外して再実行する", stderr: "", rejectsDtw: true, expectedDtw: false },
+  { name: "flash attention で無効にしても再実行しない",
+    stderr: "whisper_init_with_params_no_state: dtw_token_timestamps is not supported with flash_attn - disabling", expectedDtw: false },
+  { name: "無効と報告する", stderr: "whisper_init_with_params_no_state: dtw    = 0\n", expectedDtw: false },
+  { name: "有効と報告する", stderr: "whisper_init_with_params_no_state: dtw    = 1\n", expectedDtw: true },
+]) {
+  test(`whisper-cli は -dtw を${name}`, async (t) => {
     const f = await fixture(t, []);
     const whisperCalls = [];
     const spawn = (command, args) => {
@@ -65,17 +72,21 @@ for (const rejectsDtw of [false, true]) {
       const prefix = args[args.indexOf("-of") + 1];
       writeFileSync(`${prefix}.json`, JSON.stringify({ transcription: [{ offsets: { from: 0, to: 30000 }, text: "語",
         tokens: [{ offsets: { from: 0, to: 30000 }, text: "語" }] }] }));
-      return { status: 0, stdout: "", stderr: "" };
+      return { status: 0, stdout: "", stderr };
     };
-    const result = await transcribeMedia(f.target, { ...f.options, spawn, backend: "whisper-cpp", wordBook: false,
+    const options = { ...f.options, spawn, backend: "whisper-cpp", wordBook: false,
       whisperBin: "fixture-whisper", whisperModel: "ggml-large-v3-turbo-q5_0.bin", unrecognized: false,
       silencesRunner: async () => [], stderr: () => {},
-    });
+    };
+    const result = await transcribeMedia(f.target, options);
+    const cached = await transcribeMedia(f.target, options);
+    assert.equal(cached.cache.hit, true);
+    assert.equal(cached.timing_snap.dtw, expectedDtw);
     assert.deepEqual(whisperCalls[0].slice(-2), ["-dtw", "large.v3.turbo"]);
     assert.ok(whisperCalls.every((args) => !args.includes("-sow")));
     assert.equal(whisperCalls.length, rejectsDtw ? 2 : 1);
     if (rejectsDtw) assert.equal(whisperCalls[1].includes("-dtw"), false);
-    assert.equal(result.timing_snap.dtw, !rejectsDtw);
+    assert.equal(result.timing_snap.dtw, expectedDtw);
   });
 }
 

@@ -599,8 +599,10 @@ function runWhisper(wavPath, temporaryDirectory, backendInfo, lang, options) {
   let dtw = false;
   if (preset) {
     try {
-      runChecked(backendInfo.bin, [...baseArgs, "-dtw", preset], options);
-      dtw = true;
+      const { stderr } = runChecked(backendInfo.bin, [...baseArgs, "-dtw", preset], options);
+      // whisper-cli can accept -dtw and then disable it when flash attention is on.
+      dtw = !/\bdtw_token_timestamps is not supported with flash_attn - disabling\b/u.test(stderr)
+        && !/\bdtw[ \t]*=[ \t]*0[ \t]*$/mu.test(stderr);
     } catch (error) {
       if (!/unknown|invalid/i.test(error instanceof Error ? error.message : String(error))) throw error;
       writeBackendLog(options, toolsText('tools.transcribe.warning.dtwUnsupported', { message: error instanceof Error ? error.message : String(error) }, options.uiLanguage));
